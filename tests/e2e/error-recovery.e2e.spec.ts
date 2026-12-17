@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
 import {
   generateTestUser,
   registerUser,
@@ -106,100 +106,65 @@ test.describe('Error Recovery - Network Failures', () => {
 test.describe('Error Recovery - WebSocket Disconnection', () => {
   test.setTimeout(120_000);
 
+  // Install before navigation so the test controls the actual Socket.IO
+  // transport, including its HTTP fallback, without changing the app.
+  async function interceptGameConnection(page: Page) {
+    let offline = false;
+    let socket: WebSocketRoute | undefined;
+    await page.route('**/socket.io/**', (route) =>
+      offline ? route.abort('connectionfailed') : route.continue()
+    );
+    await page.routeWebSocket(/\/socket\.io\//, (route) => {
+      if (offline) return route.close({ code: 4000 });
+      route.connectToServer();
+      socket = route;
+    });
+    return {
+      async disconnect() {
+        if (!socket) throw new Error('No game socket was opened');
+        offline = true;
+        await socket.close({ code: 4000, reason: 'E2E connection loss' });
+      },
+      restore() {
+        offline = false;
+      },
+    };
+  }
+
   test('handles WebSocket connection loss during game view', async ({ page }) => {
-    // Register and create a game
+    const network = await interceptGameConnection(page);
     await registerAndLogin(page);
     await createGame(page);
     await waitForGameReady(page);
-
     const gamePage = new GamePage(page);
     await gamePage.assertConnected();
-
-    // Force close WebSocket connections via page evaluation
-    await page.evaluate(() => {
-      // Find and close any WebSocket connections
-      const wsList = (window as any).__webSockets || [];
-      wsList.forEach((ws: WebSocket) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.close(1000, 'Test forced disconnect');
-        }
-      });
-
-      // Also try to close via performance entries (if WebSocket is tracked)
-      // This is a fallback mechanism
-      performance.getEntriesByType('resource').forEach((entry) => {
-        if (entry.name.includes('ws://') || entry.name.includes('wss://')) {
-          // Resource exists, connection may be tracked elsewhere
-        }
-      });
-    });
-
-    // Wait for potential reconnection or error state
-    await page.waitForTimeout(5000);
-
-    // The board should still be visible (page shouldn't crash)
-    await expect(gamePage.boardView).toBeVisible({ timeout: 10_000 });
+    await network.disconnect();
+    await expect(gamePage.connectionStatus).not.toContainText('Connection: Connected');
+    await expect(gamePage.boardView).toBeVisible();
+    network.restore();
+    await gamePage.assertConnected();
+    await expect(gamePage.boardView).toBeVisible();
   });
 
   test('shows reconnecting state on WebSocket disconnect', async ({ page }) => {
-    // Tests that the UI properly shows reconnection state when WebSocket is disrupted.
-    // Uses Playwright's route API to block Socket.IO polling fallback.
-
+    const network = await interceptGameConnection(page);
     await registerAndLogin(page);
     await createGame(page);
     await waitForGameReady(page);
-
     const gamePage = new GamePage(page);
     await gamePage.assertConnected();
-
-    // Block Socket.IO polling endpoint to simulate network disruption.
-    // This doesn't block the initial WebSocket but blocks the fallback polling
-    // that Socket.IO uses, which can trigger reconnection logic.
-    await page.route('**/socket.io/**', (route) => {
-      // Abort requests to simulate network issues
-      route.abort('connectionfailed');
-    });
-
-    // Force a navigation that would try to re-establish connection
-    // or wait for the connection check interval
-    await page.waitForTimeout(5000);
-
-    // Try to make a move to trigger a WebSocket message, which may expose the disconnected state
-    try {
-      await gamePage.clickFirstValidTarget();
-    } catch {
-      // May fail if disconnected, which is expected
-    }
-
-    // Wait for potential reconnection UI to appear
-    await page.waitForTimeout(3000);
-
-    // The connection status should no longer show "Connected" or should show reconnecting
-    // We check that either: the status changed, or a toast appeared, or an error state shows
-    const connectionStatusOrReconnect = page
-      .locator('text=/reconnecting|disconnected|connection lost/i')
-      .or(page.locator('[class*="toast"]').filter({ hasText: /reconnect/i }));
-
-    // This is a soft assertion - the UI may handle this differently
-    const hasReconnectIndicator = await connectionStatusOrReconnect.count();
-
-    // Restore routes
-    await page.unroute('**/socket.io/**');
-
-    // Wait for reconnection to happen
-    await page.waitForTimeout(5000);
-
-    // After restoring, the page should eventually reconnect or remain functional
-    await expect(gamePage.boardView).toBeVisible({ timeout: 15_000 });
+    await network.disconnect();
+    await expect(gamePage.connectionStatus).toContainText(/reconnecting|disconnected/i);
+    network.restore();
+    await gamePage.assertConnected();
   });
 
   test('reconnects after decision timeout and shows auto-resolved outcome in HUD', async ({
     page,
     browser,
   }) => {
-    // This scenario uses the backend decision-phase fixture route and the
-    // DECISION_PHASE_TIMEOUT_* env overrides to exercise end-to-end
-    // decision timeout + reconnect behaviour.
+    const network = await interceptGameConnection(page);
+    const shortTimeoutMs = 6_000;
 
     // 1) Register and obtain an authenticated session.
     await registerAndLogin(page);
@@ -215,6 +180,8 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
       await opponentContext.close();
     }
     const { gameId } = await createFixtureGame(page, {
+      shortTimeoutMs,
+      shortWarningBeforeMs: 2_000,
       scenario: 'line_processing',
       isRated: true,
       secondPlayerUsername: opponent.username,
@@ -229,43 +196,17 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
     // scheduled; a separate PlayerChoice banner is not required here.
     await gamePage.assertPhase('Line Formed!');
 
-    // 4) Simulate a client-side disconnect while the decision is pending by
-    //    explicitly closing any tracked WebSocket connections.
-    await page.evaluate(() => {
-      const wsList = (window as any).__webSockets || [];
-      wsList.forEach((ws: WebSocket) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.close(4000, 'Decision-timeout E2E forced disconnect');
-        }
-      });
-    });
-
-    // 5) Wait for the backend decision-phase timeout to elapse. The server
-    //    exposes configurable DECISION_PHASE_TIMEOUT_* values; we derive a
-    //    bound from those env vars so the test adapts to CI configuration.
-    const defaultTimeoutMs = Number(process.env.DECISION_PHASE_TIMEOUT_MS || '') || 30_000;
-    const warningBeforeMs = Number(process.env.DECISION_PHASE_TIMEOUT_WARNING_MS || '') || 5_000;
-
-    // Allow a bit of slack past the nominal timeout; cap to keep the test
-    // bounded even if env overrides are not set.
-    const waitMs = Math.min(defaultTimeoutMs + warningBeforeMs + 2_000, 45_000);
-    await page.waitForTimeout(waitMs);
-
-    // 6) Reconnect to the same game and wait for the board + HUD to resync.
+    // Stay offline through the decision deadline, within the reconnect
+    // window. The move can be published after a further 30s payment choice.
+    await network.disconnect();
+    await expect(gamePage.connectionStatus).toContainText(/reconnecting|disconnected/i);
+    await page.waitForTimeout(shortTimeoutMs + 1_000);
+    network.restore();
     await gamePage.reloadAndWait();
-
-    // 7) Assert that the HUD reflects post-decision state and that the
-    //    recent-moves log includes an auto-resolved decision move.
-    //
-    // We expect a process_line / choose_line_option move to appear after
-    // the timeout; assert that at least one of these appears in the log.
+    await expect(gamePage.recentMovesSection).toBeAttached({ timeout: 45_000 });
     await gamePage.assertMoveLogged(/processed \d+ lines?|line processing/i);
-
-    // Additionally, assert that the game has progressed out of the original
-    // decision snapshot: either a new phase or a different current player.
-    // We look for a generic phase label that is not the initial
-    // line_processing copy any more.
-    await expect(gamePage.phaseIndicator).toBeVisible({ timeout: 10_000 });
+    await expect(gamePage.phaseIndicator).not.toContainText('Line Formed!');
+    await expect(gamePage.phaseIndicator).toBeVisible();
   });
 });
 

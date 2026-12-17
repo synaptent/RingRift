@@ -74,9 +74,11 @@ test('unknown links, a broken download and an invalid puzzle have distinct recov
   await expect(alert).toContainText('link does not match');
   await page.getByRole('button', { name: 'Open first puzzle' }).click();
   await expect(page.getByTestId('board-view')).toBeVisible();
-  let count = 0;
+  // StrictMode can start and abort a request before the page mounts.
+  // Keep the service unavailable until the player sees the failure.
+  let unavailable = true;
   await page.route('**/puzzles/hex8_2p_chain_capture.json', async (route) => {
-    if (++count === 1) return route.fulfill({ status: 503 });
+    if (unavailable) return route.fulfill({ status: 503 });
     const response = await route.fetch();
     const json = await response.json();
     json.puzzles[0].solution.moves[0].player = 99;
@@ -84,6 +86,7 @@ test('unknown links, a broken download and an invalid puzzle have distinct recov
   });
   await page.goto('/puzzles');
   await expect(alert).toContainText('Could not load');
+  unavailable = false;
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect(alert).toContainText('invalid position or solution');
   await page.getByRole('button', { name: 'Next puzzle' }).click();
