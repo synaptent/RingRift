@@ -129,11 +129,7 @@ import {
 } from '../../shared/utils/envFlags';
 import { SeededRNG, generateGameSeed } from '../../shared/utils/rng';
 import { applyMarkerEffectsAlongPathOnBoard } from '../../shared/engine';
-import {
-  enumerateSimpleMovementLandings,
-  isPlayerEligibleForRecovery,
-  enumerateRecoverySlideLandings,
-} from './sandboxMovement';
+import { enumerateSimpleMovementLandings, isPlayerEligibleForRecovery } from './sandboxMovement';
 import { findAllLinesOnBoard } from './sandboxLines';
 import { findDisconnectedRegionsOnBoard } from './sandboxTerritory';
 import { forceEliminateCapOnBoard } from './sandboxElimination';
@@ -315,6 +311,8 @@ export class ClientSandboxEngine {
   private _stateSnapshots: GameState[] = [];
   // The initial game state before any moves were applied (for moveIndex=0).
   private _initialStateSnapshot: GameState | null = null;
+  // Move-list length for which playback states were last rebuilt by replay.
+  private _snapshotsRebuiltForLength = -1;
 
   // Test-only checkpoint hook used by parity/diagnostic harnesses to capture
   // GameState snapshots at key points inside canonical move application and
@@ -966,7 +964,34 @@ export class ClientSandboxEngine {
    * if the history entries contain the snapshots.
    */
   public getStateAtMoveIndex(moveIndex: number): GameState | null {
-    // Delegate to the extracted history manager
+    // Playback needs one saved state per recorded move. Bookkeeping moves the
+    // sandbox records on its own (no_line_action, no_territory_action after a
+    // human move, ...) got no saved state, so the states ran ahead of the move
+    // list and stepping back showed later positions or nothing. When the two
+    // differ in length, rebuild the states by replaying the moves (as a load
+    // does), once per move-list length.
+    const historyLength = this.gameState.moveHistory.length;
+    if (
+      historyLength > 0 &&
+      this._stateSnapshots.length !== historyLength &&
+      this._snapshotsRebuiltForLength !== historyLength
+    ) {
+      this._snapshotsRebuiltForLength = historyLength;
+      const initialBefore = this._initialStateSnapshot;
+      const snapshotsBefore = this._stateSnapshots;
+      // Replay from the existing start position when there is one: a scenario
+      // may start from a recorded position, not a fresh board.
+      rebuildSnapshotsFromMoveHistoryFromManager(
+        this.getHistoryManagerHooks(),
+        this.gameState,
+        initialBefore
+      );
+      if (this._stateSnapshots.length !== historyLength) {
+        // Replay could not cover every move: keep what was recorded.
+        this._initialStateSnapshot = initialBefore;
+        this._stateSnapshots = snapshotsBefore;
+      }
+    }
     return getStateAtMoveIndexFromManager(this.getHistoryManagerHooks(), moveIndex);
   }
 
@@ -1005,6 +1030,7 @@ export class ClientSandboxEngine {
     // 1. Deserialize the game state using existing utility
     let gameState = playback?.final ?? deserializeGameState(serializedState);
     this.editablePlacement = undefined;
+    this._snapshotsRebuiltForLength = -1;
 
     // 1a. Normalise structurally completed but mid-capture states that may
     // have been produced by older sandbox AI stall behaviour or imported
@@ -1099,6 +1125,31 @@ export class ClientSandboxEngine {
     // and the line-reward flag from the state.
     this.rebuildLpsStateFromSnapshots();
     this._pendingLineRewardElimination = !!gameState.pendingLineRewardElimination;
+
+    // A save between placement clicks must still amend the same recorded action.
+    // Only restore the editor when the entire preceding turn is available.
+    const length = gameState.moveHistory.length;
+    const last = gameState.moveHistory[length - 1];
+    const before = length === 1 ? this._initialStateSnapshot : this._stateSnapshots[length - 2];
+    if (
+      loadedMustMove &&
+      gameState.currentPhase === 'movement' &&
+      last?.type === 'place_ring' &&
+      last.to &&
+      positionToString(last.to) === loadedMustMove &&
+      last.player === gameState.currentPlayer &&
+      this._stateSnapshots.length === length &&
+      before &&
+      before.moveHistory.length === length - 1 &&
+      before.currentPlayer === last.player
+    ) {
+      const counts = this.placementCountsInState(last.to, before);
+      const count = last.placementCount ?? 1;
+      this._ringsPlacedThisTurn = count;
+      if (counts.includes(count) && counts.some((n) => n > count)) {
+        this.editablePlacement = { before, counts, key: loadedMustMove };
+      }
+    }
 
     // 9. Reset orchestrator adapter to pick up new state
     this.orchestratorAdapter = null;
@@ -1312,12 +1363,7 @@ export class ClientSandboxEngine {
         return;
       }
       const counts = this.getLegalPlacementCounts(pos);
-      if (!counts.length) {
-        if (canPlaceRings && !existingBefore) {
-          throw new Error(`Invalid placement position (${pos.x}, ${pos.y})`);
-        }
-        return;
-      }
+      if (!counts.length) return;
       const placed = await this.placeForHuman(beforeState, pos, counts[0], false);
       if (placed && counts.length > 1)
         this.editablePlacement = { before: beforeState, counts, key };
@@ -1449,17 +1495,24 @@ export class ClientSandboxEngine {
       simpleLandings = simpleMoves.map((m) => m.to);
     }
 
-    // 3. Enumerate recovery slide targets if player is eligible for recovery
-    // (RR-CANON-R110–R115). Recovery slides originate from marker positions,
-    // not stacks, so we check if the 'from' position matches any recovery target.
+    // 3. Recovery slide targets (RR-CANON-R110–R115). Recovery slides start
+    // from markers, not stacks. Take them from the canonical move list: the
+    // line-only enumerator missed fallback and stack-strike slides (R112), so
+    // clicking those markers showed no targets and the move could not be made.
     let recoveryLandings: Position[] = [];
     if (
       this.gameState.currentPhase === 'movement' &&
       isPlayerEligibleForRecovery(this.gameState, playerNumber)
     ) {
-      const recoveryTargets = enumerateRecoverySlideLandings(this.gameState, playerNumber);
-      const matchingRecovery = recoveryTargets.filter((t) => positionToString(t.from) === fromKey);
-      recoveryLandings = matchingRecovery.map((t) => t.to);
+      recoveryLandings = this.getValidMoves(playerNumber)
+        .filter(
+          (m) =>
+            m.type === 'recovery_slide' &&
+            !!m.from &&
+            !!m.to &&
+            positionToString(m.from) === fromKey
+        )
+        .map((m) => m.to as Position);
     }
 
     // 4. Return the union of capture, simple, and recovery landings, deduplicated.
@@ -3675,7 +3728,10 @@ export class ClientSandboxEngine {
   }
 
   public getLegalPlacementCounts(position: Position): number[] {
-    const state = this.gameState;
+    return this.placementCountsInState(position, this.gameState);
+  }
+
+  private placementCountsInState(position: Position, state: GameState): number[] {
     if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return [];
     return [1, 2, 3].filter(
       (count) =>

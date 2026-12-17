@@ -17,6 +17,8 @@ import type {
   StackViewModel,
   BoardDecisionHighlightsViewModel,
 } from '../adapters/gameViewModels';
+import { getPlayerColors as getThemedPlayerColors } from '../adapters/gameViewModels';
+import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -192,56 +194,11 @@ export interface BoardViewProps {
   pendingRingPlacement?: { positionKey: string; count: number; playerNumber: number } | null;
 }
 
-// Tailwind-friendly, fixed color classes per player number to avoid
-// dynamic class name generation that PurgeCSS cannot see.
-const PLAYER_COLOR_CLASSES: Record<
-  number,
-  { ring: string; ringBorder: string; marker: string; territory: string }
-> = {
-  1: {
-    ring: 'bg-emerald-400',
-    ringBorder: 'border-emerald-200',
-    marker: 'border-emerald-400',
-    territory: 'bg-emerald-700/85',
-  },
-  2: {
-    ring: 'bg-sky-600',
-    ringBorder: 'border-sky-300',
-    marker: 'border-sky-500',
-    territory: 'bg-sky-700/85',
-  },
-  3: {
-    ring: 'bg-amber-400',
-    ringBorder: 'border-amber-200',
-    marker: 'border-amber-400',
-    territory: 'bg-amber-600/85',
-  },
-  4: {
-    ring: 'bg-fuchsia-400',
-    ringBorder: 'border-fuchsia-200',
-    marker: 'border-fuchsia-400',
-    territory: 'bg-fuchsia-700/85',
-  },
-};
-
-const getPlayerColors = (playerNumber?: number) => {
-  if (!playerNumber) {
-    return {
-      ring: 'bg-slate-300',
-      ringBorder: 'border-slate-100',
-      marker: 'border-slate-300',
-      territory: 'bg-slate-800/70',
-    };
-  }
-  return (
-    PLAYER_COLOR_CLASSES[playerNumber] || {
-      ring: 'bg-slate-300',
-      ringBorder: 'border-slate-100',
-      marker: 'border-slate-300',
-      territory: 'bg-slate-800/70',
-    }
-  );
-};
+// Player colours come from the shared themes so the colour-vision setting
+// applies to rings, markers, territory and animations on the board too
+// (BoardView used to keep its own fixed palette).
+const getPlayerColors = (playerNumber: number | undefined, colorVisionMode: ColorVisionMode) =>
+  getThemedPlayerColors(playerNumber, colorVisionMode);
 
 const generateFileLabels = (size: number, skipI = false): string[] => {
   const labels: string[] = [];
@@ -284,6 +241,7 @@ const StackWidget: React.FC<{
   ownerPlayerId,
   isJustMoved = false,
 }) => {
+  const { colorVisionMode } = useAccessibility();
   const { rings, capHeight, stackHeight } = stack;
 
   // Engine semantics: rings[0] is the top ring (cap); additional rings
@@ -331,7 +289,7 @@ const StackWidget: React.FC<{
     >
       <div className="flex flex-col items-center -space-y-[1px]">
         {rings.map((playerNumber, index) => {
-          const { ring, ringBorder } = getPlayerColors(playerNumber);
+          const { ring, ringBorder } = getPlayerColors(playerNumber, colorVisionMode);
           const isTop = index === topIndex;
           const isInCap = index <= capEndIndex;
 
@@ -485,6 +443,7 @@ const MoveAnimationLayer: React.FC<MoveAnimationLayerProps> = ({
   containerRef,
   onComplete,
 }) => {
+  const { colorVisionMode } = useAccessibility();
   const [currentStep, setCurrentStep] = useState(0);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const animationRef = useRef<number | null>(null);
@@ -600,7 +559,7 @@ const MoveAnimationLayer: React.FC<MoveAnimationLayerProps> = ({
     return null;
   }
 
-  const colors = getPlayerColors(animation.playerNumber);
+  const colors = getPlayerColors(animation.playerNumber, colorVisionMode);
 
   return (
     <div
@@ -663,6 +622,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   fitParent = false,
   pendingRingPlacement,
 }) => {
+  const { colorVisionMode } = useAccessibility();
   // Animation state tracking
   const [animations, setAnimations] = useState<AnimationState[]>([]);
   const prevBoardRef = useRef<BoardState | null>(null);
@@ -1631,7 +1591,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         pathSegments.push({
           from: fromCenter,
           to: toCenter,
-          key: `${fromKey}->${toKey}`,
+          // A chain may repeat a hop (back and forth over the same
+          // cells), so the hop number keeps keys unique.
+          key: `${i}:${fromKey}->${toKey}`,
         });
       }
     }
@@ -1708,7 +1670,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           const opacity = 0.3 + (index / chainCapturePath.length) * 0.3;
           return (
             <circle
-              key={`visited-${key}`}
+              key={`visited-${index}-${key}`}
               cx={center.cx}
               cy={center.cy}
               r={currentPosRadius * 0.7}
@@ -1885,7 +1847,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         const collapsedOwner =
           cellVM?.collapsedSpace?.ownerPlayerNumber ||
           (collapsedOwnerFromBoard !== undefined ? collapsedOwnerFromBoard : undefined);
-        const territoryClasses = collapsedOwner ? getPlayerColors(collapsedOwner).territory : '';
+        const territoryClasses = collapsedOwner
+          ? getPlayerColors(collapsedOwner, colorVisionMode).territory
+          : '';
 
         // Rules-lab overlays: detected lines and territory/disconnected regions.
         // These are visual debugging aids only and do not affect rules.
@@ -2050,7 +2014,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         const hasMarker = hasMarkerVM || hasMarkerBoard;
         const markerColorClass =
           cellVM?.marker?.colorClass ??
-          (hasMarkerBoard && marker ? getPlayerColors(marker.player).marker : null);
+          (hasMarkerBoard && marker
+            ? getPlayerColors(marker.player, colorVisionMode).marker
+            : null);
 
         // Mobile-responsive marker sizing for W3-12 (44px mobile cells)
         const markerOuterSizeClasses =
@@ -2234,7 +2200,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
             {collapsedOwner && (
               <div
-                className={`pointer-events-none absolute inset-[2px] rounded-sm border-2 ${getPlayerColors(collapsedOwner).marker} border-opacity-90`}
+                className={`pointer-events-none absolute inset-[2px] rounded-sm border-2 ${getPlayerColors(collapsedOwner, colorVisionMode).marker} border-opacity-90`}
               />
             )}
 
@@ -2243,7 +2209,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
                 <div className="flex flex-col items-center -space-y-[1px] animate-pulse opacity-80">
                   {Array.from({ length: pendingRingPlacement.count }).map((_, i) => {
-                    const { ring, ringBorder } = getPlayerColors(pendingRingPlacement.playerNumber);
+                    const { ring, ringBorder } = getPlayerColors(
+                      pendingRingPlacement.playerNumber,
+                      colorVisionMode
+                    );
                     const isSquare8 = boardType === 'square8';
                     const isHex = boardType === 'hexagonal' || boardType === 'hex8';
                     const ringSizeClasses = isSquare8
@@ -2381,7 +2350,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           (collapsedOwnerFromBoard !== undefined ? collapsedOwnerFromBoard : undefined);
 
         const territoryClasses = collapsedOwner
-          ? getPlayerColors(collapsedOwner).territory
+          ? getPlayerColors(collapsedOwner, colorVisionMode).territory
           : 'bg-slate-300/80';
 
         const lineOverlayPlayer = showLineOverlays ? lineOverlayByKey.get(key) : undefined;
@@ -2552,7 +2521,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         const hasMarker = hasMarkerVM || hasMarkerBoard;
         const markerColorClass =
           cellVM?.marker?.colorClass ??
-          (hasMarkerBoard && marker ? getPlayerColors(marker.player).marker : null);
+          (hasMarkerBoard && marker
+            ? getPlayerColors(marker.player, colorVisionMode).marker
+            : null);
 
         // Mobile-responsive hex marker sizing (scales with larger 44px cells)
         const markerOuterSizeClasses = 'w-5 h-5 md:w-6 md:h-6';
@@ -2734,7 +2705,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
             {collapsedOwner && (
               <div
-                className={`pointer-events-none absolute inset-[1.5px] rounded-full border-2 ${getPlayerColors(collapsedOwner).marker} border-opacity-90`}
+                className={`pointer-events-none absolute inset-[1.5px] rounded-full border-2 ${getPlayerColors(collapsedOwner, colorVisionMode).marker} border-opacity-90`}
               />
             )}
 
@@ -2749,7 +2720,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
                 <div className="flex flex-col items-center -space-y-[1px] animate-pulse opacity-80">
                   {Array.from({ length: pendingRingPlacement.count }).map((_, i) => {
-                    const { ring, ringBorder } = getPlayerColors(pendingRingPlacement.playerNumber);
+                    const { ring, ringBorder } = getPlayerColors(
+                      pendingRingPlacement.playerNumber,
+                      colorVisionMode
+                    );
                     const isSquare8 = boardType === 'square8';
                     const isHex = boardType === 'hexagonal' || boardType === 'hex8';
                     const ringSizeClasses = isSquare8

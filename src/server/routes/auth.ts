@@ -11,6 +11,7 @@ import {
 } from '../middleware/auth';
 import type { AuthenticatedRequest } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
+import { readCookie } from '../utils/cookies';
 import { authRegisterRateLimiter, authPasswordResetRateLimiter } from '../middleware/rateLimiter';
 import { logger, httpLogger, redactEmail } from '../utils/logger';
 import {
@@ -830,7 +831,7 @@ router.post(
   '/refresh',
   asyncHandler(async (req: Request, res: Response) => {
     // Accept refresh token from cookie OR request body for flexibility
-    let refreshToken = req.cookies?.refreshToken;
+    let refreshToken = readCookie(req, 'refreshToken');
 
     if (!refreshToken) {
       const parsed = RefreshTokenSchema.safeParse(req.body);
@@ -1042,7 +1043,7 @@ router.post(
     const prisma = getDatabaseClient();
 
     // Best-effort: revoke the refresh token if present
-    const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
+    const refreshToken = readCookie(req, 'refreshToken') || req.body?.refreshToken;
 
     if (prisma && refreshToken && req.user?.id) {
       try {

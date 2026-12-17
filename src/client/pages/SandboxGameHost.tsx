@@ -838,20 +838,17 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [sandboxEngine, _sandboxStateVersion]);
 
+  // Seat types and AI strengths are kept per seat (all four), so changing
+  // the player count leaves them as they were. A change that sets them (the
+  // "All Human" / "All AI" buttons) must win: this used to put the previous
+  // list back after spreading the change, so those buttons did nothing.
   const handleSetupChange = (partial: Partial<LocalConfig>) => {
-    setConfig((prev) => {
-      const numPlayers = partial.numPlayers;
-      return {
-        ...prev,
-        ...partial,
-        playerTypes: numPlayers
-          ? prev.playerTypes.map((t, idx) => (idx < numPlayers ? t : prev.playerTypes[idx]))
-          : prev.playerTypes,
-        aiDifficulties: numPlayers
-          ? prev.aiDifficulties.map((d, idx) => (idx < numPlayers ? d : prev.aiDifficulties[idx]))
-          : prev.aiDifficulties,
-      };
-    });
+    setConfig((prev) => ({
+      ...prev,
+      ...partial,
+      playerTypes: partial.playerTypes ?? prev.playerTypes,
+      aiDifficulties: partial.aiDifficulties ?? prev.aiDifficulties,
+    }));
   };
 
   const handlePlayerTypeChange = (index: number, type: LocalPlayerType) => {

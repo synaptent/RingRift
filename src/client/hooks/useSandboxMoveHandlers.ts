@@ -74,8 +74,31 @@ export function useSandboxMoveHandlers({
       const stateBefore = engine.getGameState();
       const board = stateBefore.board;
 
-      // Check for skip_placement + movement shortcut
-      if (selected) {
+      // After a placement this turn the sandbox stays in ring_placement so a
+      // second click can add a ring; a click on a landing cell then moves the
+      // placed stack. The engine records that as place_ring + move_stack.
+      // skip_placement is not legal once the ring is placed, so the shortcut
+      // below must not run here.
+      const lastMove = stateBefore.moveHistory[stateBefore.moveHistory.length - 1];
+      const placedThisTurn =
+        lastMove?.type === 'place_ring' && lastMove.player === stateBefore.currentPlayer;
+      if (placedThisTurn && selected && !positionsEqual(selected, pos)) {
+        const landing = engine.getValidLandingPositionsForCurrentPlayer(selected);
+        if (landing.some((t: Position) => positionsEqual(t, pos))) {
+          void (async () => {
+            await engine.handleHumanCellClick(pos);
+            setSelected(undefined);
+            setValidTargets([]);
+            bumpSandboxTurn();
+            setSandboxStateVersion((v) => v + 1);
+            maybeRunSandboxAiIfNeeded();
+          })();
+          return;
+        }
+      }
+
+      // Check for skip_placement + movement shortcut (no placement this turn)
+      if (selected && !placedThisTurn) {
         const selectedKey = positionToString(selected);
         const selectedStack = board.stacks.get(selectedKey);
 

@@ -7,6 +7,15 @@ import { getMetricsService } from '../services/MetricsService';
 type RedisClient = ReturnType<typeof createClient>;
 let redisClient: RedisClient | null = null;
 
+/** Host and port of a Redis URL, without any credentials it carries. */
+function redisHostForLogs(url: string | undefined): string {
+  try {
+    return url ? new URL(url).host || 'redis' : 'redis';
+  } catch {
+    return 'redis';
+  }
+}
+
 export const connectRedis = async (): Promise<RedisClient> => {
   let everConnected = false;
   try {
@@ -22,8 +31,13 @@ export const connectRedis = async (): Promise<RedisClient> => {
           // In development, Redis is optional (see startServer): if it has
           // never connected, give up after a few tries so startup can finish
           // without it instead of waiting forever.
-          if (config.isDevelopment && !everConnected && retries >= 3) {
-            return new Error('Redis not reachable; continuing without it (development)');
+          // A Redis that was never reachable: give up so startup goes on
+          // without it (in-memory rate limits) instead of hanging forever.
+          // Once it has connected, keep retrying through outages.
+          if (!everConnected && retries >= (config.isDevelopment ? 3 : 10)) {
+            return new Error(
+              `Redis not reachable at ${redisHostForLogs(config.redis.url)}; continuing without it (in-memory rate limits)`
+            );
           }
           // Never give up on Redis - use exponential backoff with cap at 30 seconds
           // This ensures the application can recover from Redis outages automatically
@@ -84,6 +98,9 @@ export const connectRedis = async (): Promise<RedisClient> => {
     return client;
   } catch (error) {
     logger.error('Failed to connect to Redis:', error);
+    // Without this, every HTTP rate limit (registration, password reset,
+    // game creation, the API-wide limits) let all requests through.
+    initializeRateLimiters(null);
     throw error;
   }
 };

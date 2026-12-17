@@ -179,8 +179,10 @@ export function getStateAtMoveIndex(
   moveIndex: number
 ): GameState | null {
   const currentState = hooks.getGameState();
-  const history = currentState.history;
-  const totalMoves = history.length;
+  // Count the move list, as the playback panel does. The history entries
+  // restart empty when a saved game is loaded, so counting them made every
+  // index past the moves made since loading return the current position.
+  const totalMoves = currentState.moveHistory.length;
 
   // If at or beyond total moves, return current state
   if (moveIndex >= totalMoves) {
@@ -228,7 +230,8 @@ export function getStateAtMoveIndex(
  */
 export function rebuildSnapshotsFromMoveHistory(
   hooks: HistoryManagerHooks,
-  finalState: GameState
+  finalState: GameState,
+  startState?: GameState | null
 ): void {
   const moveHistory = finalState.moveHistory;
 
@@ -259,11 +262,16 @@ export function rebuildSnapshotsFromMoveHistory(
       finalState.rulesOptions
     );
 
-    // Mark the game as active (createInitialGameState sets it to 'waiting')
-    let currentState: GameState = {
-      ...initialState,
-      gameStatus: 'active',
-    };
+    // Mark the game as active (createInitialGameState sets it to 'waiting').
+    // A known start position with no moves of its own (a scenario's recorded
+    // start, or the game's existing initial snapshot) is replayed from as is.
+    let currentState: GameState =
+      startState && startState.moveHistory.length === 0
+        ? cloneGameState(startState)
+        : {
+            ...initialState,
+            gameStatus: 'active',
+          };
 
     // Store the initial state snapshot (state before any moves)
     hooks.setInitialStateSnapshot(cloneGameState(currentState));

@@ -593,8 +593,7 @@ export const PHASE_INFO: Record<GamePhase, Omit<PhaseViewModel, 'phaseKey'>> = {
   },
   forced_elimination: {
     label: 'Blocked!',
-    description:
-      'No moves available — you must sacrifice the top of one of your stacks to continue',
+    description: 'No moves available — you must remove the entire cap of one of your stacks',
     colorClass: 'bg-red-600',
     icon: '💥',
     actionHint: 'Choose which stack to sacrifice from',
@@ -732,9 +731,10 @@ function calculateRingStats(player: Player, gameState: GameState): PlayerRingSta
 function toPlayerViewModel(
   player: Player,
   gameState: GameState,
-  currentUserId?: string
+  currentUserId?: string,
+  colorVisionMode?: ColorVisionMode
 ): PlayerViewModel {
-  const colors = getPlayerColors(player.playerNumber);
+  const colors = getPlayerColors(player.playerNumber, colorVisionMode);
   return {
     id: player.id,
     playerNumber: player.playerNumber,
@@ -932,7 +932,9 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     connectionStatus === 'connected';
 
   let phase = toPhaseViewModel(gameState.currentPhase);
-  const players = gameState.players.map((p) => toPlayerViewModel(p, gameState, currentUserId));
+  const players = gameState.players.map((p) =>
+    toPlayerViewModel(p, gameState, currentUserId, options.colorVisionMode)
+  );
 
   // Precompute choice view model (if any) so we can reuse it for both HUD phase
   // styling and decision-phase metadata without duplicating mapping logic.
@@ -1649,7 +1651,7 @@ export function toBoardViewModel(
   board: BoardState,
   options: ToBoardViewModelOptions = {}
 ): BoardViewModel {
-  const { selectedPosition, validTargets = [] } = options;
+  const { selectedPosition, validTargets = [], colorVisionMode } = options;
 
   const cells: CellViewModel[] = [];
 
@@ -1670,7 +1672,13 @@ export function toBoardViewModel(
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const pos: Position = { x, y };
-        const cell = createCellViewModel(pos, board, selectedPosition, validTargets);
+        const cell = createCellViewModel(
+          pos,
+          board,
+          selectedPosition,
+          validTargets,
+          colorVisionMode
+        );
         cells.push(cell);
       }
     }
@@ -1687,7 +1695,7 @@ export function toBoardViewModel(
         parts.length === 3
           ? { x: parts[0], y: parts[1], z: parts[2] }
           : { x: parts[0], y: parts[1] };
-      const cell = createCellViewModel(pos, board, selectedPosition, validTargets);
+      const cell = createCellViewModel(pos, board, selectedPosition, validTargets, colorVisionMode);
       cells.push(cell);
     }
   }
@@ -1720,7 +1728,8 @@ function createCellViewModel(
   pos: Position,
   board: BoardState,
   selectedPosition?: Position,
-  validTargets: Position[] = []
+  validTargets: Position[] = [],
+  colorVisionMode?: ColorVisionMode
 ): CellViewModel {
   const key = positionToString(pos);
   const stack = board.stacks.get(key);
@@ -1741,12 +1750,12 @@ function createCellViewModel(
 
   let stackViewModel: StackViewModel | undefined;
   if (stack) {
-    stackViewModel = toStackViewModel(stack, pos);
+    stackViewModel = toStackViewModel(stack, pos, colorVisionMode);
   }
 
   let markerViewModel: MarkerViewModel | undefined;
   if (!stack && marker && marker.type === 'regular') {
-    const colors = getPlayerColors(marker.player);
+    const colors = getPlayerColors(marker.player, colorVisionMode);
     markerViewModel = {
       position: pos,
       positionKey: key,
@@ -1757,7 +1766,7 @@ function createCellViewModel(
 
   let collapsedSpaceViewModel: CollapsedSpaceViewModel | undefined;
   if (collapsedOwner !== undefined) {
-    const colors = getPlayerColors(collapsedOwner);
+    const colors = getPlayerColors(collapsedOwner, colorVisionMode);
     collapsedSpaceViewModel = {
       position: pos,
       positionKey: key,
@@ -1779,7 +1788,11 @@ function createCellViewModel(
   };
 }
 
-function toStackViewModel(stack: RingStack, pos: Position): StackViewModel {
+function toStackViewModel(
+  stack: RingStack,
+  pos: Position,
+  colorVisionMode?: ColorVisionMode
+): StackViewModel {
   const key = positionToString(pos);
   const rings: RingViewModel[] = [];
 
@@ -1788,7 +1801,7 @@ function toStackViewModel(stack: RingStack, pos: Position): StackViewModel {
 
   for (let i = 0; i < stack.rings.length; i++) {
     const playerNumber = stack.rings[i];
-    const colors = getPlayerColors(playerNumber);
+    const colors = getPlayerColors(playerNumber, colorVisionMode);
     rings.push({
       playerNumber,
       colorClass: colors.ring,
@@ -1862,7 +1875,9 @@ export function toVictoryViewModel(
       : undefined;
 
   const winnerViewModel =
-    winner && gameState ? toPlayerViewModel(winner, gameState, currentUserId) : undefined;
+    winner && gameState
+      ? toPlayerViewModel(winner, gameState, currentUserId, options.colorVisionMode)
+      : undefined;
 
   const userWon = !!(currentUserId && winner && winner.id === currentUserId);
   const userLost = !!(
@@ -1887,14 +1902,14 @@ export function toVictoryViewModel(
   // Build final stats
   const finalStats: PlayerFinalStatsViewModel[] = players.map((player) => {
     const playerVM = gameState
-      ? toPlayerViewModel(player, gameState, currentUserId)
+      ? toPlayerViewModel(player, gameState, currentUserId, options.colorVisionMode)
       : {
           id: player.id,
           playerNumber: player.playerNumber,
           username: player.username || `Player ${player.playerNumber}`,
           isCurrentPlayer: false,
           isUserPlayer: player.id === currentUserId,
-          colorClass: getPlayerColors(player.playerNumber).card,
+          colorClass: getPlayerColors(player.playerNumber, options.colorVisionMode).card,
           ringStats: { inHand: 0, onBoard: 0, eliminated: 0, total: 0 },
           territorySpaces: 0,
           aiInfo: toAIInfoViewModel(player),

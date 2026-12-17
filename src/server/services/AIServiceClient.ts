@@ -108,7 +108,9 @@ export class CircuitBreaker {
       this.reset();
       return result;
     } catch (error) {
-      if (!signal?.aborted) {
+      // A rejected client request says nothing about service health.
+      const rejected = (error as { aiErrorType?: string } | null)?.aiErrorType === 'client_error';
+      if (!signal?.aborted && !rejected) {
         this.recordFailure();
       } else if (wasTrial && this.state === 'half_open') {
         // Canceled probes tell us nothing about health. Keep the original
@@ -606,6 +608,9 @@ export class AIServiceClient {
     if (err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED') return 'timeout';
     if (err.response?.status === 500) return 'server_error';
     if (err.response?.status === 503) return 'service_unavailable';
+    // Overload and request timeouts are the service's state, not the caller's.
+    if (err.response?.status === 429) return 'overloaded';
+    if (err.response?.status === 408) return 'timeout';
     if (err.response?.status && err.response.status >= 400 && err.response.status < 500)
       return 'client_error';
     return 'unknown';

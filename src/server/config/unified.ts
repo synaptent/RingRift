@@ -33,6 +33,7 @@ import {
   parseEnv,
   getEffectiveNodeEnv,
 } from './env';
+import { resolveNonProductionJwtSecret } from './devJwtSecret';
 
 // Load .env into process.env before we read anything from it.
 // Skip in test mode to prevent .env from overriding test-specific env vars
@@ -87,22 +88,26 @@ const redisPassword = env.REDIS_PASSWORD?.trim() || undefined;
 
 // Auth/JWT configuration.
 //
-// In non-production environments we intentionally fall back to stable
-// in-memory secrets so that local development and tests work even when
-// JWT env vars are omitted. This mirrors the previous behaviour in
-// auth middleware.
+// Outside production, a missing or placeholder secret is replaced: tests get
+// fixed values; development and staging get a random secret kept in
+// ~/.ringrift (see devJwtSecret.ts). The fixed public dev secrets let anyone
+// who could reach the server sign a login as any user.
 const jwtSecretFromEnv = env.JWT_SECRET?.trim() || undefined;
 const jwtRefreshFromEnv = env.JWT_REFRESH_SECRET?.trim() || undefined;
 
-let jwtSecret = jwtSecretFromEnv;
-if (!jwtSecret && !isProduction) {
-  jwtSecret = 'dev-access-token-secret';
-}
+const jwtSecret = resolveNonProductionJwtSecret({
+  fromEnv: jwtSecretFromEnv,
+  kind: 'access',
+  nodeEnv,
+});
 
-let jwtRefreshSecret = jwtRefreshFromEnv || jwtSecretFromEnv;
-if (!jwtRefreshSecret && !isProduction) {
-  jwtRefreshSecret = 'dev-refresh-token-secret';
-}
+const jwtRefreshSecret = resolveNonProductionJwtSecret({
+  // Development and staging get their own refresh key when JWT_REFRESH_SECRET
+  // is unset, so a refresh token is never also a valid access token there.
+  fromEnv: isProduction || isTest ? jwtRefreshFromEnv || jwtSecretFromEnv : jwtRefreshFromEnv,
+  kind: 'refresh',
+  nodeEnv,
+});
 
 if (isProduction) {
   const missingOrEmpty =

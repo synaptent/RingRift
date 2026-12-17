@@ -326,4 +326,30 @@ describe('SandboxGameHost', () => {
 
     expect(createGameMock).not.toHaveBeenCalled();
   });
+
+  // The setup handler spread the change and then put the old seat list back,
+  // so "All Human" and "All AI" did nothing (found in the browser).
+  it.each([
+    ['All AI', 'ai'],
+    ['All Human', 'human'],
+  ])('"%s" sets every active seat', (label, type) => {
+    sandboxValue.config = {
+      ...sandboxValue.config,
+      numPlayers: 3,
+      playerTypes: ['human', 'ai', 'human', 'ai'],
+    };
+    render(
+      <MemoryRouter initialEntries={['/sandbox']}>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: label }));
+
+    const setConfig = sandboxValue.setConfig as jest.Mock;
+    const update = setConfig.mock.calls.at(-1)?.[0];
+    const next = typeof update === 'function' ? update(sandboxValue.config) : update;
+    expect(next.playerTypes.slice(0, 3)).toEqual([type, type, type]);
+    expect(next.playerTypes[3]).toBe('ai');
+  });
 });

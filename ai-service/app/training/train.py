@@ -80,6 +80,7 @@ from app.training.checkpoint_manager import (
 )
 from app.training.checkpoint_inspection import detect_tier_from_checkpoint
 from app.training.config import TrainConfig
+from app.training.data_loader import prefetch_loader
 from app.training.data_pipeline import (
     prepare_dataset_metadata_context,
     prepare_training_data_pipeline,
