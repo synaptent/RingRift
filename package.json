@@ -262,6 +262,9 @@
     },
     "swagger-jsdoc": {
       "glob": "^14.0.6"
+    },
+    "minimatch@3": {
+      "brace-expansion": "^1.1.22"
     }
   },
   "lint-staged": {
