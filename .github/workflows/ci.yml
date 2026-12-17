@@ -31,8 +31,8 @@ name: RingRift CI/CD
 # - python-rules-parity:
 #     - Run pytest on parity tests marked as rules-parity
 #       (ai-service/tests/parity/* using TS-generated fixtures).
-#     - Depends on TS fixture generation step that calls a small Node
-#       script under tests/scripts/generate_rules_parity_fixtures.ts.
+#     - Verifies the live turn reference against frozen v1/v2 inputs via
+#       tests/scripts/generate_current_turn_reference.ts.
 #
 # When implementing this split, prefer:
 # - rules-level jobs (ts-rules-engine, python-rules-parity) as the
@@ -494,8 +494,9 @@ jobs:
           node-version: '20'
           run-prisma-generate: 'true'
 
-      - name: Generate TS→Python rules parity fixtures
-        run: npx ts-node tests/scripts/generate_rules_parity_fixtures.ts
+      # The legacy generator overwrites hashed inputs and renames historical moves.
+      - name: Verify TS turn reference against frozen parity inputs
+        run: node --import tsx tests/scripts/generate_current_turn_reference.ts --check
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -823,7 +824,8 @@ jobs:
 
   e2e-tests:
     name: Playwright E2E Tests
-    runs-on: ubuntu-latest
+    # The locked Chromium build has no Ubuntu 26.04 distribution.
+    runs-on: ubuntu-24.04
     needs: [lint-and-typecheck, build]
     # CI Safety: E2E tests with full infrastructure
     timeout-minutes: 30

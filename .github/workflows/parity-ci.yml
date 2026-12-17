@@ -98,7 +98,7 @@ jobs:
           node --import tsx tests/scripts/generate_current_turn_reference.ts --check
 
       # Generate canonical DB on-the-fly (gitignored, not stored in repo)
-      # This ensures fresh games are tested and avoids stale DB issues
+      # Rotate seeds across runs, repeat on retry and retain synthetic games for diagnosis.
       - name: Generate canonical 2P games
         working-directory: ai-service
         env:
@@ -110,6 +110,7 @@ jobs:
             --board-type square8 \
             --num-players 2 \
             --num-games 3 \
+            --seed "$((GITHUB_RUN_ID % 100000000 * 10 + 2))" \
             --record-db data/games/canonical_square8.db \
             --log-jsonl /tmp/canonical_2p.jsonl \
             --engine-mode mixed \
@@ -134,7 +135,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-ci-summary
-          path: ai-service/results/parity_ci_summary.json
+          path: |
+            ai-service/results/parity_ci_summary.json
+            ai-service/data/games/canonical_square8.db
           retention-days: 14
           if-no-files-found: ignore
 
@@ -172,6 +175,7 @@ jobs:
             --board-type square8 \
             --num-players 3 \
             --num-games 3 \
+            --seed "$((GITHUB_RUN_ID % 100000000 * 10 + 3))" \
             --record-db data/games/canonical_square8_3p.db \
             --log-jsonl /tmp/canonical_3p.jsonl \
             --engine-mode mixed \
@@ -193,7 +197,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-ci-3p-summary
-          path: ai-service/results/parity_ci_3p_summary.json
+          path: |
+            ai-service/results/parity_ci_3p_summary.json
+            ai-service/data/games/canonical_square8_3p.db
           retention-days: 14
           if-no-files-found: ignore
 
@@ -231,6 +237,7 @@ jobs:
             --board-type square8 \
             --num-players 4 \
             --num-games 3 \
+            --seed "$((GITHUB_RUN_ID % 100000000 * 10 + 4))" \
             --record-db data/games/canonical_square8_4p.db \
             --log-jsonl /tmp/canonical_4p.jsonl \
             --engine-mode mixed \
@@ -252,7 +259,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-ci-4p-summary
-          path: ai-service/results/parity_ci_4p_summary.json
+          path: |
+            ai-service/results/parity_ci_4p_summary.json
+            ai-service/data/games/canonical_square8_4p.db
           retention-days: 14
           if-no-files-found: ignore
 

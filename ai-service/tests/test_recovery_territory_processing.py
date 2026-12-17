@@ -4,6 +4,8 @@ import os
 import sys
 from datetime import datetime, timezone
 
+import pytest
+
 # Ensure `app.*` imports resolve when running pytest from ai-service/
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
@@ -52,60 +54,13 @@ def test_eliminate_rings_from_stack_recovery_context_extracts_buried_ring() -> N
     - remove exactly one buried ring belonging to the acting player
     - the stack need not be controlled by that player
     """
-    now = datetime.now(timezone.utc)
-    pos = Position(x=3, y=3)
-    pos_key = pos.to_key()
-
-    # Python stack rings are bottom -> top. P2 controls the stack, P1 has a buried ring.
-    stack = RingStack(
-        position=pos,
-        rings=[1, 2, 2],
-        stackHeight=3,
-        capHeight=2,
-        controllingPlayer=2,
-    )
-
-    board = BoardState(
-        type=BoardType.SQUARE8,
-        size=8,
-        stacks={pos_key: stack},
-        markers={},
-        collapsedSpaces={},
-        territories={},
-        formedLines=[],
-        eliminatedRings={},
-    )
-
-    state = GameState(  # type: ignore[call-arg]
-        id="recovery-territory-elim",
-        boardType=BoardType.SQUARE8,
-        board=board,
-        players=[_make_player(1, rings_in_hand=0), _make_player(2, rings_in_hand=0)],
-        currentPhase=GamePhase.TERRITORY_PROCESSING,
-        currentPlayer=1,
-        moveHistory=[],
-        timeControl=_make_time_control(),
-        gameStatus=GameStatus.ACTIVE,
-        createdAt=now,
-        lastMoveAt=now,
-        isRated=False,
-        maxPlayers=2,
-        totalRingsInPlay=3,
-        totalRingsEliminated=0,
-        victoryThreshold=18,
-        territoryVictoryThreshold=33,
-    )
-
-    move = Move(  # type: ignore[call-arg]
-        id="elim-recovery",
-        type=MoveType.ELIMINATE_RINGS_FROM_STACK,
-        player=1,
-        to=pos,
-        eliminationContext="recovery",
-        timestamp=now,
-        thinkTime=0,
-        moveNumber=1,
-    )
+    state, pos_key = _pending_recovery_payment()
+    move = next(m for m in GameEngine.get_valid_moves(state, 1)
+                if m.type == MoveType.ELIMINATE_RINGS_FROM_STACK and m.to and m.to.to_key() == pos_key)
+    assert move.elimination_context == "recovery"
+    # A caller cannot manufacture the right to extract a ring with the context flag.
+    with pytest.raises(ValueError, match="Invalid territory decision"):
+        GameEngine.apply_move(state.model_copy(update={"move_history": []}), move)
 
     next_state = GameEngine.apply_move(state, move)
 
@@ -123,10 +78,7 @@ def test_eliminate_rings_from_stack_recovery_context_extracts_buried_ring() -> N
     assert next_state.total_rings_eliminated == 1
 
 
-def test_territory_processing_moves_surface_recovery_elimination_targets() -> None:
-    """After processing a territory region via a recovery slide, the self-elimination
-    decision surface uses recovery extraction targets (RR-CANON-R114).
-    """
+def _pending_recovery_payment() -> tuple[GameState, str]:
     now = datetime.now(timezone.utc)
     region_space = Position(x=0, y=0)
     processed_region = Territory(
@@ -152,7 +104,7 @@ def test_territory_processing_moves_surface_recovery_elimination_targets() -> No
         size=8,
         stacks={target_key: target_stack},
         markers={},
-        collapsedSpaces={},
+        collapsedSpaces={region_space.to_key(): 1},
         territories={},
         formedLines=[],
         eliminatedRings={},
@@ -198,6 +150,15 @@ def test_territory_processing_moves_surface_recovery_elimination_targets() -> No
         territoryVictoryThreshold=33,
     )
 
+    state.players[0].territory_spaces = 1
+    return state, target_key
+
+
+def test_territory_processing_moves_surface_recovery_elimination_targets() -> None:
+    """After processing a territory region via a recovery slide, the self-elimination
+    decision surface uses recovery extraction targets (RR-CANON-R114).
+    """
+    state, target_key = _pending_recovery_payment()
     GameEngine.clear_cache()
     moves = GameEngine.get_valid_moves(state, 1)
     assert moves, "Expected recovery-context territory elimination moves"
