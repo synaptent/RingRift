@@ -392,6 +392,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
       {/* Generic ChoiceDialog for other choice types */}
       {isPlayer && (
         <ChoiceDialog
+          boardType={boardType}
           choice={
             // Hide generic dialog for choices that are handled by direct board clicks
             // (like sandbox does) - ring_elimination, region_order, and line_reward_option with segments

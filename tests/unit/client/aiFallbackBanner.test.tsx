@@ -75,6 +75,23 @@ describe('AI engine downgrade warning', () => {
     expect(result.current.state.message).toBeNull();
   });
 
+  it("clears the previous game's warning when a new game starts", () => {
+    const { result } = renderHook(() => useSandboxAIServiceStatus());
+
+    act(() => {
+      recordSandboxAiDiagnostics(entry({ source: 'unavailable', error: 'service_unavailable' }));
+      jest.advanceTimersByTime(600);
+    });
+    expect(result.current.state.status).toBe('fallback');
+    expect(result.current.state.message).toMatch(/AI service unavailable/);
+
+    act(() => {
+      result.current.actions.resetForNewGame();
+    });
+    expect(result.current.state.message).toBeNull();
+    expect(result.current.state.status).not.toBe('fallback');
+  });
+
   it('renders a "Weaker AI opponent" banner for the degraded state', () => {
     render(
       <AIServiceStatusBanner

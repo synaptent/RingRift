@@ -66,6 +66,8 @@ export interface AIServiceStatusActions {
   retryConnection: () => Promise<boolean>;
   /** Dismiss the status message (but keep tracking) */
   dismissMessage: () => void;
+  /** Forget the previous game's service state (call when a new game starts). */
+  resetForNewGame: () => void;
 }
 
 /**
@@ -242,6 +244,12 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     setMessage(null);
   }, []);
 
+  const resetForNewGame = useCallback(() => {
+    setStatus(isServiceConfigured ? 'unknown' : 'unavailable');
+    setMessage(null);
+    setFailureCount(0);
+  }, [isServiceConfigured]);
+
   return {
     state: {
       status,
@@ -256,6 +264,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
       recordFailure,
       retryConnection,
       dismissMessage,
+      resetForNewGame,
     },
   };
 }

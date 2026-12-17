@@ -241,7 +241,7 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
     render(<DecisionUIHarness />);
 
     expect(await screen.findByText(/Choose elimination target/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Stack at \(1, 1\)/i));
+    fireEvent.click(screen.getByText(/Stack at b7/i));
 
     expect(respondToChoice).toHaveBeenCalledTimes(1);
     const [choiceArg, optionArg] = respondToChoice.mock.calls[0];

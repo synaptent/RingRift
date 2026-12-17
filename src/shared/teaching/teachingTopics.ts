@@ -140,7 +140,7 @@ export const FORCED_ELIMINATION_TIPS: TeachingTip[] = [
  */
 export const ACTIVE_NO_MOVES_TIPS: TeachingTip[] = [
   {
-    text: 'Active–No–Moves only looks at real moves: placements, movements, and captures. Forced elimination and automatic line/territory processing do not count as real moves for Last Player Standing.',
+    text: 'Active–No–Moves only looks at real moves: placements, movements, and captures. Forced elimination and line/territory decisions do not count as real moves for Last Player Standing.',
     category: 'anm',
     emphasis: 'important',
   },
@@ -188,7 +188,7 @@ export const CHAIN_CAPTURE_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-CHAIN-04',
   },
   {
-    text: 'You CANNOT stop a chain capture early. Plan your first capture carefully – if it leads to an unfavorable chain, you must follow through.',
+    text: 'While any capture is available you must keep capturing, but you choose each jump – including one that leaves no further capture, which ends the chain. Plan your first capture carefully.',
     category: 'mandatory',
     emphasis: 'critical',
     addressesGap: 'GAP-CHAIN-04',

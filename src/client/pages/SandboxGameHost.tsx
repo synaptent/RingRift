@@ -950,6 +950,13 @@ export const SandboxGameHost: React.FC = () => {
   // AI service status: tracks connection status and fallback mode
   const { state: aiServiceState, actions: aiServiceActions } = useSandboxAIServiceStatus();
 
+  // A service warning belongs to the game it happened in: clear it when a new
+  // game (or scenario) replaces the engine, so it does not carry over.
+  const { resetForNewGame: resetAiServiceStatus } = aiServiceActions;
+  useEffect(() => {
+    resetAiServiceStatus();
+  }, [sandboxEngine, resetAiServiceStatus]);
+
   const sandboxVictoryResult = sandboxEngine ? sandboxEngine.getVictoryResult() : null;
   const sandboxGameEndExplanation = sandboxEngine ? sandboxEngine.getGameEndExplanation() : null;
   const sandboxAiAverageThinkTimeMsByPlayer: Record<number, number> = Object.fromEntries(
@@ -2446,6 +2453,7 @@ export const SandboxGameHost: React.FC = () => {
           )}
 
         <ChoiceDialog
+          boardType={sandboxGameState?.boardType}
           choice={
             sandboxPendingChoice &&
             sandboxPendingChoice.type !== 'ring_elimination' &&

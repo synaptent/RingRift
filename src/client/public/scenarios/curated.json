@@ -183,7 +183,7 @@
     {
       "id": "learning.chain.capture",
       "name": "Chain Capture Tutorial",
-      "description": "Learn chain capture mechanics. Player 1's stack can capture two opponent stacks in succession. Starting the first capture is optional, but once you begin you must keep capturing while any capture is available.",
+      "description": "Learn chain capture mechanics. Player 1's single ring on C7 can jump the Player 2 ring on C6, landing on C5, and must then jump the ring on C4 as well. Starting the first capture is optional, but once you begin you must keep capturing while any capture is available.",
       "category": "learning",
       "difficulty": "intermediate",
       "tags": ["chain_capture", "tutorial", "intermediate", "Rules_ChainCapture"],
@@ -202,22 +202,22 @@
           "type": "square8",
           "size": 8,
           "stacks": {
-            "2,2": {
-              "position": { "x": 2, "y": 2 },
-              "rings": [1, 1, 1],
-              "stackHeight": 3,
-              "capHeight": 3,
+            "2,1": {
+              "position": { "x": 2, "y": 1 },
+              "rings": [1],
+              "stackHeight": 1,
+              "capHeight": 1,
               "controllingPlayer": 1
             },
-            "2,4": {
-              "position": { "x": 2, "y": 4 },
+            "2,2": {
+              "position": { "x": 2, "y": 2 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "2,6": {
-              "position": { "x": 2, "y": 6 },
+            "2,4": {
+              "position": { "x": 2, "y": 4 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
@@ -231,7 +231,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 15,
+            "ringsInHand": 17,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -256,7 +256,7 @@
     {
       "id": "learning.line.almost",
       "name": "Line Completion Tutorial",
-      "description": "Learn line completion. Player 1 is one marker away from a scoring line; complete the line to collapse markers into Territory and see how line rewards can require or skip ring elimination.",
+      "description": "Learn line completion. Player 1 has three markers in a row on B5, C5 and D5, one short of the 4 needed. Move the stack on E5 (in any direction except back over your markers): it leaves a marker behind, completing the line. The line collapses into Territory and you eliminate one ring; longer lines can skip that elimination.",
       "category": "learning",
       "difficulty": "intermediate",
       "tags": ["line", "territory", "tutorial", "intermediate", "Rules_Line"],
@@ -275,15 +275,15 @@
           "type": "square8",
           "size": 8,
           "stacks": {
-            "1,3": {
-              "position": { "x": 1, "y": 3 },
+            "4,3": {
+              "position": { "x": 4, "y": 3 },
               "rings": [1, 1],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 1
             },
-            "6,3": {
-              "position": { "x": 6, "y": 3 },
+            "6,6": {
+              "position": { "x": 6, "y": 6 },
               "rings": [2, 2],
               "stackHeight": 2,
               "capHeight": 2,
@@ -291,10 +291,21 @@
             }
           },
           "markers": {
-            "2,3": { "player": 1, "position": { "x": 2, "y": 3 }, "type": "regular" },
-            "3,3": { "player": 1, "position": { "x": 3, "y": 3 }, "type": "regular" },
-            "4,3": { "player": 1, "position": { "x": 4, "y": 3 }, "type": "regular" },
-            "5,3": { "player": 1, "position": { "x": 5, "y": 3 }, "type": "regular" }
+            "1,3": {
+              "player": 1,
+              "position": { "x": 1, "y": 3 },
+              "type": "regular"
+            },
+            "2,3": {
+              "player": 1,
+              "position": { "x": 2, "y": 3 },
+              "type": "regular"
+            },
+            "3,3": {
+              "player": 1,
+              "position": { "x": 3, "y": 3 },
+              "type": "regular"
+            }
           },
           "collapsedSpaces": {},
           "eliminatedRings": { "1": 0, "2": 0 }
@@ -1494,7 +1505,7 @@
     {
       "id": "quickstart.chain_extended",
       "name": "Extended Chain Capture",
-      "description": "Execute a long chain capture sequence. Player 1 can capture 3 opponent stacks in succession. Remember: once you start a chain, you must continue capturing while opportunities exist.",
+      "description": "Execute a long chain capture sequence. Player 1's ring on B7 can capture all 3 Player 2 rings in one chain: jump B6, then B4, then turn and jump D3. Each jump makes your stack taller, so later jumps must travel farther; choose your landings so the next jump is still possible. Once you start a chain, you must continue capturing while opportunities exist.",
       "category": "chain_capture",
       "difficulty": "intermediate",
       "tags": ["chain_capture", "tactics", "intermediate", "quickstart"],
@@ -1515,27 +1526,27 @@
           "stacks": {
             "1,1": {
               "position": { "x": 1, "y": 1 },
-              "rings": [1, 1, 1, 1],
-              "stackHeight": 4,
-              "capHeight": 4,
+              "rings": [1],
+              "stackHeight": 1,
+              "capHeight": 1,
               "controllingPlayer": 1
             },
-            "1,3": {
-              "position": { "x": 1, "y": 3 },
+            "1,2": {
+              "position": { "x": 1, "y": 2 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "1,5": {
-              "position": { "x": 1, "y": 5 },
+            "1,4": {
+              "position": { "x": 1, "y": 4 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "1,7": {
-              "position": { "x": 1, "y": 7 },
+            "3,5": {
+              "position": { "x": 3, "y": 5 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
@@ -1549,7 +1560,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 14,
+            "ringsInHand": 17,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -2393,14 +2404,14 @@
     {
       "id": "quickstart.victory_imminent_elimination",
       "name": "Ring Elimination Victory Imminent",
-      "description": "Player 1 is one elimination away from ring elimination victory. Find a move that eliminates another of Player 2's rings to win the game.",
+      "description": "Player 1 has eliminated 17 rings and needs 18 to win, so one more elimination wins the game. Ending a move on a marker eliminates the top ring of your moving stack, and every eliminated ring counts toward your total. Find the move with your stack on D5 that ends on Player 2's marker on D2.",
       "category": "learning",
       "difficulty": "advanced",
       "tags": ["victory", "elimination", "endgame", "quickstart"],
       "rulesConcept": "victory_ring_elimination",
       "uxSpecAnchor": "victory.elimination_imminent",
       "onboarding": true,
-      "rulesSnippet": "Win by reaching the Ring Elimination victory threshold. Eliminated rings are permanently removed from the game. One more elimination will cross the threshold.",
+      "rulesSnippet": "Win by reaching the Ring Elimination victory threshold. Eliminated rings are permanently removed from the game, and every ring you eliminate counts toward your total, including your own. One more elimination will reach the threshold.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#3-1-ring-elimination",
       "boardType": "square8",
       "playerCount": 2,
@@ -2414,20 +2425,26 @@
           "stacks": {
             "3,3": {
               "position": { "x": 3, "y": 3 },
-              "rings": [1, 1, 1, 1, 2, 2],
-              "stackHeight": 6,
-              "capHeight": 4,
+              "rings": [1, 1, 2],
+              "stackHeight": 3,
+              "capHeight": 2,
               "controllingPlayer": 1
             },
-            "3,4": {
-              "position": { "x": 3, "y": 4 },
-              "rings": [2],
-              "stackHeight": 1,
-              "capHeight": 1,
+            "6,1": {
+              "position": { "x": 6, "y": 1 },
+              "rings": [2, 2],
+              "stackHeight": 2,
+              "capHeight": 2,
               "controllingPlayer": 2
             }
           },
-          "markers": {},
+          "markers": {
+            "3,6": {
+              "player": 2,
+              "position": { "x": 3, "y": 6 },
+              "type": "regular"
+            }
+          },
           "collapsedSpaces": {
             "0,0": 1,
             "0,1": 1,
@@ -2439,20 +2456,20 @@
             "2,1": 1,
             "2,2": 1
           },
-          "eliminatedRings": { "1": 3, "2": 15 }
+          "eliminatedRings": { "1": 17, "2": 14 }
         },
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 7,
-            "eliminatedRings": 3,
+            "ringsInHand": 0,
+            "eliminatedRings": 17,
             "territorySpaces": 9,
             "isActive": true
           },
           {
             "playerNumber": 2,
             "ringsInHand": 0,
-            "eliminatedRings": 15,
+            "eliminatedRings": 14,
             "territorySpaces": 0,
             "isActive": true
           }

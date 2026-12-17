@@ -7,6 +7,8 @@ import {
   RegionOrderChoice,
   CaptureDirectionChoice,
 } from '../../shared/types/game';
+import type { BoardType, Position } from '../../shared/types/game';
+import { formatPosition } from '../../shared/engine/notation';
 import { getChoiceViewModel, type ChoiceViewModel } from '../adapters/choiceViewModels';
 import { getCountdownSeverity } from '../utils/countdown';
 import { Dialog } from './ui/Dialog';
@@ -36,6 +38,8 @@ export interface ChoiceDialogProps {
     option: TChoice['options'][number]
   ) => void;
   onCancel?: () => void;
+  /** Board type, so positions read as the board's own labels (e.g. d5). */
+  boardType?: BoardType | undefined;
 }
 
 export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
@@ -46,7 +50,18 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
   isServerCapped,
   onSelectOption,
   onCancel,
+  boardType,
 }) => {
+  // Same labels as the board edges (square boards count ranks from the
+  // bottom); hex boards keep coordinate tuples.
+  const posLabel = (pos: Position): string => {
+    const isHex = pos.z !== undefined || (boardType !== undefined && boardType.startsWith('hex'));
+    if (isHex) {
+      return `(${pos.x}, ${pos.y}${pos.z !== undefined ? `, ${pos.z}` : ''})`;
+    }
+    return formatPosition(pos, { boardType: boardType ?? 'square8', squareRankFromBottom: true });
+  };
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [focusedOptionIndex, setFocusedOptionIndex] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -241,8 +256,7 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
               role="option"
               aria-selected={index === focusedOptionIndex}
             >
-              Stack at ({opt.stackPosition.x}, {opt.stackPosition.y}
-              {opt.stackPosition.z !== undefined ? `, ${opt.stackPosition.z}` : ''}) — eliminate{' '}
+              Stack at {posLabel(opt.stackPosition)} — eliminate{' '}
               <span className="text-red-400 font-semibold">
                 {ringsToEliminate} {ringLabel}
               </span>{' '}
@@ -288,12 +302,7 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
             ) : (
               <div className="flex items-center justify-between">
                 <span>
-                  Region {opt.size} spaces at ({opt.representativePosition.x},{' '}
-                  {opt.representativePosition.y}
-                  {opt.representativePosition.z !== undefined
-                    ? `, ${opt.representativePosition.z}`
-                    : ''}
-                  )
+                  Region {opt.size} spaces at {posLabel(opt.representativePosition)}
                 </span>
                 <span className="ml-2 px-2 py-0.5 text-[10px] font-semibold rounded bg-amber-900/60 text-amber-300 border border-amber-700/50 whitespace-nowrap">
                   FULL CAP
@@ -330,11 +339,8 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
             role="option"
             aria-selected={index === focusedOptionIndex}
           >
-            Direction {index + 1}: target ({opt.targetPosition.x}, {opt.targetPosition.y}
-            {opt.targetPosition.z !== undefined ? `, ${opt.targetPosition.z}` : ''}) landing (
-            {opt.landingPosition.x}, {opt.landingPosition.y}
-            {opt.landingPosition.z !== undefined ? `, ${opt.landingPosition.z}` : ''}) cap{' '}
-            {opt.capturedCapHeight}
+            Direction {index + 1}: jump {posLabel(opt.targetPosition)}, land on{' '}
+            {posLabel(opt.landingPosition)} — cap {opt.capturedCapHeight}
           </button>
         ))}
       </div>
@@ -423,8 +429,11 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
       closeOnBackdropClick={false}
       labelledBy="choice-dialog-title"
       describedBy={describedBy}
-      overlayClassName="z-40 items-center justify-center"
-      className="w-full max-w-md mx-4"
+      // Docked at the bottom right over a light, unblurred backdrop so the
+      // board the choice is about stays readable.
+      overlayClassName="z-40 items-end justify-end p-3 sm:p-4"
+      backdropClassName="bg-black/20"
+      className="w-full max-w-md"
       onKeyDown={handleDialogKeyDown}
     >
       <div

@@ -71,6 +71,46 @@ function createTestGameState(overrides: Partial<GameState> = {}): GameState {
 }
 
 describe('GameHUD (view model path)', () => {
+  it('asks the player to move once they have placed this turn', () => {
+    const placed = {
+      type: 'place_ring',
+      player: 1,
+      to: { x: 3, y: 3 },
+    } as unknown as GameState['moveHistory'][number];
+    const opts = {
+      connectionStatus: 'connected' as const,
+      isSpectator: false,
+      currentUserId: 'p1',
+    };
+
+    const fresh = toHUDViewModel(
+      createTestGameState({ currentPhase: 'ring_placement', currentPlayer: 1, moveHistory: [] }),
+      opts
+    );
+    expect(fresh.phase.label).toBe('Place Rings');
+
+    const afterPlacing = toHUDViewModel(
+      createTestGameState({
+        currentPhase: 'ring_placement',
+        currentPlayer: 1,
+        moveHistory: [placed],
+      }),
+      opts
+    );
+    expect(afterPlacing.phase.label).toBe('Now Move It');
+    expect(afterPlacing.phase.phaseKey).toBe('ring_placement');
+
+    const nextPlayer = toHUDViewModel(
+      createTestGameState({
+        currentPhase: 'ring_placement',
+        currentPlayer: 2,
+        moveHistory: [placed],
+      }),
+      opts
+    );
+    expect(nextPlayer.phase.label).toBe('Place Rings');
+  });
+
   it('renders phase, connection status, and players from HUD view model', () => {
     const gameState = createTestGameState();
     const hud = toHUDViewModel(gameState, {

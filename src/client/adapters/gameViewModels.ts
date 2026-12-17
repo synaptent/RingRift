@@ -960,6 +960,24 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     }
   }
 
+  // The sandbox keeps ring_placement after a placement so a second click can
+  // add another ring, but the turn goes on with moving that stack. Say so,
+  // instead of still asking the player to place.
+  const lastMove = gameState.moveHistory[gameState.moveHistory.length - 1];
+  if (
+    gameState.gameStatus === 'active' &&
+    gameState.currentPhase === 'ring_placement' &&
+    lastMove?.type === 'place_ring' &&
+    lastMove.player === gameState.currentPlayer
+  ) {
+    phase = {
+      ...phase,
+      label: 'Now Move It',
+      description: 'Move the stack you just placed (it must travel at least its height)',
+      actionHint: 'Click a highlighted space to move, or click the stack again to add a ring',
+    };
+  }
+
   // Sub-phase detail
   let subPhaseDetail: string | undefined;
   if (gameState.currentPhase === 'line_processing') {
