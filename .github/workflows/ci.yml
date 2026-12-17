@@ -537,7 +537,7 @@ jobs:
           PYTHONPATH: .
           RINGRIFT_FORCE_CPU: '1'
         run: |
-          python scripts/mine_chain_capture_puzzles.py --validate ../src/client/public/puzzles/hex8_2p_chain_capture.json
+          python scripts/mine_chain_capture_puzzles.py --validate ../src/shared/puzzles/hex8_2p_chain_capture.json
           python -m pytest tests/unit/scripts/test_anchor_gauntlet.py tests/unit/training/test_val_split_by_game.py
 
       - name: Run bounded Python core suite
@@ -944,12 +944,9 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install k6
-        run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update
-          sudo apt-get install k6
+        uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
+        with:
+          k6-version: '2.4.0'
 
       - name: Validate k6 script syntax
         working-directory: tests/load

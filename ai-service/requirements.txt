@@ -1,7 +1,7 @@
 # AI service Python dependencies
 # NOTE: This file is kept in sync with the narrative/status document
 # `ai-service/DEPENDENCY_UPDATES.md` and the cross-repo plan in
-# `docs/DEPENDENCY_UPGRADE_PLAN.md`. When changing pins here, update
+# `docs/archive/plans/DEPENDENCY_UPGRADE_PLAN.md`. When changing pins here, update
 # those docs (and re-run the guardrail test subsets) so that code,
 # environment, and documentation remain aligned.
 

@@ -121,7 +121,7 @@ jobs:
         env:
           PYTHONPATH: '.'
           # Use server tsconfig for ts-node
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --db data/games/canonical_square8.db \
@@ -181,7 +181,7 @@ jobs:
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --db data/games/canonical_square8_3p.db \
@@ -240,7 +240,7 @@ jobs:
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --db data/games/canonical_square8_4p.db \
@@ -287,7 +287,7 @@ jobs:
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --limit-games-per-db 5 \

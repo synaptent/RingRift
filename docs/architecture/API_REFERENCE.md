@@ -330,6 +330,9 @@ clients.
 | `GAME_INVALID_ID`     | 400         | Invalid game ID format                       |
 | `GAME_NOT_JOINABLE`   | 400         | Game is not accepting new players            |
 | `GAME_ALREADY_JOINED` | 400         | Player has already joined this game          |
+| `GAME_SEATS_CHANGED`  | 409         | Refresh the game before retrying the join    |
+| `GAME_NOT_ACTIVE`     | 409         | Refresh to see the current result            |
+| `INVITE_REQUIRED`     | 403         | Use the invitation to join this private game |
 | `GAME_FULL`           | 400         | Game is at maximum players                   |
 | `GAME_ACCESS_DENIED`  | 403         | Access to this game is denied                |
 | `GAME_INVALID_MOVE`   | 400         | Invalid game move for the current game state |

@@ -269,12 +269,18 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     for pin in (
         "fastapi==0.139.2",
         "starlette==1.3.1",
-        "aiohttp==3.14.1",
+        "aiohttp==3.14.4",
+        "black==26.10.1",
+        "filelock>=4.3.0",
+        "opentelemetry-api==1.45.2",
+        "opentelemetry-sdk==1.45.2",
+        "opentelemetry-exporter-jaeger-thrift==1.21.0",
         "torch==2.13.0",
         "torchvision==0.28.0",
-        "msgpack==1.2.1",
+        "msgpack==1.2.3",
     ):
         assert pin in requirements
+    assert not any(line.startswith("p2pd") for line in requirements.splitlines())
     assert "torch==2.13.0" in main_dockerfile
     assert "torch-scatter" not in main_dockerfile
     assert "torch-sparse" not in main_dockerfile
