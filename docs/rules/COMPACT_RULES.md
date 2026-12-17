@@ -435,7 +435,8 @@ After all line processing is complete:
    - For every cell in `R`, set `collapsedSpaces[pos] = P` and clear stacks/markers from these cells.
 
 2. **Collapse border markers of the single border color:**
-   - For all markers of the border color `B` that lie on the border and participate in the disconnection (i.e., contiguous along the border path), collapse them as well to `P`’s color.
+   - For all markers of the border color `B` that lie on the border and participate in the disconnection, collapse them as well to `P`’s color.
+   - Concretely, these are the markers on cells territory-adjacent to `R` (Von Neumann on square boards, hex adjacency on hex boards), i.e. the border of `R` as defined in §6.1. Markers that touch the border only diagonally (e.g. the corners of a square marker ring), markers further along a marker chain, and markers of any other colour are not collapsed (RR-CANON-R145).
 
 3. **Eliminate rings inside `R`:**
    - All rings from stacks originally inside the region are removed and counted as eliminated, contributing to `P`'s elimination total (they are attributed to `P` as the causing player).

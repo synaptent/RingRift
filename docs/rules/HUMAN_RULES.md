@@ -302,6 +302,7 @@ When you process a disconnected region:
 
 2. **Collapse the region**:
    - All spaces inside become **collapsed territory** for the acting player.
+   - The border markers that touch the region side-on (orthogonally on square boards, any of the 6 neighbours on hex boards) also become your territory. Markers that touch the region only diagonally (such as the corners of a square ring of markers), markers further along a marker chain, and markers of other colours stay as they are.
 
 3. **Mandatory self‑elimination**:
    - You must still have at least one stack cap **outside** the processed region under your control, and you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.

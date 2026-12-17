@@ -3093,44 +3093,11 @@ function processPostMovePhases(
       });
     }
 
-    if (lines.length > 0) {
-      // Core rules: never auto-generate or auto-apply process_line moves.
-      // Surface a line_order decision so hosts can construct and apply
-      // explicit process_line / choose_line_option moves that will be
-      // recorded in canonical history (RR-CANON-R075/R076).
-      if (stateMachine.currentPhase !== 'line_processing') {
-        stateMachine.transitionTo('line_processing');
-      }
-      const detectedLines = lines.map((l) => ({
-        positions: l.positions,
-        player: l.player,
-        length: l.length,
-        direction: l.direction,
-        collapseOptions: [],
-      }));
-      stateMachine.setPendingLines(detectedLines);
-      return {
-        pendingDecision: createLineOrderDecision(updatedStateForLines, detectedLines),
-      };
-    }
-
-    // No lines exist for the current player. If the original move was not
-    // already a line-phase move, surface a required no_line_action decision
-    // so hosts can emit an explicit no_line_action bookkeeping move.
-    if (!isLinePhaseMove) {
-      return {
-        pendingDecision: {
-          type: 'no_line_action_required',
-          player: updatedStateForLines.currentPlayer,
-          options: [],
-          context: {
-            description: 'No lines to process - explicit no_line_action required per RR-CANON-R075',
-          },
-        },
-      };
-    }
-
     // RR-CANON-R123: After choose_line_option with 'eliminate' choice, the player
+    // pays the line reward before anything else, including choosing the next
+    // line when the move formed more than one (checked first: offering
+    // line_order here gave an option getValidMoves does not list, and taking
+    // it threw, so hosted games rejected the move that formed the lines).
     // must execute a separate eliminate_rings_from_stack move. Stay in line_processing
     // and surface a decision for the elimination.
     const lineEliminationPending =
@@ -3183,6 +3150,43 @@ function processPostMovePhases(
           context: {
             description:
               'Line option "eliminate" chosen - explicit eliminate_rings_from_stack required per RR-CANON-R123',
+          },
+        },
+      };
+    }
+
+    if (lines.length > 0) {
+      // Core rules: never auto-generate or auto-apply process_line moves.
+      // Surface a line_order decision so hosts can construct and apply
+      // explicit process_line / choose_line_option moves that will be
+      // recorded in canonical history (RR-CANON-R075/R076).
+      if (stateMachine.currentPhase !== 'line_processing') {
+        stateMachine.transitionTo('line_processing');
+      }
+      const detectedLines = lines.map((l) => ({
+        positions: l.positions,
+        player: l.player,
+        length: l.length,
+        direction: l.direction,
+        collapseOptions: [],
+      }));
+      stateMachine.setPendingLines(detectedLines);
+      return {
+        pendingDecision: createLineOrderDecision(updatedStateForLines, detectedLines),
+      };
+    }
+
+    // No lines exist for the current player. If the original move was not
+    // already a line-phase move, surface a required no_line_action decision
+    // so hosts can emit an explicit no_line_action bookkeeping move.
+    if (!isLinePhaseMove) {
+      return {
+        pendingDecision: {
+          type: 'no_line_action_required',
+          player: updatedStateForLines.currentPlayer,
+          options: [],
+          context: {
+            description: 'No lines to process - explicit no_line_action required per RR-CANON-R075',
           },
         },
       };

@@ -10,20 +10,16 @@
  *
  * Rules: §10.3 (Chain Overtaking), §12 (Territory), §13 (Victory)
  *
- * NOTE: These tests directly manipulate internal engine state (gameState) and are
- * skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * bypasses internal state access patterns these tests rely on.
+ * These tests seed positions by writing to the engine's internal gameState
+ * before the first move. GameEngine replaces its state object on every move,
+ * so post-move assertions read engine.getGameState().
  */
 
 import { GameEngine } from '../../src/server/game/GameEngine';
-import { Position, Player, TimeControl, GameState, RingStack } from '../../src/shared/types/game';
+import { Position, Player, TimeControl, GameState } from '../../src/shared/types/game';
 import { createTestPlayer } from '../utils/fixtures';
 
-// Skip when orchestrator is enabled - these tests manipulate internal gameState directly
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const describeOrSkip = skipWithOrchestrator ? describe.skip : describe;
-
-describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
+describe('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
   const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
   const createBasePlayers = (): Player[] => [
@@ -74,7 +70,8 @@ describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
         type: 'regular',
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       const result = await engine.makeMove({
@@ -198,7 +195,8 @@ describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
 
       gameState.players[0].ringsInHand = 0; // No more rings in hand
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       // Execute capture that might form line
@@ -370,6 +368,16 @@ describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
   });
 
   describe('FAQ Q14: Overtaking Capture Optional vs Mandatory', () => {
+    const setStack = (gameState: GameState, x: number, y: number, rings: number[]) => {
+      gameState.board.stacks.set(`${x},${y}`, {
+        position: { x, y },
+        rings,
+        stackHeight: rings.length,
+        capHeight: rings.length,
+        controllingPlayer: rings[0],
+      });
+    };
+
     it('should allow choosing whether to start overtaking after non-capture move', async () => {
       // FAQ Q14: Initial capture is optional, but chain is mandatory once started
 
@@ -380,38 +388,46 @@ describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
         timeControl,
         false
       );
-      const engineAny: any = engine;
-      const gameState = engineAny.gameState;
+      const gameState: GameState = (engine as any).gameState;
 
       gameState.board.stacks.clear();
+      gameState.board.markers.clear();
 
-      // Blue stack
-      gameState.board.stacks.set('2,2', {
-        position: { x: 2, y: 2 },
-        rings: [1],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 1,
-      });
+      // Blue stack, and a Red stack that Blue can jump after its move.
+      setStack(gameState, 2, 2, [1]);
+      setStack(gameState, 4, 4, [2]);
 
       gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
-      // Make non-capture move
+      // Make non-capture move to (3,3), adjacent to Red at (4,4)
       const moveResult = await engine.makeMove({
         player: 1,
         type: 'move_stack',
         from: { x: 2, y: 2 },
         to: { x: 3, y: 3 },
       } as any);
-
       expect(moveResult.success).toBe(true);
 
-      // After non-capture move, if capture is available, it's OPTIONAL
-      // Player can choose to end turn or start capturing
+      // A capture is now available, but it is OPTIONAL: the player is offered
+      // both the capture and an explicit skip.
+      const afterMove = engine.getGameState();
+      expect(afterMove.currentPhase).toBe('capture');
+      expect(afterMove.currentPlayer).toBe(1);
 
-      // Note: In actual implementation, this choice is implicit
-      // Based on whether player selects a capture move or not
+      const options = engine.getValidMoves(1);
+      const captures = options.filter((m: any) => m.type === 'overtaking_capture');
+      const skip = options.find((m: any) => m.type === 'skip_capture');
+      expect(captures.length).toBeGreaterThan(0);
+      expect(skip).toBeDefined();
+
+      // Declining the capture is legal and ends the turn with Red untouched.
+      const skipResult = await engine.makeMove(skip!);
+      expect(skipResult.success).toBe(true);
+
+      const afterSkip = engine.getGameState();
+      expect(afterSkip.currentPlayer).toBe(2);
+      expect(afterSkip.board.stacks.get('4,4')?.rings).toEqual([2]);
     });
 
     it('must continue chain once overtaking starts', async () => {
@@ -424,59 +440,57 @@ describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
         timeControl,
         false
       );
-      const engineAny: any = engine;
-      const gameState = engineAny.gameState;
+      const gameState: GameState = (engine as any).gameState;
 
       gameState.board.stacks.clear();
+      gameState.board.markers.clear();
 
-      gameState.board.stacks.set('2,2', {
-        position: { x: 2, y: 2 },
-        rings: [1],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 1,
-      });
+      setStack(gameState, 2, 2, [1]);
+      setStack(gameState, 3, 3, [2]);
+      setStack(gameState, 5, 5, [2]);
 
-      gameState.board.stacks.set('3,3', {
-        position: { x: 3, y: 3 },
-        rings: [2],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 2,
-      });
-
-      gameState.board.stacks.set('5,5', {
-        position: { x: 5, y: 5 },
-        rings: [2],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 2,
-      });
-
-      gameState.currentPhase = 'capture';
+      // Initial overtaking captures are offered from the movement phase.
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
-      // Start chain
-      await engine.makeMove({
+      // Start chain: (2,2) jumps (3,3) and lands on (4,4) as a height-2 stack,
+      // from where (5,5) can be jumped.
+      const startResult = await engine.makeMove({
         player: 1,
         type: 'overtaking_capture',
         from: { x: 2, y: 2 },
         captureTarget: { x: 3, y: 3 },
         to: { x: 4, y: 4 },
       } as any);
+      expect(startResult.success).toBe(true);
 
       // Should enter chain_capture phase
-      expect(gameState.currentPhase).toBe('chain_capture');
+      const afterFirst = engine.getGameState();
+      expect(afterFirst.currentPhase).toBe('chain_capture');
+      expect(afterFirst.currentPlayer).toBe(1);
 
-      // Must have continue_capture_segment moves available
+      // Only continuation segments from the landing stack are offered
       const moves = engine.getValidMoves(1);
-      const chainMoves = moves.filter((m: any) => m.type === 'continue_capture_segment');
+      expect(moves.length).toBeGreaterThan(0);
+      expect(moves.every((m: any) => m.type === 'continue_capture_segment')).toBe(true);
+      expect(moves.every((m: any) => m.from.x === 4 && m.from.y === 4)).toBe(true);
 
-      // If any legal capture exists, MUST perform one
-      if (chainMoves.length > 0) {
-        // Cannot skip - must continue
-        expect(chainMoves.length).toBeGreaterThan(0);
-      }
+      // Stopping early with a plain move is rejected
+      const stopEarly = await engine.makeMove({
+        player: 1,
+        type: 'move_stack',
+        from: { x: 4, y: 4 },
+        to: { x: 4, y: 6 },
+      } as any);
+      expect(stopEarly.success).toBe(false);
+      expect(engine.getGameState().currentPhase).toBe('chain_capture');
+
+      // Continuing the chain is accepted and, with no further targets, ends it
+      const continueResult = await engine.makeMove(moves[0]);
+      expect(continueResult.success).toBe(true);
+      const afterChain = engine.getGameState();
+      expect(afterChain.board.stacks.has('5,5')).toBe(false);
+      expect(afterChain.currentPhase).not.toBe('chain_capture');
     });
 
     it('may choose which capture direction when multiple options exist', async () => {
@@ -489,49 +503,41 @@ describeOrSkip('FAQ Q9-Q14: Edge Cases & Special Mechanics', () => {
         timeControl,
         false
       );
-      const engineAny: any = engine;
-      const gameState = engineAny.gameState;
+      const gameState: GameState = (engine as any).gameState;
 
       gameState.board.stacks.clear();
+      gameState.board.markers.clear();
 
-      // Blue in center with multiple Red targets around it
-      gameState.board.stacks.set('3,3', {
-        position: { x: 3, y: 3 },
-        rings: [1],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 1,
-      });
+      // Blue in center with Red targets in two different directions
+      setStack(gameState, 3, 3, [1]);
+      setStack(gameState, 3, 4, [2]);
+      setStack(gameState, 4, 3, [2]);
 
-      // Multiple targets in different directions
-      gameState.board.stacks.set('3,4', {
-        position: { x: 3, y: 4 },
-        rings: [2],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 2,
-      });
-
-      gameState.board.stacks.set('4,3', {
-        position: { x: 4, y: 3 },
-        rings: [2],
-        stackHeight: 1,
-        capHeight: 1,
-        controllingPlayer: 2,
-      });
-
-      gameState.currentPhase = 'capture';
+      // Initial overtaking captures are offered from the movement phase.
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
-      // Get valid captures
-      const moves = engine.getValidMoves(1);
-      const captureMoves = moves.filter((m: any) => m.type === 'overtaking_capture');
+      const captureMoves = engine
+        .getValidMoves(1)
+        .filter((m: any) => m.type === 'overtaking_capture');
 
-      // Should have multiple capture options
+      // Should have capture options against both targets
       expect(captureMoves.length).toBeGreaterThanOrEqual(2);
+      const targets = new Set(
+        captureMoves.map((m: any) => `${m.captureTarget.x},${m.captureTarget.y}`)
+      );
+      expect(targets).toEqual(new Set(['3,4', '4,3']));
 
-      // Player can choose which one (strategic choice)
-      // But once chosen, must continue the chain from that landing
+      // Player can choose either one: take the (4,3) capture
+      const chosen = captureMoves.find(
+        (m: any) => m.captureTarget.x === 4 && m.captureTarget.y === 3
+      )!;
+      const result = await engine.makeMove(chosen);
+      expect(result.success).toBe(true);
+
+      const after = engine.getGameState();
+      expect(after.board.stacks.has('4,3')).toBe(false);
+      expect(after.board.stacks.get('3,4')?.rings).toEqual([2]);
     });
   });
 

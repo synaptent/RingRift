@@ -8,20 +8,16 @@
  *
  * Rules: §13 (Victory Conditions), §5.3 (Control Rules)
  *
- * NOTE: These tests directly manipulate internal engine state (gameState) and are
- * skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * bypasses internal state access patterns these tests rely on.
+ * These tests seed positions by writing to the engine's internal gameState
+ * before the first move. GameEngine replaces its state object on every move,
+ * so post-move assertions read engine.getGameState().
  */
 
 import { GameEngine } from '../../src/server/game/GameEngine';
-import { Position, Player, TimeControl, GameState } from '../../src/shared/types/game';
+import { Position, TimeControl, GameState } from '../../src/shared/types/game';
 import { createTestPlayer } from '../utils/fixtures';
 
-// Skip when orchestrator is enabled - these tests manipulate internal gameState directly
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const describeOrSkip = skipWithOrchestrator ? describe.skip : describe;
-
-describeOrSkip('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
+describe('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
   const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
   describe('FAQ Q16: Control Transfer in Multicolored Stacks', () => {
@@ -61,10 +57,11 @@ describeOrSkip('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
       });
 
       // Initially Blue controls the stack at (3,3)
-      expect(gameState.board.stacks.get('3,3')!.controllingPlayer).toBe(1);
+      expect(engine.getGameState().board.stacks.get('3,3')!.controllingPlayer).toBe(1);
 
       // Red captures Blue's top ring
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 2;
 
       const capture = await engine.makeMove({
@@ -78,7 +75,7 @@ describeOrSkip('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
       expect(capture.success).toBe(true);
 
       // After capture, original stack at (3,3) should now have Red on top
-      const stackAfter = gameState.board.stacks.get('3,3');
+      const stackAfter = engine.getGameState().board.stacks.get('3,3');
       expect(stackAfter).toBeDefined();
       expect(stackAfter!.controllingPlayer).toBe(2); // Now Red controls it
       expect(stackAfter!.stackHeight).toBe(2); // Blue ring removed
@@ -119,19 +116,21 @@ describeOrSkip('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
         controllingPlayer: 2,
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 2;
 
-      await engine.makeMove({
+      const applied = await engine.makeMove({
         player: 2,
         type: 'overtaking_capture',
         from: { x: 5, y: 5 },
         captureTarget: { x: 3, y: 3 },
         to: { x: 1, y: 1 },
       } as any);
+      expect(applied.success).toBe(true);
 
       // Stack at (3,3) now has Blue on top
-      const stack = gameState.board.stacks.get('3,3');
+      const stack = engine.getGameState().board.stacks.get('3,3');
       expect(stack!.controllingPlayer).toBe(1); // Blue now controls
 
       // Blue should be able to move this stack on their turn
@@ -170,13 +169,16 @@ describeOrSkip('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
 
       expect(placementResult.success).toBe(true);
 
-      // Now must move according to standard rules (min distance = stack height = 1)
-      gameState.currentPhase = 'movement';
+      // Now must move the placed stack according to standard rules
+      // (min distance = stack height = 1)
+      const afterPlacement = engine.getGameState();
+      expect(afterPlacement.currentPhase).toBe('movement');
+      expect(afterPlacement.currentPlayer).toBe(1);
 
       const moves = engine.getValidMoves(1);
-      const moveMoves = moves.filter(
-        (m: any) => m.type === 'move_stack' || m.type === 'move_stack'
-      );
+      const moveMoves = moves.filter((m: any) => m.type === 'move_stack');
+      expect(moveMoves.length).toBeGreaterThan(0);
+      expect(moveMoves.every((m: any) => m.from.x === 3 && m.from.y === 3)).toBe(true);
 
       // All moves must satisfy min distance ≥ 1
       for (const move of moveMoves) {
@@ -190,69 +192,99 @@ describeOrSkip('FAQ Q16-Q18: Victory Conditions & Control Transfer', () => {
 
   describe('FAQ Q18: Multiple Victory Conditions', () => {
     it('should prioritize ring elimination when both conditions met', async () => {
-      // FAQ Q18: Ring elimination takes precedence, but player wins either way
+      // FAQ Q18: Ring elimination takes precedence, but player wins either way.
+      //
+      // 2-player square8 thresholds: ring elimination >= 18 (RR-CANON-R061);
+      // territory >= floor(64/2)+1 = 33 AND more than all opponents combined
+      // (RR-CANON-R062-v2). Territory is counted from board.collapsedSpaces.
+      //
+      // One exact-length line (4 markers) adds 4 territory and costs 1 ring,
+      // taking Blue from 29 to 33 territory and from `eliminatedBefore` up by 1.
+      const setUpLineTurn = (id: string, eliminatedBefore: number) => {
+        const engine = new GameEngine(
+          id,
+          'square8',
+          [
+            createTestPlayer(1, { ringsInHand: 18, eliminatedRings: eliminatedBefore }),
+            createTestPlayer(2, { ringsInHand: 18, eliminatedRings: 0 }),
+          ],
+          timeControl,
+          false
+        );
+        const gameState: GameState = (engine as any).gameState;
+        expect(gameState.victoryThreshold).toBe(18);
+        expect(gameState.territoryVictoryMinimum).toBe(33);
 
-      const engine = new GameEngine(
-        'faq-q18-backend',
-        'square8',
-        [
-          createTestPlayer(1, { ringsInHand: 18, eliminatedRings: 26 }),
-          createTestPlayer(2, { ringsInHand: 18, eliminatedRings: 5 }),
-        ],
-        timeControl,
-        false
-      );
-      const engineAny: any = engine;
-      const gameState = engineAny.gameState;
+        gameState.board.markers.clear();
+        gameState.board.stacks.clear();
+        gameState.board.collapsedSpaces.clear();
 
-      // Player 1 close to BOTH victory conditions
-      gameState.players[0].territorySpaces = 31; // Just below >32 threshold
-      gameState.players[0].eliminatedRings = 26; // Just below >27 threshold
+        // 29 Blue territory spaces: rows 5-7 plus (0..4, 4). The open area
+        // above stays one connected region holding both players' stacks, so no
+        // territory region is disconnected by this setup.
+        for (let y = 4; y < 8; y++) {
+          for (let x = 0; x < 8; x++) {
+            if (y === 4 && x > 4) continue;
+            gameState.board.collapsedSpaces.set(`${x},${y}`, 1);
+          }
+        }
+        gameState.players[0].territorySpaces = 29;
 
-      // Create scenario where one move achieves BOTH:
-      // - Forms a line (collapses to territory)
-      // - Eliminates rings to exceed threshold
+        // Exact-length line for square8 2-player
+        for (let x = 0; x < 4; x++) {
+          gameState.board.markers.set(`${x},0`, {
+            position: { x, y: 0 },
+            player: 1,
+            type: 'regular',
+          });
+        }
 
-      gameState.board.markers.clear();
-
-      // Exact-length line (3 markers for square8) that will collapse AND eliminate
-      // Exact-length lines MUST collapse and eliminate, vs overlength which defaults to Option 2
-      for (let x = 0; x < 3; x++) {
-        gameState.board.markers.set(`${x},0`, {
-          position: { x, y: 0 },
-          player: 1,
-          type: 'regular',
+        gameState.board.stacks.set('3,2', {
+          position: { x: 3, y: 2 },
+          rings: [1, 1],
+          stackHeight: 2,
+          capHeight: 2,
+          controllingPlayer: 1,
         });
-      }
+        gameState.board.stacks.set('6,2', {
+          position: { x: 6, y: 2 },
+          rings: [2],
+          stackHeight: 1,
+          capHeight: 1,
+          controllingPlayer: 2,
+        });
 
-      // Blue has stack to eliminate
-      gameState.board.stacks.set('3,3', {
-        position: { x: 3, y: 3 },
-        rings: [1, 1],
-        stackHeight: 2,
-        capHeight: 2,
-        controllingPlayer: 1,
-      });
+        gameState.currentPhase = 'line_processing';
+        gameState.currentPlayer = 1;
+        return engine;
+      };
 
-      gameState.currentPhase = 'line_processing';
-      gameState.currentPlayer = 1;
+      const processTheLine = async (engine: GameEngine) => {
+        const lineMoves = engine.getValidMoves(1).filter((m: any) => m.type === 'process_line');
+        expect(lineMoves).toHaveLength(1);
+        const result = await engine.makeMove(lineMoves[0]);
+        expect(result.success).toBe(true);
+        return result;
+      };
 
-      const moves = engine.getValidMoves(1);
-      const lineMoves = moves.filter((m: any) => m.type === 'process_line');
+      // Control: far from the ring threshold, the same line wins on territory,
+      // so the territory condition really is met by this move.
+      const territoryOnly = setUpLineTurn('faq-q18-territory-only', 5);
+      const territoryResult = await processTheLine(territoryOnly);
+      expect(territoryOnly.getGameState().players[0].territorySpaces).toBe(33);
+      expect(territoryResult.gameResult?.winner).toBe(1);
+      expect(territoryResult.gameResult?.reason).toBe('territory_control');
 
-      const result = await engine.makeMove(lineMoves[0]);
-      expect(result.success).toBe(true);
-
-      // After processing exact-length line:
-      // - territorySpaces: 31 + 3 = 34 (>32, territory victory!)
-      // - eliminatedRings: 26 + 2 = 28 (>27, elimination victory!)
-
-      // Verify both thresholds are exceeded
-      expect(gameState.players[0].territorySpaces).toBeGreaterThan(32);
-      expect(gameState.players[0].eliminatedRings).toBeGreaterThan(27);
-
-      // FAQ Q18: Ring elimination takes precedence when both met
-      // (Though player has won either way)
+      // Both: one ring short of the threshold, the same move meets both
+      // conditions and is scored as a ring-elimination victory.
+      const both = setUpLineTurn('faq-q18-backend', 17);
+      const bothResult = await processTheLine(both);
+      const after = both.getGameState();
+      expect(after.players[0].territorySpaces).toBeGreaterThanOrEqual(33);
+      expect(after.players[0].eliminatedRings).toBeGreaterThanOrEqual(18);
+      expect(after.gameStatus).toBe('completed');
+      expect(bothResult.gameResult?.winner).toBe(1);
+      expect(bothResult.gameResult?.reason).toBe('ring_elimination');
     });
 
     it('should not allow simultaneous winners (RR-CANON-R061 threshold prevents it)', () => {
