@@ -1,5 +1,14 @@
 # AI Service Dependency Updates
 
+## Supported environment on 2026-12-17
+
+Use Python 3.11 or later for the default requirements. The filelock fixes require
+3.11. Refresh aiohttp, msgpack, Black and OpenTelemetry together. Install just
+the Thrift Jaeger adapter used in tracing. The obsolete combined exporter pulls
+in an incompatible gRPC adapter. The standard install omits the optional p2pd
+transport. Keep the dependency audit exception ledger empty.
+
+
 > **Doc Status (2025-12-14): Active (AI service dependency audit, non-semantics)**
 >
 > - Role: records the dependency stack and compatibility decisions for the Python AI microservice (NumPy/PyTorch/ Gymnasium, etc.) and outlines an aspirational RL roadmap. It guides environment setup and ML stack evolution, not game semantics.

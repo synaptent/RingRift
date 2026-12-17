@@ -1,3 +1,4 @@
+/** @jest-environment-options {"customExportConditions":["node","node-addons"]} */
 import {
   sendEmail,
   sendVerificationEmail,

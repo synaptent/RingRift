@@ -30,10 +30,9 @@ exception a short review window, not a permanent audit bypass.
 4. Before expiry, remove the exception after upgrading or renew it through a reviewed change with
    current evidence and a new approval window.
 
-As of 2026-07-17, the sole exception is `PYSEC-2026-1325` in the transitive `ecdsa` package used by
-`p2pd`. The audit reported no fixed release; RingRift issue
-[#113](https://github.com/synaptent/RingRift/issues/113) tracks replacement or isolation before
-the exception expires. RingRift does not import `ecdsa` directly: the exposure is confined to the
-optional `p2pd` NAT-detection and transport paths, which have existing mesh, tunnel, and relay
-fallbacks. The dependency remains in the supported environment until #113 removes it, so this
-bounded reachability is mitigation context rather than a claim that the advisory is harmless.
+The supported installation has no exceptions as of 2026-12-17. The previous
+exception for `PYSEC-2026-1325` expired. The default requirements now omit
+`p2pd` and its transitive `ecdsa` dependency. The optional NAT detection and
+transport adapters handle missing imports and the mesh, tunnel, and relay
+paths remain available. Rebuild existing environments from a clean install to
+remove old dependencies. See [#113](https://github.com/synaptent/RingRift/issues/113).

@@ -16,7 +16,6 @@
 
 import { isJestRuntime } from '../../../shared/utils/envFlags';
 import { logger } from '../../utils/logger';
-import { config } from '../../config';
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 

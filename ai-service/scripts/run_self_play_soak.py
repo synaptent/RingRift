@@ -1222,7 +1222,11 @@ def _build_mixed_ai_pool(
         10,  # Descent band
     ]
 
-    if difficulty_band == "light":
+    if difficulty_band == "portable":
+        # CI replays must run without private checkpoints. The regular
+        # light band can select neural levels even on the first game.
+        difficulty_choices = [1, 2]
+    elif difficulty_band == "light":
         # Lighter band for memory-/time-conscious soaks: Random,
         # Heuristic, and (for square8 only) low-depth Minimax.
         #
@@ -3288,13 +3292,14 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--difficulty-band",
-        choices=["canonical", "light"],
+        choices=["canonical", "light", "portable"],
         default="canonical",
         help=(
             "For engine_mode='mixed', control the AI difficulty band: "
             "'canonical' uses the full ladder (1–10); 'light' restricts "
             "to Random/Heuristic/low-depth Minimax (1,2,4,5) for "
-            "memory-conscious strict-invariant soaks. Ignored when "
+            "memory-conscious strict-invariant soaks. 'portable' selects "
+            "only Random and Heuristic for model-free CI. Ignored when "
             "engine_mode='descent-only'."
         ),
     )

@@ -251,11 +251,25 @@ describe('useBackendBoardHandlers', () => {
       expect(result.current.pendingRingPlacement?.maxCount).toBe(3);
     });
 
+    it('submits a unique legal count immediately without opening a choice', () => {
+      const submitMove = jest.fn();
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const to = { x: 3, y: 4 };
+      const validMoves = [createMove('place_ring', 1, to, undefined, { placementCount: 1 })];
+      const deps = createDeps({ gameState, validMoves, submitMove });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(to, createBoardState()));
+      expect(result.current.pendingRingPlacement).toBeNull();
+      expect(submitMove).toHaveBeenCalledTimes(1);
+      expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ to, placementCount: 1 }));
+    });
+
     it('should confirm a pending one-ring placement when the same cell is double-clicked', () => {
       const submitMove = jest.fn();
       const gameState = createGameState({ currentPhase: 'ring_placement' });
       const validMoves = [
         createMove('place_ring', 1, { x: 3, y: 4 }, undefined, { placementCount: 1 }),
+        createMove('place_ring', 1, { x: 3, y: 4 }, undefined, { placementCount: 2 }),
       ];
       const deps = createDeps({ gameState, validMoves, submitMove });
       const { result } = renderHook(() => useBackendBoardHandlers(deps));

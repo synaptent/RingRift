@@ -6,7 +6,7 @@
 name = "ringrift-ai-service"
 version = "0.1.0-beta"
 description = "RingRift AI Service - Game analysis and self-play engine"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 [project.optional-dependencies]
 test = [

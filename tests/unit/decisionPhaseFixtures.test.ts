@@ -136,6 +136,7 @@ describe('decision-phase fixture persistence', () => {
       .filter((move) => move.type === 'continue_capture_segment');
 
     expect(state.currentPhase).toBe('chain_capture');
+    expect(state.chainCapturePosition).toEqual(continuationMoves[0]?.from);
     expect(continuationMoves.length).toBeGreaterThan(1);
 
     const selectedMove = continuationMoves[0];

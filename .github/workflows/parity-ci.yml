@@ -40,7 +40,7 @@ on:
       - 'scripts/selfplay-db-ts-replay.ts'
       # Python engine paths
       - 'ai-service/app/game_engine/**'
-      - 'ai-service/archive/deprecated_ai/_game_engine_legacy.py'
+      - 'ai-service/app/_game_engine_legacy.py'
       - 'ai-service/app/board_manager.py'
       - 'ai-service/app/db/replay_*.py'
       - 'ai-service/app/db/validation.py'
@@ -113,7 +113,7 @@ jobs:
             --record-db data/games/canonical_square8.db \
             --log-jsonl /tmp/canonical_2p.jsonl \
             --engine-mode mixed \
-            --difficulty-band light
+            --difficulty-band portable
 
       # Run the replay parity check on canonical_square8.db
       - name: Run TS↔Python replay parity check
@@ -175,7 +175,7 @@ jobs:
             --record-db data/games/canonical_square8_3p.db \
             --log-jsonl /tmp/canonical_3p.jsonl \
             --engine-mode mixed \
-            --difficulty-band light
+            --difficulty-band portable
 
       - name: Run TS↔Python replay parity check (3-player)
         working-directory: ai-service
@@ -234,7 +234,7 @@ jobs:
             --record-db data/games/canonical_square8_4p.db \
             --log-jsonl /tmp/canonical_4p.jsonl \
             --engine-mode mixed \
-            --difficulty-band light
+            --difficulty-band portable
 
       - name: Run TS↔Python replay parity check (4-player)
         working-directory: ai-service

@@ -145,7 +145,7 @@ jobs:
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
         with:
-          python-version: '3.10'
+          python-version: '3.11'
           extra-index-url: ''
 
       - name: Run supported path checks

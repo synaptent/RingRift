@@ -413,12 +413,12 @@ function seedChainCaptureChoiceDecisionPhase(engine: GameEngine): void {
     board.stacks.set(positionToString(pos), opponentStack);
   }
 
-  // Enter the canonical chain_capture phase and seed the backend's internal
-  // continuation state. GameEngine intentionally keeps this state off the
-  // wire-level GameState, so a synthetic pending field cannot drive legality.
+  // The fixture starts mid-chain without earlier moves. Give the shared
+  // validator and the host the same landing rather than inventing history.
   state.gameStatus = 'active';
   state.currentPlayer = activePlayerNumber;
   state.currentPhase = 'chain_capture';
+  state.chainCapturePosition = landingPos;
   engineInternal.chainCaptureState = {
     playerNumber: activePlayerNumber,
     startPosition: landingPos,
