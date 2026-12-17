@@ -642,6 +642,7 @@ jobs:
         with:
           python-version: '3.11'
 
+      # Generate fresh histories without depending on private neural checkpoints.
       - name: Run canonical selfplay parity gate (2-player)
         working-directory: ai-service
         run: |
@@ -650,7 +651,7 @@ jobs:
             --board-type square8 \
             --num-games 5 \
             --num-players 2 \
-            --difficulty-band light \
+            --difficulty-band portable \
             --db results/canonical_parity_gate_2p.db \
             --summary results/canonical_parity_gate_2p.json \
             --seed 42
@@ -662,7 +663,7 @@ jobs:
             --board-type square8 \
             --num-games 5 \
             --num-players 3 \
-            --difficulty-band light \
+            --difficulty-band portable \
             --db results/canonical_parity_gate_3p.db \
             --summary results/canonical_parity_gate_3p.json \
             --seed 42
@@ -674,7 +675,7 @@ jobs:
             --board-type square8 \
             --num-games 5 \
             --num-players 4 \
-            --difficulty-band light \
+            --difficulty-band portable \
             --db results/canonical_parity_gate_4p.db \
             --summary results/canonical_parity_gate_4p.json \
             --seed 42
@@ -689,7 +690,7 @@ jobs:
               echo "ERROR: Missing summary file $summary"
               exit 1
             fi
-            passed=$(python -c "import json; print(json.load(open('$summary'))['passed_canonical_parity_gate'])")
+            passed=$(python -c "import json; s=json.load(open('$summary')); print(s['passed_canonical_parity_gate'] and s['parity_summary']['total_games_checked'] == s['num_games'] == 5)")
             if [ "$passed" != "True" ]; then
               echo "ERROR: Canonical parity gate FAILED for ${config}"
               cat "$summary"

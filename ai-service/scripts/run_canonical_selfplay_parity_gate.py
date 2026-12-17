@@ -433,7 +433,7 @@ def main() -> None:
         parser.add_argument(
             "--difficulty-band",
             type=str,
-            choices=["canonical", "light", "full"],
+            choices=["canonical", "light", "full", "portable"],
             default="light",
             help="Difficulty band (default: light)",
         )
