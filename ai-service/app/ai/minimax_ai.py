@@ -52,6 +52,10 @@ logger = logging.getLogger(__name__)
 
 # Most consecutive single-move positions searched without spending depth.
 MAX_FORCED_EXTENSIONS = 8
+# Turn-based depth on the legacy (apply_move) path: actions that leave the
+# turn with the same player keep the depth, but only for this many steps in
+# a row, so a seat that keeps the move (others blocked) cannot recurse forever.
+MAX_SAME_TURN_STEPS = 16
 
 # Interactive phases where player actions (and thus quiescence search) are valid.
 # Non-interactive phases (LINE_PROCESSING, TERRITORY_PROCESSING, FORCED_ELIMINATION)
@@ -498,12 +502,20 @@ class MinimaxAI(HeuristicAI):
 
                 # Use apply_move (which now returns a new state).
                 next_state = self.rules_engine.apply_move(game_state, move)
+                # Depth counts turns, not actions (as on the make/unmake
+                # path): placement, movement and bookkeeping inside one turn
+                # used to use up all the depth, so the search never saw an
+                # opponent reply.
+                root_depth, root_steps = self._legacy_next_depth(
+                    depth, game_state.current_player, next_state.current_player, 0
+                )
                 score = self._minimax(
                     next_state,
-                    depth - 1,
+                    root_depth,
                     alpha,
                     beta,
                     (next_state.current_player == self.player_number),
+                    root_steps,
                 )
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
@@ -688,16 +700,40 @@ class MinimaxAI(HeuristicAI):
             return game_state.zobrist_hash
         return self.zobrist.compute_initial_hash(game_state)
 
+    def _legacy_next_depth(
+        self,
+        depth: int,
+        player_before: int,
+        player_after: int,
+        turn_steps: int,
+    ) -> tuple[int, int]:
+        """Depth and same-turn step count for the child of a legacy-path node.
+
+        With turn-based depth, an action that leaves the move with the same
+        player keeps the depth, up to MAX_SAME_TURN_STEPS in a row.
+        """
+        if (
+            self.turn_based_depth
+            and player_after == player_before
+            and turn_steps < MAX_SAME_TURN_STEPS
+        ):
+            return depth, turn_steps + 1
+        return depth - 1, 0
+
     def _minimax(
         self,
         game_state: GameState,
         depth: int,
         alpha: float,
         beta: float,
-        maximizing_player: bool
+        maximizing_player: bool,
+        turn_steps: int = 0,
     ) -> float:
         """
-        Minimax recursive function with Paranoid algorithm support
+        Minimax recursive function with Paranoid algorithm support.
+
+        ``turn_steps`` counts consecutive actions by the same player on the
+        current path (see ``_legacy_next_depth``).
         """
         check_search_cancelled()
         self.nodes_visited += 1
@@ -716,6 +752,10 @@ class MinimaxAI(HeuristicAI):
             return 0.0
 
         state_hash = tt_key(game_state, self._get_state_hash(game_state))
+        # Positions reached with different intra-turn extension budgets have
+        # different horizons. Only reuse bounds for the same budget.
+        if turn_steps:
+            state_hash = hash((state_hash, turn_steps))
         entry = self.transposition_table.get(state_hash)
         if entry is not None and entry['depth'] >= depth:
             if entry['flag'] == 'exact':
@@ -834,22 +874,25 @@ class MinimaxAI(HeuristicAI):
                 next_state = self.rules_engine.apply_move(game_state, move)
                 # Determine who is next
                 next_is_me = (next_state.current_player == self.player_number)
+                nd, ns = self._legacy_next_depth(
+                    depth, current_player_num, next_state.current_player, turn_steps
+                )
 
                 # Principal Variation Search (PVS)
                 if i == 0:
                     # Search first move with full window
                     eval = self._minimax(
-                        next_state, depth - 1, alpha, beta, next_is_me
+                        next_state, nd, alpha, beta, next_is_me, ns
                     )
                 else:
                     # Search subsequent moves with null window
                     eval = self._minimax(
-                        next_state, depth - 1, alpha, alpha + 0.01, next_is_me
+                        next_state, nd, alpha, alpha + 0.01, next_is_me, ns
                     )
                     if alpha < eval < beta:
                         # If it fails high, re-search with full window
                         eval = self._minimax(
-                            next_state, depth - 1, eval, beta, next_is_me
+                            next_state, nd, eval, beta, next_is_me, ns
                         )
 
                 max_eval = max(max_eval, eval)
@@ -885,22 +928,25 @@ class MinimaxAI(HeuristicAI):
                 next_state = self.rules_engine.apply_move(game_state, move)
                 # Check who is next
                 next_is_me = (next_state.current_player == self.player_number)
+                nd, ns = self._legacy_next_depth(
+                    depth, current_player_num, next_state.current_player, turn_steps
+                )
 
                 # Principal Variation Search (PVS)
                 if i == 0:
                     # Search first move with full window
                     eval = self._minimax(
-                        next_state, depth - 1, alpha, beta, next_is_me
+                        next_state, nd, alpha, beta, next_is_me, ns
                     )
                 else:
                     # Search subsequent moves with null window
                     eval = self._minimax(
-                        next_state, depth - 1, beta - 0.01, beta, next_is_me
+                        next_state, nd, beta - 0.01, beta, next_is_me, ns
                     )
                     if alpha < eval < beta:
                         # If it fails low, re-search with full window
                         eval = self._minimax(
-                            next_state, depth - 1, alpha, eval, next_is_me
+                            next_state, nd, alpha, eval, next_is_me, ns
                         )
 
                 min_eval = min(min_eval, eval)

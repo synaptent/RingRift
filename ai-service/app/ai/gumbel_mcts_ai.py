@@ -52,7 +52,7 @@ from .legal_priors import project_policy
 from ..errors import ModelVersioningError
 from ..models import AIConfig, BoardType, GameState, Move
 from ..utils.torch_utils import cuda_tree_enabled
-from ..rules.mutable_state import MoveUndo, MutableGameState
+from .search_state import RulesSearchState
 from .base import BaseAI
 from .heuristic_ai import HeuristicAI
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
@@ -226,7 +226,7 @@ class GumbelMCTSAI(BaseAI):
         each Sequential Halving phase for 5-50x speedup. The GPU path provides:
 
         - **Rules parity**: Game states are generated using the canonical rules
-          engine (MutableGameState.from_immutable, make_move) - identical to CPU.
+          engine (RulesSearchState.from_immutable, make_move) - identical to CPU.
 
         - **Evaluation parity**: The same neural network evaluate_batch() is
           called with batched states vs sequential states. No approximations.
@@ -610,7 +610,7 @@ class GumbelMCTSAI(BaseAI):
 
     def _evaluate_leaf_hybrid(
         self,
-        mstate: MutableGameState,
+        mstate: RulesSearchState,
         is_opponent_perspective: bool,
     ) -> float:
         """Evaluate a leaf node using hybrid NN + heuristic blending.
@@ -1125,7 +1125,7 @@ class GumbelMCTSAI(BaseAI):
 
         for action_idx, action in enumerate(actions):
             check_search_cancelled()
-            mstate = MutableGameState.from_immutable(game_state)
+            mstate = RulesSearchState.from_immutable(game_state)
             undo = mstate.make_move(action.move)
             sim_state = mstate.to_immutable()
 
@@ -1223,7 +1223,7 @@ class GumbelMCTSAI(BaseAI):
         - Any bugs in batch aggregation logic
 
         Note: Rules parity is maintained by construction since both paths use
-        the canonical rules engine (MutableGameState.from_immutable, make_move).
+        the canonical rules engine (RulesSearchState.from_immutable, make_move).
         This validation focuses on NN evaluation consistency.
 
         Args:
@@ -1639,7 +1639,7 @@ class GumbelMCTSAI(BaseAI):
 
             # Phase 1: Collect all leaf states across all actions and simulations
             for action_idx, action in enumerate(remaining):
-                mstate = MutableGameState.from_immutable(game_state)
+                mstate = RulesSearchState.from_immutable(game_state)
                 undo = mstate.make_move(action.move)
 
                 # Handle terminal states immediately
@@ -1658,7 +1658,7 @@ class GumbelMCTSAI(BaseAI):
                 # Run simulations, collecting leaf states
                 for sim_idx in range(sims_per_action):
                     check_search_cancelled()
-                    sim_mstate = MutableGameState.from_immutable(mstate.to_immutable())
+                    sim_mstate = RulesSearchState.from_immutable(mstate.to_immutable())
                     leaf_state, is_terminal, terminal_value, is_opponent = (
                         self._collect_leaf_state(sim_mstate)
                     )
@@ -1710,7 +1710,7 @@ class GumbelMCTSAI(BaseAI):
 
     def _collect_leaf_state(
         self,
-        mstate: MutableGameState,
+        mstate: RulesSearchState,
         max_depth: int = 10,
     ) -> tuple[GameState, bool, float, bool]:
         """Traverse tree to collect a leaf state for batch evaluation.
@@ -1775,7 +1775,7 @@ class GumbelMCTSAI(BaseAI):
             Sum of values from all simulations.
         """
         # Create mutable state for simulation
-        mstate = MutableGameState.from_immutable(game_state)
+        mstate = RulesSearchState.from_immutable(game_state)
 
         # Apply the action
         undo = mstate.make_move(action)
@@ -1806,7 +1806,7 @@ class GumbelMCTSAI(BaseAI):
         for _ in range(num_sims):
             check_search_cancelled()
             # Clone state for each simulation (tree simulation modifies state)
-            sim_mstate = MutableGameState.from_immutable(mstate.to_immutable())
+            sim_mstate = RulesSearchState.from_immutable(mstate.to_immutable())
             value = self._run_tree_simulation(sim_mstate, root, max_depth=10)
             total_value += value
 
@@ -1817,7 +1817,7 @@ class GumbelMCTSAI(BaseAI):
 
     def _run_tree_simulation(
         self,
-        mstate: MutableGameState,
+        mstate: RulesSearchState,
         root: GumbelNode,
         max_depth: int = 10,
     ) -> float:
@@ -1834,7 +1834,7 @@ class GumbelMCTSAI(BaseAI):
         Returns:
             Value estimate from the simulation.
         """
-        path: list[tuple[GumbelNode, MoveUndo]] = []
+        path: list[tuple[GumbelNode, int]] = []
         node = root
         depth = 0
 

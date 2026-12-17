@@ -94,9 +94,26 @@ def test_flat_network_gives_no_turn_passing_bonus():
 
 
 def test_opponent_doing_better_than_root_is_bad_for_root():
-    assert root_value_from_mover_value(0.8, False, 3, reference=0.6) == pytest.approx(-0.2)
-    assert root_value_from_mover_value(0.4, False, 4, reference=0.7) == pytest.approx(0.3)
-    assert root_value_from_mover_value(0.8, True, 4, reference=0.6) == pytest.approx(0.2)
+    # Centred values are halved for 3-4 players (onto the +/-1 scale of wins).
+    assert root_value_from_mover_value(0.8, False, 3, reference=0.6) == pytest.approx(-0.1)
+    assert root_value_from_mover_value(0.4, False, 4, reference=0.7) == pytest.approx(0.15)
+    assert root_value_from_mover_value(0.8, True, 4, reference=0.6) == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("n", [3, 4])
+@pytest.mark.parametrize("ref", [0.7, 0.0, -0.99])
+def test_no_ordinary_position_outranks_a_win_or_falls_below_a_loss(n, ref):
+    # A finished game is +1 / -1 for the root player in every search.
+    for v in np.linspace(-1.0, 1.0, 41):
+        for mover_is_root in (True, False):
+            x = root_value_from_mover_value(float(v), mover_is_root, n, ref)
+            assert -1.0 <= x <= 1.0
+
+
+def test_square8_3p_survey_case_win_is_on_top():
+    # Reference +0.7 (square8 3p). An opponent to move rating itself -0.5
+    # was worth 1.2 to the root player, above a win (1.0 here, 0.3 in MCTS).
+    assert root_value_from_mover_value(-0.5, False, 3, reference=0.7) == pytest.approx(0.6)
 
 
 # --- Descent ---------------------------------------------------------------
@@ -281,3 +298,18 @@ def test_real_network_descent_values_claim_above_skip(key):
     vals = _root_children(ai, state)
     assert vals[MoveType.CHOOSE_TERRITORY_OPTION] > vals[MoveType.SKIP_TERRITORY_PROCESSING]
     assert abs(vals[MoveType.SKIP_TERRITORY_PROCESSING]) < 0.1  # no turn-passing bonus
+
+
+# --- MCTS finished games ---------------------------------------------------
+
+
+@pytest.mark.parametrize("winner,expected", [(1, 1.0), (2, -1.0), (None, 0.0)])
+def test_mcts_finished_game_is_plus_or_minus_one_in_3p(winner, expected):
+    # It used to be centred like a network value: a win was 1 - 0.7 = 0.3
+    # on square8 3p, below ordinary positions.
+    from app.ai.mcts_ai import MCTSAI
+
+    ai = MCTSAI(1, AIConfig(difficulty=6, think_time=10, randomness=0.0, use_neural_net=False))
+    ai._mp_num_players, ai._mp_value_ref = 3, 0.7
+    state = SimpleNamespace(game_status="completed", winner=winner, current_player=1, players=[1, 2, 3])
+    assert ai._terminal_leaf_side_value(state, use_vector_head=False) == pytest.approx(expected)

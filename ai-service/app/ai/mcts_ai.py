@@ -391,24 +391,13 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                                 "MCTS: Could not detect model channels, using default 40"
                             )
                 else:
-                    # No model loaded - create fresh default model
-                    from .neural_net import get_memory_tier
-                    memory_tier = get_memory_tier()
-                    if memory_tier == "low":
-                        self.hex_model = HexNeuralNet_v2_Lite(
-                            in_channels=40,
-                            global_features=20,
-                        )
-                    else:
-                        self.hex_model = HexNeuralNet_v2(
-                            in_channels=40,
-                            global_features=20,
-                        )
-                    self._hex_encoder_channels = 40
-                    logger.warning(
-                        "MCTS created fresh hex model (not loaded from checkpoint). "
-                        "This may result in weak neural evaluation."
-                    )
+                    # No model yet: the network is loaded on first use (the
+                    # AI was built without a board type). Leave hex_model
+                    # unset so evaluation goes through neural_net, which loads
+                    # the right checkpoint for the board it sees. Building a
+                    # fresh model here searched with random weights and then
+                    # failed on every move (no hex encoder was ever set up).
+                    self.hex_model = None
             except (ImportError, ModuleNotFoundError):
                 self.hex_encoder = None
                 self.hex_model = None
@@ -1211,10 +1200,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
     ) -> float | None:
         """Exact value of a finished position for the leaf's side, else None.
 
-        The game result for the root player (+1 win, -1 loss, 0 no winner) is
-        put in the same frame as a network value: for 3-4 players without
-        the vector head it is centred like the root's own network value
-        (``root_value_from_mover_value`` with the root as mover).
+        The game result for the root player is +1 (win), -1 (loss) or 0 (no
+        winner). Network values are converted onto that same [-1, 1] scale
+        (multiplayer_value.py), so the result is used as it is. It used to be
+        centred like a network value, which put a 3-4 player win below
+        ordinary positions (0.3 on square8 3p).
         """
         if state.game_status != "completed":
             return None
@@ -1225,13 +1215,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             root_result = 1.0
         else:
             root_result = -1.0
-        if use_vector_head:
-            root_val = root_result
-        else:
-            num_players = self._mp_num_players or infer_num_players(state)
-            root_val = root_value_from_mover_value(
-                root_result, True, num_players, self._mp_value_ref
-            )
+        del use_vector_head  # the result is on the same scale either way
+        root_val = root_result
         return root_val if state.current_player == self.player_number else -root_val
 
     def _backprop_terminal_leaves_legacy(

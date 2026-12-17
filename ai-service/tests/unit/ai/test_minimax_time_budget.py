@@ -52,10 +52,12 @@ def test_timeout_does_not_carry_into_the_next_move():
     # Whether that tiny search overran is down to timing noise; what matters
     # is that a timed-out move does not poison the next one.
     ai._search_aborted = True
-    # Same AI, real evaluator, depth-2 search with a generous budget: it must
-    # run to completion rather than unwind at the first node.
+    # Same AI, real evaluator, a one-turn search with a generous budget: it
+    # must run to completion rather than unwind at the first node. (Depth
+    # counts turns, so depth 2 would search the opponent's whole turn too.)
     del ai._evaluate_mutable, ai.evaluate_position
     ai.config = AIConfig(difficulty=2, think_time=120000, randomness=0.0, rngSeed=1, use_neural_net=False)
+    ai._get_max_depth = lambda *_a, **_k: 1
     ai.select_move(state)
     assert not ai._search_aborted
     assert ai.nodes_visited > 1

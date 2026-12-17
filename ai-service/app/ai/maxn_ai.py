@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from ..models import AIConfig, BoardType, GameState, Move
 from ..core.zobrist import ZobristHash
 from ..rules.mutable_state import MutableGameState
+from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .heuristic_ai import HeuristicAI
 from .tt_key import tt_key
@@ -286,7 +287,7 @@ class MaxNAI(HeuristicAI):
             logger.debug(f"MaxNAI: Traceback: {traceback.format_exc()}")
             # Fall back to CPU evaluation for this batch
             for state, state_hash in self._leaf_buffer:
-                mutable = MutableGameState.from_immutable(state)
+                mutable = RulesSearchState.from_immutable(state, self.rules_engine)
                 self._leaf_results[state_hash] = self._evaluate_all_players_cpu(mutable)
 
         finally:
@@ -312,7 +313,7 @@ class MaxNAI(HeuristicAI):
             gpu_result = self._leaf_results.get(state_hash, {})
 
             # Compute CPU result
-            mutable = MutableGameState.from_immutable(state)
+            mutable = RulesSearchState.from_immutable(state, self.rules_engine)
             cpu_result = self._evaluate_all_players_cpu(mutable)
 
             # Check for significant divergence (> 1% relative difference)
@@ -544,7 +545,7 @@ class MaxNAI(HeuristicAI):
         self._clear_leaf_buffer()
 
         max_depth = self._get_max_depth()
-        mutable_state = MutableGameState.from_immutable(game_state)
+        mutable_state = RulesSearchState.from_immutable(game_state, self.rules_engine)
 
         best_move = valid_moves[0]
         float('-inf')
@@ -984,7 +985,7 @@ class BRSAI(HeuristicAI):
         self.nodes_visited = 0
 
         rounds = self._get_lookahead_rounds()
-        mutable_state = MutableGameState.from_immutable(game_state)
+        mutable_state = RulesSearchState.from_immutable(game_state, self.rules_engine)
 
         best_move = valid_moves[0]
         best_score = float('-inf')

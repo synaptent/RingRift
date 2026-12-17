@@ -173,8 +173,9 @@ class TestDescentParanoidValueConversion(unittest.TestCase):
         # at the search root (here 0.1): no bonus for passing the turn.
         ai._mp_search_active, ai._mp_num_players, ai._mp_value_ref = True, 3, 0.1
         values = ai._batch_evaluate_positions([s_root, s_opp])
+        # (Centred values are halved onto the +/-1 scale of a finished game.)
         self.assertAlmostEqual(values[0], 0.0, places=6)
-        self.assertAlmostEqual(values[1], -0.1, places=6)
+        self.assertAlmostEqual(values[1], -0.05, places=6)
 
 
 class TestMCTSParanoidBackprop(unittest.TestCase):

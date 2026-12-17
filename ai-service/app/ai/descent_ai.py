@@ -532,13 +532,14 @@ class DescentAI(BaseAI):
 
     def _root_value(self, value: float, state: GameState) -> float:
         """Side-to-move network value of ``state`` -> this player's value."""
+        mover_is_root = state.current_player == self.player_number
         if self._mp_search_active and self._mp_num_players:
-            num_players, ref = self._mp_num_players, self._mp_value_ref
-        else:
-            num_players, ref = infer_num_players(state), 0.0
-        return root_value_from_mover_value(
-            value, state.current_player == self.player_number, num_players, ref
-        )
+            return root_value_from_mover_value(
+                value, mover_is_root, self._mp_num_players, self._mp_value_ref
+            )
+        # Outside a search (the evaluation the service reports): the plain
+        # side-to-move value, negated when an opponent is to move.
+        return value if mover_is_root else -value
 
     def _warm_network(self, game_state: GameState) -> None:
         """Load the network before the move clock starts.

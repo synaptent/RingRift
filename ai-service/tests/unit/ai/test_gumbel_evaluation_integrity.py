@@ -48,7 +48,9 @@ def test_away_seat_only_inverts_the_network_before_blending(values, alpha, expec
 
 
 @pytest.mark.parametrize("players,seat,heads,expected", [
-    (2, 1, False, .7), (3, 2, True, .7), (3, 2, False, 0.), (4, 1, False, .8),
+    # With a single multiplayer head, (.6 - (-.2)) / 2 scores ±.4 before
+    # blending equally with the .8 heuristic. Trained seat heads are direct.
+    (2, 1, False, .7), (3, 2, True, .7), (3, 2, False, .2), (4, 1, False, .6),
 ])
 def test_own_turn_and_multiplayer_score_each_component_once(players, seat, heads, expected):
     ai, state = player([.6], alpha=.5, players=players, seat=seat, heads=heads)
