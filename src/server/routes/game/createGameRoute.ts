@@ -109,30 +109,6 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
   router.post(
     '/',
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-      // Temporary debug logging for load-test investigation: inspect raw request body shape.
-      logger.warn('create-game debug: incoming request body snapshot', {
-        path: req.path,
-        contentType: req.headers['content-type'],
-        bodyType: typeof req.body,
-        bodyKeys:
-          req.body && typeof req.body === 'object'
-            ? Object.keys(req.body as Record<string, unknown>)
-            : null,
-        timeControlType:
-          req.body && typeof req.body === 'object'
-            ? typeof (req.body as Record<string, unknown>).timeControl
-            : null,
-        hasTimeControl: !!(
-          req.body &&
-          typeof req.body === 'object' &&
-          (req.body as Record<string, unknown>).timeControl !== undefined
-        ),
-        timeControlValue:
-          req.body && typeof req.body === 'object'
-            ? ((req.body as Record<string, unknown>).timeControl ?? null)
-            : null,
-      });
-
       const gameData: CreateGameInput = CreateGameSchema.parse(req.body);
       const userId = getAuthUserId(req);
 
@@ -178,6 +154,9 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       }
 
       if (gameData.aiOpponents && gameData.aiOpponents.count > 0) {
+        if (gameData.aiOpponents.count > gameData.maxPlayers - 1) {
+          throw createError('Too many AI seats', 400, 'INVALID_AI_CONFIG');
+        }
         if (gameData.isRated) {
           throw createError('AI games cannot be rated', 400, 'AI_GAMES_UNRATED');
         }
@@ -207,6 +186,19 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       } = {};
       if (gameData.aiOpponents && gameData.aiOpponents.count > 0) {
         initialGameState.aiOpponents = gameData.aiOpponents;
+      }
+
+      if (gameData.isCalibrationGame) {
+        const ai = gameData.aiOpponents;
+        if (!ai?.count || ai.mode === 'local_heuristic') {
+          throw createError('Calibration requires a service opponent', 400, 'INVALID_AI_CONFIG');
+        }
+        const difficulty =
+          gameData.calibrationDifficulty ?? Math.max(...ai.difficulty.slice(0, ai.count));
+        if (!ai.difficulty.slice(0, ai.count).includes(difficulty)) {
+          throw createError('Calibration must target a selected level', 400, 'INVALID_AI_CONFIG');
+        }
+        initialGameState.calibration = { isCalibrationGame: true, difficulty };
       }
 
       const requestedRulesOptions = gameData.rulesOptions;
@@ -252,8 +244,9 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       }
 
       const hasAIOpponents = gameData.aiOpponents && gameData.aiOpponents.count > 0;
-      const initialStatus = hasAIOpponents ? PrismaGameStatus.active : PrismaGameStatus.waiting;
-      const startedAt = hasAIOpponents ? new Date() : undefined;
+      const full = hasAIOpponents && gameData.aiOpponents?.count === gameData.maxPlayers - 1;
+      const initialStatus = full ? PrismaGameStatus.active : PrismaGameStatus.waiting;
+      const startedAt = full ? new Date() : undefined;
 
       const rngSeed = typeof gameData.seed === 'number' ? gameData.seed : generateGameSeed();
 
@@ -304,7 +297,9 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       });
 
       const wsServer = context.getWebSocketServer();
-      if (initialStatus === 'waiting' && wsServer) {
+      if (wsServer && (!game.allowSpectators || initialStatus === 'active'))
+        wsServer.notifyLobbyPlayers([userId]);
+      if (initialStatus === 'waiting' && game.allowSpectators && wsServer) {
         wsServer.broadcastLobbyEvent(
           'lobby:game_created',
           game as unknown as Parameters<

@@ -36,23 +36,30 @@ from app.models import (
     Move,
     MoveType,
     Position,
+    RingStack,
 )
-from app.routes.replay import reset_replay_db, router
+from app.routes.replay import _validate_replay_sequence, reset_replay_db, router
 from app.training.initial_state import create_initial_state
 
 
 def _build_legal_move_sequence(
     initial_state: GameState,
     move_count: int,
+    *,
+    swap: bool = False,
 ) -> tuple[list[Move], GameState]:
     """Generate a canonical move sequence including required bookkeeping moves."""
     state = initial_state.model_copy(deep=True)
     moves: list[Move] = []
 
     for index in range(move_count):
+        if state.game_status == GameStatus.COMPLETED:
+            break
         legal_moves = GameEngine.get_valid_moves(state, state.current_player)
         if legal_moves:
             base_move = legal_moves[0]
+            if swap:
+                base_move = next((m for m in legal_moves if m.type == MoveType.SWAP_SIDES), base_move)
         else:
             requirement = GameEngine.get_phase_requirement(state, state.current_player)
             assert requirement is not None, f"No legal or bookkeeping move at step {index + 1}"
@@ -97,7 +104,8 @@ def temp_db_path():
 @pytest.fixture
 def db(temp_db_path):
     """Create a GameReplayDB instance for testing."""
-    return GameReplayDB(temp_db_path, enforce_canonical_history=False)
+    with GameReplayDB(temp_db_path, enforce_canonical_history=False) as replay_db:
+        yield replay_db
 
 
 @pytest.fixture
@@ -466,6 +474,83 @@ class TestGetState:
         assert data["moveNumber"] == 0
         assert data["totalMoves"] == 5
 
+    @pytest.mark.parametrize(
+        "damage", ["missing", "malformed", "player", "phase", "sequence", "row_actor", "row_type", "row_phase"]
+    )
+    def test_damaged_prefix_is_not_returned_as_a_position(self, client, populated_db, damage):
+        game_id = "game-hex8-2p-1"
+        url = f"/api/replay/games/{game_id}/state"
+        with populated_db._get_conn() as conn:
+            row = conn.execute(
+                "SELECT move_json FROM game_moves WHERE game_id=? AND move_number=1", (game_id,)
+            ).fetchone()
+            move = json.loads(row[0])
+            params = (game_id, 1)
+            if damage == "missing":
+                conn.execute("DELETE FROM game_moves WHERE game_id=? AND move_number=?", params)
+            elif damage.startswith("row_"):
+                column, value = {
+                    "row_actor": ("player", 2),
+                    "row_type": ("move_type", "place_ring"),
+                    "row_phase": ("phase", "ring_placement"),
+                }[damage]
+                conn.execute(
+                    f"UPDATE game_moves SET {column}=? WHERE game_id=? AND move_number=?",
+                    (value, *params),
+                )
+            else:
+                if damage == "player":
+                    move["player"] = 2
+                if damage == "phase":
+                    move["phase"] = "ring_placement"
+                if damage == "sequence":
+                    move["moveNumber"] = 1
+                raw = "invalid-json" if damage == "malformed" else json.dumps(move)
+                conn.execute(
+                    "UPDATE game_moves SET move_json=? WHERE game_id=? AND move_number=?",
+                    (raw, *params),
+                )
+            conn.commit()
+
+        assert client.get(url, params={"move_number": 1}).status_code == 200
+        response = client.get(url, params={"move_number": 2})
+        assert response.status_code == 409, (damage, response.text[:125])
+        assert "move 2" in response.json()["detail"].lower()
+        assert "gameState" not in response.json()
+
+    def test_wrong_actor_not_fixed_by_trace_replay(self, client, populated_db):
+        # Agreeing columns and JSON still cannot change the player on turn.
+        game_id = "game-hex8-2p-1"
+        with populated_db._get_conn() as conn:
+            conn.execute(
+                "UPDATE game_moves SET player = 2, move_json = json_set(move_json, '$.player', 2) "
+                "WHERE game_id=? AND move_number=0", (game_id,),
+            )
+            conn.commit()
+        url = f"/api/replay/games/{game_id}/state?move_number=1"
+        response = client.get(url)
+        assert response.status_code == 409
+        assert "move 1" in response.json()["detail"].lower()
+        assert client.get(url + "&legacy=true").status_code == 200
+
+    @pytest.mark.parametrize("damage", ["missing", "corrupt", "board", "seats"])
+    def test_initial_state_must_be_stored_and_match_game(self, client, populated_db, damage):
+        game_id = "game-hex8-2p-1"
+        statement = {
+            "missing": "DELETE FROM game_initial_state WHERE game_id=?",
+            "corrupt": "UPDATE game_initial_state SET initial_state_json='{}', compressed=0 WHERE game_id=?",
+            "board": "UPDATE games SET board_type='square8' WHERE game_id=?",
+            "seats": "UPDATE games SET num_players=3 WHERE game_id=?",
+        }[damage]
+        with populated_db._get_conn() as conn:
+            conn.execute(statement, (game_id,))
+            conn.commit()
+        for ply in (0, 1):
+            response = client.get(f"/api/replay/games/{game_id}/state?move_number={ply}")
+            assert response.status_code == 409
+            assert "initial" in response.json()["detail"].lower()
+            assert "gameState" not in response.json()
+
     def test_get_state_at_move(self, client, populated_db):
         """Test getting state at a specific move."""
         response = client.get("/api/replay/games/game-hex8-2p-1/state?move_number=1")
@@ -594,8 +679,164 @@ class TestGetStats:
         assert data["totalMoves"] == 0
 
 
+def test_upload_checks_buried_rings_even_if_cap_and_height_match(sample_game_state):
+    game = sample_game_state
+    game.board.stacks["0,0"] = RingStack(
+        position=Position(x=0, y=0),
+        rings=[1, 2, 2, 1],
+        stack_height=4,
+        cap_height=1,
+        controlling_player=1,
+    )
+    submitted = game.model_copy(deep=True)
+    submitted.board.stacks["0,0"].rings = [2, 1, 2, 1]
+    valid, reason = _validate_replay_sequence(game, [], submitted)
+    assert not valid
+    assert "stack" in reason
+    assert _validate_replay_sequence(game, [], game.model_copy(deep=True)) == (True, None)
+    submitted.board.stacks.clear()
+    assert _validate_replay_sequence(game, [], submitted) == (
+        False, "final stack contents differ from replay"
+    )
+    assert _validate_replay_sequence(submitted, [], game) == (
+        False, "final stack contents differ from replay"
+    )
+
+
+@pytest.mark.parametrize("change", [{"move_number": 4}, {"player": 2}])
+def test_upload_checks_action_number_and_actor(sample_game_state, change):
+    moves, final = _build_legal_move_sequence(sample_game_state, 1)
+    moves[0] = moves[0].model_copy(update=change)
+    valid, reason = _validate_replay_sequence(sample_game_state, moves, final)
+    assert not valid
+    assert "move 1" in reason
+
+
 class TestStoreGame:
     """Tests for POST /api/replay/games endpoint."""
+
+    def test_sandbox_result_requires_replay_and_cannot_grant_itself_parity(
+        self, client, sample_game_state
+    ):
+        moves, final = _build_legal_move_sequence(sample_game_state, move_count=500)
+        assert final.game_status == GameStatus.COMPLETED
+        payload = {
+            "gameId": "checked-upload",
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": final.model_dump(mode="json", by_alias=True),
+            "moves": _moves_payload(moves),
+            "metadata": {
+                "source": "selfplay",
+                "parity_status": "passed",
+                "parity_checked_at": "2026-12-15",
+                "excluded_from_training": False,
+            },
+        }
+        for duplicate in (False, True):
+            response = client.post("/api/replay/games", json=payload)
+            assert response.status_code == 200, response.text
+            assert response.json()["acceptedForTraining"] is False
+            assert response.json()["deduplicated"] is duplicate
+            assert response.json()["parityStatus"] == "pending"
+        saved = client.get("/api/replay/games/checked-upload").json()
+        assert saved["source"] == "sandbox"
+        assert saved["metadata"]["excluded_from_training"] is True
+        assert "parity_checked_at" not in saved["metadata"]
+
+        payload["gameId"] = "wrong-winner"
+        payload["finalState"]["winner"] = 2 if final.winner == 1 else 1
+        response = client.post("/api/replay/games", json=payload)
+        assert response.status_code == 200, response.text
+        assert not response.json()["acceptedForTraining"]
+        assert response.json()["parityStatus"] == "non_canonical_history"
+        saved = client.get("/api/replay/games/wrong-winner").json()
+        assert "winner" in saved["metadata"]["replay_validation_error"]
+
+    @pytest.mark.parametrize("after", [0, 2, -1, 9, True])
+    def test_local_opponent_has_no_service_level_or_model(
+        self, client, sample_game_state, sample_completed_game_state, after
+    ):
+        moves, _ = _build_legal_move_sequence(sample_game_state, move_count=5)
+        final = sample_completed_game_state.model_dump(mode="json", by_alias=True)
+        final["players"][0].update(
+            type="ai", aiDifficulty=9,
+            aiProfile={"mode": "local_heuristic", "difficulty": 9, "localAfterMove": after},
+        )
+        final["players"][1].update(
+            type="ai", aiDifficulty=7, aiProfile={"mode": "service", "difficulty": 7},
+        )
+        payload = {
+            "gameId": "local-opponent",
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": final,
+            "moves": _moves_payload(moves),
+            "metadata": {
+                "source": "sandbox",
+                "termination_reason": "ring_elimination",
+                "players": [{"playerNumber": 1, "playerType": "ai", "aiDifficulty": 9}],
+                "player_1_ai_type": "gumbel_mcts",
+                "opponent_model_id": "stale",
+                "aiDiagnostics": {"nnModelId": "stale"},
+            },
+        }
+        response = client.post("/api/replay/games", json=payload)
+        if type(after) is not int or not 0 <= after <= len(moves):
+            assert response.status_code == 400, response.text
+            return
+        assert response.status_code == 200, response.text
+        saved = client.get("/api/replay/games/local-opponent").json()
+        local, remote = saved["players"]
+        assert local["aiDifficulty"] is None and local["aiType"] is None
+        assert local["aiMode"] == "local_heuristic" and local["requestedDifficulty"] == 9
+        assert local["localAfterMove"] == after
+        assert remote["aiDifficulty"] == 7 and remote["aiType"] is None
+        assert remote["aiMode"] == "service" and remote["localAfterMove"] is None
+        meta = saved["metadata"]
+        assert "aiDifficulty" not in meta["players"][0]
+        assert "aiDiagnostics" not in meta and not meta.get("opponent_model_id")
+        assert meta["excluded_from_training"] is True
+
+    def test_replay_state_tracks_substitution_across_swap(self, client, sample_game_state):
+        sample_game_state.rules_options = {"swapRuleEnabled": True}
+        sample_game_state.players[0].type = "ai"
+        sample_game_state.players[0].ai_difficulty = 8
+        sample_game_state.players[1].type = "human"
+        moves, final = _build_legal_move_sequence(sample_game_state, 500, swap=True)
+        swap = next(m.move_number for m in moves if m.type == MoveType.SWAP_SIDES)
+        assert final.game_status == GameStatus.COMPLETED
+        end = final.model_dump(mode="json", by_alias=True)
+        end["players"][1]["aiProfile"] = {
+            "mode": "local_heuristic", "difficulty": 8, "localAfterMove": 2,
+        }
+        payload = {
+            "gameId": "swapped-opponent",
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": end,
+            "moves": _moves_payload(moves),
+        }
+        response = client.post("/api/replay/games", json=payload)
+        assert response.status_code == 200, response.text
+        assert response.json()["parityStatus"] == "pending", response.text
+        for index, seat in [(1, 0), (2, 0), (swap, 1), (len(moves), 1)]:
+            data = client.get(f"/api/replay/games/swapped-opponent/state?move_number={index}")
+            assert data.status_code == 200, data.text
+            players = data.json()["gameState"]["players"]
+            assert players[seat]["id"] == sample_game_state.players[0].id
+            assert players[seat]["type"] == "ai"
+            if index < 2:
+                assert players[seat]["aiDifficulty"] == 8
+                assert players[seat].get("aiProfile", {}).get("mode") != "local_heuristic"
+            else:
+                assert players[seat]["aiDifficulty"] is None
+                assert players[seat]["aiProfile"] == end["players"][1]["aiProfile"]
+            assert "aiProfile" not in players[1-seat]
+
+    def test_replay_cannot_relabel_the_winner(self, sample_game_state):
+        moves, final = _build_legal_move_sequence(sample_game_state, 5)
+        final.players[0].id, final.players[1].id = final.players[1].id, final.players[0].id
+        valid, reason = _validate_replay_sequence(sample_game_state, moves, final)
+        assert not valid
+        assert "player" in reason
 
     def test_store_game_success(
         self, client, sample_game_state, sample_completed_game_state
@@ -621,6 +862,9 @@ class TestStoreGame:
         assert data["success"] is True
         assert data["gameId"] == "test-store-game-1"
         assert data["totalMoves"] == 5
+        # Five legal actions do not lead to this fixture's declared win.
+        assert data["acceptedForTraining"] is False
+        assert data["parityStatus"] == "non_canonical_history"
 
     def test_store_game_auto_generate_id(
         self, client, sample_game_state, sample_completed_game_state
@@ -712,14 +956,14 @@ class TestStoreGame:
         assert response.status_code == 422  # Validation error
 
     def test_store_game_sets_default_source(
-        self, client, sample_game_state, sample_completed_game_state
+        self, client, sample_game_state
     ):
         """Test that source defaults to 'sandbox' when not provided."""
-        moves, _ = _build_legal_move_sequence(sample_game_state, move_count=5)
+        moves, final = _build_legal_move_sequence(sample_game_state, move_count=500)
         payload = {
             "gameId": "test-default-source",
             "initialState": sample_game_state.model_dump(mode='json', by_alias=True),
-            "finalState": sample_completed_game_state.model_dump(mode='json', by_alias=True),
+            "finalState": final.model_dump(mode='json', by_alias=True),
             "moves": _moves_payload(moves),
         }
 
@@ -755,6 +999,51 @@ class TestStoreGame:
         assert second_data["success"] is True
         assert second_data["deduplicated"] is True
         assert second_data["gameId"] == "test-idempotent-store"
+
+    def test_reused_id_does_not_acknowledge_a_different_recording(
+        self, client, sample_game_state, sample_completed_game_state, monkeypatch
+    ):
+        from app.routes.replay import get_replay_db
+
+        moves, _ = _build_legal_move_sequence(sample_game_state, move_count=5)
+        payload = {
+            "gameId": "sandbox-local",
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": sample_completed_game_state.model_dump(mode="json", by_alias=True),
+            "moves": _moves_payload(moves),
+        }
+        url = "/api/replay/games"
+        assert client.post(url, json=payload).status_code == 200
+        other = dict(payload, moves=list(reversed(payload["moves"])))
+        assert client.post(url, json=other).status_code == 409
+        for field in ("initialState", "finalState"):
+            changed = {**payload, field: {**payload[field], "rngSeed": 772342}}
+            assert client.post(url, json=changed).status_code == 409
+        assert client.post(url, json={**payload, "choices": [{"choiceId": "different"}]}).status_code == 409
+
+        # A background sync and an explicit review may differ in transport metadata.
+        retry = {**payload, "metadata": {"submissionIntent": "replay_review"}}
+        duplicate = client.post(url, json=retry).json()
+        assert duplicate["deduplicated"] and duplicate["matchedContent"]
+        db = get_replay_db()
+        lookup = db.get_game_metadata
+        for request, expected in ((other, 409), (retry, 200)):
+            # Emulate both uploads passing their first lookup before the insert.
+            with monkeypatch.context() as patch:
+                checks = iter([None, lookup("sandbox-local")])
+                patch.setattr(db, "get_game_metadata", lambda game_id: next(checks))
+                assert client.post(url, json=request).status_code == expected
+        assert client.post(url, json=payload).json()["matchedContent"] is True
+
+    def test_older_record_without_a_content_receipt_does_not_acknowledge_an_upload(
+        self, client, populated_db
+    ):
+        game_id = client.get("/api/replay/games").json()["games"][0]["gameId"]
+        response = client.post(
+            "/api/replay/games",
+            json={"gameId": game_id, "initialState": {}, "finalState": {}, "moves": []},
+        )
+        assert response.status_code == 409
 
     def test_non_replayable_human_sandbox_game_is_quarantined(
         self, client, sample_game_state, sample_completed_game_state

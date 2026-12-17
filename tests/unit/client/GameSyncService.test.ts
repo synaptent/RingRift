@@ -41,6 +41,7 @@ const localGameStorage = jest.requireMock(
 describe('GameSyncService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    localGameStorage.markGameSynced.mockResolvedValue(true);
 
     // Reset singleton internal state between tests where needed.
     const serviceAny = GameSyncService as any;
@@ -56,6 +57,27 @@ describe('GameSyncService', () => {
 
   afterEach(() => {
     GameSyncService.stop();
+  });
+
+  function pendingUpload() {
+    localGameStorage.getUnsyncedGames.mockResolvedValue([
+      { id: 'only-copy', metadata: { gameId: 'wire' }, moves: [] },
+    ] as any);
+    localGameStorage.getPendingCount.mockResolvedValue(1);
+    mockStoreGame.mockResolvedValue({ success: true });
+  }
+  it('serializes simultaneous manual and online triggers before the first read', async () => {
+    pendingUpload();
+    await Promise.all([GameSyncService.triggerSync(), GameSyncService.triggerSync()]);
+    expect(mockStoreGame).toHaveBeenCalledTimes(1);
+    expect(localGameStorage.deleteGame).toHaveBeenCalledTimes(1);
+  });
+  it('keeps the original and retries if the receipt cannot be committed', async () => {
+    pendingUpload();
+    localGameStorage.markGameSynced.mockResolvedValueOnce(false);
+    await GameSyncService.triggerSync();
+    expect(localGameStorage.deleteGame).not.toHaveBeenCalled();
+    expect(GameSyncService.getState()).toMatchObject({ status: 'error', pendingCount: 1 });
   });
 
   it('starts in idle status with zero pending games', () => {
@@ -141,6 +163,37 @@ describe('GameSyncService', () => {
     expect(state.pendingCount).toBe(0);
 
     onlineSpy.mockRestore();
+  });
+
+  it('gives each legacy sandbox-local recording its own stable offline ID', async () => {
+    const pendingGames = ['local-a', 'local-b'].map((id) => ({
+      id,
+      initialState: { id: 'sandbox-local' },
+      finalState: { id: 'sandbox-local' },
+      moves: [],
+      metadata: {
+        gameId: 'sandbox-local',
+        source: 'sandbox',
+        boardType: 'hex8',
+        numPlayers: 2,
+        playerTypes: ['human', 'ai'],
+      },
+    }));
+    localGameStorage.getUnsyncedGames.mockResolvedValue(pendingGames as any);
+    localGameStorage.getPendingCount.mockResolvedValue(2);
+    mockStoreGame.mockResolvedValue({ success: false });
+    await (GameSyncService as any).attemptSync();
+    expect(mockStoreGame.mock.calls.map(([request]) => request.gameId)).toEqual([
+      'local-a',
+      'local-b',
+    ]);
+    for (const [request] of mockStoreGame.mock.calls) {
+      expect(request.metadata.gameId).toBe(request.gameId);
+      expect(request.initialState.id).toBe(request.gameId);
+      expect(request.finalState.id).toBe(request.gameId);
+    }
+    expect(localGameStorage.deleteGame).not.toHaveBeenCalled();
+    expect(pendingGames[0].finalState.id).toBe('sandbox-local');
   });
 
   it('marks games as synced and clears them on successful sync', async () => {

@@ -22,6 +22,22 @@ describe('HistoryPlaybackPanel', () => {
     jest.useRealTimers();
   });
 
+  it('leaves keyboard events with a modal or disabled history', () => {
+    const { rerender } = render(
+      <>
+        <HistoryPlaybackPanel {...defaultProps} />
+        <div role="dialog" aria-modal="true">
+          <button>Review</button>
+        </div>
+      </>
+    );
+    fireEvent.keyDown(screen.getByText('Review'), { key: 'ArrowLeft' });
+    expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+    rerender(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+  });
+
   it('renders when visible and has moves', () => {
     render(<HistoryPlaybackPanel {...defaultProps} />);
 

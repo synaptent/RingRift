@@ -42,7 +42,7 @@ jest.mock('../../src/server/database/connection', () => ({
 
 jest.mock('../../src/server/services/GamePersistenceService', () => ({
   GamePersistenceService: {
-    saveMove: jest.fn(),
+    commitTurn: jest.fn(),
     finishGame: jest.fn().mockResolvedValue({}),
     updateGameStateWithInternal: jest.fn().mockResolvedValue(undefined),
   },
@@ -57,6 +57,7 @@ jest.mock('../../src/server/services/PythonRulesClient', () => ({
 
 jest.mock('../../src/server/game/ai/AIEngine', () => ({
   globalAIEngine: {
+    clearGame: jest.fn(),
     createAI: jest.fn(),
     createAIFromProfile: jest.fn(),
     getAIConfig: jest.fn(),
@@ -108,7 +109,7 @@ const createMockSocket = (userId: string): AuthenticatedSocket =>
     rooms: new Set(),
   }) as any;
 
-const mockSaveMove = GamePersistenceService.saveMove as jest.MockedFunction<any>;
+const mockCommitTurn = GamePersistenceService.commitTurn as jest.MockedFunction<any>;
 const mockFinishGame = GamePersistenceService.finishGame as jest.MockedFunction<any>;
 
 describe('GameSession Move Handling', () => {
@@ -275,6 +276,49 @@ describe('GameSession Move Handling', () => {
         ).rejects.toThrow('Spectators cannot make moves');
       });
     });
+
+    it.each([1, 2])(
+      'a coordinate-only recovery resolves exactly one host choice (%i choices)',
+      async (count) => {
+        const session = new GameSession('test-game-id', createMockIo(), {} as any, new Map());
+        const from = { x: 3, y: 2 },
+          to = { x: 3, y: 3 };
+        const options = ['0,0', '7,7']
+          .slice(0, count)
+          .map((key, i) => ({
+            id: 'slide' + i,
+            type: 'recovery_slide',
+            player: 1,
+            recoveryMode: 'fallback',
+            from,
+            to,
+            extractionStacks: [key],
+          }));
+        const state = createBaseGameState({ currentPhase: 'movement' });
+        (session as any).gameEngine = { getGameState: () => state, getValidMoves: () => options };
+        const applyMoveById = jest.fn().mockResolvedValue({ success: true, gameState: state });
+        (session as any).rulesFacade = {
+          applyMoveById,
+          applyMove: jest.fn().mockResolvedValue({ success: true, gameState: state }),
+        };
+        const persist = jest.spyOn(session as any, 'persistMove').mockResolvedValue(undefined);
+        jest.spyOn(session as any, 'broadcastUpdate').mockResolvedValue(undefined);
+        jest.spyOn(session as any, 'maybePerformAITurn').mockResolvedValue(undefined);
+        const action = session.handlePlayerMoveFromHttp('player-1', {
+          position: JSON.stringify({ from, to }),
+          moveType: 'recovery_slide',
+        });
+        if (count === 2) {
+          await expect(action).rejects.toThrow(/recovery.*choice/i);
+          expect(persist).not.toHaveBeenCalled();
+          expect(applyMoveById).not.toHaveBeenCalled();
+        } else {
+          await action;
+          expect(applyMoveById).toHaveBeenCalledWith(1, 'slide0');
+          expect(persist).toHaveBeenCalledTimes(1);
+        }
+      }
+    );
 
     describe('Move Position Parsing', () => {
       it('parses position from JSON string with to field', async () => {
@@ -525,7 +569,7 @@ describe('GameSession Move Handling', () => {
           moveType: 'ring_placement',
         });
 
-        expect(mockSaveMove).toHaveBeenCalled();
+        expect(mockCommitTurn).toHaveBeenCalled();
       });
 
       it('broadcasts update after successful move', async () => {
@@ -597,8 +641,38 @@ describe('GameSession Move Handling', () => {
       });
     });
 
+    it('stops clocks and announces a failed write once without leaking the database error', async () => {
+      const io = createMockIo();
+      const session = new GameSession('test-game-id', io, {} as any, new Map());
+      const state = createBaseGameState();
+      const stopClocks = jest.fn();
+      (session as any).gameEngine = {
+        getGameState: () => ({
+          ...state,
+          moveHistory: [{ moveNumber: 1, player: 1, type: 'move_stack' }],
+        }),
+        getInternalStateForPersistence: () => ({}),
+        stopClocks,
+      };
+      mockCommitTurn.mockRejectedValueOnce(new Error('private SQL detail'));
+      await expect((session as any).persistMove('player-1', {})).rejects.toThrow(
+        /last saved position/
+      );
+      expect(stopClocks).toHaveBeenCalledTimes(1);
+      expect(io.to).toHaveBeenCalledWith('test-game-id');
+      expect(io.emit).toHaveBeenCalledWith(
+        'error',
+        expect.objectContaining({
+          code: 'INTERNAL_ERROR',
+          message: expect.stringContaining('last saved position'),
+        })
+      );
+      expect(JSON.stringify((io.emit as jest.Mock).mock.calls)).not.toContain('private SQL detail');
+      expect((session as any).persistenceFailed).toBe(true);
+    });
+
     describe('Game Completion', () => {
-      it('finishes game when result is returned', async () => {
+      it('commits the last move and result together without a second completion', async () => {
         const io = createMockIo();
         const session = new GameSession('test-game-id', io, {} as any, new Map());
 
@@ -652,7 +726,9 @@ describe('GameSession Move Handling', () => {
           moveType: 'ring_placement',
         });
 
-        expect(mockFinishGame).toHaveBeenCalled();
+        expect(mockCommitTurn).toHaveBeenCalledTimes(1);
+        expect(mockCommitTurn.mock.calls[0][5]).toBe(gameResult);
+        expect(mockFinishGame).not.toHaveBeenCalled();
       });
     });
   });

@@ -229,8 +229,8 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as any;
 
-    // Set current phase/player so that capture validation passes
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     // Helper to build a stack for a given player and height
@@ -333,9 +333,8 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as any;
 
-    // Ensure we are in capture phase and it is Red's turn so that
-    // RuleEngine.validateMove accepts an overtaking_capture.
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     const makeStack = (playerNumber: number, height: number, position: Position) => {
@@ -448,8 +447,8 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as any;
 
-    // Ensure capture phase & correct player so RuleEngine allows the capture
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     const makeStack = (playerNumber: number, height: number, position: Position) => {
@@ -571,8 +570,8 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as any;
 
-    // Ensure capture phase & correct player so RuleEngine allows the capture
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     const makeStack = (playerNumber: number, height: number, position: Position) => {
@@ -692,8 +691,8 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as any;
 
-    // Ensure capture phase & correct player so RuleEngine allows the capture
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     const makeStack = (playerNumber: number, height: number, position: Position) => {
@@ -810,8 +809,8 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
       const boardManager = engineAny.boardManager as any;
       const gameState = engineAny.gameState as any;
 
-      // Ensure capture phase & correct player so RuleEngine allows capture.
-      gameState.currentPhase = 'capture';
+      // An initial jump with no previous move starts in movement (R093).
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       const makeStack = (playerNumber: number, height: number, position: Position) => {

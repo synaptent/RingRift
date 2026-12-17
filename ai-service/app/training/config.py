@@ -642,6 +642,16 @@ class TrainConfig:
     value_weight: float = 1.0
     rank_dist_weight: float = 0.2
 
+    # Dec 2026 (value-head survey F): every position of a game carries the same
+    # value label, so a per-position split lets value memorisation pass as
+    # validation progress (production 2p value heads ended near AUC 0.5 on
+    # unseen games). val_split_by_game holds out whole games for validation
+    # (early stopping / best checkpoint then track held-out games);
+    # per_game_value_weighting weights the value loss so each game counts
+    # equally whatever its length.
+    val_split_by_game: bool = True
+    per_game_value_weighting: bool = True
+
     # Entropy regularization to prevent policy collapse
     # Adds -entropy_weight * H(policy) to the loss, encouraging exploration
     # Based on AlphaZero/MuZero entropy bonus for policy diversity

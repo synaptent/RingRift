@@ -198,7 +198,8 @@ function MobileLpsIndicator({
  * Compact mobile victory progress indicator.
  * Shows ring elimination and territory progress when meaningful.
  * Per RR-CANON-R061: victoryThreshold = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
- * Per RR-CANON-R062: territoryThreshold = floor(totalSpaces/2)+1
+ * Per RR-CANON-R062-v2: territory minimum = floor(totalSpaces/numPlayers)+1
+ * (and more territory than all opponents combined).
  */
 function MobileVictoryProgress({
   victoryProgress,
@@ -308,7 +309,19 @@ function MobilePhaseBar({
 /**
  * Compact player summary row for mobile
  */
-function MobilePlayerRow({ player, isExpanded }: { player: PlayerViewModel; isExpanded: boolean }) {
+function MobilePlayerRow({
+  player,
+  isExpanded,
+  ringThreshold,
+  territoryMinimum,
+}: {
+  player: PlayerViewModel;
+  isExpanded: boolean;
+  /** Rings needed for an elimination win (GameState.victoryThreshold). */
+  ringThreshold?: number | undefined;
+  /** Minimum territory spaces for a territory win (territoryVictoryMinimum). */
+  territoryMinimum?: number | undefined;
+}) {
   const { ringStats, territorySpaces, aiInfo } = player;
 
   // Current player gets a more prominent visual treatment
@@ -325,8 +338,8 @@ function MobilePlayerRow({ player, isExpanded }: { player: PlayerViewModel; isEx
     <div
       className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all duration-200 ${cardBaseClasses} ${userRingClasses}`}
     >
-      {/* Player identity */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+      {/* Keep the opponent label visible when the score or turn badge is wide. */}
+      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
         <div
           className={`w-4 h-4 rounded-full shrink-0 ${player.colorClass} shadow-sm ${
             isActivePlayer ? 'ring-2 ring-white/40 animate-pulse' : ''
@@ -337,7 +350,9 @@ function MobilePlayerRow({ player, isExpanded }: { player: PlayerViewModel; isEx
         </span>
         {aiInfo.isAI && (
           <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-slate-700/80 text-slate-300 font-medium">
-            AI
+            {aiInfo.difficulty === undefined
+              ? aiInfo.aiTypeLabel || 'AI'
+              : `AI · D${aiInfo.difficulty}`}
           </span>
         )}
         {player.isCurrentPlayer && (
@@ -354,15 +369,20 @@ function MobilePlayerRow({ player, isExpanded }: { player: PlayerViewModel; isEx
           <span className="text-rose-400" aria-hidden="true">
             ⚔
           </span>
-          <span className="font-mono font-medium text-rose-200">
-            {ringStats.eliminated}/{ringStats.total}
+          <span className="font-mono font-medium text-rose-200" data-testid="mobile-score-rings">
+            {ringStats.eliminated}/{ringThreshold ?? ringStats.total}
           </span>
         </span>
         <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-950/40 border border-emerald-800/30">
           <span className="text-emerald-400" aria-hidden="true">
             🏰
           </span>
-          <span className="font-mono font-medium text-emerald-200">{territorySpaces}</span>
+          <span
+            className="font-mono font-medium text-emerald-200"
+            data-testid="mobile-score-territory"
+          >
+            {territoryMinimum ? `${territorySpaces}/${territoryMinimum}` : territorySpaces}
+          </span>
         </span>
       </div>
 
@@ -854,7 +874,12 @@ export function MobileGameHUD({
             onClick={() => handlePlayerTap(player)}
             aria-expanded={expandedPlayerId === player.id}
           >
-            <MobilePlayerRow player={player} isExpanded={expandedPlayerId === player.id} />
+            <MobilePlayerRow
+              player={player}
+              isExpanded={expandedPlayerId === player.id}
+              ringThreshold={victoryProgress?.ringElimination.threshold}
+              territoryMinimum={victoryProgress?.territory.threshold}
+            />
           </button>
         ))}
       </div>
@@ -884,6 +909,8 @@ export function MobileGameHUD({
           isOpen={isOpen}
           onClose={hideTopic}
           position="bottom-right"
+          boardType={rulesUxBoardType}
+          numPlayers={rulesUxBoardType ? rulesUxNumPlayers : undefined}
         />
       )}
     </div>

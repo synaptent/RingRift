@@ -11,6 +11,7 @@
  * @jest-environment jsdom
  */
 
+import { createTestPlayer } from '../utils/fixtures';
 import { renderHook, act } from '@testing-library/react';
 import { useBackendBoardHandlers } from '../../src/client/hooks/useBackendBoardHandlers';
 import type { UseBackendBoardHandlersDeps } from '../../src/client/hooks/useBackendBoardHandlers';
@@ -61,10 +62,7 @@ const createGameState = (overrides: Partial<GameState> = {}): GameState =>
     boardType: 'square8',
     currentPlayer: 1,
     currentPhase: 'movement',
-    players: [
-      { playerNumber: 1, type: 'human' as const, ringsInHand: 18, ringsOnBoard: 0 },
-      { playerNumber: 2, type: 'human' as const, ringsInHand: 18, ringsOnBoard: 0 },
-    ],
+    players: [createTestPlayer(1), createTestPlayer(2)],
     board: {
       stacks: new Map(),
       markers: new Map(),
@@ -117,6 +115,7 @@ const createDeps = (
   setSelected: jest.fn(),
   setValidTargets: jest.fn(),
   submitMove: jest.fn(),
+  submitMoveById: jest.fn(),
   isPlayer: true,
   isConnectionActive: true,
   isMyTurn: true,
@@ -203,8 +202,8 @@ describe('useBackendBoardHandlers', () => {
       const gameState = createGameState({
         currentPhase: 'ring_placement',
         players: [
-          { playerNumber: 1, type: 'human' as const, ringsInHand: 1, ringsOnBoard: 17 },
-          { playerNumber: 2, type: 'human' as const, ringsInHand: 18, ringsOnBoard: 0 },
+          createTestPlayer(1, { ringsInHand: 1, eliminatedRings: 17 }),
+          createTestPlayer(2),
         ],
       });
       const validMoves = [
@@ -232,9 +231,9 @@ describe('useBackendBoardHandlers', () => {
       const setSelected = jest.fn();
       const setValidTargets = jest.fn();
       const gameState = createGameState({ currentPhase: 'ring_placement' });
-      const validMoves = [
-        createMove('place_ring', 1, { x: 3, y: 4 }, undefined, { placementCount: 1 }),
-      ];
+      const validMoves = [1, 2, 3].map((placementCount) =>
+        createMove('place_ring', 1, { x: 3, y: 4 }, undefined, { placementCount })
+      );
       const deps = createDeps({ gameState, validMoves, submitMove, setSelected, setValidTargets });
       const { result } = renderHook(() => useBackendBoardHandlers(deps));
       const board = createBoardState(); // No stacks
@@ -250,6 +249,49 @@ describe('useBackendBoardHandlers', () => {
       expect(result.current.pendingRingPlacement?.position).toEqual({ x: 3, y: 4 });
       expect(result.current.pendingRingPlacement?.currentCount).toBe(1);
       expect(result.current.pendingRingPlacement?.maxCount).toBe(3);
+    });
+
+    it('submits a unique legal count immediately without opening a choice', () => {
+      const submitMove = jest.fn();
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const to = { x: 3, y: 4 };
+      const validMoves = [createMove('place_ring', 1, to, undefined, { placementCount: 1 })];
+      const deps = createDeps({ gameState, validMoves, submitMove });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      act(() => result.current.handleCellClick(to, createBoardState()));
+      expect(result.current.pendingRingPlacement).toBeNull();
+      expect(submitMove).toHaveBeenCalledTimes(1);
+      expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ to, placementCount: 1 }));
+    });
+
+    it('should confirm a pending one-ring placement when the same cell is double-clicked', () => {
+      const submitMove = jest.fn();
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const validMoves = [
+        createMove('place_ring', 1, { x: 3, y: 4 }, undefined, { placementCount: 1 }),
+        createMove('place_ring', 1, { x: 3, y: 4 }, undefined, { placementCount: 2 }),
+      ];
+      const deps = createDeps({ gameState, validMoves, submitMove });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+      const board = createBoardState();
+
+      act(() => {
+        result.current.handleCellClick({ x: 3, y: 4 }, board);
+      });
+      expect(result.current.pendingRingPlacement?.currentCount).toBe(1);
+
+      act(() => {
+        result.current.handleCellDoubleClick({ x: 3, y: 4 }, board);
+      });
+
+      expect(submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'place_ring',
+          to: { x: 3, y: 4 },
+          placementCount: 1,
+        })
+      );
+      expect(result.current.pendingRingPlacement).toBeNull();
     });
 
     it('should trigger invalid move feedback when no valid moves at position', () => {
@@ -359,6 +401,48 @@ describe('useBackendBoardHandlers', () => {
 
       expect(setSelected).toHaveBeenCalledWith(undefined);
       expect(setValidTargets).toHaveBeenCalledWith([]);
+    });
+  });
+
+  describe('Territory processing phase handling', () => {
+    it('submits the canonical territory option containing the clicked cell', () => {
+      const submitMoveById = jest.fn();
+      const target: Position = { x: 4, y: 4 };
+      const territoryMove = createMove('choose_territory_option', 1, target, undefined, {
+        disconnectedRegions: [
+          {
+            spaces: [target],
+            controllingPlayer: 1,
+            isDisconnected: true,
+          },
+        ],
+      });
+      const gameState = createGameState({ currentPhase: 'territory_processing' });
+      const deps = createDeps({ gameState, validMoves: [territoryMove], submitMoveById });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+
+      act(() => {
+        result.current.handleCellClick(target, gameState.board);
+      });
+
+      expect(submitMoveById).toHaveBeenCalledWith(territoryMove.id);
+    });
+
+    it('submits the canonical elimination option containing the clicked stack', () => {
+      const submitMoveById = jest.fn();
+      const target: Position = { x: 7, y: 7 };
+      const eliminationMove = createMove('eliminate_rings_from_stack', 1, target, undefined, {
+        eliminationContext: 'territory',
+      });
+      const gameState = createGameState({ currentPhase: 'territory_processing' });
+      const deps = createDeps({ gameState, validMoves: [eliminationMove], submitMoveById });
+      const { result } = renderHook(() => useBackendBoardHandlers(deps));
+
+      act(() => {
+        result.current.handleCellClick(target, gameState.board);
+      });
+
+      expect(submitMoveById).toHaveBeenCalledWith(eliminationMove.id);
     });
   });
 
@@ -542,3 +626,121 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 });
+
+it('cycles only legal placement counts and confirms the selected count', () => {
+  const pos = { x: 0, y: 0 };
+  const gameState = createGameState({ currentPhase: 'ring_placement' });
+  const validMoves = [2, 3].map((placementCount) =>
+    createMove('place_ring', 1, pos, undefined, { placementCount })
+  );
+  const submitMove = jest.fn();
+  const deps = createDeps({ gameState, validMoves, submitMove });
+  const { result } = renderHook(() => useBackendBoardHandlers(deps));
+  for (const n of [2, 3, 2]) {
+    act(() => result.current.handleCellClick(pos, gameState.board));
+    expect(result.current.pendingRingPlacement?.currentCount).toBe(n);
+  }
+  act(() => result.current.confirmPendingRingPlacement());
+  expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ placementCount: 2 }));
+});
+
+it('submits the sole legal count on double click, including three', () => {
+  const pos = { x: 0, y: 0 };
+  const gameState = createGameState({ currentPhase: 'ring_placement' });
+  const validMoves = [createMove('place_ring', 1, pos, undefined, { placementCount: 3 })];
+  const submitMove = jest.fn();
+  const deps = createDeps({ gameState, validMoves, submitMove });
+  const { result } = renderHook(() => useBackendBoardHandlers(deps));
+  act(() => result.current.handleCellDoubleClick(pos, gameState.board));
+  expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ placementCount: 3 }));
+});
+
+it.each([false, true])(
+  'asks which buried ring to extract or keeps the selection (cancel %s)',
+  async (cancel) => {
+    const from = { x: 3, y: 2 },
+      to = { x: 3, y: 3 };
+    const validMoves = ['0,0', '7,7'].map((key) =>
+      createMove('recovery_slide', 1, to, from, {
+        recoveryMode: 'fallback',
+        extractionStacks: [key],
+      })
+    );
+    const deps = createDeps({
+      gameState: createGameState({ currentPhase: 'movement' }),
+      selected: from,
+      validMoves,
+      requestRecoveryChoice: jest.fn().mockResolvedValue(cancel ? null : validMoves[1]),
+    });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    await act(async () => {
+      result.current.handleCellClick(to, createBoardState());
+    });
+    expect(deps.requestRecoveryChoice).toHaveBeenCalledWith(validMoves);
+    if (cancel) {
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      expect(deps.setSelected).not.toHaveBeenCalled();
+    } else {
+      expect(deps.submitMove).toHaveBeenCalledTimes(1);
+      expect(deps.submitMove).toHaveBeenCalledWith(validMoves[1]);
+    }
+  }
+);
+
+it.each([undefined, { x: 2, y: 3 }])(
+  'selects a recovery marker and shows one target per destination (previous %p)',
+  (selected) => {
+    const from = { x: 3, y: 2 },
+      to = { x: 3, y: 3 };
+    const validMoves = ['0,0', '7,7'].map((key) =>
+      createMove('recovery_slide', 1, to, from, {
+        recoveryMode: 'fallback',
+        extractionStacks: [key],
+      })
+    );
+    const deps = createDeps({
+      gameState: createGameState({ currentPhase: 'movement' }),
+      selected,
+      validMoves,
+    });
+    const { result } = renderHook(() => useBackendBoardHandlers(deps));
+    const board = createBoardState();
+    board.markers.set('3,2', { player: 1, type: 'regular', position: from });
+    act(() => {
+      result.current.handleCellClick(from, board);
+    });
+    expect(deps.setSelected).toHaveBeenCalledWith(from);
+    expect(deps.setValidTargets).toHaveBeenCalledWith([to]);
+    expect(deps.triggerInvalidMove).not.toHaveBeenCalled();
+  }
+);
+
+it.each(['new position', 'new game', 'disconnected', 'other player', 'finished'])(
+  'retires an unconfirmed placement on %s',
+  (kind) => {
+    const pos = { x: 3, y: 4 };
+    const state = createGameState({ currentPhase: 'ring_placement' });
+    const validMoves = [1, 2, 3].map((placementCount) =>
+      createMove('place_ring', 1, pos, undefined, { placementCount })
+    );
+    const deps = createDeps({ gameState: state, validMoves });
+    const { result, rerender } = renderHook((props) => useBackendBoardHandlers(props), {
+      initialProps: deps,
+    });
+    act(() => result.current.handleCellClick(pos, state.board));
+    expect(result.current.pendingRingPlacement?.currentCount).toBe(1);
+    const updated = { ...state };
+    if (kind === 'new game') updated.id = 'new';
+    if (kind === 'new position') updated.moveHistory = [validMoves[0]];
+    if (kind === 'finished') updated.gameStatus = 'completed';
+    rerender({
+      ...deps,
+      gameState: updated,
+      isMyTurn: kind !== 'other player',
+      isConnectionActive: kind !== 'disconnected',
+    });
+    expect(result.current.pendingRingPlacement).toBeNull();
+    act(() => result.current.confirmPendingRingPlacement());
+    expect(deps.submitMove).not.toHaveBeenCalled();
+  }
+);

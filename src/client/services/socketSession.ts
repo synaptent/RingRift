@@ -1,0 +1,58 @@
+import type { Socket } from 'socket.io-client';
+import { refreshAccessToken } from './api';
+
+/** The Manager reconnects the transport. Only Socket.connect confirms
+ * namespace authentication. A middleware rejection needs an explicit retry.
+ */
+export function bindSocketSession(
+  socket: Socket,
+  fail: (error: Error) => void,
+  retry?: () => void
+) {
+  let closed = false;
+  let retried = false;
+  let connectedEpoch = 0;
+  const attempt = () => {
+    if (closed) return;
+    const token = localStorage.getItem('token');
+    socket.auth = token ? { token } : {};
+    retry?.();
+  };
+  const connected = () => {
+    connectedEpoch++;
+    retried = false;
+  };
+  const error = async (err: Error) => {
+    if (closed) return;
+    if (retried || !/authentication|access_denied|token/i.test(err.message)) {
+      fail(err);
+      return;
+    }
+    const previous = localStorage.getItem('token');
+    if (!previous) {
+      fail(err);
+      return;
+    }
+    retried = true;
+    const epoch = connectedEpoch;
+    retry?.();
+    const old = (socket.auth as { token?: string })?.token;
+    const token = old && previous !== old ? previous : await refreshAccessToken();
+    if (closed || connectedEpoch !== epoch) return;
+    if (!token || localStorage.getItem('token') !== token) {
+      fail(err);
+      return;
+    }
+    socket.auth = { token };
+    socket.connect();
+  };
+  socket.io.on('reconnect_attempt', attempt);
+  socket.on('connect', connected);
+  socket.on('connect_error', error);
+  return () => {
+    closed = true;
+    socket.io.off('reconnect_attempt', attempt);
+    socket.off?.('connect', connected);
+    socket.off?.('connect_error', error);
+  };
+}

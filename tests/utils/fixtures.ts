@@ -449,9 +449,7 @@ export function createMockSocket(overrides: Partial<MockSocket> = {}): MockSocke
   return {
     id: `socket-${Math.random().toString(36).substring(7)}`,
     handshake: {
-      auth: {
-        token: undefined,
-      },
+      auth: {},
     },
     join: jest.fn(),
     leave: jest.fn(),

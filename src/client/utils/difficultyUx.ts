@@ -25,117 +25,90 @@ export interface DifficultyDescriptor {
  * - Python: ai-service/app/config/ladder_config.py
  * - TypeScript: server/game/ai/AIEngine.ts + AI_DIFFICULTY_PRESETS.
  */
+export const calibrationLevels = [2, 4, 6, 8];
+
 export const DIFFICULTY_DESCRIPTORS: readonly DifficultyDescriptor[] = [
   {
     id: 1,
-    name: 'Beginner (Random)',
-    shortDescription: 'Very weak, mostly-random play for learning the rules.',
+    name: 'Beginner',
+    shortDescription: 'Chooses randomly from legal moves.',
     detailedDescription:
-      'Uses a mostly random policy with only light safeguards against illegal or impossible moves. Intended purely for learning the interface and basic rules, not for meaningful competition.',
-    recommendedAudience:
-      'First-time strategy players and testers who want a stress-free way to learn RingRift basics.',
-    notes: 'Baseline-only tier; not part of the human-calibrated ladder.',
+      'Use this level to practice placements, captures and scoring without a deliberate strategy from the opponent.',
+    recommendedAudience: 'First game',
   },
   {
     id: 2,
-    name: 'Learner (D2 – Casual / Learning)',
-    shortDescription:
-      'Gentle heuristic AI that plays legal, coherent moves but misses many tactics.',
+    name: 'Learner',
+    shortDescription: 'A casual opponent that scores moves using hand-written rules.',
     detailedDescription:
-      'Backed by the square8 2-player heuristic profile used for the canonical D2 ladder tier. Makes legal, coherent moves and pursues simple goals but still overlooks many short tactics and long-term plans. New players should be able to win some games after a brief warm-up.',
-    recommendedAudience:
-      'Brand-new RingRift players and casual board-gamers who want a forgiving opponent while they internalise the rules.',
-    notes:
-      'Primary calibration anchor for new players on square8 2-player (see AI_HUMAN_CALIBRATION_GUIDE.md Template A).',
+      'A quick opponent for trying a plan and learning what makes a move valuable.',
+    recommendedAudience: 'Learning the rules',
   },
   {
     id: 3,
-    name: 'Casual (D3 – Tactical AI)',
-    shortDescription:
-      'Entry-level tactical AI that sees short threats but still gives learners room to recover.',
+    name: 'Casual',
+    shortDescription: 'The method depends on the board and number of players.',
     detailedDescription:
-      'Backed by the canonical D3 minimax profile (heuristic evaluation only). Sees short tactical sequences and avoids many one-move blunders, but remains beatable through deeper planning, resource management, and complex multi-threat positions.',
-    recommendedAudience:
-      'Players who can reliably beat D2 and want a slightly tougher but still relaxed experience.',
-    notes:
-      'Canonical ladder tier: minimax (non-neural). Search budget and randomness are tuned per board/profile.',
+      'On small two-player boards D3 scores moves directly. Other setups can use a search and may need a model.',
+    recommendedAudience: 'Short practice games',
   },
   {
     id: 4,
-    name: 'Challenging (D4 – Tactical AI)',
-    shortDescription:
-      'Sharper tactical AI that punishes obvious mistakes and wins many close games.',
+    name: 'Challenging',
+    shortDescription: 'Tries possible replies before choosing a move.',
     detailedDescription:
-      'Backed by the canonical D4 minimax profile (NNUE evaluation). Sees short tactics, avoids most outright blunders, and reliably converts clear material or territory advantages. Stronger casual players should find this engaging but still winnable.',
-    recommendedAudience:
-      'Intermediate RingRift players and experienced abstract-board-game players (e.g. club-night Chess or Go strength).',
-    notes:
-      'Key calibration anchor for “intermediate” difficulty on square8 2-player (see AI_HUMAN_CALIBRATION_GUIDE.md Template B).',
+      'Practice looking ahead before you leave a tall stack exposed. Some D4 configurations need a trained model.',
+    recommendedAudience: 'Intermediate tactical practice',
   },
   {
     id: 5,
-    name: 'Tough (D5 – Neural AI)',
-    shortDescription: 'Neural AI with better global planning than the tactical tiers.',
+    name: 'Tough',
+    shortDescription: 'Explores candidate moves and their replies.',
     detailedDescription:
-      'Backed by the canonical D5 Descent profile (neural search). Plays with stronger global planning than minimax tiers, improving midgame conversion and reducing unforced mistakes while remaining within reasonable budgets.',
-    recommendedAudience:
-      'Players who beat D4 consistently and want a demanding but not yet “expert” opponent.',
-    notes: 'Canonical ladder tier: Descent (neural).',
+      'Try the same opening at D4 and D5. The search method and model requirements depend on your board and player count.',
+    recommendedAudience: 'Planning ahead',
   },
   {
     id: 6,
-    name: 'Advanced (D6 – Neural AI)',
-    shortDescription: 'Stronger neural AI with a higher search budget and steadier long-term play.',
+    name: 'Advanced',
+    shortDescription: 'Practice finding strong replies against a model-guided search.',
     detailedDescription:
-      'Backed by the canonical D6 Descent profile (neural search with higher budget). Avoids most obvious tactical shots, punishes over-extensions, and steadily converts small advantages over many moves.',
-    recommendedAudience:
-      'Strong club-level abstract-game players and advanced RingRift players who already handle D4 comfortably.',
-    notes:
-      'Primary “advanced” calibration anchor on square8 2-player (see AI_HUMAN_CALIBRATION_GUIDE.md Templates B/C).',
+      'A model must be present and pass the startup check for your board and player count.',
+    recommendedAudience: 'Practicing against neural search',
   },
   {
     id: 7,
-    name: 'Expert (D7 – Search AI)',
-    shortDescription: 'High-budget search AI that punishes mistakes quickly.',
+    name: 'Expert',
+    shortDescription: 'Uses Monte Carlo tree search to explore possible turns.',
     detailedDescription:
-      'Backed by the canonical D7 MCTS profile (heuristic-only, no neural guidance). Plays with high tactical awareness and strong conversion, and will quickly capitalise on poor trades or slow play.',
-    recommendedAudience:
-      'Very strong regular players who beat D6 at a healthy rate but are not yet ready for the full D8 challenge.',
-    notes: 'Canonical ladder tier: MCTS (heuristic-only).',
+      'D7 tries out continuations before committing to a move. Some configurations also use a trained model. A turn can include several searches.',
+    recommendedAudience: 'Longer practice games',
   },
   {
     id: 8,
-    name: 'Strong Expert (D8 – Neural Search AI)',
-    shortDescription:
-      'Strong search-based neural AI intended as the top calibrated tier for most humans.',
+    name: 'Strong Expert',
+    shortDescription: 'Combines tree search with a trained model.',
     detailedDescription:
-      'Backed by the canonical D8 MCTS profile (neural guidance with large search budget). Rarely blunders outright, converts small advantages, and punishes greedy territory or elimination attempts. Even very strong human players should find sustaining a high win rate difficult.',
-    recommendedAudience:
-      'Very strong RingRift players and serious abstract-game enthusiasts who want a near‑expert challenge.',
-    notes:
-      'Top calibrated tier in the current square8 2-player ladder (see AI_HUMAN_CALIBRATION_GUIDE.md Template C).',
+      'D8 uses a model to help choose which branches to explore. Compare it with D7 on the same board.',
+    recommendedAudience: 'Comparing search styles',
   },
   {
     id: 9,
-    name: 'Elite (D9 – Neural Network AI)',
-    shortDescription: 'Top-end neural network AI for expert players and engine stress tests.',
+    name: 'Elite',
+    shortDescription: 'An experimental level with a board-specific search.',
     detailedDescription:
-      'Backed by the canonical D9 Gumbel MCTS profile (neural guidance with a large budget). It is a high ladder tier, but it is not a calibrated human Elo claim.',
-    recommendedAudience:
-      'Expert players who want to test themselves against the strongest public ladder tiers.',
-    notes:
-      'Experimental tier; unrated against human benchmarks. Canonical ladder tier: Gumbel MCTS (neural).',
+      'This level uses neural guidance. The search method can change between two-player and multiplayer games.',
+    recommendedAudience: 'Testing a different search',
+    notes: 'Experimental and unrated. This level is outside the calibration study.',
   },
   {
     id: 10,
-    name: 'Max Challenge (D10 – Neural Network AI)',
-    shortDescription: 'Maximum public difficulty and the strongest available engine tier.',
+    name: 'Max Challenge',
+    shortDescription: 'The highest numbered level. Allow extra thinking time.',
     detailedDescription:
-      'Backed by the canonical D10 Gumbel MCTS profile (largest public search budget). Intended for stress-testing high-level play, not as a human Elo rating.',
-    recommendedAudience:
-      'Strong players and AI testers who want the strongest public challenge tier.',
-    notes:
-      'Unrated tier outside the calibration guide. Canonical ladder tier: Gumbel MCTS (neural).',
+      'A single turn can involve several slow decisions. The strength difference from D7 through D9 is still being tested.',
+    recommendedAudience: 'Patient players',
+    notes: 'Unrated. This level is outside the calibration study.',
   },
 ];
 

@@ -1,0 +1,102 @@
+import { expect, test } from '@playwright/test';
+
+test('teaching scenarios ask before starting with a weaker opponent', async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'ringrift_onboarding',
+      JSON.stringify({ hasSeenWelcome: true, hasCompletedFirstGame: true, gamesPlayed: 1 })
+    )
+  );
+  const probes: URL[] = [];
+  const moves: string[] = [];
+  await page.route('**/sandbox/ai/ladder/health*', (route) => {
+    probes.push(new URL(route.request().url()));
+    return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  });
+  await page.route('**/sandbox/ai/move*', (route) => {
+    moves.push(route.request().url());
+    return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  });
+  await page.goto('/sandbox');
+  await page.getByRole('button', { name: /Debug/ }).first().click();
+  const setup = page.getByRole('button', { name: /Browse Scenarios/ });
+  const choose = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  const load = async () => {
+    await setup.click();
+    await page.getByRole('button', { name: 'Load', exact: true }).first().click();
+    await expect(choose).toBeVisible({ timeout: 5000 });
+    await expect(choose).toContainText('weaker local AI');
+  };
+  await load();
+  await page.keyboard.press('Escape');
+  await expect(choose).toHaveCount(0);
+  await expect(setup).toBeVisible();
+  await load();
+  await choose.getByRole('button', { name: /Play with weaker local AI/ }).click();
+  await expect(page.getByRole('button', { name: 'Reset Scenario' })).toBeVisible();
+  await expect(page.getByText('Weaker local AI', { exact: true }).first()).toBeVisible();
+  expect(probes.map((url) => url.searchParams.get('numPlayers'))).toEqual(['2', '2']);
+  expect(moves).toEqual([]);
+});
+
+test('slow opponent check can be cancelled with the keyboard before a game starts', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 780 });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'ringrift_onboarding',
+      JSON.stringify({ hasSeenWelcome: true, hasCompletedFirstGame: true, gamesPlayed: 1 })
+    )
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requests = 0;
+  await page.route('**/sandbox/ai/ladder/health*', async (route) => {
+    requests++;
+    if (requests === 1) await gate;
+    await route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  });
+  await page.goto('/sandbox');
+  const start = page.getByRole('button', { name: /Human vs AI/i }).first();
+  await start.click();
+  try {
+    await expect.poll(() => requests).toBe(1);
+    await expect(start).toBeDisabled();
+    const cancel = page.getByRole('button', { name: 'Cancel check' });
+    await expect(cancel).toBeInViewport();
+    await cancel.press('Enter');
+    await expect(start).toBeEnabled();
+  } finally {
+    release();
+  }
+  await start.click();
+  const dialog = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  await expect(dialog).toHaveCount(1);
+  expect(requests).toBe(2);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  await expect(page.getByTestId('board-view')).toHaveCount(0);
+});
+
+test('a direct AI preset asks exactly once and starts only after consent', async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem('ringrift_onboarding', JSON.stringify({ hasSeenWelcome: true }))
+  );
+  let checks = 0;
+  await page.route('**/sandbox/ai/ladder/health*', (route) => {
+    checks++;
+    return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  });
+  await page.goto('/sandbox?preset=sq8-1h-1ai');
+  const choose = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  await expect(choose).toBeVisible();
+  await expect(page.getByTestId('board-view')).toHaveCount(0);
+  await choose.getByRole('button', { name: 'Play with weaker local AI' }).click();
+  await expect(page.getByTestId('board-view')).toBeVisible();
+  await expect(choose).toHaveCount(0);
+  expect(checks).toBe(1);
+});

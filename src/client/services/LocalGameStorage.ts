@@ -69,6 +69,37 @@ function generateId(): string {
   return `local-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 }
 
+// Old clients used synced=true to suppress uploads of private recordings.
+// Only a receipt for an uploadable game makes the local copy disposable.
+function allowsSync(metadata: LocalGameRecord['metadata']): boolean {
+  return (
+    !!metadata &&
+    metadata.localOnly !== true &&
+    metadata.skipServerSync !== true &&
+    metadata.syncPolicy !== 'local_only'
+  );
+}
+
+// IndexedDB can still abort (for instance at quota) after a successful request.
+// Read the result only when the entire transaction has committed.
+async function withStore<T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore) => () => T
+): Promise<T> {
+  const db = await openDatabase();
+  try {
+    const result = await new Promise<() => T>((resolve, reject) => {
+      const tx = db.transaction([STORE_NAME], mode);
+      tx.onabort = () => reject(tx.error ?? new Error('Game storage transaction aborted'));
+      const read = run(tx.objectStore(STORE_NAME));
+      tx.oncomplete = () => resolve(read);
+    });
+    return result();
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Store a game locally in IndexedDB.
  */
@@ -79,9 +110,6 @@ export async function storeGameLocally(
   metadata: LocalGameRecord['metadata']
 ): Promise<{ success: boolean; id: string }> {
   try {
-    const db = await openDatabase();
-    const shouldQueueForSync =
-      metadata.skipServerSync !== true && metadata.syncPolicy !== 'local_only';
     const record: LocalGameRecord = {
       id: generateId(),
       initialState,
@@ -89,25 +117,12 @@ export async function storeGameLocally(
       moves,
       metadata,
       createdAt: new Date().toISOString(),
-      synced: !shouldQueueForSync,
+      synced: false,
     };
 
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const request = store.add(record);
-
-      request.onsuccess = () => {
-        resolve({ success: true, id: record.id });
-      };
-
-      request.onerror = () => {
-        reject(new Error('Failed to store game locally'));
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
+    return await withStore('readwrite', (store) => {
+      store.add(record);
+      return () => ({ success: true, id: record.id });
     });
   } catch (error) {
     console.error('[LocalGameStorage] Failed to store game:', error);
@@ -115,37 +130,64 @@ export async function storeGameLocally(
   }
 }
 
+export type GuestGameSummary = Pick<LocalGameRecord, 'id' | 'createdAt'> & {
+  boardType: string;
+  numPlayers: number;
+  totalMoves: number;
+};
+
+function guestSave(record: LocalGameRecord): boolean {
+  const data = record.metadata;
+  return !!data && (data.localOnly === true || data.syncPolicy === 'local_only');
+}
+
+// Read one page of summaries on explicit request only. Never expose a queued
+// account upload to a guest, including after that account signs out.
+export function listGuestGames(offset = 0, limit = 8): Promise<GuestGameSummary[]> {
+  return withStore('readonly', (store) => {
+    const page: GuestGameSummary[] = [];
+    const request = store.index('createdAt').openCursor(null, 'prev');
+    let seen = 0;
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value as LocalGameRecord;
+      if (guestSave(record) && seen++ >= offset) {
+        page.push({
+          id: record.id,
+          createdAt: record.createdAt,
+          boardType: record.metadata.boardType,
+          numPlayers: record.metadata.numPlayers,
+          totalMoves: record.moves?.length ?? 0,
+        });
+      }
+      if (page.length < limit) cursor.continue();
+    };
+    return () => page;
+  });
+}
+
+export function getGuestGame(id: string): Promise<LocalGameRecord | null> {
+  return withStore('readonly', (store) => {
+    const request = store.get(id);
+    return () => {
+      const row = request.result as LocalGameRecord | undefined;
+      return row && guestSave(row) ? row : null;
+    };
+  });
+}
+
 /**
  * Get all unsynced games from local storage.
  */
 export async function getUnsyncedGames(): Promise<LocalGameRecord[]> {
   try {
-    const db = await openDatabase();
-
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readonly');
-      const store = transaction.objectStore(STORE_NAME);
+    return await withStore('readonly', (store) => {
       const request = store.getAll();
-
-      request.onsuccess = () => {
-        const allRecords = request.result as LocalGameRecord[];
-        resolve(
-          allRecords.filter(
-            (record) =>
-              record.synced === false &&
-              record.metadata?.skipServerSync !== true &&
-              record.metadata?.syncPolicy !== 'local_only'
-          )
+      return () =>
+        (request.result as LocalGameRecord[]).filter(
+          (record) => record.synced === false && allowsSync(record.metadata)
         );
-      };
-
-      request.onerror = () => {
-        reject(new Error('Failed to get unsynced games'));
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
     });
   } catch (error) {
     console.error('[LocalGameStorage] Failed to get unsynced games:', error);
@@ -158,32 +200,17 @@ export async function getUnsyncedGames(): Promise<LocalGameRecord[]> {
  */
 export async function markGameSynced(id: string): Promise<boolean> {
   try {
-    const db = await openDatabase();
-
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const getRequest = store.get(id);
-
-      getRequest.onsuccess = () => {
-        const record = getRequest.result as LocalGameRecord | undefined;
-        if (record) {
-          record.synced = true;
-          const putRequest = store.put(record);
-          putRequest.onsuccess = () => resolve(true);
-          putRequest.onerror = () => reject(new Error('Failed to mark game synced'));
-        } else {
-          resolve(false);
+    return await withStore('readwrite', (store) => {
+      const request = store.get(id);
+      let found = false;
+      request.onsuccess = () => {
+        const record = request.result as LocalGameRecord | undefined;
+        if (record && allowsSync(record.metadata)) {
+          store.put({ ...record, synced: true });
+          found = true;
         }
       };
-
-      getRequest.onerror = () => {
-        reject(new Error('Failed to get game for syncing'));
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
+      return () => found;
     });
   } catch (error) {
     console.error('[LocalGameStorage] Failed to mark game synced:', error);
@@ -196,24 +223,9 @@ export async function markGameSynced(id: string): Promise<boolean> {
  */
 export async function deleteGame(id: string): Promise<boolean> {
   try {
-    const db = await openDatabase();
-
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const request = store.delete(id);
-
-      request.onsuccess = () => {
-        resolve(true);
-      };
-
-      request.onerror = () => {
-        reject(new Error('Failed to delete game'));
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
+    return await withStore('readwrite', (store) => {
+      store.delete(id);
+      return () => true;
     });
   } catch (error) {
     console.error('[LocalGameStorage] Failed to delete game:', error);
@@ -225,37 +237,7 @@ export async function deleteGame(id: string): Promise<boolean> {
  * Get the count of pending (unsynced) games.
  */
 export async function getPendingCount(): Promise<number> {
-  try {
-    const db = await openDatabase();
-
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readonly');
-      const store = transaction.objectStore(STORE_NAME);
-      const request = store.getAll();
-
-      request.onsuccess = () => {
-        const allRecords = request.result as LocalGameRecord[];
-        const pendingCount = allRecords.filter(
-          (record) =>
-            record.synced === false &&
-            record.metadata?.skipServerSync !== true &&
-            record.metadata?.syncPolicy !== 'local_only'
-        ).length;
-        resolve(pendingCount);
-      };
-
-      request.onerror = () => {
-        reject(new Error('Failed to count pending games'));
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
-    });
-  } catch (error) {
-    console.error('[LocalGameStorage] Failed to count pending games:', error);
-    return 0;
-  }
+  return (await getUnsyncedGames()).length;
 }
 
 /**
@@ -263,14 +245,11 @@ export async function getPendingCount(): Promise<number> {
  */
 export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
   try {
-    const db = await openDatabase();
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - daysOld);
     const cutoffIso = cutoffDate.toISOString();
 
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([STORE_NAME], 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
+    return await withStore('readwrite', (store) => {
       const request = store.openCursor();
 
       let deletedCount = 0;
@@ -279,7 +258,11 @@ export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
         const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;
         if (cursor) {
           const record = cursor.value as LocalGameRecord;
-          if (record.synced === true && record.createdAt < cutoffIso) {
+          if (
+            record.synced === true &&
+            allowsSync(record.metadata) &&
+            record.createdAt < cutoffIso
+          ) {
             cursor.delete();
             deletedCount++;
           }
@@ -287,14 +270,7 @@ export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
         }
       };
 
-      request.onerror = () => {
-        reject(new Error('Failed to cleanup synced games'));
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-        resolve(deletedCount);
-      };
+      return () => deletedCount;
     });
   } catch (error) {
     console.error('[LocalGameStorage] Failed to cleanup synced games:', error);

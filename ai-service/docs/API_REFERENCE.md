@@ -27,6 +27,21 @@
 | POST   | `/ai/evaluate`          | Evaluate a position                    |
 | POST   | `/ai/evaluate_position` | Evaluate with detailed score breakdown |
 
+### Batch move selection
+
+`POST /ai/moves_batch` runs heuristic search on 1–64 positions. Both `mode`
+values (`batch` and `tensor`) use the same rules and return results in input
+order. Each entry in `player_numbers` must match the corresponding current seat.
+A completed game returns a null move. An invalid or missing move in an active
+game fails the batch.
+
+Use `device` set to `auto`, `cpu` or `cuda`. The response reports the actual
+device. An explicit CUDA request returns 503 when CUDA is unavailable or
+disabled. The compatibility fields `difficulty` and numeric `evaluation` do
+not indicate ladder strength or a measured score. The response marks
+`difficulty_applied` and `evaluation_available` false. Use `/ai/move` for
+ladder play and retain its model and fallback evidence.
+
 ### AI Choice Endpoints
 
 These mirror TypeScript decision heuristics used during choice phases.

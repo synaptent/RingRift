@@ -344,7 +344,6 @@ export { chooseLocalMoveFromCandidates } from './localAIMoveSelection';
 // Location: territoryBorders.ts
 // Territory border marker enumeration
 
-export type { TerritoryBorderMode, TerritoryBorderOptions } from './territoryBorders';
 export { getBorderMarkerPositionsForRegion } from './territoryBorders';
 
 // =============================================================================
@@ -367,6 +366,7 @@ export {
   validateSkipPlacement as validateSkipPlacementAggregate,
   // Enumeration
   enumeratePlacementPositions,
+  enumeratePlacementOptions,
   evaluateSkipPlacementEligibility as evaluateSkipPlacementEligibilityAggregate,
   // Mutation
   applyPlacementOnBoard as applyPlacementOnBoardAggregate,
@@ -493,8 +493,6 @@ export type {
   TerritoryProcessApplicationOutcome as TerritoryAggregateProcessApplicationOutcome,
   TerritoryEliminationScope as TerritoryAggregateEliminationScope,
   EliminateRingsFromStackOutcome as TerritoryAggregateEliminateRingsOutcome,
-  TerritoryBorderMode as TerritoryAggregateBorderMode,
-  TerritoryBorderOptions as TerritoryAggregateBorderOptions,
 } from './aggregates/TerritoryAggregate';
 
 export {

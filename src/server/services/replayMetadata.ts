@@ -1,0 +1,144 @@
+import { readFinalScore, matchesFinalScore } from '../../shared/engine/finalScore';
+import type { PlayerRecordInfo } from '../../shared/types/gameRecord';
+import type { GameResult, RulesOptions } from '../../shared/types/game';
+
+export function readGameSnapshot(data: unknown): Record<string, unknown> {
+  if (data == null) return {};
+  const value = typeof data === 'string' ? JSON.parse(data) : data;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Invalid saved game snapshot');
+  return value;
+}
+
+/** Project only the public replay inputs, never the internal session snapshot. */
+export function replayMetadata(game: {
+  status: string;
+  rngSeed?: number | null;
+  gameState?: unknown;
+  finalState?: unknown;
+  outcome?: string | null;
+  finalScore?: unknown;
+  maxPlayers?: number;
+}) {
+  const state = readGameSnapshot(game.gameState);
+  const final = readGameSnapshot(game.finalState);
+  const source = (state.rulesOptions ?? final.rulesOptions) as RulesOptions | undefined;
+  const rulesOptions: RulesOptions = {};
+  // The recorded protocol is required to reconstruct a result from the moves.
+  // Private turn observations themselves are never replay inputs.
+  if (source?.turnProtocol === 'explicit-v2') rulesOptions.turnProtocol = source.turnProtocol;
+  if (source?.departureProtocol === 'r185-v1' && source.turnProtocol === 'explicit-v2')
+    rulesOptions.departureProtocol = source.departureProtocol;
+  if (typeof source?.swapRuleEnabled === 'boolean')
+    rulesOptions.swapRuleEnabled = source.swapRuleEnabled;
+  if (source?.ringsPerPlayer !== undefined && Number.isInteger(source.ringsPerPlayer))
+    rulesOptions.ringsPerPlayer = source.ringsPerPlayer;
+  if (source?.lpsRoundsRequired !== undefined && Number.isInteger(source.lpsRoundsRequired))
+    rulesOptions.lpsRoundsRequired = source.lpsRoundsRequired;
+  const seed = game.rngSeed ?? state.rngSeed ?? final.rngSeed;
+  const config = {
+    ...(typeof seed === 'number' && Number.isInteger(seed) && { rngSeed: seed }),
+    ...(Object.keys(rulesOptions).length > 0 && { rulesOptions }),
+  };
+  if (!['completed', 'abandoned', 'finished'].includes(game.status)) return config;
+  const saved = (state.result ?? final.gameResult ?? state.gameResult) as GameResult | undefined;
+  const reason =
+    saved?.reason ?? game.outcome ?? (game.status === 'abandoned' ? 'abandonment' : undefined);
+  if (!reason) return config;
+  const winner = saved?.winner !== undefined ? saved.winner : final.winner;
+  if (
+    winner != null &&
+    (typeof winner !== 'number' ||
+      !Number.isInteger(winner) ||
+      winner < 1 ||
+      winner > (game.maxPlayers ?? 4))
+  ) {
+    throw new Error('Invalid saved winner seat');
+  }
+  // Listing and account views only need the outcome. History and export
+  // explicitly select finalScore and must reconcile both durable copies.
+  let finalScore: GameResult['finalScore'] | undefined;
+  if ('finalScore' in game && game.maxPlayers !== undefined) {
+    const stored = readFinalScore(game.finalScore, game.maxPlayers);
+    const fromResult = readFinalScore(saved?.finalScore, game.maxPlayers);
+    if (stored && fromResult && !matchesFinalScore(stored, fromResult))
+      throw new Error('Saved score disagrees with result');
+    finalScore = stored ?? fromResult;
+  }
+  return {
+    ...config,
+    result: { reason, ...(winner !== undefined && { winner }), ...(finalScore && { finalScore }) },
+  };
+}
+
+/**
+ * Hosted bots have a stable id based on the ORIGINAL seat. A swap changes
+ * the seat in the engine, not the owner of a previously granted consent.
+ * Never project the offer, host id, or internal error into replay data.
+ */
+export function replayOpponents(
+  game: { id: string; maxPlayers: number; gameState: unknown },
+  totalMoves: number
+): PlayerRecordInfo[] {
+  const state = readGameSnapshot(game.gameState);
+  const config = state.aiOpponents as
+    | { count?: number; difficulty?: number[]; mode?: string; aiTypes?: string[]; aiType?: string }
+    | undefined;
+  const count = config?.count;
+  if (!config || !count) return [];
+  if (!Number.isInteger(count) || count < 1 || count > game.maxPlayers)
+    throw new Error('Invalid saved opponent count');
+  const locals = state._localOpponents;
+  const changes = state._opponentChanges;
+  if (
+    (locals !== undefined && !Array.isArray(locals)) ||
+    (changes !== undefined && !Array.isArray(changes))
+  )
+    throw new Error('Invalid saved opponent metadata');
+  const players: PlayerRecordInfo[] = [];
+  for (let i = 0; i < count; i++) {
+    const playerNumber = game.maxPlayers - count + i + 1;
+    const id = 'ai-' + game.id + '-' + playerNumber;
+    const difficulty = config.difficulty?.[i];
+    const aiType = config.aiTypes?.[i] ?? config.aiType;
+    const changed = changes?.filter((change) => change?.playerId === id) ?? [];
+    const local = config.mode === 'local_heuristic' || locals?.includes(id);
+    const localAfterMove = config.mode === 'local_heuristic' ? 0 : changed[0]?.afterMove;
+    if (
+      changed.length > 1 ||
+      (changed.length &&
+        (!local ||
+          !Number.isSafeInteger(localAfterMove) ||
+          localAfterMove < 0 ||
+          localAfterMove > totalMoves))
+    )
+      throw new Error('Invalid saved opponent transition');
+    players.push({
+      playerNumber,
+      playerType: 'ai',
+      ...(local
+        ? {
+            username:
+              localAfterMove > 0
+                ? 'Local AI (after move ' + localAfterMove + ')'
+                : 'Local AI (weaker)',
+            aiMode: 'local_heuristic' as const,
+            ...(difficulty != null && { requestedDifficulty: difficulty }),
+            ...(localAfterMove !== undefined && { localAfterMove }),
+          }
+        : {
+            username:
+              difficulty != null ? 'AI (Level ' + difficulty + ')' : 'AI Player ' + playerNumber,
+            aiMode: 'service' as const,
+            ...(difficulty != null && { aiDifficulty: difficulty }),
+            ...(typeof aiType === 'string' && { aiType }),
+          }),
+    });
+  }
+  if (
+    locals?.some((id) => !players.some((p) => id === 'ai-' + game.id + '-' + p.playerNumber)) ||
+    changes?.some((change) => !locals?.includes(change?.playerId))
+  )
+    throw new Error('Unknown saved local opponent');
+  return players;
+}

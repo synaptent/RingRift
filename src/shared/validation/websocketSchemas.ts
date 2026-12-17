@@ -128,7 +128,9 @@ const NumericRangeSchema = z
 const MatchmakingPreferencesSchema = z.object({
   boardType: BoardTypeSchema,
   ratingRange: NumericRangeSchema,
-  timeControl: NumericRangeSchema,
+  timeControl: NumericRangeSchema.refine(({ min, max }) => min >= 60 && max <= 7200, {
+    message: 'Choose a clock between 60 and 7200 seconds.',
+  }),
 });
 
 /**
@@ -232,6 +234,13 @@ export const GameStateUpdateMetaSchema = z.object({
 export const WebSocketPayloadSchemas = {
   join_game: JoinGamePayloadSchema,
   leave_game: LeaveGamePayloadSchema,
+  ai_fallback_response: z
+    .object({
+      gameId: z.string().min(1).max(128),
+      offerId: z.string().uuid(),
+      action: z.enum(['retry', 'local']),
+    })
+    .strict(),
   player_move: PlayerMovePayloadSchema,
   player_move_by_id: PlayerMoveByIdPayloadSchema,
   chat_message: ChatMessagePayloadSchema,

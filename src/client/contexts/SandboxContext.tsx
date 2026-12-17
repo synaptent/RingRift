@@ -20,6 +20,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { sandboxMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { BoardType, GameState, PlayerChoice, Position } from '../../shared/types/game';
 import {
@@ -215,7 +216,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const STALL_TIMEOUT_MS = 8000;
+    const LOCAL_STALL_TIMEOUT_MS = 8000;
     const POLL_INTERVAL_MS = 1000;
 
     const id = window.setInterval(() => {
@@ -239,7 +240,11 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
           return null;
         }
 
-        if (now - last > STALL_TIMEOUT_MS) {
+        const allowance =
+          current.aiProfile?.mode === 'service'
+            ? sandboxMoveTimeoutMs(current.aiProfile.difficulty)
+            : LOCAL_STALL_TIMEOUT_MS;
+        if (now - last > allowance) {
           return (
             prevWarning ??
             'Potential AI stall detected: sandbox AI has not advanced the game state for several seconds while an AI player is to move.'

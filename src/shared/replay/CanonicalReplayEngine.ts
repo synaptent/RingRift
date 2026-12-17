@@ -26,6 +26,9 @@ import {
   type DecisionHandler,
   type AdapterMoveResult,
 } from '../../server/game/turn/TurnEngineAdapter';
+import { createLpsTrackingState } from '../engine/lpsTracking';
+import { startsNextTurn, trackTurnStartLps } from '../engine/turnStartLps';
+import { scorePosition } from '../engine/finalScore';
 import { hashGameStateSHA256 } from '../engine';
 import { evaluateVictory, type VictoryResult } from '../engine';
 import { createInitialGameState } from '../engine/initialState';
@@ -62,6 +65,7 @@ export interface ReplayStepResult {
  * Options for creating a CanonicalReplayEngine.
  */
 export interface CanonicalReplayEngineOptions {
+  strictReplay?: boolean;
   /** Game ID for tracking */
   gameId: string;
 
@@ -73,6 +77,9 @@ export interface CanonicalReplayEngineOptions {
 
   /** Optional initial state (if not provided, creates fresh state) */
   initialState?: unknown;
+  /** Resume a previously verified explicit-v2 prefix. An initialState starts
+   * a new recording and deliberately drops its move list. */
+  resumeSnapshot?: SerializedGameState;
 
   /** Optional debug hook called before/after each move */
   debugHook?: (label: string, state: GameState) => void;
@@ -124,6 +131,8 @@ export class CanonicalReplayEngine {
   private readonly adapter: TurnEngineAdapter;
   private debugHook: ((label: string, state: GameState) => void) | undefined;
   private appliedMoveCount = 0;
+  private readonly lps = createLpsTrackingState();
+  private terminalResult?: GameResult;
 
   constructor(options: CanonicalReplayEngineOptions) {
     const { gameId, boardType, numPlayers, initialState, debugHook } = options;
@@ -134,7 +143,25 @@ export class CanonicalReplayEngine {
     };
 
     // Initialize state
-    if (initialState && typeof initialState === 'object') {
+    if (options.resumeSnapshot) {
+      const saved = options.resumeSnapshot;
+      if (
+        !options.strictReplay ||
+        initialState !== undefined ||
+        saved.rulesOptions?.turnProtocol !== 'explicit-v2' ||
+        saved.gameId !== gameId ||
+        saved.gameStatus !== 'active' ||
+        saved.board.type !== boardType ||
+        saved.players.length !== numPlayers ||
+        !saved.moveHistory?.length ||
+        saved.turnNumber !== saved.moveHistory.length + 1 ||
+        saved.moveHistory.some((m, i) => m.moveNumber !== i + 1)
+      ) {
+        throw new Error('Invalid explicit-v2 replay checkpoint');
+      }
+      this.currentState = deserializeGameState(saved);
+      this.appliedMoveCount = saved.moveHistory.length;
+    } else if (initialState && typeof initialState === 'object') {
       const sanitized = this.sanitizeInitialState(initialState);
 
       // If the caller passed a live GameState (with Map-backed board fields),
@@ -188,6 +215,7 @@ export class CanonicalReplayEngine {
       decisionHandler,
       debugHook: debugProxy,
       replayMode: true,
+      strictReplay: options.strictReplay ?? false,
     });
   }
 
@@ -267,9 +295,8 @@ export class CanonicalReplayEngine {
     this.debugHook?.(`before-applyMove-${this.appliedMoveCount + 1}`, this.currentState);
 
     try {
+      if (this.isGameOver()) throw new Error('Cannot replay another action after game over');
       const result: AdapterMoveResult = await this.adapter.processMove(move);
-
-      this.appliedMoveCount += 1;
 
       if (!result.success) {
         return {
@@ -281,6 +308,7 @@ export class CanonicalReplayEngine {
         };
       }
 
+      this.appliedMoveCount += 1;
       // IMPORTANT: Append the move to moveHistory for accurate phase transition
       // logic. The orchestrator's computeHadAnyActionThisTurn relies on moveHistory
       // to decide whether to enter forced_elimination phase. Without this, replay
@@ -305,10 +333,29 @@ export class CanonicalReplayEngine {
         );
       }
 
+      let victoryResult = result.victoryResult;
+      if (!victoryResult && startsNextTurn(this.currentState, move)) {
+        const winner = trackTurnStartLps(this.currentState, this.lps);
+        if (winner !== undefined) {
+          this.currentState = {
+            ...this.currentState,
+            winner,
+            gameStatus: 'completed',
+            currentPhase: 'game_over',
+          };
+          victoryResult = {
+            winner,
+            reason: 'last_player_standing',
+            finalScore: scorePosition(this.currentState),
+          };
+        }
+      }
+      // A stack strike or movement onto a marker can consume the final
+      // ring. R075 still requires explicit line and territory actions.
+      // Only evaluate a fallback result once the adapter ended the game.
+      victoryResult ??= this.getVictoryResult() ?? undefined;
+      if (victoryResult) this.terminalResult = victoryResult;
       this.debugHook?.(`after-applyMove-${this.appliedMoveCount}`, this.currentState);
-
-      // Check for victory via orchestrator result or explicit evaluation
-      const victoryResult = result.victoryResult || this.evaluateVictoryIfNeeded();
 
       const stepResult: ReplayStepResult = {
         success: true,
@@ -341,6 +388,7 @@ export class CanonicalReplayEngine {
       return null;
     }
 
+    if (this.terminalResult) return this.terminalResult;
     const verdict = evaluateVictory(this.currentState);
     if (!verdict.isGameOver) {
       return null;
@@ -392,6 +440,12 @@ export class CanonicalReplayEngine {
 
     // Clear any existing history to ensure clean replay
     if (Array.isArray(sanitized.moveHistory)) {
+      if (
+        sanitized.moveHistory.length &&
+        (sanitized.rulesOptions as GameState['rulesOptions'])?.turnProtocol === 'explicit-v2'
+      ) {
+        throw new Error('Use resumeSnapshot for a recorded explicit-v2 prefix');
+      }
       sanitized.moveHistory = [];
     }
     if (Array.isArray(sanitized.history)) {
@@ -399,36 +453,6 @@ export class CanonicalReplayEngine {
     }
 
     return sanitized;
-  }
-
-  /**
-   * Evaluate victory if the game appears to be in a terminal state.
-   */
-  private evaluateVictoryIfNeeded(): GameResult | undefined {
-    // Fast path: explicit terminal status
-    if (
-      this.currentState.gameStatus !== 'completed' &&
-      this.currentState.gameStatus !== 'abandoned'
-    ) {
-      // Additional terminal guard for ANM/LPS: if the board is bare (no stacks)
-      // and all players have zero rings in hand, apply stalemate detection.
-      // When stacks exist, the game is NOT terminal - players with stacks can
-      // always act (via movement/capture or forced elimination per RR-CANON-R072).
-      const hasStacks = this.currentState.board.stacks.size > 0;
-      if (!hasStacks) {
-        const allZeroRings = this.currentState.players.every((p) => p.ringsInHand <= 0);
-        if (allZeroRings) {
-          // Bare board with no rings in hand - apply stalemate tiebreakers.
-          this.currentState = {
-            ...this.currentState,
-            currentPhase: 'game_over',
-            gameStatus: 'completed',
-          };
-        }
-      }
-    }
-
-    return this.getVictoryResult() ?? undefined;
   }
 
   /**

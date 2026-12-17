@@ -1,5 +1,6 @@
+import { serveClientAssets, serveClientRoute } from './middleware/serveClientRoute';
 import * as Sentry from '@sentry/node';
-import express, { type Request, type Response, type NextFunction } from 'express';
+import express, { type Request, type Response } from 'express';
 import { createServer } from 'http';
 import path from 'path';
 import compression from 'compression';
@@ -12,6 +13,7 @@ import { apiRequestLogger } from './middleware/requestLogger';
 import { securityMiddleware } from './middleware/securityHeaders';
 import { metricsMiddleware } from './middleware/metricsMiddleware';
 import { logger } from './utils/logger';
+import { RatingService } from './services/RatingService';
 import { connectDatabase, disconnectDatabase, getDatabaseClient } from './database/connection';
 import { connectRedis, disconnectRedis } from './cache/redis';
 import {
@@ -38,6 +40,22 @@ const app = express();
 const server = createServer(app);
 let metricsServer: ReturnType<typeof createServer> | null = null;
 let retentionService: DataRetentionService | null = null;
+let ratingTimer: ReturnType<typeof setInterval> | undefined;
+let ratingRecovery: Promise<void> | undefined;
+function recoverRatings(): void {
+  if (ratingRecovery) return;
+  ratingRecovery = RatingService.retryPendingRatings()
+    .then((count) => {
+      if (count) logger.info('Recovered pending game ratings', { count });
+    })
+    .catch((error) => {
+      logger.error('Pending rating recovery failed', { error });
+    })
+    .finally(() => {
+      ratingRecovery = undefined;
+    });
+}
+
 let retentionTimerId: ReturnType<typeof setTimeout> | null = null;
 
 /**
@@ -278,7 +296,7 @@ function startMetricsServer(host: string): void {
 const clientBuildPath = path.resolve(__dirname, '../../client');
 
 if (config.isProduction) {
-  app.use(express.static(clientBuildPath));
+  app.use(serveClientAssets(clientBuildPath));
 }
 
 // WebSocket setup
@@ -290,19 +308,7 @@ app.use('/api', setupRoutes(wsServer));
 if (config.isProduction) {
   // Express 5 uses path-to-regexp v8, which no longer accepts a bare "*" path.
   // Use a named wildcard parameter to catch all routes for SPA fallback.
-  app.get('/{*path}', (req: Request, res: Response, next: NextFunction) => {
-    if (
-      req.path.startsWith('/api') ||
-      req.path.startsWith('/socket.io') ||
-      req.path.startsWith('/metrics') ||
-      req.path.startsWith('/health') ||
-      req.path.startsWith('/ready')
-    ) {
-      return next();
-    }
-
-    res.sendFile(path.join(clientBuildPath, 'index.html'));
-  });
+  app.get('/{*path}', serveClientRoute(clientBuildPath));
 }
 
 // Error handling
@@ -347,6 +353,9 @@ async function startServer() {
     if (prisma) {
       retentionService = createDataRetentionService(prisma);
       scheduleDataRetentionTask();
+      recoverRatings();
+      ratingTimer = setInterval(recoverRatings, 60000);
+      ratingTimer.unref();
     } else {
       logger.warn('Data retention scheduler not started: database not connected');
     }
@@ -400,7 +409,10 @@ async function startServer() {
   }
 }
 
+let shuttingDown = false;
 async function gracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   logger.info(`Received ${signal}. Starting graceful shutdown...`);
 
   // Set a hard timeout for the entire shutdown process
@@ -410,18 +422,10 @@ async function gracefulShutdown(signal: string) {
   }, 30000);
 
   try {
-    // 1. Stop accepting new connections
-    await new Promise<void>((resolve, reject) => {
-      server.close((err) => {
-        if (err) {
-          logger.warn('Error closing HTTP server:', err);
-          reject(err);
-        } else {
-          logger.info('HTTP server closed');
-          resolve();
-        }
-      });
-    });
+    // Socket.IO also closes the HTTP listener after draining upgraded sockets.
+    if (ratingTimer) clearInterval(ratingTimer);
+    await wsServer.shutdown();
+    logger.info('HTTP and WebSocket servers closed');
 
     if (metricsServer) {
       await new Promise<void>((resolve, reject) => {
@@ -437,6 +441,7 @@ async function gracefulShutdown(signal: string) {
       });
     }
 
+    await ratingRecovery;
     // 2. Cancel scheduled data retention task
     if (retentionTimerId) {
       clearTimeout(retentionTimerId);

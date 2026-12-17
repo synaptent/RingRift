@@ -79,3 +79,27 @@ describe('RingPlacementCountDialog', () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 });
+
+it('does not accept a gap in the permitted counts or a decimal', () => {
+  const onConfirm = jest.fn();
+  render(
+    <RingPlacementCountDialog
+      isOpen
+      maxCount={3}
+      legalCounts={[1, 3]}
+      defaultCount={2}
+      onConfirm={onConfirm}
+      onClose={jest.fn()}
+    />
+  );
+  const input = screen.getByLabelText('Number of rings') as HTMLInputElement;
+  expect(input.value).toBe('1');
+  for (const value of ['2', '1.5']) {
+    fireEvent.change(input, { target: { value } });
+    fireEvent.submit(input.closest('form')!);
+    expect(onConfirm).not.toHaveBeenCalled();
+  }
+  fireEvent.change(input, { target: { value: '3' } });
+  fireEvent.submit(input.closest('form')!);
+  expect(onConfirm).toHaveBeenCalledWith(3);
+});

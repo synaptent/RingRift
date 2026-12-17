@@ -1,4 +1,10 @@
-import type { DifficultyCalibrationEventPayload } from '../../shared/telemetry/difficultyCalibrationEvents';
+import { getClientEnv } from './clientEnv';
+import {
+  isCalibrationBoard,
+  isCalibrationLevel,
+  isCalibrationPlayerCount,
+  type DifficultyCalibrationEventPayload,
+} from '../../shared/telemetry/difficultyCalibrationEvents';
 import type { BoardType } from '../../shared/types/game';
 import api from '../services/api';
 
@@ -13,20 +19,8 @@ import api from '../services/api';
  * - Swallows errors; telemetry must never affect UX flow.
  */
 
-/** Vite injects client env vars via a synthetic __VITE_ENV__ object on globalThis. */
-interface ViteEnvWindow {
-  __VITE_ENV__?: Record<string, string | undefined>;
-}
-
-function getEnv(): Record<string, string | undefined> {
-  // Vite injects client env vars via a synthetic __VITE_ENV__ object on globalThis
-  // (see rulesUxTelemetry.ts and errorReporting.ts for the same pattern).
-  const viteGlobal = globalThis as unknown as ViteEnvWindow;
-  return viteGlobal.__VITE_ENV__ ?? {};
-}
-
 function isTelemetryEnabled(): boolean {
-  const env = getEnv();
+  const env = getClientEnv();
   // Default to enabled; allow explicit opt-out via
   // VITE_DIFFICULTY_CALIBRATION_TELEMETRY_ENABLED=false.
   const raw = env.VITE_DIFFICULTY_CALIBRATION_TELEMETRY_ENABLED;
@@ -38,7 +32,7 @@ function isTelemetryEnabled(): boolean {
  * Optionally log a warning in development when telemetry fails.
  */
 function logDevWarning(message: string, error: unknown, extra?: Record<string, unknown>): void {
-  const env = getEnv();
+  const env = getClientEnv();
   if (env.MODE !== 'development') return;
 
   console.warn('[DifficultyCalibrationTelemetry]', message, {
@@ -96,7 +90,7 @@ export function storeDifficultyCalibrationSession(
         boardType: session.boardType,
         numPlayers: session.numPlayers,
         difficulty: session.difficulty,
-        isCalibrationOptIn: !!session.isCalibrationOptIn,
+        isCalibrationOptIn: session.isCalibrationOptIn === true,
       })
     );
   } catch {
@@ -115,31 +109,23 @@ export function getDifficultyCalibrationSession(
   if (!storage) return null;
 
   const key = `${SESSION_STORAGE_KEY_PREFIX}${gameId}`;
-  const raw = storage.getItem(key);
-  if (!raw) return null;
-
   try {
-    const parsed = JSON.parse(raw) as Partial<DifficultyCalibrationSession> & {
-      boardType?: string;
-    };
-
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DifficultyCalibrationSession> | null;
     if (
       !parsed ||
-      typeof parsed.boardType !== 'string' ||
-      typeof parsed.numPlayers !== 'number' ||
-      !Number.isFinite(parsed.numPlayers) ||
-      parsed.numPlayers < 1 ||
-      typeof parsed.difficulty !== 'number' ||
-      !Number.isFinite(parsed.difficulty)
-    ) {
+      !isCalibrationBoard(parsed.boardType) ||
+      !isCalibrationPlayerCount(parsed.numPlayers) ||
+      !isCalibrationLevel(parsed.difficulty) ||
+      typeof parsed.isCalibrationOptIn !== 'boolean'
+    )
       return null;
-    }
-
     return {
-      boardType: parsed.boardType as BoardType,
+      boardType: parsed.boardType,
       numPlayers: parsed.numPlayers,
       difficulty: parsed.difficulty,
-      isCalibrationOptIn: !!parsed.isCalibrationOptIn,
+      isCalibrationOptIn: parsed.isCalibrationOptIn,
     };
   } catch {
     return null;
@@ -172,7 +158,7 @@ export function clearDifficultyCalibrationSession(gameId: string): void {
 export async function sendDifficultyCalibrationEvent(
   event: DifficultyCalibrationEventPayload
 ): Promise<void> {
-  if (!isTelemetryEnabled()) return;
+  if (event.isCalibrationOptIn !== true || !isTelemetryEnabled()) return;
 
   try {
     // Fire-and-forget; callers do not depend on telemetry success.

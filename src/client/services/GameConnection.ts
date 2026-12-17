@@ -1,7 +1,6 @@
 import { io, Socket } from 'socket.io-client';
-import axios from 'axios';
+import { bindSocketSession } from './socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
-import { getApiBaseUrl } from './api';
 import type {
   GameStateUpdateMessage,
   GameOverMessage,
@@ -10,6 +9,7 @@ import type {
   ChatHistoryPayload,
   JoinGamePayload,
   PlayerMovePayload,
+  PlayerMoveByIdPayload,
   PlayerChoiceResponsePayload,
   ChatMessagePayload,
   WebSocketErrorPayload,
@@ -58,31 +58,11 @@ export class SocketGameConnection implements GameConnection {
     }
   }
 
-  /**
-   * Attempt to refresh the access token using the refresh token cookie.
-   * Returns true if successful, false otherwise.
-   */
-  private async tryRefreshToken(): Promise<boolean> {
-    try {
-      const response = await axios.post(
-        `${getApiBaseUrl()}/auth/refresh`,
-        {},
-        { withCredentials: true }
-      );
-      const newToken = response.data?.data?.accessToken;
-      if (newToken) {
-        localStorage.setItem('token', newToken);
-        return true;
-      }
-    } catch {
-      // Refresh failed - token may be expired or invalid
-    }
-    return false;
-  }
+  private stopSession: (() => void) | undefined;
 
   async connect(targetGameId: string): Promise<void> {
     // If already connected to this game, do nothing.
-    if (this._gameId === targetGameId && this.socket) {
+    if (this._gameId === targetGameId && this.socket && this.status !== 'disconnected') {
       return;
     }
 
@@ -108,43 +88,17 @@ export class SocketGameConnection implements GameConnection {
       socket.emit('join_game', payload);
     };
 
+    this.stopSession = bindSocketSession(
+      socket,
+      (err) => {
+        this.handlers.onError(err);
+        this.setStatus('disconnected');
+      },
+      () => this.setStatus('reconnecting')
+    );
+
     socket.on('connect', () => {
       this._gameId = targetGameId;
-      this.setStatus('connected');
-      emitJoinGame();
-    });
-
-    socket.on('connect_error', async (err: Error) => {
-      // RR-FIX-2026-01-19: When socket connection fails due to authentication,
-      // attempt to refresh the token. The next reconnect_attempt will pick up
-      // the fresh token from localStorage.
-      const isAuthError =
-        err.message.includes('Authentication') ||
-        err.message.includes('ACCESS_DENIED') ||
-        err.message.includes('token');
-      if (isAuthError) {
-        await this.tryRefreshToken();
-      }
-
-      this.handlers.onError(err);
-      this.setStatus('disconnected');
-    });
-
-    socket.on('reconnect_attempt', () => {
-      this.setStatus('reconnecting');
-
-      // RR-FIX-2026-01-19: Update socket auth with fresh token before reconnecting.
-      // The original token may have expired during the connection, so we need to
-      // use the latest token from localStorage (which may have been refreshed by
-      // the HTTP API interceptor). Without this, reconnection fails with
-      // "Authentication failed" if the original token expired.
-      const freshToken = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-      if (freshToken && socket.auth) {
-        (socket.auth as { token?: string }).token = freshToken;
-      }
-    });
-
-    socket.on('reconnect', () => {
       this.setStatus('connected');
       emitJoinGame();
     });
@@ -245,8 +199,12 @@ export class SocketGameConnection implements GameConnection {
   }
 
   disconnect(): void {
+    this.stopSession?.();
+    this.stopSession = undefined;
     if (this.socket) {
-      this.socket.disconnect();
+      const socket = this.socket;
+      socket.disconnect();
+      socket.removeAllListeners?.();
       this.socket = null;
     }
     this._gameId = null;
@@ -256,6 +214,14 @@ export class SocketGameConnection implements GameConnection {
   submitMove(move: Move): void {
     if (!this.socket || !this._gameId) {
       console.warn('submitMove called without active socket/game');
+      return;
+    }
+
+    // This is a normal movement turn, outside the in-lock PlayerChoice flow.
+    // The same endpoints can identify several different payments or windows.
+    // Let the host re-enumerate the selected recovery in the current position.
+    if (move.type === 'recovery_slide' && move.id) {
+      this.socket.emit('player_move_by_id', { gameId: this._gameId, moveId: move.id });
       return;
     }
 
@@ -283,6 +249,20 @@ export class SocketGameConnection implements GameConnection {
     this.socket.emit('player_move', payload);
   }
 
+  submitMoveById(moveId: string): void {
+    if (!this.socket || !this._gameId) {
+      console.warn('submitMoveById called without active socket/game');
+      return;
+    }
+
+    const payload: PlayerMoveByIdPayload = {
+      gameId: this._gameId,
+      moveId,
+    };
+
+    this.socket.emit('player_move_by_id', payload);
+  }
+
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void {
     if (!this.socket || !this._gameId) {
       console.warn('respondToChoice called without active socket/game');
@@ -302,6 +282,12 @@ export class SocketGameConnection implements GameConnection {
     };
 
     this.socket.emit('player_choice_response', response);
+  }
+
+  respondToAIFallback(offerId: string, action: 'local' | 'retry'): void {
+    if (this.socket?.connected && this._gameId) {
+      this.socket.emit('ai_fallback_response', { gameId: this._gameId, offerId, action });
+    }
   }
 
   sendChatMessage(text: string): void {

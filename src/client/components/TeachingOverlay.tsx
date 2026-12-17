@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import type { BoardType, GamePhase, Move } from '../../shared/types/game';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
+import { getEffectiveLineLengthThreshold } from '../../shared/engine/rulesConfig';
 import type { RulesUxContext, RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
 import type { RulesWeirdStateReasonCode } from '../../shared/engine/weirdStateReasons';
 import {
@@ -40,6 +41,46 @@ export interface TeachingContent {
   relatedPhases?: GamePhase[];
 }
 
+/** Board + player count, when known, used to render board-specific rule numbers. */
+export interface TeachingRulesContext {
+  boardType?: BoardType | undefined;
+  numPlayers?: number | undefined;
+}
+
+const TEACHING_BOARD_LABELS: Record<BoardType, string> = {
+  square8: '8×8',
+  hex8: 'Hex8',
+  square19: '19×19',
+  hexagonal: 'Hex24',
+};
+
+function knownLineLength(ctx?: TeachingRulesContext | null): number | null {
+  if (!ctx?.boardType || !ctx.numPlayers) return null;
+  return getEffectiveLineLengthThreshold(ctx.boardType, ctx.numPlayers);
+}
+
+/**
+ * Line-length tip (RR-CANON-R120). When the board and player count are known,
+ * states the real required length from rulesConfig; otherwise lists the
+ * per-board / per-player-count values.
+ */
+export function describeLineLengthRequirement(ctx?: TeachingRulesContext | null): string {
+  const n = knownLineLength(ctx);
+  if (n !== null && ctx?.boardType && ctx.numPlayers) {
+    return `WHEN LINES FORM: In this game (${TEACHING_BOARD_LABELS[ctx.boardType]}, ${ctx.numPlayers} players) a line forms when ${n} or more of your markers sit in an unbroken straight row (horizontal, vertical or diagonal; along any of the three axes on hex boards).`;
+  }
+  return 'WHEN LINES FORM: A line forms when enough of your markers sit in an unbroken straight row (horizontal, vertical or diagonal; along any of the three axes on hex boards). On 8×8 and Hex8 you need 4 in a 2-player game and 3 in a 3–4 player game; on 19×19 and Hex24 you need 4 for any player count.';
+}
+
+/** Overlength-line option tip, using the real required length when known. */
+export function describeOverlengthLineOptions(ctx?: TeachingRulesContext | null): string {
+  const n = knownLineLength(ctx);
+  if (n !== null) {
+    return `OPTION 1 vs OPTION 2: A line of more than ${n} markers is overlength. You choose: collapse ALL its markers (costs a ring) or collapse exactly ${n} of them (free but less territory).`;
+  }
+  return 'OPTION 1 vs OPTION 2: A line longer than the required length is overlength. You choose: collapse ALL its markers (costs a ring) or collapse just the required length (free but less territory).';
+}
+
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
     title: TEACHING_TOPICS_COPY.ring_placement.heading,
@@ -48,8 +89,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     description: TEACHING_TOPICS_COPY.ring_placement.body,
     tips: [
       'Placing adjacent to your existing rings helps build territory',
-      'Stacking on opponents can set up future captures',
-      'The placement phase continues until all players have placed all rings',
+      'You may place one ring on top of any stack, even an opponent’s; the top ring decides who controls it',
+      'While you have rings in hand you may place before moving; you must place if none of your stacks can move',
     ],
     relatedPhases: ['ring_placement'],
   },
@@ -59,7 +100,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     // UX_RULES_COPY_SPEC.md §4 – Stack Movement description
     description: TEACHING_TOPICS_COPY.stack_movement.body,
     tips: [
-      'Taller stacks can threaten long moves and future captures',
+      'A stack must move at least as many spaces as it is tall, so tall stacks cannot make short moves',
       'You cannot move through other stacks or territory spaces',
       'Landing on a marker can eliminate the top ring of your stack',
     ],
@@ -72,7 +113,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     description: TEACHING_TOPICS_COPY.capturing.body,
     tips: [
       'Captures move rings into your stacks; only later eliminations remove rings from the game',
-      'Your stack’s cap height must be at least as high as the stack you jump over',
+      'Your stack’s cap height must be at least the cap height of the stack you jump over',
+      'The stack you jump does not have to be adjacent, and it can be one of your own stacks',
       'Capturing can build powerful stacks but also makes them tempting targets',
     ],
     relatedPhases: ['capture'],
@@ -98,7 +140,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     description: TEACHING_TOPICS_COPY.line_bonus.body,
     tips: [
       // GAP-LINE-01: When lines form
-      'WHEN LINES FORM: A line forms when 5+ same-colored markers align orthogonally (horizontally, vertically, or diagonally). On hex boards, you need 6+ markers.',
+      describeLineLengthRequirement(),
       'Lines are formed from markers, not rings – horizontal, vertical, and diagonal lines all count.',
       'LINE ELIMINATION COST: You must eliminate ONE ring from the top of any stack you control (including standalone rings). Any controlled stack is an eligible target.',
       'Exact-length lines always collapse fully into Territory and require you to pay the line elimination cost (one ring).',
@@ -118,7 +160,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'A single turn can trigger: movement → capture chain → line processing → territory processing. Each phase must complete before the next begins.',
       // GAP-LINE-03: Multi-line and options
       'MULTIPLE LINES: If multiple lines form, each is processed separately. You may need to make choices for each overlength line.',
-      'OPTION 1 vs OPTION 2: For overlength lines (6+ on square, 7+ on hex), you choose: collapse ALL markers (costs a ring) or collapse MINIMUM length (free but less territory).',
+      describeOverlengthLineOptions(),
       'Line collapse affects what territory regions form. Choosing Option 1 (full collapse) may create more territory but costs a ring; Option 2 (minimum) is safely free.',
     ],
     relatedPhases: ['line_processing', 'territory_processing'],
@@ -131,7 +173,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'Territory comes from collapsing marker lines and resolving disconnected regions.',
       'Once a space becomes Territory it cannot be captured back or undone.',
-      'Crossing the territory threshold ends the game immediately, even if other wins were possible.',
+      'Reaching the territory target while holding more Territory than all opponents combined ends the game immediately.',
       // GAP-TERR-04: Self-elimination cost explanation (FAQ Q23)
       'TERRITORY ELIMINATION COST: Processing a disconnected region eliminates all interior rings (scoring for you), but you MUST also eliminate your ENTIRE CAP from an eligible stack OUTSIDE the region.',
       // Eligible cap targets for territory processing
@@ -167,7 +209,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     // UX_RULES_COPY_SPEC.md §10.4 – teaching.forced_elimination description
     description: TEACHING_TOPICS_COPY.forced_elimination.body,
     tips: [
-      'FORCED ELIMINATION COST: Your ENTIRE CAP is removed from a controlled stack. Unlike territory processing, ANY controlled stack is eligible—including standalone rings (height 1).',
+      'FORCED ELIMINATION COST: Your ENTIRE CAP is removed from a controlled stack. As with territory processing, ANY controlled stack is eligible—including standalone rings (height 1).',
       'Rings removed by forced elimination are permanently eliminated and count toward global Ring Elimination victory, just like eliminations from movement onto markers, line rewards, or territory processing.',
       'Forced elimination does not count as a "real move" for Last Player Standing, even though each step is recorded as a forced_elimination move in its own phase.',
       'You cannot skip forced elimination when its conditions are met; the rules may let you choose the stack, but some legal forced_elimination move must be recorded.',
@@ -211,7 +253,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     // UX_RULES_COPY_SPEC.md §3.1 – TeachingOverlay victory topic – elimination
     description: TEACHING_TOPICS_COPY.victory_elimination.body,
     tips: [
-      'Track eliminated rings globally, across all players',
+      'Your total counts every ring you eliminate, of any colour – including your own rings spent paying line, territory and forced-elimination costs',
       'Eliminations come from movement onto markers, line rewards, territory processing, and forced eliminations',
       'A large line or territory resolution can suddenly push you over the elimination threshold',
     ],
@@ -223,7 +265,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     description: TEACHING_TOPICS_COPY.victory_territory.body,
     tips: [
       'Territory is permanent: once claimed, those spaces never return to neutral.',
-      'Territory victory requires BOTH: at least your fair share of the board (1/N in N-player) AND more territory than all opponents combined.',
+      'Territory victory requires BOTH: more than your fair share of the board (more than 1/N of the spaces in an N-player game) AND more territory than all opponents combined.',
       'On an 8×8 2-player board, you need at least 33 Territory spaces. In 3-player, you need 22+ AND more than both opponents combined.',
       'Territory victories often come from big line/region resolutions rather than single moves.',
     ],
@@ -301,6 +343,36 @@ export interface TeachingOverlayProps {
    * current FSM decision state (pending lines, regions, chain captures, etc.).
    */
   fsmContext?: FSMDecisionSurfaceViewModel | null;
+  /**
+   * Optional board type and player count of the current game. When both are
+   * known, board-specific numbers (such as the required line length) are shown.
+   */
+  boardType?: BoardType | undefined;
+  numPlayers?: number | undefined;
+}
+
+/**
+ * Teaching content for a topic, with board-specific numbers filled in when
+ * the board type and player count are known.
+ */
+export function getTeachingContent(
+  topic: TeachingTopic,
+  ctx?: TeachingRulesContext | null
+): TeachingContent {
+  const base = TEACHING_CONTENT[topic];
+  if (knownLineLength(ctx) === null) return base;
+  const genericLine = describeLineLengthRequirement();
+  const genericOverlength = describeOverlengthLineOptions();
+  return {
+    ...base,
+    tips: base.tips.map((tip) =>
+      tip === genericLine
+        ? describeLineLengthRequirement(ctx)
+        : tip === genericOverlength
+          ? describeOverlengthLineOptions(ctx)
+          : tip
+    ),
+  };
 }
 
 /**
@@ -315,8 +387,19 @@ export function TeachingOverlay({
   className = '',
   weirdStateOverlayContext,
   fsmContext,
+  boardType,
+  numPlayers,
 }: TeachingOverlayProps) {
-  const content = TEACHING_CONTENT[topic];
+  const effectiveBoardType = boardType ?? weirdStateOverlayContext?.boardType;
+  const effectiveNumPlayers = numPlayers ?? weirdStateOverlayContext?.numPlayers;
+  const content = useMemo(
+    () =>
+      getTeachingContent(topic, {
+        boardType: effectiveBoardType,
+        numPlayers: effectiveNumPlayers,
+      }),
+    [topic, effectiveBoardType, effectiveNumPlayers]
+  );
 
   // Generate FSM-aware dynamic tips based on current decision surface
   const fsmAwareTips = useMemo((): string[] => {

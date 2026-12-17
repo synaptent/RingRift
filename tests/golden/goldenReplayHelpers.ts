@@ -14,11 +14,8 @@ import type {
   GameStatus,
 } from '../../src/shared/types/game';
 import type { GameRecord } from '../../src/shared/types/gameRecord';
-// Use legacy replay helper for golden games recorded before canonical spec was finalized.
-// These games may have phase transitions that differ from the current TS engine.
-// TODO: Regenerate golden games with canonical Python engine, then switch back to
-// reconstructStateAtMove from '../../src/shared/engine'.
-import { reconstructStateAtMoveLegacy as reconstructStateAtMove } from '../../src/shared/engine/legacy/legacyReplayHelpers';
+import { reconstructStateAtMoveWithOptions } from '../../src/shared/engine/replayHelpers';
+import { evaluateVictory } from '../../src/shared/engine/aggregates/VictoryAggregate';
 import { isValidPosition } from '../../src/shared/engine/validators/utils';
 import { BOARD_CONFIGS as BoardConfigs } from '../../src/shared/types/game';
 
@@ -130,15 +127,15 @@ export function checkTurnSequence(
   const violations: InvariantViolation[] = [];
 
   if (prevState) {
-    // Move history should not decrease
+    // Every explicit action must enter the history exactly once.
     const prevMoveCount = prevState.moveHistory.length;
     const currentMoveCount = currentState.moveHistory.length;
 
-    if (currentMoveCount < prevMoveCount) {
+    if (currentMoveCount !== prevMoveCount + 1 || currentMoveCount !== moveIndex) {
       violations.push({
         invariant: 'INV-TURN-SEQUENCE',
         moveIndex,
-        details: `Move history decreased from ${prevMoveCount} to ${currentMoveCount}`,
+        details: `Unexpected move count change from ${prevMoveCount} to ${currentMoveCount}`,
       });
     }
   }
@@ -151,7 +148,9 @@ export function checkTurnSequence(
  */
 export function checkPlayerRings(state: GameState, moveIndex: number): InvariantViolation[] {
   const violations: InvariantViolation[] = [];
-  const ringsPerPlayer = getRingsPerPlayer(state.boardType);
+  const ringsPerPlayer = state.rulesOptions?.ringsPerPlayer ?? getRingsPerPlayer(state.boardType);
+  let live = 0;
+  let credited = 0;
 
   for (const player of state.players) {
     // Check eliminated rings is non-negative
@@ -182,8 +181,11 @@ export function checkPlayerRings(state: GameState, moveIndex: number): Invariant
       });
     }
 
-    // Total rings should not exceed starting rings (for standard games)
-    const totalRings = ringsOnBoard + player.eliminatedRings + player.ringsInHand;
+    // RR-CANON-R060 credits eliminations of any color to the causing player.
+    // The live rings of each color are bounded, and conservation is global.
+    const totalRings = ringsOnBoard + player.ringsInHand;
+    live += totalRings;
+    credited += player.eliminatedRings;
     if (totalRings > ringsPerPlayer) {
       violations.push({
         invariant: 'INV-PLAYER-RINGS',
@@ -191,6 +193,17 @@ export function checkPlayerRings(state: GameState, moveIndex: number): Invariant
         details: `Player ${player.playerNumber} has more total rings (${totalRings}) than starting (${ringsPerPlayer})`,
       });
     }
+  }
+
+  if (
+    credited !== state.totalRingsEliminated ||
+    live + credited !== state.players.length * ringsPerPlayer
+  ) {
+    violations.push({
+      invariant: 'INV-PLAYER-RINGS',
+      moveIndex,
+      details: `Ring conservation failed. Live ${live}, credited ${credited}, eliminated ${state.totalRingsEliminated}`,
+    });
   }
 
   return violations;
@@ -232,7 +245,10 @@ export function checkActivePlayer(state: GameState, moveIndex: number): Invarian
   const violations: InvariantViolation[] = [];
 
   if (state.gameStatus === 'active') {
-    if (state.currentPlayer < 0 || state.currentPlayer >= state.players.length) {
+    if (
+      state.currentPlayer < 1 ||
+      !state.players.some((p) => p.playerNumber === state.currentPlayer)
+    ) {
       violations.push({
         invariant: 'INV-ACTIVE-PLAYER',
         moveIndex,
@@ -311,24 +327,16 @@ export function replayAndAssertInvariants(gameRecord: GameRecord): ReplayResult 
   let finalState: GameState | null = null;
 
   try {
-    // Reconstruct initial state (move 0)
-    let prevState: GameState | null = null;
-    const totalMoves = gameRecord.moves.length;
-
-    for (let moveIndex = 0; moveIndex <= totalMoves; moveIndex++) {
-      const state = reconstructStateAtMove(gameRecord, moveIndex);
+    function inspect(state: GameState, moveIndex: number) {
+      const previous = stateAtMove.get(moveIndex - 1) ?? null;
       stateAtMove.set(moveIndex, state);
-
-      // Check invariants
-      const violations = checkAllInvariants(state, moveIndex, prevState);
-      invariantViolations.push(...violations);
-
-      prevState = state;
-
-      if (moveIndex === totalMoves) {
-        finalState = state;
-      }
+      invariantViolations.push(...checkAllInvariants(state, moveIndex, previous));
     }
+    const totalMoves = gameRecord.moves.length;
+    finalState = reconstructStateAtMoveWithOptions(gameRecord, totalMoves, {
+      onBeforeMove: inspect,
+    });
+    inspect(finalState, totalMoves);
 
     return {
       success: invariantViolations.length === 0,
@@ -357,28 +365,29 @@ export function assertFinalStateMatchesOutcome(
   const violations: InvariantViolation[] = [];
   const moveIndex = gameRecord.moves.length;
 
-  // Check game is over
-  const terminalStatuses: GameStatus[] = ['finished', 'completed'];
-  if (!terminalStatuses.includes(finalState.gameStatus)) {
+  const result = evaluateVictory(finalState);
+  if (
+    finalState.gameStatus !== 'completed' ||
+    finalState.currentPhase !== 'game_over' ||
+    !result.isGameOver
+  ) {
     violations.push({
       invariant: 'INV-FINAL-STATE',
       moveIndex,
-      details: `Game status should be finished/completed but is '${finalState.gameStatus}'`,
+      details: `Incomplete board result at ${finalState.currentPhase} (${finalState.gameStatus})`,
     });
   }
-
-  // Check winner matches (if recorded)
-  if (gameRecord.winner !== undefined && finalState.winner !== undefined) {
-    // Winner in gameRecord is player index (0-based)
-    if (gameRecord.winner !== finalState.winner) {
-      violations.push({
-        invariant: 'INV-FINAL-STATE',
-        moveIndex,
-        details: `Winner mismatch: recorded player ${gameRecord.winner}, actual player ${finalState.winner}`,
-      });
-    }
+  if (
+    gameRecord.winner !== finalState.winner ||
+    gameRecord.winner !== result.winner ||
+    gameRecord.outcome !== result.reason
+  ) {
+    violations.push({
+      invariant: 'INV-FINAL-STATE',
+      moveIndex,
+      details: `Recorded ${gameRecord.outcome} for ${gameRecord.winner}, board ${result.reason} for ${result.winner}`,
+    });
   }
-
   return violations;
 }
 
@@ -450,7 +459,7 @@ export function loadGoldenGames(
           };
           games.push({ info, record });
         } catch {
-          // Skip invalid lines
+          throw new Error(`Invalid golden fixture: ${file}, line ${i + 1}`);
         }
       }
     }

@@ -18,6 +18,7 @@ type AnyRequest = {
   onerror: (() => void) | null;
 };
 
+let abortNextWrite = false;
 const storeData = new Map<string, LocalGameRecord>();
 
 function createRequest(initialResult?: unknown): AnyRequest {
@@ -69,31 +70,39 @@ function createRequest(initialResult?: unknown): AnyRequest {
               openCursor: (range: { value: unknown }) => AnyRequest;
             };
           };
+          onabort?: () => void;
           oncomplete: ((ev: unknown) => void) | null;
         } = {
           objectStore() {
             return {
               add(record: LocalGameRecord) {
-                storeData.set(record.id, record);
+                storeData.set(record.id, { ...record });
                 const req = createRequest();
                 setTimeout(() => {
                   req.onsuccess?.({ target: req });
+                  if (abortNextWrite) {
+                    abortNextWrite = false;
+                    storeData.delete(record.id);
+                    transaction.onabort?.();
+                  } else transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
               get(id: string) {
                 const record = storeData.get(id);
-                const req = createRequest(record);
+                const req = createRequest(record ? { ...record } : undefined);
                 setTimeout(() => {
                   req.onsuccess?.({ target: req });
+                  if (!record) transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
               put(record: LocalGameRecord) {
-                storeData.set(record.id, record);
+                storeData.set(record.id, { ...record });
                 const req = createRequest();
                 setTimeout(() => {
                   req.onsuccess?.({ target: req });
+                  transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
@@ -102,6 +111,7 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 const req = createRequest();
                 setTimeout(() => {
                   req.onsuccess?.({ target: req });
+                  transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
@@ -110,6 +120,7 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 setTimeout(() => {
                   req.result = [...storeData.values()];
                   req.onsuccess?.({ target: req });
+                  transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
@@ -272,6 +283,37 @@ beforeEach(() => {
 });
 
 describe('LocalGameStorage with in-memory IndexedDB stub', () => {
+  const state = { id: 'sandbox-test' } as LocalGameRecord['initialState'];
+  const metadata = {
+    source: 'sandbox',
+    boardType: 'square8',
+    numPlayers: 2,
+    playerTypes: ['human', 'ai'],
+  };
+  it.each([{ localOnly: true }, { skipServerSync: true }, { syncPolicy: 'local_only' as const }])(
+    'never queues or ages out the only private copy with %j',
+    async (flag) => {
+      const result = await storeGameLocally(state, state, [], { ...metadata, ...flag });
+      const saved = storeData.get(result.id)!;
+      saved.createdAt = '2000-01-01T00:00:00Z';
+      saved.synced = false;
+      expect(await getPendingCount()).toBe(0);
+      expect(await getUnsyncedGames()).toEqual([]);
+      saved.synced = true; // Older clients used this to suppress sync.
+      expect(await cleanupSyncedGames()).toBe(0);
+      expect(storeData.has(result.id)).toBe(true);
+    }
+  );
+
+  it('reports an aborted transaction even when the add request succeeded', async () => {
+    abortNextWrite = true;
+    await expect(storeGameLocally(state, state, [], metadata)).resolves.toEqual({
+      success: false,
+      id: '',
+    });
+    expect(storeData.size).toBe(0);
+  });
+
   it('stores games locally and lists them as unsynced', async () => {
     const initialState: any = { id: 'game-1', moveHistory: [] };
     const finalState: any = { id: 'game-1', moveHistory: [] };

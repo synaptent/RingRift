@@ -55,6 +55,45 @@ describe('redis connection lifecycle', () => {
     });
   });
 
+  it('in development, gives up on a Redis that never connected so startup can continue', async () => {
+    const { config } = require('../../src/server/config');
+    config.isDevelopment = true;
+    try {
+      await connectRedis();
+      const options = mockCreateClient.mock.calls[0][0] as {
+        socket: { reconnectStrategy: (retries: number) => number | Error };
+      };
+      expect(options.socket.reconnectStrategy(1)).toBe(100);
+      expect(options.socket.reconnectStrategy(3)).toBeInstanceOf(Error);
+
+      // Once Redis has been reachable, keep retrying through outages.
+      const onReady = mockOn.mock.calls.find((c) => c[0] === 'ready')?.[1] as () => void;
+      onReady();
+      expect(options.socket.reconnectStrategy(3)).toBe(300);
+    } finally {
+      delete config.isDevelopment;
+    }
+  });
+
+  it('outside development, gives up on a Redis that never connected after 10 retries', async () => {
+    await connectRedis();
+    const options = mockCreateClient.mock.calls[0][0] as {
+      socket: { reconnectStrategy: (retries: number) => number | Error };
+    };
+    expect(options.socket.reconnectStrategy(9)).toBe(900);
+    const err = options.socket.reconnectStrategy(10) as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('localhost:6379');
+    expect(err.message).not.toContain('redis://');
+  });
+
+  it('when Redis cannot be reached, rate limits fall back to memory instead of switching off', async () => {
+    const { initializeRateLimiters } = require('../../src/server/middleware/rateLimiter');
+    mockConnect.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(connectRedis()).rejects.toThrow('ECONNREFUSED');
+    expect(initializeRateLimiters).toHaveBeenCalledWith(null);
+  });
+
   it('connectRedis configures client with URL, password, and reconnect strategy, and initializes rate limiters', async () => {
     const client = await connectRedis();
 
@@ -75,6 +114,8 @@ describe('redis connection lifecycle', () => {
     // Reconnect strategy should back off exponentially with cap at 30s (never gives up)
     expect(options.socket.reconnectStrategy(1)).toBe(100);
     expect(options.socket.reconnectStrategy(5)).toBe(500);
+    // After Redis has been reachable, retries continue with a capped delay.
+    (mockOn.mock.calls.find((c) => c[0] === 'ready')?.[1] as () => void)();
     expect(options.socket.reconnectStrategy(11)).toBe(1100);
     expect(options.socket.reconnectStrategy(500)).toBe(30000); // Capped at 30s
 

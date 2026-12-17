@@ -81,8 +81,9 @@ describe('ClientSandboxEngine territory disconnection (square19)', () => {
       }
     }
 
+    // Von Neumann border of the block (RR-CANON-R145: these collapse).
     const borderCoords: Position[] = [];
-    for (let x = 4; x <= 8; x++) {
+    for (let x = 5; x <= 7; x++) {
       borderCoords.push(pos(x, 4));
       borderCoords.push(pos(x, 8));
     }
@@ -90,7 +91,10 @@ describe('ClientSandboxEngine territory disconnection (square19)', () => {
       borderCoords.push(pos(4, y));
       borderCoords.push(pos(8, y));
     }
-    borderCoords.forEach((p) => addMarker(board, p, 1)); // A markers (player 1)
+    // Diagonal corners of the marker ring touch the region only diagonally,
+    // block no Von Neumann path, and must stay as markers.
+    const cornerCoords: Position[] = [pos(4, 4), pos(8, 4), pos(4, 8), pos(8, 8)];
+    [...borderCoords, ...cornerCoords].forEach((p) => addMarker(board, p, 1)); // A markers (player 1)
 
     // Player 1 stack outside the region (for self-elimination).
     // RR-CANON-R082: Must be height >= 2 to be an eligible cap target.
@@ -124,11 +128,20 @@ describe('ClientSandboxEngine territory disconnection (square19)', () => {
       expect(finalBoard.stacks.get(key)).toBeUndefined();
     });
 
-    // 2. Border marker positions should be collapsed to player 1.
+    // 2. Border marker positions should be collapsed to player 1; the
+    //    diagonal ring corners are not border and remain P1 markers.
     borderCoords.forEach((p) => {
       const key = positionToString(p);
       expect(finalBoard.collapsedSpaces.get(key)).toBe(1);
     });
+    cornerCoords.forEach((p) => {
+      const key = positionToString(p);
+      expect(finalBoard.collapsedSpaces.has(key)).toBe(false);
+      expect(finalBoard.markers.get(key)?.player).toBe(1);
+    });
+    expect(Array.from(finalBoard.collapsedSpaces.values()).filter((v) => v === 1).length).toBe(
+      interiorCoords.length + borderCoords.length
+    );
 
     // 3. Player 1's territorySpaces should be consistent with the number
     //    of collapsed spaces they own (region + border).
@@ -173,8 +186,9 @@ describe('ClientSandboxEngine territory disconnection (square19)', () => {
     const block2 = makeInteriorBlock(11, 5);
 
     const makeBorder = (x0: number, y0: number): Position[] => {
+      // Von Neumann border only (no diagonal corners), per RR-CANON-R145.
       const border: Position[] = [];
-      for (let x = x0 - 1; x <= x0 + 3; x++) {
+      for (let x = x0; x <= x0 + 2; x++) {
         border.push(pos(x, y0 - 1));
         border.push(pos(x, y0 + 3));
       }
@@ -273,21 +287,10 @@ describe('ClientSandboxEngine territory disconnection (square19)', () => {
     interiorCoords.push(p);
     addStack(board, p, 2, 1); // B stack (player 2)
 
-    // 3x3 border: max 3 markers in a row (won't form a line on square19)
-    const borderCoords: Position[] = [];
-    // Top row: (4,4), (5,4), (6,4) = 3 markers
-    for (let x = 4; x <= 6; x++) {
-      borderCoords.push(pos(x, 4));
-    }
-    // Bottom row: (4,6), (5,6), (6,6) = 3 markers
-    for (let x = 4; x <= 6; x++) {
-      borderCoords.push(pos(x, 6));
-    }
-    // Left column: (4,5) = 1 marker
-    borderCoords.push(pos(4, 5));
-    // Right column: (6,5) = 1 marker
-    borderCoords.push(pos(6, 5));
-    // Total: 8 border markers
+    // Von Neumann border of (5,5): 4 markers, no line can form on square19.
+    // (Diagonal corners are not needed to disconnect and would not collapse
+    // under RR-CANON-R145.)
+    const borderCoords: Position[] = [pos(5, 4), pos(5, 6), pos(4, 5), pos(6, 5)];
     borderCoords.forEach((p) => addMarker(board, p, 1)); // A markers (player 1)
 
     // Player 3 (C) active elsewhere but not inside the region.

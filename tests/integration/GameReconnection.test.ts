@@ -40,11 +40,7 @@ let mockPrisma: {
   };
 };
 
-// Skip with orchestrator adapter - this test verifies GameSession state reconstruction
-// which behaves differently with the orchestrator adapter's unified processing.
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-
-(skipWithOrchestrator ? describe.skip : describe)(
+describe(
   'Game reconnection and state resync (GameSession.initialize)',
   () => {
     const gameId = 'reconnect-game-1';
@@ -138,7 +134,8 @@ const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true'
           {
             id: 'm1',
             gameId,
-            playerId: String(firstMove.player),
+            // Persisted rows carry the user id, not the seat number.
+            playerId: firstMove.player === 1 ? 'p1' : 'p2',
             moveNumber: 1,
             position: JSON.stringify({
               from: firstMove.from ?? undefined,

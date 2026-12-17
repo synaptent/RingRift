@@ -7,13 +7,15 @@
  *
  * Rules: §11.2-11.3 (Graduated Line Rewards), §12.2 (Territory Self-Elimination Prerequisite)
  *
- * NOTE: These tests directly manipulate internal engine state (gameState) and are
- * skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * bypasses internal state access patterns these tests rely on.
+ * These tests seed positions by writing to the engine's internal gameState
+ * before the first move. GameEngine replaces its state object on every move,
+ * so post-move assertions read engine.getGameState().
+ *
+ * Q22 cases use 3 players on square8, where the required line length is 3
+ * (RR-CANON-R120); a line reward costs ONE ring (RR-CANON-R122).
  */
 
 import { GameEngine } from '../../src/server/game/GameEngine';
-import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import {
   Position,
   Player,
@@ -21,13 +23,10 @@ import {
   GameState,
   BOARD_CONFIGS,
 } from '../../src/shared/types/game';
+import { getEffectiveLineLengthThreshold } from '../../src/shared/engine/rulesConfig';
 import { createTestPlayer } from '../utils/fixtures';
 
-// Skip when orchestrator is enabled - these tests manipulate internal gameState directly
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const describeOrSkip = skipWithOrchestrator ? describe.skip : describe;
-
-describeOrSkip('FAQ Q22-Q23: Graduated Line Rewards & Territory Prerequisites', () => {
+describe('FAQ Q22-Q23: Graduated Line Rewards & Territory Prerequisites', () => {
   const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
   const createBasePlayers = (): Player[] => [
@@ -78,28 +77,21 @@ describeOrSkip('FAQ Q22-Q23: Graduated Line Rewards & Territory Prerequisites', 
         gameState.currentPhase = 'line_processing';
         gameState.currentPlayer = 1;
 
-        // Look for choose_line_option move (explicit Option 1)
-        // Note: Default behavior may be Option 2, but we're testing the concept
         const moves = engine.getValidMoves(1);
-        const lineProcessMoves = moves.filter(
-          (m: any) => m.type === 'process_line' || m.type === 'choose_line_option'
-        );
+        const lineOptions = moves.filter((m: any) => m.type === 'choose_line_option');
 
-        expect(lineProcessMoves.length).toBeGreaterThan(0);
+        // Option 1 is the choose_line_option that collapses the whole line.
+        const option1Move = lineOptions.find((m: any) => m.collapsedMarkers?.length === 6);
+        expect(option1Move).toBeDefined();
 
-        // If explicit choice is available, select Option 1
-        const option1Move = lineProcessMoves.find(
-          (m: any) => m.type === 'choose_line_option' && m.option === 'collapse_all'
-        );
+        const result = await engine.makeMove(option1Move!);
+        expect(result.success).toBe(true);
 
-        if (option1Move) {
-          const result = await engine.makeMove(option1Move);
-          expect(result.success).toBe(true);
-
-          // All 6 markers collapsed, cap eliminated
-          expect(gameState.players[0].eliminatedRings).toBe(initialEliminated + 3);
-          expect(gameState.players[0].territorySpaces).toBe(initialTerritory + 6);
-        }
+        // All 6 markers collapsed; one ring (not the whole cap) eliminated.
+        const after = engine.getGameState();
+        expect(after.players[0].eliminatedRings).toBe(initialEliminated + 1);
+        expect(after.players[0].territorySpaces).toBe(initialTerritory + 6);
+        expect(after.board.stacks.get('3,3')?.stackHeight).toBe(2);
       });
     });
 
@@ -138,29 +130,36 @@ describeOrSkip('FAQ Q22-Q23: Graduated Line Rewards & Territory Prerequisites', 
         });
 
         const initialEliminated = gameState.players[0].eliminatedRings;
-        const requiredLength = BOARD_CONFIGS[gameState.boardType].lineLength;
+        const requiredLength = getEffectiveLineLengthThreshold(
+          gameState.boardType,
+          gameState.players.length
+        );
+        expect(requiredLength).toBe(3);
 
         gameState.currentPhase = 'line_processing';
         gameState.currentPlayer = 1;
 
-        const moves = engine.getValidMoves(1);
-        const lineMoves = moves.filter((m: any) => m.type === 'process_line');
+        // Option 2 is a choose_line_option that collapses exactly
+        // requiredLength consecutive markers of the overlength line.
+        const option2Moves = engine
+          .getValidMoves(1)
+          .filter(
+            (m: any) =>
+              m.type === 'choose_line_option' && m.collapsedMarkers?.length === requiredLength
+          );
+        expect(option2Moves).toHaveLength(5 - requiredLength + 1);
 
-        expect(lineMoves.length).toBeGreaterThan(0);
-
-        // Default backend behavior is Option 2 for overlength lines: collapse
-        // exactly the minimum requiredLength markers for this board type, with
-        // no ring elimination.
-        const result = await engine.makeMove(lineMoves[0]);
+        const result = await engine.makeMove(option2Moves[0]);
         expect(result.success).toBe(true);
 
         // Only requiredLength markers collapsed, no elimination
-        expect(gameState.players[0].eliminatedRings).toBe(initialEliminated);
-        expect(gameState.players[0].territorySpaces).toBe(requiredLength);
+        const after = engine.getGameState();
+        expect(after.players[0].eliminatedRings).toBe(initialEliminated);
+        expect(after.players[0].territorySpaces).toBe(requiredLength);
+        expect(after.board.stacks.get('3,3')?.stackHeight).toBe(1);
 
-        // One marker should remain uncollapsed
-        const remainingMarkers = Array.from(gameState.board.markers.values());
-        expect(remainingMarkers.length).toBeGreaterThan(0);
+        // The other markers of the line remain uncollapsed
+        expect(after.board.markers.size).toBe(5 - requiredLength);
       });
     });
 
@@ -220,11 +219,14 @@ describeOrSkip('FAQ Q22-Q23: Graduated Line Rewards & Territory Prerequisites', 
         gameState.currentPhase = 'line_processing';
         gameState.currentPlayer = 1;
 
-        const moves = engine.getValidMoves(1);
-        expect(moves.length).toBeGreaterThan(0);
-
-        // Option 1 would create a barrier blocking Red's movement
-        // This demonstrates the strategic value of full collapse
+        // Both options must be on offer so the player can make the strategic
+        // choice: Option 1 (all 5 markers, a full-width barrier piece) or
+        // Option 2 (3 markers, no ring cost).
+        const lineOptions = engine
+          .getValidMoves(1)
+          .filter((m: any) => m.type === 'choose_line_option');
+        expect(lineOptions.some((m: any) => m.collapsedMarkers?.length === 5)).toBe(true);
+        expect(lineOptions.some((m: any) => m.collapsedMarkers?.length === 3)).toBe(true);
       });
     });
   });

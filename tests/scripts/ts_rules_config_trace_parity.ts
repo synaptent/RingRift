@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { computeProgressSnapshot } from '../../src/shared/engine/core';
-import { applyMoveForReplay } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import type { BoardType, GameState, Move, Player, TimeControl } from '../../src/shared/types/game';
 import { snapshotFromGameState } from '../utils/stateSnapshots';
 
@@ -78,7 +78,15 @@ function runCase(rawCase: RawCase) {
 
   rawCase.moves.forEach((rawMove, index) => {
     const move = reviveMove(rawMove, index);
-    state = applyMoveForReplay(state, move).nextState;
+    const before = state.moveHistory.length;
+    const { nextState } = processTurn(state, move, {
+      skipAutoLineProcessing: true,
+      skipSingleTerritoryAutoProcess: true,
+    });
+    state =
+      nextState.moveHistory.length > before
+        ? nextState
+        : { ...nextState, moveHistory: [...state.moveHistory, move] };
   });
 
   const progress = computeProgressSnapshot(state);

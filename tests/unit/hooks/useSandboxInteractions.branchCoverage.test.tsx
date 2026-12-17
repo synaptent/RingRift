@@ -29,6 +29,7 @@ const mockGetChainCaptureContextForCurrentPlayer = jest.fn();
 const mockSandboxEngine = {
   getGameState: mockGetGameState,
   getValidMoves: mockGetValidMoves,
+  getLegalPlacementCounts: jest.fn(() => [1, 2, 3]),
   tryPlaceRings: mockTryPlaceRings,
   getValidLandingPositionsForCurrentPlayer: mockGetValidLandingPositionsForCurrentPlayer,
   handleHumanCellClick: mockHandleHumanCellClick,
@@ -456,11 +457,9 @@ describe('useSandboxInteractions', () => {
       expect(mockTryPlaceRings).toHaveBeenCalledWith({ x: 4, y: 4 }, 2);
     });
 
-    it('falls back to 1-ring placement if 2-ring fails', async () => {
+    it('chooses the first legal count if two rings are unavailable', async () => {
       mockGetGameState.mockReturnValue(createBasicGameState());
-      mockTryPlaceRings
-        .mockResolvedValueOnce(false) // First 2-ring attempt fails
-        .mockResolvedValueOnce(true); // Fallback to 1-ring succeeds
+      mockSandboxEngine.getLegalPlacementCounts.mockReturnValueOnce([1, 3]);
 
       let result: ReturnType<typeof useSandboxInteractions> | null = null;
       render(
@@ -476,12 +475,12 @@ describe('useSandboxInteractions', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      expect(mockTryPlaceRings).toHaveBeenCalledTimes(2);
-      expect(mockTryPlaceRings).toHaveBeenNthCalledWith(1, { x: 4, y: 4 }, 2);
-      expect(mockTryPlaceRings).toHaveBeenNthCalledWith(2, { x: 4, y: 4 }, 1);
+      expect(mockTryPlaceRings).toHaveBeenCalledTimes(1);
+      expect(mockTryPlaceRings).toHaveBeenCalledWith({ x: 4, y: 4 }, 1);
     });
 
     it('attempts 1-ring on occupied cell', async () => {
+      mockSandboxEngine.getLegalPlacementCounts.mockReturnValueOnce([1]);
       mockGetGameState.mockReturnValue(
         createBasicGameState({
           board: {

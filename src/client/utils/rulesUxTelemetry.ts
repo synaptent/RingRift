@@ -1,3 +1,4 @@
+import { getClientEnv } from './clientEnv';
 import type { RulesUxEventPayload, RulesUxEventType } from '../../shared/telemetry/rulesUxEvents';
 import api from '../services/api';
 
@@ -10,19 +11,8 @@ import api from '../services/api';
  * - Applies optional sampling for high-frequency help-open events.
  */
 
-/** Type for the Vite environment object injected at build time */
-interface ViteEnvWindow {
-  __VITE_ENV__?: Record<string, string | undefined>;
-}
-
-function getEnv(): Record<string, string | undefined> {
-  // Vite injects client env vars via a synthetic __VITE_ENV__ object on globalThis
-  // (see errorReporting.ts for the same pattern).
-  return (globalThis as unknown as ViteEnvWindow).__VITE_ENV__ ?? {};
-}
-
 function isTelemetryEnabled(): boolean {
-  const env = getEnv();
+  const env = getClientEnv();
   // Default to enabled; allow explicit opt-out via VITE_RULES_UX_TELEMETRY_ENABLED=false.
   const raw = env.VITE_RULES_UX_TELEMETRY_ENABLED;
   if (raw === 'false' || raw === '0') return false;
@@ -34,7 +24,7 @@ function isTelemetryEnabled(): boolean {
  * Expected range: 0.0–1.0. Defaults to 1.0 (no sampling) when unset/invalid.
  */
 function getHelpOpenSampleRate(): number {
-  const env = getEnv();
+  const env = getClientEnv();
   const raw = env.VITE_RULES_UX_HELP_OPEN_SAMPLE_RATE;
   if (!raw) return 1;
   const parsed = Number(raw);
@@ -84,7 +74,7 @@ function shouldEmitSampled(event: RulesUxEventPayload): boolean {
  * Optionally log a warning in development when telemetry fails.
  */
 function logDevWarning(message: string, error: unknown, extra?: Record<string, unknown>): void {
-  const env = getEnv();
+  const env = getClientEnv();
   if (env.MODE !== 'development') return;
 
   console.warn('[RulesUxTelemetry]', message, {
@@ -160,10 +150,10 @@ export async function sendRulesUxEvent(event: RulesUxEventPayload): Promise<void
     ts: event.ts ?? new Date().toISOString(),
     clientBuild:
       event.clientBuild ??
-      getEnv().VITE_CLIENT_BUILD ??
-      getEnv().VITE_GIT_SHA ??
-      getEnv().VITE_APP_VERSION ??
-      getEnv().MODE,
+      getClientEnv().VITE_CLIENT_BUILD ??
+      getClientEnv().VITE_GIT_SHA ??
+      getClientEnv().VITE_APP_VERSION ??
+      getClientEnv().MODE,
     clientPlatform: event.clientPlatform ?? getClientPlatform(),
     locale: event.locale ?? getLocale(),
     sessionId: event.sessionId ?? getSessionId(),
@@ -409,7 +399,7 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'sandbox.phase.capture',
       title: 'Capture',
       // UX_RULES_COPY_SPEC.md §8 – Capture summary
-      body: 'Start an overtaking capture by jumping over an adjacent stack and landing on an empty or marker space beyond it.',
+      body: 'Start an overtaking capture by jumping in a straight line over one stack (yours or an opponent’s, adjacent or farther along a clear path) and landing on an empty or marker space beyond it, at least as far from your start as your stack is tall.',
     },
   ],
   victoryConcepts: [
@@ -458,7 +448,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
     topicId: 'capturing',
     heading: 'Capturing',
     // UX_RULES_COPY_SPEC.md §5 – TeachingOverlay – Capturing description
-    body: 'To capture, jump over an adjacent opponent stack in a straight line and land on the empty space just beyond it. You take the top ring from the jumped stack and add it to the bottom of your own stack. Captured rings stay in play – only later eliminations move rings out of the game.',
+    body: 'To capture, jump in a straight line over one stack whose cap is no taller than yours. The target does not have to be adjacent and may even be your own stack, but the path to it and beyond it must be clear of other stacks and territory. Land on any empty or marker space beyond the target, as long as your total move is at least your stack’s height. You take the top ring from the jumped stack and add it to the bottom of your own stack. Captured rings stay in play – only later eliminations move rings out of the game.',
   },
   chain_capture: {
     topicId: 'chain_capture',

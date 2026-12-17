@@ -3,6 +3,7 @@
 Implements chain capture mechanics including segment recording, jump validation,
 and attack direction calculation. Mirrors TS ChainCaptureAggregate.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ class PyChainCaptureSegment:
 
     Records one capture segment within a chain.
     """
+
     from_pos: Position
     target_pos: Position
     landing_pos: Position
@@ -41,6 +43,7 @@ class PyChainCaptureStateSnapshot:
 
     Mirrors TS ChainCaptureStateSnapshot.
     """
+
     player: int
     current_position: Position
     captured_this_chain: list[Position]
@@ -54,6 +57,7 @@ class PyChainCaptureEnumerationOptions:
     disallow_revisited_targets is intended for analysis/search tools only
     and must remain False for rules-level enumeration.
     """
+
     disallow_revisited_targets: bool = False
     move_number: int | None = None
     kind: Literal["initial", "continuation"] = "continuation"
@@ -64,6 +68,7 @@ class PyChainCaptureContinuationInfo:
     """
     Python analogue of TS ChainCaptureContinuationInfo.
     """
+
     must_continue: bool
     available_continuations: list[Move]
 
@@ -73,6 +78,7 @@ class PyCaptureSegmentParams:
     """
     Parameters for applying a single capture segment.
     """
+
     from_pos: Position
     target_pos: Position
     landing_pos: Position
@@ -84,15 +90,10 @@ class PyCaptureApplicationOutcome:
     """
     Result of applying a capture segment.
     """
+
     next_state: GameState
     rings_transferred: int
     chain_continuation_required: bool
-
-
-def _sign(value: int) -> int:
-    if value == 0:
-        return 0
-    return 1 if value > 0 else -1
 
 
 def validate_capture_segment_on_board_py(
@@ -108,12 +109,16 @@ def validate_capture_segment_on_board_py(
 
     Mirrors the shared TS core.validateCaptureSegmentOnBoard helper and
     the Python GameEngine._validate_capture_segment_on_board_for_reachability
-    semantics, with the additional explicit check that landing on an
-    opponent marker is illegal.
+    semantics. Landing on a marker is legal and incurs a cap cost.
 
     This helper is intentionally pure: it depends only on the provided
     board view and does not mutate it.
     """
+    # Square and cube keys must agree with the board representation.
+    hex_board = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
+    if any((p.z is not None) != hex_board for p in (from_pos, target_pos, landing_pos)):
+        return False
+
     # Basic position validity
     if not BoardManager.is_valid_position(from_pos, board_type, board.size):
         return False
@@ -168,16 +173,15 @@ def validate_capture_segment_on_board_py(
     dy2 = landing_pos.y - from_pos.y
     dz2 = (landing_pos.z or 0) - (from_pos.z or 0)
 
-    if dx != 0 and _sign(dx) != _sign(dx2):
-        return False
-    if dy != 0 and _sign(dy) != _sign(dy2):
-        return False
-    if dz != 0 and _sign(dz) != _sign(dz2):
-        return False
-
-    dist_to_target = abs(dx) + abs(dy) + abs(dz)
-    dist_to_landing = abs(dx2) + abs(dy2) + abs(dz2)
-    if dist_to_landing <= dist_to_target:
+    # R101 requires one straight ray, including any zero component.
+    target_steps = max(abs(dx), abs(dy), abs(dz))
+    landing_steps = max(abs(dx2), abs(dy2), abs(dz2))
+    if (
+        landing_steps <= target_steps
+        or dx * landing_steps != dx2 * target_steps
+        or dy * landing_steps != dy2 * target_steps
+        or dz * landing_steps != dz2 * target_steps
+    ):
         return False
 
     # Total distance must be at least the attacker's stack height.
@@ -205,14 +209,8 @@ def validate_capture_segment_on_board_py(
     # Landing space must be empty (no stack) and not collapsed.
     if BoardManager.is_collapsed_space(landing_pos, board):
         return False
-    if BoardManager.get_stack(landing_pos, board):
-        return False
-
-    # Per RR-CANON-R101/R102: landing on any marker (own or opponent) is legal.
-    # The marker is removed and the top ring of the attacking stack's cap is eliminated.
-    # Validation allows this; mutation handles the elimination cost.
-
-    return True
+    # A marker of either color is legal. The mutator charges the cap cost.
+    return BoardManager.get_stack(landing_pos, board) is None
 
 
 def enumerate_capture_moves_py(
@@ -245,11 +243,7 @@ def enumerate_capture_moves_py(
         return []
 
     attacker_stack_height = attacker.stack_height
-    move_num = (
-        move_number
-        if move_number is not None
-        else len(state.move_history) + 1
-    )
+    move_num = move_number if move_number is not None else len(state.move_history) + 1
     moves: list[Move] = []
     directions = BoardManager._get_all_directions(board_type)
 
@@ -258,7 +252,6 @@ def enumerate_capture_moves_py(
         # This implicitly validates the path from attacker to target is clear.
         step = 1
         target_pos: Position | None = None
-        steps_to_target = 0
 
         while True:
             pos = BoardManager._add_direction(from_pos, direction, step)
@@ -274,7 +267,6 @@ def enumerate_capture_moves_py(
                 # Cap-height comparison: attacker.cap_height >= target.cap_height
                 if attacker.cap_height >= stack_at_pos.cap_height:
                     target_pos = pos
-                    steps_to_target = step
                 # Any stack (own or enemy) blocks the ray
                 break
 

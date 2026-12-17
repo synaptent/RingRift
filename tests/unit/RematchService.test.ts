@@ -12,6 +12,7 @@ import { RematchService, getRematchService } from '../../src/server/services/Rem
 
 // Mock dependencies
 const mockPrisma = {
+  $transaction: jest.fn(),
   rematchRequest: {
     findFirst: jest.fn(),
     findUnique: jest.fn(),
@@ -65,6 +66,8 @@ describe('RematchService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     service = new RematchService();
+    mockPrisma.$transaction.mockImplementation((callback) => callback(mockPrisma));
+    mockPrisma.rematchRequest.updateMany.mockResolvedValue({ count: 1 });
   });
 
   describe('createRematchRequest', () => {
@@ -79,11 +82,18 @@ describe('RematchService', () => {
       expect(result.request).toBeDefined();
       expect(result.request?.gameId).toBe('game-1');
       expect(result.request?.requesterId).toBe('user-1');
+      expect(mockPrisma.rematchRequest.updateMany).toHaveBeenCalledWith({
+        where: { gameId: 'game-1', status: 'pending', expiresAt: { lte: expect.any(Date) } },
+        data: { status: 'expired', respondedAt: expect.any(Date) },
+      });
+      expect(mockPrisma.rematchRequest.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPrisma.rematchRequest.create.mock.invocationCallOrder[0]
+      );
     });
 
     it('should reject if pending request already exists', async () => {
-      mockPrisma.rematchRequest.findFirst.mockResolvedValue(mockRequest);
-
+      mockPrisma.game.findUnique.mockResolvedValue(mockGame);
+      mockPrisma.rematchRequest.create.mockRejectedValueOnce({ code: 'P2002' });
       const result = await service.createRematchRequest('game-1', 'user-1');
 
       expect(result.success).toBe(false);
@@ -151,7 +161,15 @@ describe('RematchService', () => {
       expect(result.success).toBe(true);
       expect(result.newGameId).toBe('new-game-id');
       expect(createGameFn).toHaveBeenCalledTimes(1);
-      expect(createGameFn).toHaveBeenCalledWith('game-1');
+      expect(createGameFn).toHaveBeenCalledWith('game-1', mockPrisma);
+    });
+
+    it('never creates a game after another transaction wins the response', async () => {
+      mockPrisma.rematchRequest.findUnique.mockResolvedValue(mockRequest);
+      mockPrisma.rematchRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+      const result = await service.acceptRematch('request-1', 'user-2', createGameFn);
+      expect(result.success).toBe(false);
+      expect(createGameFn).not.toHaveBeenCalled();
     });
 
     it('should reject if request not found', async () => {
@@ -213,6 +231,16 @@ describe('RematchService', () => {
   });
 
   describe('declineRematch', () => {
+    it('expires rather than declining a stale offer', async () => {
+      mockPrisma.rematchRequest.findUnique.mockResolvedValue({
+        ...mockRequest,
+        expiresAt: new Date(0),
+      });
+      const result = await service.declineRematch('request-1', 'user-2');
+      expect(result.error).toMatch(/expired/);
+      expect(mockPrisma.rematchRequest.update).not.toHaveBeenCalled();
+    });
+
     it('should decline rematch successfully', async () => {
       mockPrisma.rematchRequest.findUnique.mockResolvedValue(mockRequest);
       mockPrisma.rematchRequest.update.mockResolvedValue({
@@ -325,6 +353,8 @@ describe('RematchService - Database unavailable', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     service = new RematchService();
+    mockPrisma.$transaction.mockImplementation((callback) => callback(mockPrisma));
+    mockPrisma.rematchRequest.updateMany.mockResolvedValue({ count: 1 });
     getDatabaseClient.mockReturnValue(null);
   });
 
@@ -368,10 +398,12 @@ describe('RematchService error handling', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     service = new RematchService();
+    mockPrisma.$transaction.mockImplementation((callback) => callback(mockPrisma));
+    mockPrisma.rematchRequest.updateMany.mockResolvedValue({ count: 1 });
   });
 
   it('should handle database errors in createRematchRequest', async () => {
-    mockPrisma.rematchRequest.findFirst.mockRejectedValue(new Error('DB error'));
+    mockPrisma.game.findUnique.mockRejectedValueOnce(new Error('DB error'));
 
     const result = await service.createRematchRequest('game-1', 'user-1');
 

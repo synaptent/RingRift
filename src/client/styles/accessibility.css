@@ -44,7 +44,7 @@
 
 /* Stronger button contrasts */
 .high-contrast button,
-.high-contrast [role="button"] {
+.high-contrast [role='button'] {
   border: 2px solid currentColor !important;
 }
 
@@ -129,49 +129,79 @@
    ========================================================================== */
 
 /* These patterns provide additional differentiation beyond color */
-[data-color-vision="deuteranopia"] .player-indicator-pattern-0,
-[data-color-vision="protanopia"] .player-indicator-pattern-0 {
-  background-image: linear-gradient(45deg, transparent 30%, currentColor 30%, currentColor 70%, transparent 70%);
+[data-color-vision='deuteranopia'] .player-indicator-pattern-0,
+[data-color-vision='protanopia'] .player-indicator-pattern-0 {
+  background-image: linear-gradient(
+    45deg,
+    transparent 30%,
+    currentColor 30%,
+    currentColor 70%,
+    transparent 70%
+  );
   background-size: 6px 6px;
 }
 
-[data-color-vision="deuteranopia"] .player-indicator-pattern-1,
-[data-color-vision="protanopia"] .player-indicator-pattern-1 {
+[data-color-vision='deuteranopia'] .player-indicator-pattern-1,
+[data-color-vision='protanopia'] .player-indicator-pattern-1 {
   background-image: radial-gradient(circle, currentColor 2px, transparent 2px);
   background-size: 8px 8px;
 }
 
-[data-color-vision="deuteranopia"] .player-indicator-pattern-2,
-[data-color-vision="protanopia"] .player-indicator-pattern-2 {
-  background-image: linear-gradient(0deg, transparent 40%, currentColor 40%, currentColor 60%, transparent 60%);
+[data-color-vision='deuteranopia'] .player-indicator-pattern-2,
+[data-color-vision='protanopia'] .player-indicator-pattern-2 {
+  background-image: linear-gradient(
+    0deg,
+    transparent 40%,
+    currentColor 40%,
+    currentColor 60%,
+    transparent 60%
+  );
   background-size: 4px 8px;
 }
 
-[data-color-vision="deuteranopia"] .player-indicator-pattern-3,
-[data-color-vision="protanopia"] .player-indicator-pattern-3 {
-  background-image: 
+[data-color-vision='deuteranopia'] .player-indicator-pattern-3,
+[data-color-vision='protanopia'] .player-indicator-pattern-3 {
+  background-image:
     linear-gradient(45deg, currentColor 25%, transparent 25%),
     linear-gradient(-45deg, currentColor 25%, transparent 25%);
   background-size: 8px 8px;
 }
 
-[data-color-vision="tritanopia"] .player-indicator-pattern-0 {
-  background-image: linear-gradient(90deg, transparent 40%, currentColor 40%, currentColor 60%, transparent 60%);
+[data-color-vision='tritanopia'] .player-indicator-pattern-0 {
+  background-image: linear-gradient(
+    90deg,
+    transparent 40%,
+    currentColor 40%,
+    currentColor 60%,
+    transparent 60%
+  );
   background-size: 8px 4px;
 }
 
-[data-color-vision="tritanopia"] .player-indicator-pattern-1 {
-  background-image: radial-gradient(circle, transparent 3px, currentColor 3px, currentColor 4px, transparent 4px);
+[data-color-vision='tritanopia'] .player-indicator-pattern-1 {
+  background-image: radial-gradient(
+    circle,
+    transparent 3px,
+    currentColor 3px,
+    currentColor 4px,
+    transparent 4px
+  );
   background-size: 10px 10px;
 }
 
-[data-color-vision="tritanopia"] .player-indicator-pattern-2 {
-  background-image: linear-gradient(135deg, transparent 30%, currentColor 30%, currentColor 70%, transparent 70%);
+[data-color-vision='tritanopia'] .player-indicator-pattern-2 {
+  background-image: linear-gradient(
+    135deg,
+    transparent 30%,
+    currentColor 30%,
+    currentColor 70%,
+    transparent 70%
+  );
   background-size: 6px 6px;
 }
 
-[data-color-vision="tritanopia"] .player-indicator-pattern-3 {
-  background-image: 
+[data-color-vision='tritanopia'] .player-indicator-pattern-3 {
+  background-image:
     linear-gradient(0deg, currentColor 2px, transparent 2px),
     linear-gradient(90deg, currentColor 2px, transparent 2px);
   background-size: 10px 10px;
@@ -198,7 +228,7 @@
 /* Touch target sizing for accessibility */
 @media (pointer: coarse) {
   button,
-  [role="button"],
+  [role='button'],
   a,
   input,
   select,
@@ -241,16 +271,13 @@
   top: 0;
 }
 
-/* Ensure aria-live regions don't affect layout */
-[aria-live] {
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  height: 1px;
-  overflow: hidden;
-  position: absolute;
-  white-space: nowrap;
-  width: 1px;
-}
+/*
+ * Note: there is deliberately no global [aria-live] hiding rule. Many visible
+ * components (status banners, the choice countdown, HUD notices, the AI
+ * thinking indicator) are live regions; a blanket rule clipped all of them to
+ * 1px. Regions meant only for screen readers hide themselves with .sr-only or
+ * an inline style (see ScreenReaderAnnouncer, BoardView).
+ */
 
 /* Make live region visible when it has content for debugging */
 [aria-live].visible-live-region {

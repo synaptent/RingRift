@@ -72,27 +72,14 @@ class TestFastTerritoryParity:
 
     def run_parity_test(self, board: BoardState, player: int = 1) -> None:
         """Run both implementations and compare results."""
-        import os
+        # Avoid reloading the module and invalidating references used by
+        # other engine tests. Call the fast path directly so it cannot fall back.
+        from app.ai.territory_cache import find_disconnected_regions_fast
 
-        # Run original implementation (with fast territory disabled)
-        os.environ['RINGRIFT_USE_FAST_TERRITORY'] = 'false'
-        # Need to reload to pick up the env change
-        import importlib
-
-        import app.board_manager as bm
-        importlib.reload(bm)
-
-        original_result = bm.BoardManager.find_disconnected_regions(board, player)
-
-        # Run fast implementation
-        os.environ['RINGRIFT_USE_FAST_TERRITORY'] = 'true'
-        importlib.reload(bm)
-
-        fast_result = bm.BoardManager.find_disconnected_regions(board, player)
-
-        # Reset to default
-        os.environ['RINGRIFT_USE_FAST_TERRITORY'] = 'false'
-        importlib.reload(bm)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("app.board_manager.USE_FAST_TERRITORY", False)
+            original_result = BoardManager.find_disconnected_regions(board, player)
+        fast_result = find_disconnected_regions_fast(board, player)
 
         # Compare results
         assert territories_equivalent(original_result, fast_result), (
@@ -226,3 +213,64 @@ class TestFastTerritoryParity:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def _island_board() -> BoardState:
+    return create_board(
+        BoardType.SQUARE8, 8,
+        {"0,0": create_stack(0, 0, 1), "5,5": create_stack(5, 5, 2)},
+        {"6,5": create_marker(6, 5, 1), "5,6": create_marker(5, 6, 2)},
+        {"1,0": 1, "0,1": 2},
+    )
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_identical_island_is_a_single_choice(monkeypatch, fast):
+    import app.board_manager as bm
+
+    monkeypatch.setattr(bm, "USE_FAST_TERRITORY", fast)
+    regions = bm.BoardManager.find_disconnected_regions(_island_board(), 1)
+    assert sum([p.to_key() for p in region.spaces] == ["0,0"] for region in regions) == 1
+
+
+def test_cached_island_survives_repeated_lookup_and_invalidates_on_stack_change():
+    from app.ai.territory_cache import RegionCache, find_disconnected_regions_fast
+
+    board = _island_board()
+    board.stacks["4,4"] = create_stack(4, 4, 1)
+    cache = RegionCache()
+    expected = find_disconnected_regions_fast(board, 1)
+    assert expected
+    first = find_disconnected_regions_fast(board, 1, cache)
+    first[0].spaces.clear()
+    assert find_disconnected_regions_fast(board, 1, cache) == expected
+    # Change control with the same set of occupied cells and active colors.
+    board.stacks["5,5"] = create_stack(5, 5, 1)
+    board.stacks["0,0"] = create_stack(0, 0, 2)
+    fresh = find_disconnected_regions_fast(board, 1)
+    assert fresh != expected
+    assert find_disconnected_regions_fast(board, 1, cache) == fresh
+
+
+def test_cached_regions_preserve_border_color_and_unbordered_controller(monkeypatch):
+    """A claim by P1 may rely on P2's border. Only the payer changes."""
+    import app.board_manager as bm
+    from app.ai.territory_cache import RegionCache, find_disconnected_regions_fast
+
+    board = create_board(
+        BoardType.SQUARE8, 8,
+        {"0,0": create_stack(0, 0, 1), "7,7": create_stack(7, 7, 1), "4,4": create_stack(4, 4, 2)},
+        {"0,1": create_marker(0, 1, 2), "1,0": create_marker(1, 0, 2)},
+        {"6,7": 1, "7,6": 1},
+    )
+
+    def owners(regions):
+        return {tuple(sorted(p.to_key() for p in r.spaces)): r.controlling_player for r in regions}
+
+    monkeypatch.setattr(bm, "USE_FAST_TERRITORY", False)
+    slow = owners(bm.BoardManager.find_disconnected_regions(board, 1))
+    assert slow[("0,0",)] == 2
+    assert slow[("7,7",)] == 1
+    cache = RegionCache()
+    for player in [1, 2]:
+        assert owners(find_disconnected_regions_fast(board, player, cache)) == slow

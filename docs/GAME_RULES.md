@@ -110,7 +110,8 @@ one player's markers plus existing collapsed spaces.
 If a region is eligible, the acting player may:
 
 - eliminate every stack inside that region
-- claim every space in that region as permanent territory
+- claim every space in that region as permanent territory, together with the
+  border markers that touch the region side-on (diagonal corners stay as markers)
 - pay a self-elimination cost outside the region
 
 This is one of the game's signature ideas: the biggest territorial gain often

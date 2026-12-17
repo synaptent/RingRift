@@ -278,13 +278,13 @@ Location: `.github/workflows/ci.yml`
 
 ### Node.js Version
 
-Currently using Node.js 18 (LTS). Update in workflow file if needed:
+Workflows use Node.js 20. The package engine requires Node.js 20.19+, 22.12+, or 24+:
 
 ```yaml
 - name: Setup Node.js
   uses: actions/setup-node@v4
   with:
-    node-version: '18'
+    node-version: '20'
 ```
 
 ### Caching
@@ -377,15 +377,19 @@ The workflow runs when PRs modify:
 - `src/shared/engine/**` - TypeScript engine
 - `src/client/sandbox/**` - TypeScript sandbox adapter
 - `ai-service/app/rules/**` - Python rules implementation
-- `ai-service/app/game_engine.py` - Python GameEngine
+- `ai-service/app/game_engine/**` and `ai-service/archive/deprecated_ai/_game_engine_legacy.py` - Python GameEngine
+- Shared types, replay readers, parity tests, snapshots and reference generator listed in the workflow
 - `ai-service/app/db/game_replay.py` - Python replay DB
 - Parity scripts and canonical databases
 
 ### Running Locally
 
 ```bash
-# Replay parity check (CI-equivalent)
+# Check reference positions and explicit transitions
+node --import tsx tests/scripts/generate_current_turn_reference.ts --check
 cd ai-service
+PYTHONPATH=. RINGRIFT_FORCE_CPU=1 python -m pytest -q tests/parity/test_full_turn_phase_sequence_parity.py tests/parity/test_hash_parity.py tests/test_ring_order_fingerprint.py
+# Replay parity check
 PYTHONPATH=. python scripts/check_ts_python_replay_parity.py \
   --db data/games/canonical_square8.db \
   --fail-on-divergence
@@ -540,7 +544,7 @@ npm run validate:monitoring
 
 | File                                       | Tool Used | Checks                          |
 | ------------------------------------------ | --------- | ------------------------------- |
-| `monitoring/prometheus.yml`     | promtool  | Config syntax, scrape configs   |
+| `monitoring/prometheus.yml`                | promtool  | Config syntax, scrape configs   |
 | `monitoring/prometheus/alerts.yml`         | promtool  | PromQL syntax, rule format      |
 | `monitoring/alertmanager/alertmanager.yml` | amtool    | Routing, receivers, inhibitions |
 

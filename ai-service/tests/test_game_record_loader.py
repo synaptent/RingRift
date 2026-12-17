@@ -208,3 +208,24 @@ def test_game_record_to_recorded_episode_basic() -> None:
     assert episode.outcome == record.outcome
     assert episode.num_moves == record.total_moves
     assert len(episode.moves) == len(record.moves)
+
+
+def test_hosted_replay_retains_identity_exclusions_and_decision_details():
+    import json
+
+    row = json.loads(_make_minimal_game_record().to_jsonl_line())
+    row["metadata"].update(source="human_vs_ai", eligibleForTraining=False, humanPlayer=1, humanWon=True)
+    row["players"][1].update(playerType="ai", aiMode="local_heuristic", requestedDifficulty=8, localAfterMove=0)
+    row["rulesOptions"] = {"swapRuleEnabled": True, "lpsRoundsRequired": 3}
+    row["moves"][0].update(eliminationContext="line", extractionStacks=["4,3"], collapsePositions=[{"x": 4, "y": 3}])
+    out = json.loads(GameRecord.from_jsonl_line(json.dumps(row)).to_jsonl_line())
+    for key in ("source", "eligibleForTraining", "humanPlayer", "humanWon"):
+        assert out["metadata"][key] == row["metadata"][key]
+    for key in ("aiMode", "requestedDifficulty", "localAfterMove"):
+        assert out["players"][1][key] == row["players"][1][key]
+    assert out["rulesOptions"] == row["rulesOptions"]
+    assert out["moves"][0]["eliminationContext"] == "line"
+    assert out["moves"][0]["extractionStacks"] == ["4,3"]
+    assert out["moves"][0]["collapsePositions"] == [{"x": 4, "y": 3}]
+    assert "aiDifficulty" not in out["players"][1]
+    assert "from" not in out["moves"][0]

@@ -626,49 +626,21 @@ def compute_territory_batch(
                             territory_count += 1
                             is_collapsed_np[y, x] = True
 
-                    # 2. Collapse border markers (CPU parity: collapses ALL connected markers)
-                    # CPU algorithm:
-                    #   Step 1: Find seed markers adjacent to region (von Neumann/territory adjacency)
-                    #   Step 2: BFS through connected markers using Moore adjacency (8-dir for square)
-                    # NOTE: CPU collapses all markers regardless of color, not just border_player.
-                    # This differs from canonical spec but we match CPU for parity.
+                    # 2. Collapse border markers (RR-CANON-R145 step 2).
+                    # Only markers adjacent to the region under territory
+                    # adjacency (the same neighbourhood used to find regions)
+                    # collapse; for a disconnected region these are exactly
+                    # the single border colour B. Mirrors CPU
+                    # BoardManager.get_border_marker_positions and TS
+                    # territoryBorders.ts (no Moore flood-fill across other
+                    # markers, Dec 2026).
                     if marker_owner_np is not None:
                         region_set = set(region) if not isinstance(region, set) else region
-
-                        # Step 1: Find seed markers adjacent to region (von Neumann = 4-dir)
-                        # Territory adjacency uses von Neumann for square boards
-                        von_neumann_dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                        seed_markers: set[tuple[int, int]] = set()
-
+                        border_markers: set[tuple[int, int]] = set()
                         for ry, rx in region:
-                            for dy, dx in von_neumann_dirs:
-                                ny, nx = ry + dy, rx + dx
-                                if 0 <= ny < board_size and 0 <= nx < board_size:
-                                    if (ny, nx) not in region_set and marker_owner_np[ny, nx] > 0:
-                                        seed_markers.add((ny, nx))
-
-                        # Step 2: BFS through connected markers using Moore adjacency (8-dir)
-                        # For hex boards, CPU doesn't expand (matches TS)
-                        border_markers = set(seed_markers)
-                        if not is_hex and seed_markers:
-                            moore_dirs = [
-                                (-1, -1), (-1, 0), (-1, 1),
-                                (0, -1),           (0, 1),
-                                (1, -1),  (1, 0),  (1, 1)
-                            ]
-                            queue = list(seed_markers)
-                            visited = set(seed_markers) | region_set
-
-                            while queue:
-                                cy, cx = queue.pop(0)
-                                for dy, dx in moore_dirs:
-                                    ny, nx = cy + dy, cx + dx
-                                    if 0 <= ny < board_size and 0 <= nx < board_size:
-                                        if (ny, nx) not in visited:
-                                            visited.add((ny, nx))
-                                            if marker_owner_np[ny, nx] > 0:
-                                                border_markers.add((ny, nx))
-                                                queue.append((ny, nx))
+                            for ny, nx in _get_neighbors(ry, rx, board_size, is_hex):
+                                if (ny, nx) not in region_set and marker_owner_np[ny, nx] > 0:
+                                    border_markers.add((ny, nx))
 
                         # Collapse all border markers
                         for y, x in border_markers:

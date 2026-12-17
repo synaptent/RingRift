@@ -65,7 +65,7 @@ export default function Layout() {
               <span className="text-lg font-bold tracking-tight text-white">RingRift</span>
             </Link>
 
-            <div className="hidden gap-2 md:flex">
+            <div className="hidden gap-2 lg:flex">
               <NavLink to="/" end className={navLinkClasses}>
                 Home
               </NavLink>
@@ -121,20 +121,21 @@ export default function Layout() {
                   to="/profile"
                   className="hidden flex-col items-end text-xs sm:flex hover:opacity-80 transition-opacity"
                 >
-                  <span className="font-semibold text-slate-100">{user.username}</span>
+                  <span
+                    className="max-w-36 truncate font-semibold text-slate-100"
+                    title={user.username}
+                  >
+                    {user.username}
+                  </span>
                   {typeof user.rating === 'number' && (
                     <span className="text-slate-400">Rating {user.rating}</span>
                   )}
                 </Link>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={logout}
-                  className="hidden sm:inline-flex"
-                >
-                  Logout
-                </Button>
+                <div className="hidden sm:block">
+                  <Button type="button" variant="secondary" size="sm" onClick={logout}>
+                    Logout
+                  </Button>
+                </div>
               </>
             ) : (
               <Link
@@ -148,7 +149,7 @@ export default function Layout() {
             {/* Mobile hamburger button */}
             <button
               type="button"
-              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-500 md:hidden"
+              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-500 lg:hidden"
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-menu"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -185,7 +186,7 @@ export default function Layout() {
 
         {/* Mobile menu dropdown */}
         {mobileMenuOpen && (
-          <div className="border-t border-slate-800 md:hidden" id="mobile-menu">
+          <div className="border-t border-slate-800 lg:hidden" id="mobile-menu">
             <div className="space-y-1 px-3 py-4">
               <NavLink to="/" end className={mobileNavLinkClasses}>
                 Home
@@ -214,8 +215,10 @@ export default function Layout() {
             <div className="border-t border-slate-800 px-3 py-4">
               {user ? (
                 <div className="flex items-center justify-between">
-                  <Link to="/profile" className="flex flex-col">
-                    <span className="text-sm font-semibold text-slate-100">{user.username}</span>
+                  <Link to="/profile" className="min-w-0 flex flex-col">
+                    <span className="text-sm break-words font-semibold text-slate-100">
+                      {user.username}
+                    </span>
                     {typeof user.rating === 'number' && (
                       <span className="text-xs text-slate-400">Rating {user.rating}</span>
                     )}

@@ -587,6 +587,37 @@ describe('SandboxContext', () => {
   });
 
   describe('Stall watchdog', () => {
+    it('allows a full level 10 request window but still diagnoses an overdue turn', () => {
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <SandboxProvider>{children}</SandboxProvider>
+      );
+      const { result } = renderHook(() => useSandbox(), { wrapper });
+      mockGetGameState.mockReturnValue({
+        id: 'test',
+        gameStatus: 'active',
+        currentPlayer: 1,
+        players: [{ playerNumber: 1, type: 'ai', aiProfile: { mode: 'service', difficulty: 10 } }],
+      } as GameState);
+      act(() => {
+        result.current.initLocalSandboxEngine({
+          boardType: 'hex8',
+          numPlayers: 2,
+          playerTypes: ['ai', 'human'],
+          aiDifficulties: [10, 1],
+          interactionHandler: { requestChoice: jest.fn() },
+        });
+        result.current.setSandboxLastProgressAt(Date.now());
+      });
+      act(() => {
+        jest.advanceTimersByTime(96000);
+      });
+      expect(result.current.sandboxStallWarning).toBeNull();
+      act(() => {
+        jest.advanceTimersByTime(12000);
+      });
+      expect(result.current.sandboxStallWarning).toBeTruthy();
+    });
+
     it('should detect AI stalls after timeout', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <SandboxProvider>{children}</SandboxProvider>

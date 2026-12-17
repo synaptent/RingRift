@@ -62,6 +62,12 @@ jest.mock('../../../src/server/utils/rulesParityMetrics', () => ({
 let mockRuleEngineValidMoves: Move[] = [];
 
 // Mock RuleEngine so we can control the valid move set seen by AIEngine.
+// AIEngine takes its legal-move list from the shared orchestrator.
+jest.mock('../../../src/shared/engine/orchestration/turnOrchestrator', () => ({
+  ...jest.requireActual('../../../src/shared/engine/orchestration/turnOrchestrator'),
+  getValidMoves: () => mockRuleEngineValidMoves,
+}));
+
 jest.mock('../../../src/server/game/RuleEngine', () => {
   return {
     RuleEngine: jest.fn().mockImplementation(() => ({
@@ -458,6 +464,45 @@ describe('AIEngine Fallback Progression', () => {
   });
 
   describe('Invalid Move Fallback', () => {
+    it('accepts a square-board service placement with z: null and a ring count', async () => {
+      // Multiple legal counts at one cell. Keep the requested count even
+      // when the first candidate on the same cell has a different cost.
+      mockRuleEngineValidMoves = [1, 2, 3].map((placementCount) => ({
+        id: `place-3,3-${placementCount}`,
+        type: 'place_ring',
+        player: 2,
+        to: { x: 3, y: 3 },
+        placementCount,
+        placedOnStack: false,
+        timestamp: new Date(),
+        thinkTime: 0,
+        moveNumber: 1,
+      }));
+      mockAIServiceClient.getAIMove.mockResolvedValue({
+        move: {
+          id: 'simulated',
+          type: 'place_ring',
+          player: 2,
+          to: { x: 3, y: 3, z: null },
+          placementCount: 3,
+          timestamp: new Date(),
+          thinkTime: 0,
+          moveNumber: 1,
+        } as unknown as Move,
+        evaluation: 0.1,
+        thinking_time_ms: 50,
+        ai_type: 'minimax',
+        difficulty: 4,
+      });
+
+      aiEngine.createAIFromProfile(2, { difficulty: 4, mode: 'service' });
+      const move = await aiEngine.getAIMove(2, mockGameState);
+
+      expect(move?.to).toEqual(expect.objectContaining({ x: 3, y: 3 }));
+      expect(move?.placementCount).toBe(3);
+      expect(mockMetricsService.recordAIFallback).not.toHaveBeenCalled();
+    });
+
     it('should fallback when service returns invalid move', async () => {
       // Service returns a move not in valid moves list
       const invalidMove: Move = {

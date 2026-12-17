@@ -1015,7 +1015,7 @@ describe('ClientSandboxEngine Branch Coverage 3', () => {
       ).toBe(true);
     });
 
-    it('handles capture move with lookahead to next move', async () => {
+    it('rejects an unanchored capture despite lookahead', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new MockInteractionHandler(),
@@ -1062,10 +1062,11 @@ describe('ClientSandboxEngine Branch Coverage 3', () => {
         moveNumber: 2,
       };
 
-      await engine.applyCanonicalMoveForReplay(captureMove, nextMove);
-
-      const newState = engine.getGameState();
-      expect(newState).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(captureMove, nextMove)).rejects.toThrow(
+        'Missing prior capture or movement landing'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
   });
 

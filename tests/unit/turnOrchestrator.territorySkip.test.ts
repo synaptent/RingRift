@@ -1,3 +1,4 @@
+import { addCornerClaim } from '../helpers/territoryChoices';
 import { processTurn, getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import type { GameState, Move } from '../../src/shared/types/game';
 import { createSquareTerritoryRegionScenario } from '../helpers/squareTerritoryScenario';
@@ -46,6 +47,7 @@ describe('turnOrchestrator – skip_territory_processing', () => {
     const { initialState } = createSquareTerritoryRegionScenario('territory-skip-orchestrator-2');
 
     const state = initialState as GameState;
+    addCornerClaim(state);
 
     // Simulate that the player already took a real action earlier this turn.
     // This ensures skip_territory_processing is treated as a normal turn-ending
@@ -96,6 +98,7 @@ describe('turnOrchestrator – skip_territory_processing', () => {
     );
 
     const state = initialState as GameState;
+    addCornerClaim(state, false);
 
     // No prior real actions recorded for this turn (moveHistory empty) and player
     // controls at least one stack on the board (outsideStackPosition).

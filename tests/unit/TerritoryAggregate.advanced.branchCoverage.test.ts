@@ -120,10 +120,10 @@ describe('TerritoryAggregate - Branch Coverage (Advanced)', () => {
   });
 
   // ==========================================================================
-  // getMooreNeighbors hexagonal edge case
+  // Hexagonal region detection smoke test
   // ==========================================================================
-  describe('getMooreNeighbors hexagonal handling', () => {
-    it('returns empty array for hexagonal boards', () => {
+  describe('hexagonal region detection', () => {
+    it('returns an array for hexagonal boards', () => {
       const state = createTestGameState({ boardType: 'hexagonal' });
       const regions = findDisconnectedRegions(state, 1);
       // Hexagonal boards use different adjacency

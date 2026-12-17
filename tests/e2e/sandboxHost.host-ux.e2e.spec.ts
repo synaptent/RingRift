@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { goToSandbox, assertNoErrors } from './helpers/test-utils';
+import { goToSandbox, assertNoErrors, waitForMoveLog } from './helpers/test-utils';
 
 /**
  * E2E Test Suite: Sandbox Host UX (@host-ux)
@@ -22,7 +22,7 @@ test.describe('sandbox host @host-ux', () => {
   test('falls back to local sandbox when backend /api/games creation fails', async ({ page }) => {
     // Force the backend /api/games route to fail so that the sandbox host must
     // initialise a ClientSandboxEngine-backed local game.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 500,
@@ -35,7 +35,7 @@ test.describe('sandbox host @host-ux', () => {
 
     await goToSandbox(page);
 
-    await page.getByRole('button', { name: /Launch Game/i }).click();
+    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
     // We should remain on /sandbox and see a local sandbox game view.
     await expect(page).toHaveURL(/\/sandbox/);
@@ -45,11 +45,11 @@ test.describe('sandbox host @host-ux', () => {
 
     await assertNoErrors(page);
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('supports preset deep links and ring placement count dialog', async ({ page }) => {
-    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
 
     const board = page.getByTestId('board-view');
     await expect(board).toBeVisible({ timeout: 30_000 });
@@ -63,14 +63,41 @@ test.describe('sandbox host @host-ux', () => {
     await overlay.getByRole('button', { name: /Cancel/i }).click();
     await expect(overlay).toHaveCount(0);
 
+    await cell.click({ button: 'right' });
+    await overlay.getByRole('spinbutton').fill('3');
+    await overlay.getByRole('spinbutton').press('Enter');
+    await expect(cell).toHaveAttribute('aria-label', /Stack height 3/);
     await assertNoErrors(page);
   });
+
+  for (const width of [375, 1024, 1280]) {
+    test(`fits a ${width}px viewport and stays responsive while idle`, async ({ page }) => {
+      const loops: string[] = [];
+      page.on('console', (msg) => {
+        if (msg.type() === 'error' && msg.text().includes('Maximum update depth'))
+          loops.push(msg.text());
+      });
+      await page.setViewportSize({ width, height: 800 });
+      await goToSandbox(page, '/sandbox?preset=sq8-2h');
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+        .toBeLessThanOrEqual(width);
+      await board.locator('[data-x="0"][data-y="0"]').first().click();
+      await expect(board.locator('[data-x="0"][data-y="0"]').first()).toHaveAttribute(
+        'aria-label',
+        /Stack height 1/
+      );
+      expect(loops).toEqual([]);
+    });
+  }
 
   test('runs a short human vs AI sandbox game where AI responds after a human move', async ({
     page,
   }) => {
     // Ensure we always exercise the local sandbox path for determinism.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 502,
@@ -86,8 +113,9 @@ test.describe('sandbox host @host-ux', () => {
     // Configure seats so that Player 1 is Human and Player 2 is AI.
     const player2Card = page.getByText('Player 2').locator('..').locator('..');
     await player2Card.getByRole('button', { name: /Computer/i }).click();
+    await page.getByRole('combobox', { name: /^Difficulty:/ }).selectOption('2');
 
-    await page.getByRole('button', { name: /Launch Game/i }).click();
+    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
     // Local sandbox game should start on /sandbox with board + touch controls.
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
@@ -109,8 +137,7 @@ test.describe('sandbox host @host-ux', () => {
     await firstTarget.click();
 
     // After the human move, the sandbox event log should show activity.
-    await expect(page.locator('text=/Game log/i')).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('text=/Recent moves/i')).toBeVisible({ timeout: 30_000 });
+    await waitForMoveLog(page, 30_000);
 
     // Allow time for the local AI (Player 2) to respond, then look for a P2
     // entry in the log, mirroring the backend AI E2E tests.
@@ -119,14 +146,14 @@ test.describe('sandbox host @host-ux', () => {
       await expect(aiMoveEntry.first()).toBeVisible({ timeout: 5_000 });
     }).toPass({ timeout: 60_000 });
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('touch controls panel toggles valid targets and movement grid overlays', async ({
     page,
   }) => {
     // Force local sandbox path for deterministic overlays.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 500,
@@ -138,7 +165,7 @@ test.describe('sandbox host @host-ux', () => {
     });
 
     await goToSandbox(page);
-    await page.getByRole('button', { name: /Launch Game/i }).click();
+    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
     const board = page.getByTestId('board-view');
 
@@ -172,14 +199,14 @@ test.describe('sandbox host @host-ux', () => {
     await movementGridToggle.click();
     await expect(board.locator('svg')).toHaveCount(0);
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('shows stall warning banner and AI trace diagnostics via test-only helper', async ({
     page,
   }) => {
     // Ensure we are running against a local sandbox host.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 503,
@@ -191,10 +218,13 @@ test.describe('sandbox host @host-ux', () => {
     });
 
     await goToSandbox(page);
-    await page.getByRole('button', { name: /Launch Game/i }).click();
+    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+
+    // AI trace controls are an explicit developer diagnostic surface.
+    await page.getByRole('button', { name: /Debug/i }).click();
 
     // Use the test-only helper exposed by SandboxContext in non-production
     // builds to seed a stall warning and AI trace payload.
@@ -221,6 +251,6 @@ test.describe('sandbox host @host-ux', () => {
     await dismissButton.click();
     await expect(page.getByText('E2E sandbox stall banner')).toHaveCount(0);
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 });

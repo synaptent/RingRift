@@ -509,21 +509,33 @@ def _append_state_to_jsonl(path: str, state: GameState) -> None:
 def _validate_history_trace(
     initial_state: GameState,
     moves: list[Move],
+    final_state: GameState | None = None,
 ) -> tuple[bool, str | None]:
     """
     Lightweight trace-mode validation of a recorded move list.
 
     Replays the moves through GameEngine.apply_move(trace_mode=True) to catch
     actor/phase mismatches (e.g., "not your turn") before committing a game
-    to the DB. Returns (ok, error_str).
+    to the DB. When ``final_state`` is given, the replay must also end with
+    the same status and winner; a record that replays to a different ending
+    (e.g. still ACTIVE while labelled a win) is rejected. Returns
+    (ok, error_str).
     """
     try:
         state = initial_state
         for mv in moves:
             state = GameEngine.apply_move(state, mv, trace_mode=True)
-        return True, None
     except Exception as exc:  # pragma: no cover - defensive
         return False, f"invalid_history:{type(exc).__name__}:{exc}"
+    if final_state is not None and (
+        state.game_status != final_state.game_status or state.winner != final_state.winner
+    ):
+        return False, (
+            "result_mismatch:"
+            f"live={final_state.game_status.value}/{final_state.winner} "
+            f"replay={state.game_status.value}/{state.winner}"
+        )
+    return True, None
 
 
 def _parse_board_type(name: str) -> BoardType:
@@ -1210,7 +1222,11 @@ def _build_mixed_ai_pool(
         10,  # Descent band
     ]
 
-    if difficulty_band == "light":
+    if difficulty_band == "portable":
+        # CI replays must run without private checkpoints. The regular
+        # light band can select neural levels even on the first game.
+        difficulty_choices = [1, 2]
+    elif difficulty_band == "light":
         # Lighter band for memory-/time-conscious soaks: Random,
         # Heuristic, and (for square8 only) low-depth Minimax.
         #
@@ -2466,6 +2482,7 @@ def run_self_play_soak(
                     ok, err = _validate_history_trace(
                         initial_state_for_recording,
                         game_moves_for_recording,
+                        final_state=state,
                     )
                     if not ok:
                         rec.db_record_error = f"trace_replay_failure:{err}"
@@ -3275,13 +3292,14 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--difficulty-band",
-        choices=["canonical", "light"],
+        choices=["canonical", "light", "portable"],
         default="canonical",
         help=(
             "For engine_mode='mixed', control the AI difficulty band: "
             "'canonical' uses the full ladder (1–10); 'light' restricts "
             "to Random/Heuristic/low-depth Minimax (1,2,4,5) for "
-            "memory-conscious strict-invariant soaks. Ignored when "
+            "memory-conscious strict-invariant soaks. 'portable' selects "
+            "only Random and Heuristic for model-free CI. Ignored when "
             "engine_mode='descent-only'."
         ),
     )

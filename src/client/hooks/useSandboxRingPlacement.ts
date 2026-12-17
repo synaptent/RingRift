@@ -27,6 +27,7 @@ import { useSandbox } from '../contexts/SandboxContext';
 export interface RingPlacementCountPromptState {
   position: Position;
   maxCount: number;
+  legalCounts: number[];
   isStackPlacement: boolean;
 }
 
@@ -125,41 +126,16 @@ export function useSandboxRingPlacement({
         return;
       }
 
-      const board = state.board;
-      const key = positionToString(pos);
-      const stack = board.stacks.get(key);
       const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
       if (!player || player.ringsInHand <= 0) {
         return;
       }
 
-      const isOccupied = !!stack && stack.rings.length > 0;
-      const maxFromHand = player.ringsInHand;
-      const maxPerPlacement = isOccupied ? 1 : maxFromHand;
-
-      if (maxPerPlacement <= 0) {
-        return;
-      }
-
+      const counts = engine.getLegalPlacementCounts(pos);
+      if (!counts.length) return;
+      const desired = counts.includes(2) ? 2 : counts[0];
       void (async () => {
-        let placed = false;
-
-        if (!isOccupied) {
-          // Empty cell: treat as a request to place 2 rings here in a single
-          // placement action when possible.
-          const desiredCount = Math.min(2, maxFromHand);
-          placed = await engine.tryPlaceRings(pos, desiredCount);
-
-          // If the desired multi-ring placement fails no-dead-placement checks,
-          // fall back to a single-ring placement.
-          if (!placed && desiredCount > 1) {
-            placed = await engine.tryPlaceRings(pos, 1);
-          }
-        } else {
-          // Existing stack: canonical rule is exactly 1 ring per placement.
-          placed = await engine.tryPlaceRings(pos, 1);
-        }
-
+        const placed = await engine.tryPlaceRings(pos, desired);
         if (!placed) {
           return;
         }
@@ -214,17 +190,11 @@ export function useSandboxRingPlacement({
       }
 
       const isOccupied = !!stack && stack.rings.length > 0;
-      const maxFromHand = player.ringsInHand;
-      const maxPerPlacement = isOccupied ? 1 : maxFromHand;
-
-      if (maxPerPlacement <= 0) {
-        return;
-      }
-
-      // If only 1 ring can be placed, do it directly without showing prompt
-      if (maxPerPlacement <= 1) {
+      const legalCounts = engine.getLegalPlacementCounts(pos);
+      if (!legalCounts.length) return;
+      if (legalCounts.length === 1) {
         void (async () => {
-          const placed = await engine.tryPlaceRings(pos, 1);
+          const placed = await engine.tryPlaceRings(pos, legalCounts[0]);
           if (!placed) {
             return;
           }
@@ -240,7 +210,8 @@ export function useSandboxRingPlacement({
       // Show prompt for custom ring count selection
       setRingPlacementCountPrompt({
         position: pos,
-        maxCount: maxPerPlacement,
+        maxCount: Math.max(...legalCounts),
+        legalCounts,
         isStackPlacement: isOccupied,
       });
     },

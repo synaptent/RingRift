@@ -310,23 +310,36 @@ class TestEdgeCases:
         )
         moves = generator.generate(state, player=1)
 
-        # Should have PROCESS_LINE move
-        process_moves = [m for m in moves if m.type == MoveType.PROCESS_LINE]
-        assert len(process_moves) >= 1
+        # RR-CANON-R122. No second spelling of the collapse-all reward.
+        assert all(m.type == MoveType.CHOOSE_LINE_OPTION for m in moves)
 
         # Should have multiple CHOOSE_LINE_OPTION moves for overlength line:
         # - 1 collapse-all option (all 5 markers)
         # - 3 minimum-collapse options (positions 0-2, 1-3, 2-4)
         choose_moves = [m for m in moves if m.type == MoveType.CHOOSE_LINE_OPTION]
-        assert len(choose_moves) >= 4, (
-            f"Expected at least 4 CHOOSE_LINE_OPTION moves for 5-marker line "
+        assert len(choose_moves) == 4, (
+            f"Expected exactly 4 CHOOSE_LINE_OPTION moves for 5-marker line "
             f"(1 collapse-all + 3 min-collapse), got {len(choose_moves)}"
         )
 
         # Verify collapse-all option exists (should have all 5 positions)
         collapse_all = [m for m in choose_moves if len(m.collapsed_markers) == 5]
-        assert len(collapse_all) >= 1, "Should have collapse-all option"
+        assert len(collapse_all) == 1, "Should have collapse-all option"
 
         # Verify minimum-collapse options exist (should have 3 positions each)
         min_collapse = [m for m in choose_moves if len(m.collapsed_markers) == 3]
-        assert len(min_collapse) >= 3, "Should have multiple min-collapse options"
+        assert {tuple(p.x for p in m.collapsed_markers) for m in min_collapse} == {
+            (0, 1, 2), (1, 2, 3), (2, 3, 4)
+        }
+
+
+def test_line_reward_is_a_separate_numbered_action(
+    game_state_factory, board_state_factory, ring_stack_factory
+):
+    board = board_state_factory(stacks={"0,0": ring_stack_factory(0, 0, [1])})
+    state = game_state_factory(board=board)
+    state.pending_line_reward_elimination = True
+    moves = LineGenerator().generate(state, player=1)
+    assert len(moves) == 1
+    assert moves[0].elimination_context == "line"
+    assert moves[0].move_number == len(state.move_history) + 1

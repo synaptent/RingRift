@@ -78,10 +78,14 @@ export interface GameConnection {
   /** Submit a canonical Move to the backend. */
   submitMove(move: Move): void;
 
+  /** Submit one of the authoritative moves from the latest game_state by id. */
+  submitMoveById(moveId: string): void;
+
   /** Respond to a pending PlayerChoice. */
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void;
 
   /** Send a chat message for the current game. */
+  respondToAIFallback(offerId: string, action: 'local' | 'retry'): void;
   sendChatMessage(text: string): void;
 
   /** Request a rematch for the current (completed) game. */

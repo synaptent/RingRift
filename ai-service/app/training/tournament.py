@@ -87,9 +87,9 @@ def infer_victory_reason(game_state: GameState) -> str:
     territory_counts: dict[int, int] = {}
     for p_id in game_state.board.collapsed_spaces.values():
         territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-    threshold = getattr(game_state, "territory_victory_minimum", None)
-    if not isinstance(threshold, int):
-        threshold = game_state.territory_victory_threshold
+    from app.rules.core import get_state_territory_victory_minimum
+
+    threshold = get_state_territory_victory_minimum(game_state)
     winner_territory = territory_counts.get(winner, 0)
     opponent_territory = sum(
         tc for pid, tc in territory_counts.items() if pid != winner
@@ -425,6 +425,7 @@ class Tournament:
         """
         from app.rules.core import (
             BOARD_CONFIGS,
+            get_territory_victory_minimum,
             get_territory_victory_threshold,
             get_victory_threshold,
         )
@@ -493,6 +494,7 @@ class Tournament:
             totalRingsEliminated=0,
             victoryThreshold=victory_threshold,
             territoryVictoryThreshold=territory_threshold,
+            territoryVictoryMinimum=get_territory_victory_minimum(self.board_type, self.num_players),
             chainCaptureState=None,
             mustMoveFromStackKey=None,
             zobristHash=None,

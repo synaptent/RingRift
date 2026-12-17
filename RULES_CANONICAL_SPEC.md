@@ -104,7 +104,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 
 - **[RR-CANON-R021] Stack definition.**
   - A stack is an ordered sequence of one or more rings on a single board cell.
-  - Rings are ordered bottom→top.
+  - Each stack has one physical order, with its controller at the top. TypeScript memory, shared contract vectors and shared replay JSON list rings **top first** (index 0). Python memory, native Python snapshots and raw AI service request bodies list rings **bottom first** (top at the last index). Reverse exactly once at the boundary. For example the same stack held by player 1 reads [1, 1, 2] in a TypeScript replay and [2, 1, 1] at the Python AI endpoint. The controller, height and cap must agree with the complete sequence.
   - A cell may contain **either** a stack, **or** a marker, **or** be empty, **or** be collapsed; never more than one of these simultaneously.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§5–7.
 
@@ -945,6 +945,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     2. **Collapse border markers of the single border color B:**
        - Identify all markers of color B that lie on the border of R and are part of at least one blocking path used to establish physical disconnection.
        - Collapse those markers to P-owned collapsed spaces (they become part of P's Territory).
+       - Concretely, these are the markers on cells adjacent to R under `territoryAdjacency` (the border of R as defined in Compact §6.1). Because R is a maximal region bounded only by collapsed spaces, board edges and B markers, every such marker is a B marker. Markers that touch the border only diagonally (e.g. the corners of a square marker ring), markers further along a marker chain, and markers of any other colour are not collapsed. This applies identically on `square8`, `square19`, `hex8` and `hexagonal`.
     3. **Eliminate internal rings:**
        - For every stack originally in R, remove all rings and credit them as eliminated to P.
        - For empty regions (containing no stacks), this step eliminates zero rings, but processing remains valid.
@@ -1125,6 +1126,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 ---
 
 ## 10. Optional / Variant Rules and Version Differences
+
+> Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
 The canonical ruleset is **parameterized** by board type. No separate optional rules are defined here; instead, the board-type configuration (RR-CANON-R001) encodes all standard variants.
 

@@ -19,6 +19,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { apiPath } from '../utils/apiBase';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import type { GameState } from '../../shared/types/game';
@@ -214,7 +215,7 @@ export function useSandboxAITracking(
         boardType: gameState.boardType,
         numPlayers: String(gameState.players.length),
       });
-      const response = await fetch(`/api/games/sandbox/ai/ladder/health?${params.toString()}`);
+      const response = await fetch(apiPath(`/games/sandbox/ai/ladder/health?${params.toString()}`));
       if (!response.ok) {
         const details = await response.text().catch(() => '');
         throw new Error(details || `HTTP ${response.status}`);

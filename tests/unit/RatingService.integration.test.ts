@@ -5,6 +5,7 @@
  * of processGameResult, getPlayerRating, and getLeaderboard.
  */
 
+import { pendingRating } from '../fixtures/pendingRating';
 import { RatingService } from '../../src/server/services/RatingService';
 import * as connection from '../../src/server/database/connection';
 
@@ -31,16 +32,89 @@ describe('RatingService - Database Integration', () => {
         update: jest.fn(),
         count: jest.fn(),
       },
-      ratingHistory: {
-        create: jest.fn(),
-      },
-      $transaction: jest.fn(),
+      ratingHistory: { count: jest.fn().mockResolvedValue(0), create: jest.fn() },
+      gameRatingJob: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      $transaction: jest.fn((callback) => callback(mockPrisma)),
     };
 
     mockGetDatabaseClient.mockReturnValue(mockPrisma);
   });
 
   describe('processGameResult', () => {
+    it.each([
+      ['already consumed', { ratingJob: null }],
+      ['active', { status: 'active' }],
+      ['AI reservation', { gameState: { aiOpponents: { count: 1 } } }],
+      ['duplicate seats', { player2Id: 'player1' }],
+      ['invalid winner', { winnerId: 'absent' }],
+      ['wrong winner', { winnerId: 'player2' }],
+      ['different roster', { player2Id: 'player3' }],
+    ] as const)('does not pay a stale or invalid receipt (%s)', async (_, overrides) => {
+      mockPrisma.game.findUnique.mockResolvedValue({ ...pendingRating(), ...overrides });
+      expect(
+        await RatingService.processGameResult('game1', 'player1', ['player1', 'player2'])
+      ).toEqual([]);
+      expect(mockPrisma.gameRatingJob.deleteMany).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+    it('never doubles an existing payment even with a pending job', async () => {
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating());
+      mockPrisma.ratingHistory.count.mockResolvedValue(1);
+      expect(
+        await RatingService.processGameResult('game1', 'player1', ['player1', 'player2'])
+      ).toEqual([]);
+      expect(mockPrisma.gameRatingJob.deleteMany).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+    it('retries a serialization conflict from a fresh read and preserves both K factors', async () => {
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating());
+      mockPrisma.user.findMany
+        .mockResolvedValueOnce([
+          { id: 'player1', rating: 1200, gamesPlayed: 19 },
+          { id: 'player2', rating: 1200, gamesPlayed: 20 },
+        ])
+        .mockResolvedValueOnce([
+          { id: 'player1', rating: 1412, gamesPlayed: 20 },
+          { id: 'player2', rating: 1178, gamesPlayed: 18 },
+        ]);
+      mockPrisma.user.update.mockRejectedValueOnce(
+        Object.assign(new Error('concurrent rating change'), { code: 'P2034' })
+      );
+      const actual = await RatingService.processGameResult('game1', 'player1', [
+        'player1',
+        'player2',
+      ]);
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'Serializable',
+      });
+      expect(actual.map((r) => r.newRating)).toEqual([
+        RatingService.calculateRatingFromMatch(1412, 1178, 1, 16),
+        RatingService.calculateRatingFromMatch(1178, 1412, 0, 32),
+      ]);
+    });
+
+    it('defers a failed job without blocking another pending result', async () => {
+      mockPrisma.gameRatingJob.findMany = jest
+        .fn()
+        .mockResolvedValue([{ gameId: 'bad' }, { gameId: 'good' }]);
+      mockPrisma.gameRatingJob.updateMany = jest.fn();
+      mockPrisma.game.findUnique
+        .mockRejectedValueOnce(new Error('interrupted read'))
+        .mockResolvedValueOnce(pendingRating());
+      mockPrisma.user.findMany.mockResolvedValue([
+        { id: 'player1', rating: 1200, gamesPlayed: 1 },
+        { id: 'player2', rating: 1200, gamesPlayed: 3 },
+      ]);
+      const before = Date.now();
+      expect(await RatingService.retryPendingRatings()).toBe(1);
+      const [defer] = mockPrisma.gameRatingJob.updateMany.mock.calls[0];
+      expect(defer.where).toEqual({ gameId: 'bad' });
+      expect(defer.data.availableAt.getTime()).toBeGreaterThanOrEqual(before + 60000);
+      expect(mockPrisma.gameRatingJob.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.ratingHistory.create).toHaveBeenCalledTimes(2);
+    });
+
     it('should skip processing for unrated games', async () => {
       mockPrisma.game.findUnique.mockResolvedValue({ isRated: false });
 
@@ -64,12 +138,11 @@ describe('RatingService - Database Integration', () => {
     });
 
     it('should process 2-player game correctly', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult(
         'game-123',
@@ -92,12 +165,11 @@ describe('RatingService - Database Integration', () => {
     });
 
     it('should process draw correctly', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating(null, 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult(
         'game-123',
@@ -114,14 +186,13 @@ describe('RatingService - Database Integration', () => {
     });
 
     it('should use higher K-factor for new players', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
 
       // Player1 is new (5 games), Player2 is established (30 games)
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 5 },
         { id: 'player2', rating: 1200, gamesPlayed: 30 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult(
         'game-123',
@@ -139,13 +210,12 @@ describe('RatingService - Database Integration', () => {
     });
 
     it('should handle multiplayer games', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 3));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
         { id: 'player3', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}, {}]);
 
       const results = await RatingService.processGameResult(
         'game-123',
@@ -178,12 +248,11 @@ describe('RatingService - Database Integration', () => {
     });
 
     it('should filter out null player IDs', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult('game-123', 'player1', [
         'player1',

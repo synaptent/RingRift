@@ -194,7 +194,8 @@ class TestCaptureDirectionChoiceParity:
 
         After first capture, chain_capture phase should offer both continuation options.
         """
-        state = create_base_state(phase=GamePhase.CAPTURE, num_players=4)
+        # Initial jump, with no prior move_stack landing (R093).
+        state = create_base_state(phase=GamePhase.MOVEMENT, num_players=4)
         board = state.board
 
         # Setup initial position
@@ -364,7 +365,8 @@ class TestCaptureDirectionChainTermination:
         - P1 captures and lands at position with no further targets
         - Should transition out of CHAIN_CAPTURE phase
         """
-        state = create_base_state(phase=GamePhase.CAPTURE)
+        # Initial jump, with no prior move_stack landing (R093).
+        state = create_base_state(phase=GamePhase.MOVEMENT)
         board = state.board
 
         # Setup: Single target, no continuation
@@ -395,7 +397,8 @@ class TestCaptureDirectionChainTermination:
 
         This matches the TS test 'enumerates all valid overtaking chains'.
         """
-        state = create_base_state(phase=GamePhase.CAPTURE, num_players=4)
+        # Initial jump, with no prior move_stack landing (R093).
+        state = create_base_state(phase=GamePhase.MOVEMENT, num_players=4)
         board = state.board
 
         # Setup matching TS test scenario

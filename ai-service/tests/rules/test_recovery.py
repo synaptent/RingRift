@@ -408,6 +408,8 @@ class TestApplyRecoverySlide:
 
         initial_buried = count_buried_rings(state.board, 1)
         initial_eliminated = state.players[0].eliminated_rings
+        initial_total = state.total_rings_eliminated
+        initial_board = state.board.eliminated_rings.get("1", 0)
 
         move = Move(
             id="test",
@@ -432,6 +434,8 @@ class TestApplyRecoverySlide:
         # This is the mandatory cost for recovery actions
         final_eliminated = state.players[0].eliminated_rings
         assert final_eliminated == initial_eliminated + outcome.rings_extracted
+        assert state.total_rings_eliminated == initial_total + outcome.rings_extracted
+        assert state.board.eliminated_rings["1"] == initial_board + outcome.rings_extracted
 
 
 class TestGetRecoveryMoves:
@@ -575,3 +579,48 @@ class TestExpandedRecovery:
 
         skip_move = skip_moves[0]
         assert skip_move.player == 1
+
+
+def test_recovery_all_windows_and_payments():
+    from app.rules.recovery import get_expanded_recovery_moves
+
+    state = create_test_state()
+    add_marker(state, Position(x=3, y=2), 1)
+    for x in [1, 2, 4, 5]:
+        add_marker(state, Position(x=x, y=3), 1)
+    for i in [0, 7]:
+        add_stack(state, Position(x=i, y=i), [1, 2])
+    for generate in [get_recovery_moves, get_expanded_recovery_moves]:
+        moves = [m for m in generate(state, 1) if m.from_pos == Position(x=3, y=2) and m.to == Position(x=3, y=3)]
+        assert len({m.id for m in moves}) == len(moves) == 4
+        paid = [m for m in moves if m.recovery_option == 1]
+        free = [m for m in moves if m.recovery_option == 2]
+        assert sorted(m.extraction_stacks[0] for m in paid) == ["0,0", "7,7"]
+        assert sorted(sorted(p.x for p in m.collapse_positions) for m in free) == [[1, 2, 3, 4], [2, 3, 4, 5]]
+        for m in moves:
+            after = state.model_copy(deep=True)
+            assert apply_recovery_slide(after, m).success
+            assert after.total_rings_eliminated == int(m in paid)
+            assert len(after.board.collapsed_spaces) == (5 if m in paid else 4)
+        for source, patch in [
+            (paid[0], {"extraction_stacks": ("3,0",)}),
+            (free[0], {"collapse_positions": tuple(Position(x=x, y=3) for x in (1, 2, 3, 5))}),
+            (free[0], {"collapse_positions": tuple(Position(x=x, y=3) for x in (1, 2, 3, 3))}),
+        ]:
+            assert not validate_recovery_slide(state, source.model_copy(update=patch)).valid
+
+
+def test_fallback_and_stack_strike_payment_choices(monkeypatch):
+    from app.rules.recovery import get_expanded_recovery_moves
+
+    monkeypatch.setenv("RINGRIFT_RECOVERY_STACK_STRIKE_V1", "1")
+    state = create_test_state()
+    add_marker(state, Position(x=3, y=2), 1)
+    add_stack(state, Position(x=3, y=3), [2, 2])
+    for i in [0, 7]:
+        add_stack(state, Position(x=i, y=i), [1, 2])
+    for mode, y in [("fallback", 1), ("stack_strike", 3)]:
+        moves = [m for m in get_expanded_recovery_moves(state, 1)
+                 if m.recovery_mode == mode and m.to == Position(x=3, y=y)]
+        assert sorted(m.extraction_stacks[0] for m in moves) == ["0,0", "7,7"]
+        assert not validate_recovery_slide(state, moves[0].model_copy(update={"extraction_stacks": ("3,0",)})).valid

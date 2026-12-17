@@ -26,7 +26,7 @@ class CustomJSDOMEnvironment extends JSDOMEnvironment {
         DEV: false,
         PROD: false,
         SSR: false,
-        VITE_API_URL: 'http://localhost:3000',
+        // No API override by default. Split-address builds are tested separately.
         VITE_WS_URL: 'http://localhost:3000',
       },
     };

@@ -76,10 +76,23 @@
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
-          "gameStatus": "active"
+          "gameStatus": "active",
+          "currentPhase": "line_processing",
+          "currentPlayer": 1,
+          "player1EliminatedRings": 1,
+          "player1TerritorySpaces": 3,
+          "collapsedCount": 3,
+          "markerCount": 0,
+          "sInvariantDelta": 1
         }
+      },
+      "afterBookkeeping": {
+        "gameStatus": "completed",
+        "currentPhase": "game_over",
+        "currentPlayer": 2,
+        "victoryWinner": 2
       }
     },
     {
@@ -155,10 +168,23 @@
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
-          "gameStatus": "active"
+          "gameStatus": "active",
+          "currentPhase": "line_processing",
+          "currentPlayer": 1,
+          "player1EliminatedRings": 1,
+          "player1TerritorySpaces": 4,
+          "collapsedCount": 4,
+          "markerCount": 0,
+          "sInvariantDelta": 1
         }
+      },
+      "afterBookkeeping": {
+        "gameStatus": "completed",
+        "currentPhase": "game_over",
+        "currentPlayer": 2,
+        "victoryWinner": 2
       }
     },
     {
@@ -239,10 +265,23 @@
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
-          "gameStatus": "active"
+          "gameStatus": "active",
+          "currentPhase": "line_processing",
+          "currentPlayer": 1,
+          "player1EliminatedRings": 0,
+          "player1TerritorySpaces": 3,
+          "collapsedCount": 3,
+          "markerCount": 1,
+          "sInvariantDelta": 0
         }
+      },
+      "afterBookkeeping": {
+        "gameStatus": "active",
+        "currentPhase": "ring_placement",
+        "currentPlayer": 2,
+        "victoryWinner": null
       }
     },
     {
@@ -317,12 +356,25 @@
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
           "gameStatus": "active",
+          "currentPhase": "line_processing",
           "extractionCount": 1,
-          "noLineCollapse": true
+          "noLineCollapse": true,
+          "currentPlayer": 1,
+          "player1EliminatedRings": 1,
+          "player1TerritorySpaces": 0,
+          "collapsedCount": 0,
+          "markerCount": 2,
+          "sInvariantDelta": 1
         }
+      },
+      "afterBookkeeping": {
+        "gameStatus": "completed",
+        "currentPhase": "game_over",
+        "currentPlayer": 2,
+        "victoryWinner": 2
       }
     }
   ]

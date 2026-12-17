@@ -1,3 +1,4 @@
+import { apiPath } from '../utils/apiBase';
 import React, { useState, FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { Input } from '../components/ui/Input';
@@ -42,7 +43,7 @@ export default function ResetPasswordPage() {
     setError(null);
 
     try {
-      const response = await fetch('/api/auth/reset-password', {
+      const response = await fetch(apiPath('/auth/reset-password'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

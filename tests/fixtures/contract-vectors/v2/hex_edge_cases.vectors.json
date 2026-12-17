@@ -1,8 +1,8 @@
 {
   "version": "v2",
-  "generated": "2025-12-10T11:21:21.547Z",
-  "count": 4,
-  "categories": ["chain_capture", "territory_processing"],
+  "generated": "2026-12-16T07:46:00.000Z",
+  "count": 5,
+  "categories": ["chain_capture", "territory_processing", "edge_case"],
   "vectors": [
     {
       "id": "hex_edge_case.edge_chain.segment1.hexagonal",
@@ -18,18 +18,18 @@
         "edge"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.542Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-hex-edge-chain",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
-              "-3,3,0": {
+              "-12,12,0": {
                 "position": {
-                  "x": -3,
-                  "y": 3,
+                  "x": -12,
+                  "y": 12,
                   "z": 0
                 },
                 "rings": [1, 1],
@@ -37,22 +37,22 @@
                 "capHeight": 2,
                 "controllingPlayer": 1
               },
-              "-2,2,0": {
+              "-11,12,-1": {
                 "position": {
-                  "x": -2,
-                  "y": 2,
-                  "z": 0
+                  "x": -11,
+                  "y": 12,
+                  "z": -1
                 },
                 "rings": [2],
                 "stackHeight": 1,
                 "capHeight": 1,
                 "controllingPlayer": 2
               },
-              "0,0,0": {
+              "-9,12,-3": {
                 "position": {
-                  "x": 0,
-                  "y": 0,
-                  "z": 0
+                  "x": -9,
+                  "y": 12,
+                  "z": -3
                 },
                 "rings": [2],
                 "stackHeight": 1,
@@ -66,19 +66,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 94,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 94,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -89,28 +90,31 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 73,
+          "victoryThreshold": 96,
           "territoryVictoryThreshold": 235,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 192,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3
         },
         "move": {
           "id": "hex-edge-chain-seg1",
           "type": "overtaking_capture",
           "player": 1,
           "from": {
-            "x": -3,
-            "y": 3,
+            "x": -12,
+            "y": 12,
             "z": 0
           },
           "captureTarget": {
-            "x": -2,
-            "y": 2,
-            "z": 0
+            "x": -11,
+            "y": 12,
+            "z": -1
           },
           "to": {
-            "x": -1,
-            "y": 1,
-            "z": 0
+            "x": -10,
+            "y": 12,
+            "z": -2
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
@@ -127,9 +131,9 @@
           "markerCount": 1,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 94,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 94,
           "player2EliminatedRings": 0
         }
       }
@@ -148,30 +152,30 @@
         "edge"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.543Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-hex-edge-chain",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
-              "0,0,0": {
+              "-9,12,-3": {
                 "position": {
-                  "x": 0,
-                  "y": 0,
-                  "z": 0
+                  "x": -9,
+                  "y": 12,
+                  "z": -3
                 },
                 "rings": [2],
                 "stackHeight": 1,
                 "capHeight": 1,
                 "controllingPlayer": 2
               },
-              "-1,1,0": {
+              "-10,12,-2": {
                 "position": {
-                  "x": -1,
-                  "y": 1,
-                  "z": 0
+                  "x": -10,
+                  "y": 12,
+                  "z": -2
                 },
                 "rings": [1, 1, 2],
                 "stackHeight": 3,
@@ -180,10 +184,10 @@
               }
             },
             "markers": {
-              "-3,3,0": {
+              "-12,12,0": {
                 "position": {
-                  "x": -3,
-                  "y": 3,
+                  "x": -12,
+                  "y": 12,
                   "z": 0
                 },
                 "player": 1,
@@ -195,19 +199,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 94,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 94,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -218,13 +223,16 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 73,
+          "victoryThreshold": 96,
           "territoryVictoryThreshold": 235,
+          "totalRingsInPlay": 192,
           "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3,
           "chainCapturePosition": {
-            "x": -1,
-            "y": 1,
-            "z": 0
+            "x": -10,
+            "y": 12,
+            "z": -2
           }
         },
         "move": {
@@ -232,19 +240,19 @@
           "type": "continue_capture_segment",
           "player": 1,
           "from": {
-            "x": -1,
-            "y": 1,
-            "z": 0
+            "x": -10,
+            "y": 12,
+            "z": -2
           },
           "captureTarget": {
-            "x": 0,
-            "y": 0,
-            "z": 0
+            "x": -9,
+            "y": 12,
+            "z": -3
           },
           "to": {
-            "x": 1,
-            "y": -1,
-            "z": 0
+            "x": -7,
+            "y": 12,
+            "z": -5
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
@@ -261,9 +269,9 @@
           "markerCount": 2,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 94,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 94,
           "player2EliminatedRings": 0
         }
       }
@@ -272,48 +280,105 @@
       "id": "hex_edge_case.corner_region.case1.hexagonal",
       "version": "v2",
       "category": "territory_processing",
-      "description": "Hex corner region territory (case 1)",
-      "tags": ["territory_processing", "orchestrator", "parity", "hex", "corner", "territory"],
+      "description": "Process an isolated corner with an outside cap of height 1.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:hex_edge_case.corner_region.case1.hexagonal",
+        "orchestrator",
+        "corner_pair"
+      ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.545Z",
+      "createdAt": "2026-12-16T06:15:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-hex-corner-region",
+          "gameId": "hex_edge_case.corner_region.case1.hexagonal",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
-              "4,-4,0": {
+              "12,0,-12": {
                 "position": {
-                  "x": 4,
-                  "y": -4,
-                  "z": 0
+                  "x": 12,
+                  "y": 0,
+                  "z": -12
                 },
-                "rings": [1, 1],
-                "stackHeight": 2,
-                "capHeight": 2,
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,1,-2": {
+                "position": {
+                  "x": 1,
+                  "y": 1,
+                  "z": -2
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
                 "controllingPlayer": 1
+              },
+              "2,1,-3": {
+                "position": {
+                  "x": 2,
+                  "y": 1,
+                  "z": -3
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
               }
             },
-            "markers": {},
+            "markers": {
+              "11,0,-11": {
+                "position": {
+                  "x": 11,
+                  "y": 0,
+                  "z": -11
+                },
+                "player": 2,
+                "type": "regular"
+              },
+              "11,1,-12": {
+                "position": {
+                  "x": 11,
+                  "y": 1,
+                  "z": -12
+                },
+                "player": 2,
+                "type": "regular"
+              },
+              "12,-1,-11": {
+                "position": {
+                  "x": 12,
+                  "y": -1,
+                  "z": -11
+                },
+                "player": 2,
+                "type": "regular"
+              }
+            },
             "collapsedSpaces": {},
             "eliminatedRings": {
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 72,
+              "ringsInHand": 95,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 72,
+              "ringsInHand": 94,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -324,34 +389,213 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 73,
+          "victoryThreshold": 96,
           "territoryVictoryThreshold": 235,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 192,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "hex-corner-territory",
+          "id": "hex_edge_case.corner_region.case1.hexagonal",
           "type": "choose_territory_option",
           "player": 1,
           "to": {
-            "x": 4,
-            "y": -4,
-            "z": 0
+            "x": 12,
+            "y": 0,
+            "z": -12
           },
+          "disconnectedRegions": [
+            {
+              "spaces": [
+                {
+                  "x": 12,
+                  "y": 0,
+                  "z": -12
+                }
+              ],
+              "controllingPlayer": 2,
+              "isDisconnected": true
+            }
+          ],
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
           "moveNumber": 1
         }
       },
       "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 4,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 95,
+          "player1EliminatedRings": 1,
+          "player2RingsInHand": 94,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "hex_edge_case.corner_region.case1.hexagonal.payment",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "Pay the whole outside cap before victory or rotation.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:hex_edge_case.corner_region.case1.hexagonal",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "hex_edge_case.corner_region.case1.hexagonal",
+          "board": {
+            "type": "hexagonal",
+            "size": 25,
+            "stacks": {
+              "1,1,-2": {
+                "position": {
+                  "x": 1,
+                  "y": 1,
+                  "z": -2
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              },
+              "2,1,-3": {
+                "position": {
+                  "x": 2,
+                  "y": 1,
+                  "z": -3
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {
+              "12,0,-12": 1,
+              "11,0,-11": 1,
+              "11,1,-12": 1,
+              "12,-1,-11": 1
+            },
+            "eliminatedRings": {
+              "1": 1,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 95,
+              "eliminatedRings": 1,
+              "territorySpaces": 4,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 94,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "hex_edge_case.corner_region.case1.hexagonal",
+              "type": "choose_territory_option",
+              "player": 1,
+              "to": {
+                "x": 12,
+                "y": 0,
+                "z": -12
+              },
+              "disconnectedRegions": [
+                {
+                  "spaces": [
+                    {
+                      "x": 12,
+                      "y": 0,
+                      "z": -12
+                    }
+                  ],
+                  "controllingPlayer": 2,
+                  "isDisconnected": true
+                }
+              ],
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 96,
+          "territoryVictoryThreshold": 235,
+          "totalRingsInPlay": 192,
+          "totalRingsEliminated": 1,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "hex_edge_case.corner_region.case1.hexagonal.payment",
+          "type": "eliminate_rings_from_stack",
+          "player": 1,
+          "to": {
+            "x": 1,
+            "y": 1,
+            "z": -2
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 1
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 1,
+              "y": 1,
+              "z": -2
+            },
+            "capHeight": 1,
+            "totalHeight": 1
+          },
+          "eliminationContext": "territory",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
         "status": "complete",
         "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
           "stackCount": 1,
           "markerCount": 0,
-          "collapsedCount": 0,
-          "sInvariantDelta": 0,
-          "player1RingsInHand": 72,
-          "player1EliminatedRings": 0,
-          "player2RingsInHand": 72,
+          "collapsedCount": 4,
+          "sInvariantDelta": 1,
+          "player1RingsInHand": 95,
+          "player1EliminatedRings": 2,
+          "player2RingsInHand": 94,
           "player2EliminatedRings": 0
         }
       }
@@ -359,17 +603,17 @@
     {
       "id": "hex_edge_case.forced_elim_3p.hexagonal",
       "version": "v2",
-      "category": "territory_processing",
-      "description": "3-player forced elimination on hexagonal board",
-      "tags": ["territory_processing", "orchestrator", "parity", "hex", "forced_elimination", "3p"],
+      "category": "edge_case",
+      "description": "Thirteen rings cannot move from the center of a radius-twelve board.",
+      "tags": ["forced_elimination", "orchestrator", "3p", "hex"],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.547Z",
+      "createdAt": "2026-12-16T06:15:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-hex-forced-elim-3p",
+          "gameId": "hex_edge_case.forced_elim_3p.hexagonal",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
               "0,0,0": {
                 "position": {
@@ -377,39 +621,62 @@
                   "y": 0,
                   "z": 0
                 },
-                "rings": [1, 1],
-                "stackHeight": 2,
-                "capHeight": 2,
+                "rings": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                "stackHeight": 13,
+                "capHeight": 13,
                 "controllingPlayer": 1
+              },
+              "1,1,-2": {
+                "position": {
+                  "x": 1,
+                  "y": 1,
+                  "z": -2
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,-1,0": {
+                "position": {
+                  "x": 1,
+                  "y": -1,
+                  "z": 0
+                },
+                "rings": [3],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 3
               }
             },
             "markers": {},
             "collapsedSpaces": {},
             "eliminatedRings": {
-              "1": 0,
+              "1": 83,
               "2": 0,
-              "3": 18
+              "3": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 72,
+              "ringsInHand": 0,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 72,
-              "eliminatedRings": 0,
+              "ringsInHand": 95,
+              "eliminatedRings": 83,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 3,
-              "ringsInHand": 72,
+              "ringsInHand": 95,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -420,18 +687,36 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 109,
+          "victoryThreshold": 128,
           "territoryVictoryThreshold": 235,
-          "totalRingsEliminated": 18
+          "totalRingsInPlay": 288,
+          "totalRingsEliminated": 83,
+          "territoryVictoryMinimum": 157,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "hex-3p-forced-elim",
+          "id": "hex_edge_case.forced_elim_3p.hexagonal",
           "type": "forced_elimination",
           "player": 1,
           "to": {
             "x": 0,
             "y": 0,
             "z": 0
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 13
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "capHeight": 13,
+            "totalHeight": 13
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
@@ -441,14 +726,17 @@
       "expectedOutput": {
         "status": "complete",
         "assertions": {
-          "stackCount": 0,
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 2,
           "markerCount": 0,
           "collapsedCount": 0,
-          "sInvariantDelta": 2,
-          "player1RingsInHand": 72,
-          "player1EliminatedRings": 2,
-          "player2RingsInHand": 72,
-          "player2EliminatedRings": 0
+          "sInvariantDelta": 13,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 13,
+          "player2RingsInHand": 95,
+          "player2EliminatedRings": 83
         }
       }
     }

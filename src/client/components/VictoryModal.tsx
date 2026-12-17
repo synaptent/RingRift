@@ -23,6 +23,8 @@ import {
 import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
+import type { GameReview } from '../services/gameReview';
+import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { getPlayerIndicatorPatternClass, getPlayerTheme } from '../utils/playerTheme';
@@ -88,6 +90,7 @@ interface VictoryModalProps {
   gameEndExplanation?: GameEndExplanation | null;
   onClose: () => void;
   onReturnToLobby: () => void;
+  onReview?: (() => Promise<GameReview>) | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
   /** Called when user requests a rematch in backend games */
@@ -265,10 +268,19 @@ function VictoryBreakdown({
   gameResult,
   winner,
   playerCount,
+  ringThreshold,
+  territoryMinimum,
+  lpsRoundsRequired = 3,
 }: {
   gameResult: GameResult | null;
   winner?: PlayerFinalStatsViewModel | undefined;
   playerCount: number;
+  /** Rings needed for an elimination win (GameState.victoryThreshold), when known. */
+  ringThreshold?: number | undefined;
+  /** Minimum territory for a territory win (territoryVictoryMinimum), when known. */
+  territoryMinimum?: number | undefined;
+  /** Consecutive rounds required for Last Player Standing. */
+  lpsRoundsRequired?: number | undefined;
 }) {
   if (!gameResult) return null;
 
@@ -291,8 +303,9 @@ function VictoryBreakdown({
               <span className="font-medium">Ring Elimination Victory</span>
             </div>
             <p className="text-slate-300 text-sm">
-              {winner?.player.username || `Player ${winnerNum}`} eliminated all opponents&apos;
-              rings.
+              {winner?.player.username || `Player ${winnerNum}`} reached the ring elimination target
+              {ringThreshold ? ` of ${ringThreshold} rings` : ''}. Every ring a player eliminates
+              counts toward their total, whatever its colour.
             </p>
             <div className="flex gap-4 text-sm">
               <div className="bg-slate-700/50 px-3 py-1 rounded">
@@ -323,8 +336,9 @@ function VictoryBreakdown({
               <span className="font-medium">Territory Control Victory</span>
             </div>
             <p className="text-slate-300 text-sm">
-              {winner?.player.username || `Player ${winnerNum}`} controlled the most territory when
-              the board was full.
+              {winner?.player.username || `Player ${winnerNum}`} held at least{' '}
+              {territoryMinimum ? `${territoryMinimum} territory spaces` : 'the territory target'}{' '}
+              and more territory than all opponents combined.
             </p>
             <div className="flex flex-wrap gap-2 text-sm">
               {allTerritories.map(({ player, spaces }, idx) => (
@@ -355,9 +369,9 @@ function VictoryBreakdown({
       }
 
       case 'last_player_standing': {
-        const activePlayers = Object.entries(finalScore.ringsRemaining)
-          .filter(([_, rings]) => rings > 0)
-          .map(([num]) => parseInt(num));
+        // Under LPS the other players usually still have rings; they simply had
+        // no real move (placement, movement or capture) on their turns.
+        const blockedOpponents = Math.max(playerCount - 1, 0);
 
         return (
           <div className="space-y-2">
@@ -366,14 +380,13 @@ function VictoryBreakdown({
               <span className="font-medium">Last Player Standing</span>
             </div>
             <p className="text-slate-300 text-sm">
-              {winner?.player.username || `Player ${winnerNum}`} was the only player with rings
-              remaining.
+              {winner?.player.username || `Player ${winnerNum}`} was the only player able to make a
+              real move (placement, movement or capture) for {lpsRoundsRequired} consecutive full
+              rounds, or every opponent ran out of rings.
             </p>
             <div className="bg-slate-700/50 px-3 py-1 rounded text-sm inline-block">
-              <span className="text-slate-400">Opponents eliminated: </span>
-              <span className="text-purple-400 font-semibold">
-                {playerCount - activePlayers.length}
-              </span>
+              <span className="text-slate-400">Opponents with no real move: </span>
+              <span className="text-purple-400 font-semibold">{blockedOpponents}</span>
             </div>
           </div>
         );
@@ -721,10 +734,10 @@ function TrainingSubmissionSection({
       <div className="bg-green-900/30 border border-green-600/50 rounded-lg px-4 py-3 text-center">
         <div className="flex items-center justify-center gap-2 text-green-400">
           <span className="text-lg">&#10003;</span>
-          <span className="font-medium">Thanks for contributing!</span>
+          <span className="font-medium">Replay saved</span>
         </div>
         <p className="text-sm text-green-300/80 mt-1">
-          Your game was recorded and will be used after replay validation.
+          {state.availabilityNote ?? 'Game saved for replay review. It stays out of AI training.'}
         </p>
       </div>
     );
@@ -756,7 +769,7 @@ function TrainingSubmissionSection({
       <div className="bg-slate-800/70 border border-slate-600/60 rounded-lg px-4 py-3 text-center">
         <div className="flex items-center justify-center gap-2 text-slate-200">
           <span className="text-lg">&#9432;</span>
-          <span className="font-medium">Training review unavailable</span>
+          <span className="font-medium">Replay sharing unavailable</span>
         </div>
         <p className="text-sm text-slate-300 mt-1">{state.availabilityNote}</p>
       </div>
@@ -767,7 +780,8 @@ function TrainingSubmissionSection({
   return (
     <div className="bg-blue-900/20 border border-blue-600/30 rounded-lg px-4 py-3 text-center">
       <p className="text-sm text-blue-200/80 mb-2">
-        Your win can help improve the AI. Share this match for training review?
+        Share the moves and result with the replay service for review? Human games stay out of AI
+        training.
       </p>
       <button
         type="button"
@@ -785,7 +799,7 @@ function TrainingSubmissionSection({
             Submitting...
           </span>
         ) : (
-          'Share This Win for Training'
+          'Share this win for review'
         )}
       </button>
     </div>
@@ -879,6 +893,7 @@ export function VictoryModal({
   gameEndExplanation,
   onClose,
   onReturnToLobby,
+  onReview,
   onRematch,
   onRequestRematch,
   onAcceptRematch,
@@ -897,9 +912,15 @@ export function VictoryModal({
   const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
 
+  // Capture the loader at the click. A parent render (e.g. rematch timer)
+  // must not restart the replay or rewind the selected step.
+  const [review, setReview] = useState<(() => Promise<GameReview>) | null>(null);
+  const backToResult = useCallback(() => setReview(null), []);
+
   // Reset per-session impression tracking whenever the modal closes.
   useEffect(() => {
     if (!isOpen) {
+      setReview(null);
       weirdStateImpressionLoggedRef.current = null;
     }
   }, [isOpen]);
@@ -1004,6 +1025,8 @@ export function VictoryModal({
   if (!effectiveViewModel || !effectiveViewModel.isVisible) {
     return null;
   }
+
+  if (review && onReview) return <GameReviewDialog load={review} onBack={backToResult} />;
 
   const effectiveExplanation = gameEndExplanation ?? null;
 
@@ -1124,7 +1147,7 @@ export function VictoryModal({
         backdropClassName={`bg-black/70 backdrop-blur-sm ${
           effectiveReducedMotion ? '' : 'modal-backdrop-animate'
         }`.trim()}
-        className="w-full max-w-3xl mx-4"
+        className="w-full max-w-3xl mx-4 max-h-[94dvh] overflow-y-auto"
       >
         {/* Confetti particles for celebration */}
         {showConfetti && <ConfettiParticles />}
@@ -1189,6 +1212,11 @@ export function VictoryModal({
               gameResult={effectiveGameResult}
               winner={finalStats.find((s) => s.isWinner)}
               playerCount={gameSummary.playerCount}
+              ringThreshold={gameState?.victoryThreshold}
+              territoryMinimum={gameState?.territoryVictoryMinimum}
+              lpsRoundsRequired={
+                gameState?.lpsRoundsRequired ?? gameState?.rulesOptions?.lpsRoundsRequired ?? 3
+              }
             />
           </div>
 
@@ -1250,6 +1278,11 @@ export function VictoryModal({
             className={`${!effectiveReducedMotion ? 'buttons-animate' : ''} flex flex-col items-center gap-3 relative z-10`.trim()}
           >
             <div className="flex gap-3 justify-center flex-wrap">
+              {onReview && (
+                <Button type="button" size="lg" onClick={() => setReview(() => onReview)}>
+                  Review game
+                </Button>
+              )}
               <Button type="button" size="lg" onClick={onReturnToLobby}>
                 Return to Lobby
               </Button>

@@ -115,7 +115,9 @@ export function createGameStateSnapshot(state: GameState): GameState {
  * @returns SerializedGameState suitable for JSON storage
  */
 export function getSerializedState(state: GameState): SerializedGameState {
-  return serializeGameState(state);
+  const snapshot = serializeGameState(state);
+  if (state.rngSeed !== undefined) return { ...snapshot, rngSeed: state.rngSeed };
+  return snapshot;
 }
 
 /**

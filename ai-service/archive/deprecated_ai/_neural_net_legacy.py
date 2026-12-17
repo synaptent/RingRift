@@ -75,6 +75,8 @@ from app.rules.geometry import BoardGeometry
 from app.rules.legacy.move_type_aliases import convert_legacy_move_type
 from app.utils.torch_utils import safe_load_checkpoint
 from app.ai.base import BaseAI
+from app.ai.inference_evidence import record_cnn_forward
+from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
@@ -100,6 +102,12 @@ _WARNED_CHECKPOINT_METADATA: set[str] = set()
 
 # Reference to the shared model cache (for direct access in this module)
 _MODEL_CACHE = _get_model_cache()
+
+
+def _runtime_digest(path: str) -> str | None:
+    from pathlib import Path
+
+    return checkpoint_digest(Path(path))
 
 
 def _runtime_square_model_classes() -> dict[str, Any]:
@@ -207,6 +215,11 @@ def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> 
     conv1 = state_dict.get("conv1.weight")
     if conv1 is not None and hasattr(conv1, "shape") and len(conv1.shape) == 4:
         contract["in_channels"] = int(conv1.shape[1])
+
+    # V5-heavy heuristic encoder width (21 "fast" or 49 "full" features).
+    heur = state_dict.get("heuristic_encoder.encoder.0.weight")
+    if heur is not None and hasattr(heur, "shape") and len(heur.shape) == 2:
+        contract["num_heuristics"] = int(heur.shape[1])
 
     # V4/V5 use value_fc3 as output; older v2/v3 use value_fc2. Check fc3
     # first because v4's value_fc2 is an intermediate 256x256 layer.
@@ -3244,6 +3257,7 @@ class NeuralNetAI(BaseAI):
         player_number: int,
         config: Any,
         board_type: BoardType | None = None,
+        num_players: int | None = None,
     ):
         super().__init__(player_number, config)
         # Initialize model
@@ -3272,6 +3286,7 @@ class NeuralNetAI(BaseAI):
         self._initialized_board_type: BoardType | None = None
         # Best-effort metadata for observability.
         self.loaded_checkpoint_path: str | None = None
+        self.loaded_checkpoint_sha256: str | None = None
         self.loaded_checkpoint_signature: tuple[int, int] | None = None
         # Hex encoder for hex boards (initialized lazily in _ensure_model_initialized)
         self._hex_encoder: Any | None = None
@@ -3336,9 +3351,21 @@ class NeuralNetAI(BaseAI):
         # unless board_type is explicitly provided
         self.model: nn.Module | None = None
 
-        # If board_type is explicitly provided, initialize the model now
+        # If board_type is explicitly provided, initialize the model now. The
+        # player count must come with it: a model initialised here is kept for
+        # the instance's lifetime, and initialising without it picked the
+        # 2-player network for 3- and 4-player games (MCTS and Gumbel tiers).
         if board_type is not None:
-            self._ensure_model_initialized(board_type)
+            if num_players is None:
+                num_players = getattr(config, "num_players", None)
+            self._ensure_model_initialized(board_type, num_players)
+
+    def _record_loaded_checkpoint(self, path: str, digest: str | None) -> None:
+        """Keep the identity of the weights that entered this module."""
+        if not digest or _runtime_digest(path) != digest:
+            raise RuntimeError("Neural checkpoint changed during load")
+        self.loaded_checkpoint_path = str(path)
+        self.loaded_checkpoint_sha256 = digest
 
     def _ensure_model_initialized(self, board_type: BoardType, num_players: int | None = None) -> None:
         """Ensure the model is initialized for the given board type.
@@ -3373,6 +3400,17 @@ class NeuralNetAI(BaseAI):
         # If nn_model_version specifies a non-v2 architecture, use the specialized
         # model class instead of the default v2 architecture.
         nn_model_version = getattr(self.config, "nn_model_version", None)
+        if not nn_model_version:
+            # The live play path never sets nn_model_version, so v5-heavy
+            # checkpoints were built as v2 and then refused by the strict
+            # version check (the AI fell back to heuristic search). Read the
+            # architecture from the checkpoint's own metadata instead.
+            nn_model_version = self._infer_model_version_from_checkpoint()
+            if nn_model_version:
+                try:
+                    self.config.nn_model_version = nn_model_version
+                except (AttributeError, TypeError, ValueError):
+                    object.__setattr__(self.config, "nn_model_version", nn_model_version)
         if nn_model_version:
             version_lower = nn_model_version.lower()
             if version_lower in ("v5-heavy", "v5-heavy-large", "v5heavy", "v5heavylarge"):
@@ -3425,6 +3463,21 @@ class NeuralNetAI(BaseAI):
             # "v4"/"v5" here are model-id lineage prefixes (checkpoint families),
             # not architecture class names. See ai-service/docs/architecture/MPS_ARCHITECTURE.md.
             def _pick_first_existing_model_id(candidates: list[str]) -> str:
+                # Promotion writes ``canonical_<board>_<n>p.pth`` and the alias
+                # ``ringrift_best_<board>_<n>p.pth`` (full board name, e.g.
+                # ``square8``), while the lists below use short names such as
+                # ``sq8``. Without these entries a promoted square8 model is
+                # never found and NN engines silently drop to heuristic search.
+                board_key = getattr(board_type, "value", str(board_type))
+                n_alias = int(num_players or 2)
+                candidates = list(candidates) + [
+                    name
+                    for name in (
+                        f"ringrift_best_{board_key}_{n_alias}p",
+                        f"canonical_{board_key}_{n_alias}p",
+                    )
+                    if name not in candidates
+                ]
                 for candidate in candidates:
                     # Prefer the exact filename, but allow timestamped variants.
                     for suffix in ("_mps.pth", ".pth"):
@@ -3646,9 +3699,24 @@ class NeuralNetAI(BaseAI):
 
         effective_model_path = chosen_path or model_path
 
-        # Include a lightweight file signature in the cache key so stable
-        # aliases (e.g. ringrift_best_*) can be atomically replaced and picked
-        # up by new games without restarting the service.
+        # The early architecture check only sees the configured model id. When
+        # that id is a ladder alias with no file (e.g. ringrift_best_sq19_3p),
+        # the resolved checkpoint can still be a v5-heavy file, which the v2
+        # path below refuses (square19 3p levels 3-6 failed on every move).
+        if chosen_path is not None and not getattr(self.config, "nn_model_version", None):
+            resolved_version = self._infer_model_version_from_checkpoint(chosen_path)
+            if resolved_version:
+                for attr, value in (("nn_model_version", resolved_version), ("nn_model_id", chosen_path)):
+                    try:
+                        setattr(self.config, attr, value)
+                    except (AttributeError, TypeError, ValueError):
+                        object.__setattr__(self.config, attr, value)
+                self._init_v5_heavy_model(board_type, num_players, resolved_version)
+                return
+
+        # mtime and size alone can survive a file replacement. Keep the
+        # original signature for diagnostics, but reuse by content only.
+        digest = _runtime_digest(effective_model_path) if chosen_path is not None else None
         checkpoint_signature: tuple[int, int] | None = None
         try:
             st = os.stat(effective_model_path)
@@ -3656,7 +3724,6 @@ class NeuralNetAI(BaseAI):
         except OSError:
             checkpoint_signature = None
 
-        self.loaded_checkpoint_path = effective_model_path
         self.loaded_checkpoint_signature = checkpoint_signature
 
         # Jan 2026: Check class-level FP16 failure cache for this model path
@@ -3670,13 +3737,15 @@ class NeuralNetAI(BaseAI):
             self.architecture_type,
             str(self.device),
             effective_model_path,
-            checkpoint_signature,
+            digest,
             (board_type.value if hasattr(board_type, "value") else str(board_type)) if board_type else "unknown",
         )
 
-        if cache_key in _MODEL_CACHE:
+        cached = _MODEL_CACHE.get(cache_key) if digest else None
+        if cached is not None:
+            self._record_loaded_checkpoint(effective_model_path, digest)
             import time
-            model, created_at, _ = _MODEL_CACHE[cache_key]
+            model, created_at, _ = cached
             # Update last access time
             _MODEL_CACHE[cache_key] = (model, created_at, time.time())
             self.model = model
@@ -4225,6 +4294,8 @@ class NeuralNetAI(BaseAI):
                     self.model.eval()
                 else:
                     raise
+            else:
+                self._record_loaded_checkpoint(chosen_path, digest)
         else:
             if allow_fresh:
                 logger.info(
@@ -4373,7 +4444,8 @@ class NeuralNetAI(BaseAI):
         # Cache the model for reuse with LRU tracking
         import time
         now = time.time()
-        _MODEL_CACHE[cache_key] = (self.model, now, now)  # (model, created_at, last_access)
+        if self.loaded_checkpoint_sha256:
+            _MODEL_CACHE[cache_key] = (self.model, now, now)
 
         # Periodically evict stale models to prevent memory bloat
         _evict_stale_models()
@@ -4383,6 +4455,37 @@ class NeuralNetAI(BaseAI):
             f"Cached model: board={board_type}, arch={self.architecture_type}, "
             f"device={self.device} (total cached: {len(_MODEL_CACHE)})"
         )
+
+    def _infer_model_version_from_checkpoint(self, path: str | None = None) -> str | None:
+        """Return 'v5-heavy' / 'v5-heavy-large' when the configured checkpoint
+        (or ``path``) says so in its versioning metadata; otherwise None."""
+        import os
+
+        if path is None:
+            model_id = getattr(self.config, "nn_model_id", None)
+            if not isinstance(model_id, str) or not model_id:
+                return None
+            candidates = []
+            if model_id.endswith(".pth"):
+                candidates.append(os.path.expanduser(model_id))
+                candidates.append(os.path.join(self._base_dir, model_id))
+            else:
+                candidates.append(os.path.join(self._base_dir, "models", f"{model_id}.pth"))
+            path = next((c for c in candidates if os.path.isfile(c)), None)
+        if path is None or not os.path.isfile(path):
+            return None
+        try:
+            ckpt = torch.load(path, map_location="cpu", weights_only=True)
+        except Exception as e:  # noqa: BLE001 - inference is best effort
+            logger.debug("Could not read %s to infer architecture: %s", path, e)
+            return None
+        meta = ckpt.get("_versioning_metadata") if isinstance(ckpt, dict) else None
+        model_class = str((meta or {}).get("model_class", ""))
+        if "v5_Heavy_Large" in model_class:
+            return "v5-heavy-large"
+        if "v5_Heavy" in model_class:
+            return "v5-heavy"
+        return None
 
     def _init_v5_heavy_model(
         self,
@@ -4441,6 +4544,7 @@ class NeuralNetAI(BaseAI):
             )
 
         logger.info("V5-Heavy model path: %s", model_path)
+        digest = _runtime_digest(model_path)
         checkpoint_contract = _inspect_runtime_checkpoint_contract(model_path)
 
         # Create the model
@@ -4476,12 +4580,15 @@ class NeuralNetAI(BaseAI):
                 in_channels,
             )
 
+        # Checkpoints trained with the 21-feature "fast" heuristics could not
+        # be loaded because 49 was hard-coded here.
+        num_heuristics = checkpoint_contract.get("num_heuristics", 49)
         if variant == "large":
             self.model = create_v5_heavy_large(
                 board_type=board_name_str,
                 num_players=players,
                 variant="large",
-                num_heuristics=49,
+                num_heuristics=num_heuristics,
                 dropout=0.0,
                 in_channels=in_channels,
             )
@@ -4490,7 +4597,7 @@ class NeuralNetAI(BaseAI):
             self.model = create_v5_heavy_model(
                 board_type=board_name_str,
                 num_players=players,
-                num_heuristics=49,
+                num_heuristics=num_heuristics,
                 dropout=0.0,
                 in_channels=in_channels,
             )
@@ -4517,6 +4624,7 @@ class NeuralNetAI(BaseAI):
             # wrong architectures, leaving random-initialized layers. (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V5-Heavy weights from %s", model_path)
             except RuntimeError as e:
                 logger.error("V5-Heavy strict loading FAILED: %s — refusing non-strict fallback", e)
@@ -4636,6 +4744,7 @@ class NeuralNetAI(BaseAI):
             )
 
         logger.info("V3 model path: %s", model_path)
+        digest = _runtime_digest(model_path)
 
         # Get board configuration
         board_size = get_spatial_size_for_board(board_type)
@@ -4716,6 +4825,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V3 weights from %s", model_path)
             except RuntimeError as e:
                 logger.error("V3 strict loading FAILED: %s — refusing non-strict fallback", e)
@@ -4804,6 +4914,7 @@ class NeuralNetAI(BaseAI):
             )
 
         logger.info("V4 model path: %s", model_path)
+        digest = _runtime_digest(model_path)
         checkpoint_contract = _inspect_runtime_checkpoint_contract(model_path)
 
         # Get board configuration
@@ -4853,6 +4964,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V4 weights from %s", model_path)
             except RuntimeError as e:
                 logger.error("V4 strict loading FAILED: %s — refusing non-strict fallback", e)
@@ -5829,9 +5941,13 @@ class NeuralNetAI(BaseAI):
             num_heuristics = getattr(self.model, 'num_heuristics', 0)
             if num_heuristics > 0 and game_states:
                 try:
-                    # Use full extraction and truncate to model's expected dimension
-                    # (HEURISTIC_WEIGHT_KEYS may have grown since model was trained)
-                    if num_heuristics >= 21:
+                    # Feed the features the model was trained on: training uses the
+                    # 21 "fast" features or the 49 "full" ones (parallel_encoding).
+                    # The 21-wide case used to get the first 21 FULL features,
+                    # which are different quantities, so those models played on
+                    # garbage inputs. Other widths keep the old truncation.
+                    from app.training.fast_heuristic_features import NUM_HEURISTIC_FEATURES
+                    if num_heuristics != NUM_HEURISTIC_FEATURES:
                         from app.training.fast_heuristic_features import extract_full_heuristic_features
                         heuristics_list = []
                         for state in game_states:
@@ -5952,6 +6068,7 @@ class NeuralNetAI(BaseAI):
         else:
             scalar_values = values_np.reshape(values_np.shape[0])
 
+        record_cnn_forward(len(scalar_values))
         return (scalar_values.astype(np.float32).tolist(), policy_probs.cpu().numpy())
 
     def encode_state_for_model(

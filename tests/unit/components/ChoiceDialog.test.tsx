@@ -286,9 +286,9 @@ describe('ChoiceDialog', () => {
     it('renders stack options with position, cap height, and total height', () => {
       const choice = createRingEliminationChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(/Stack at \(2, 3\)/)).toBeInTheDocument();
+      expect(screen.getByText(/Stack at c5/)).toBeInTheDocument();
       expect(screen.getByText(/cap 2, total 4/)).toBeInTheDocument();
-      expect(screen.getByText(/Stack at \(5, 6\)/)).toBeInTheDocument();
+      expect(screen.getByText(/Stack at f2/)).toBeInTheDocument();
       expect(screen.getByText(/cap 1, total 3/)).toBeInTheDocument();
     });
 
@@ -296,7 +296,7 @@ describe('ChoiceDialog', () => {
       const choice = createRingEliminationChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Stack at \(2, 3\)/));
+      fireEvent.click(screen.getByText(/Stack at c5/));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[0]);
     });
@@ -313,15 +313,15 @@ describe('ChoiceDialog', () => {
       const choice = createRegionOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
       // Component renders "Region {size} spaces at ({x}, {y})"
-      expect(screen.getByText(/Region 5 spaces at \(1, 1\)/)).toBeInTheDocument();
-      expect(screen.getByText(/Region 3 spaces at \(4, 4\)/)).toBeInTheDocument();
+      expect(screen.getByText(/Region 5 spaces at b7/)).toBeInTheDocument();
+      expect(screen.getByText(/Region 3 spaces at e4/)).toBeInTheDocument();
     });
 
     it('calls onSelectOption with correct region option', () => {
       const choice = createRegionOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Region 3 spaces at \(4, 4\)/));
+      fireEvent.click(screen.getByText(/Region 3 spaces at e4/));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[1]);
     });
@@ -364,8 +364,8 @@ describe('ChoiceDialog', () => {
       const choice = createCaptureDirectionChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
       expect(screen.getByText(/Direction 1/)).toBeInTheDocument();
-      expect(screen.getByText(/target \(2, 2\)/)).toBeInTheDocument();
-      expect(screen.getByText(/landing \(3, 3\)/)).toBeInTheDocument();
+      expect(screen.getByText(/jump c6/)).toBeInTheDocument();
+      expect(screen.getByText(/land on d5/)).toBeInTheDocument();
       expect(screen.getByText(/Direction 2/)).toBeInTheDocument();
     });
 
@@ -698,8 +698,8 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      expect(screen.getByText(/target \(2, 2, -4\)/)).toBeInTheDocument();
-      expect(screen.getByText(/landing \(3, 3, -6\)/)).toBeInTheDocument();
+      expect(screen.getByText(/jump \(2, 2, -4\)/)).toBeInTheDocument();
+      expect(screen.getByText(/land on \(3, 3, -6\)/)).toBeInTheDocument();
     });
   });
 

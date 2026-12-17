@@ -30,6 +30,7 @@ import torch
 
 if TYPE_CHECKING:
     from ..models import BoardType, GameState, Move
+    from .selfplay_runner import RunStats
 
 logger = logging.getLogger(__name__)
 
@@ -492,16 +493,9 @@ class GPUMCTSSelfplayRunner:
             return None
 
     def _move_to_key(self, move: "Move") -> str:
-        """Convert a Move to a string key for policy dict matching.
+        from ..ai.mcts_tree import policy_move_key
 
-        Must match MultiTreeMCTS._move_to_key() format exactly:
-        - from_str is "none" when from_pos is None
-        - Includes _{placement_count} suffix when present
-        """
-        from_str = f"{move.from_pos.x},{move.from_pos.y}" if move.from_pos else "none"
-        to_str = f"{move.to.x},{move.to.y}" if move.to else "none"
-        count_str = f"_{move.placement_count}" if hasattr(move, 'placement_count') and move.placement_count else ""
-        return f"{move.type.value}_{from_str}_{to_str}{count_str}"
+        return policy_move_key(move)
 
     def _assign_values(self, game: GameRecord, final_state: "GameState") -> None:
         """Assign value targets to all samples based on game outcome.

@@ -2,6 +2,19 @@
 
 This directory contains test vectors for contract-based parity testing between the TypeScript canonical engine and Python AI rules engine.
 
+## Rebuild the extended examples
+
+From the repository root, run `node --import tsx scripts/generate-extended-contract-vectors.ts --check`
+to compare the nine affected bundles without writing. Omit `--check` to regenerate the
+managed examples in those existing bundles. The territory, orchestrator and
+meta-move entry points also accept `--check` and use the same builders. All
+selected examples are constructed and formatted before any bundle is written.
+Unrelated IDs stay in place. Review the diff for genuinely obsolete IDs.
+
+The active corpus consists of files ending in `.vectors.json`. The separate
+`.reference.json` files preserve original inputs for rejection tests or historical
+inspection. They are excluded from the set of expected successful replays.
+
 ## Vector Format
 
 All vectors follow the schema defined in `src/shared/engine/contracts/schemas.ts` (TestVectorSchema).

@@ -1,5 +1,5 @@
 import { Server as SocketIOServer } from 'socket.io';
-import { PlayerChoice, PlayerChoiceResponse } from '../../shared/types/game';
+import { PlayerChoice, PlayerChoiceResponse, positionToString } from '../../shared/types/game';
 import { PlayerInteractionHandler } from './PlayerInteractionManager';
 import { logger } from '../utils/logger';
 import {
@@ -8,7 +8,6 @@ import {
   markChoiceCanceled,
   markChoiceExpired,
   markChoiceFulfilled,
-  markChoiceRejected,
 } from '../../shared/stateMachines/choice';
 
 interface PendingChoice {
@@ -17,6 +16,59 @@ interface PendingChoice {
   reject: (err: Error) => void;
   timeoutHandle: NodeJS.Timeout;
   status: ChoiceStatus;
+  deadline: number;
+  target: string | undefined;
+}
+
+/** Pick the option named before the countdown begins, only for humans. */
+function timeoutDefault(choice: PlayerChoice): { selection: unknown; label: string } | undefined {
+  if (!choice.options.length) return undefined;
+  switch (choice.type) {
+    case 'region_order': {
+      const skip = choice.options.find((option) => option.regionId === 'skip');
+      if (skip) return { selection: skip, label: 'decline the remaining territory' };
+      const region = choice.options[0];
+      return {
+        selection: region,
+        label: `claim the region at ${positionToString(region.representativePosition)}`,
+      };
+    }
+    case 'line_order': {
+      const first = choice.options[0];
+      return { selection: first, label: 'process the first listed line' };
+    }
+    case 'line_reward_option': {
+      const free = choice.segments?.find((segment) => !segment.isCollapseAll);
+      if (free)
+        return {
+          selection: free.optionId,
+          label: `keep your rings and collapse ${free.positions.map(positionToString).join(' · ')}`,
+        };
+      const keep = choice.options.includes('option_2_min_collapse_no_elimination');
+      return keep
+        ? {
+            selection: 'option_2_min_collapse_no_elimination',
+            label: 'keep your rings and collapse the first minimum segment',
+          }
+        : { selection: choice.options[0], label: 'collapse the whole line' };
+    }
+    case 'ring_elimination': {
+      const stack = choice.options.reduce((a, b) =>
+        a.ringsToEliminate <= b.ringsToEliminate ? a : b
+      );
+      return {
+        selection: stack,
+        label: `remove ${stack.ringsToEliminate} ${stack.ringsToEliminate === 1 ? 'ring' : 'rings'} at ${positionToString(stack.stackPosition)}`,
+      };
+    }
+    case 'capture_direction': {
+      const option = choice.options[0];
+      return {
+        selection: option,
+        label: `capture and land at ${positionToString(option.landingPosition)}`,
+      };
+    }
+  }
 }
 
 /**
@@ -54,7 +106,8 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
      * For now this is typically a socket id, but it could be a room name.
      */
     private readonly getTargetForPlayer: (playerNumber: number) => string | undefined,
-    private readonly defaultTimeoutMs: number = 30_000
+    private readonly defaultTimeoutMs: number = 30_000,
+    private readonly timeoutPolicy: 'expire' | 'announced' = 'expire'
   ) {}
 
   /**
@@ -69,14 +122,10 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
       throw new Error(`WebSocketInteractionHandler: choice already pending for key ${key}`);
     }
 
-    const target = this.getTargetForPlayer(choice.playerNumber);
-    if (!target) {
-      throw new Error(
-        `WebSocketInteractionHandler: no WebSocket target for player ${choice.playerNumber} in game ${choice.gameId}`
-      );
-    }
-
+    if (choice.gameId !== this.gameId) throw new Error('Wrong game for choice');
     const timeoutMs = choice.timeoutMs ?? this.defaultTimeoutMs;
+    const fallback = this.timeoutPolicy === 'announced' ? timeoutDefault(choice) : undefined;
+    choice = { ...choice, timeoutMs, ...(fallback && { timeoutAction: fallback.label }) };
 
     // RR-FIX-2026-01-18: Call onBeforeChoice callback to broadcast intermediate
     // game state before showing the choice UI. This ensures the client sees the
@@ -85,6 +134,16 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
       await this.onBeforeChoice(choice);
     }
 
+    const target = this.getTargetForPlayer(choice.playerNumber);
+    if (!target && this.timeoutPolicy === 'expire') {
+      throw new Error(
+        `WebSocketInteractionHandler: no WebSocket target for player ${choice.playerNumber} in game ${choice.gameId}`
+      );
+    }
+
+    if (this.pending.has(key)) {
+      throw new Error('Overlapping requests for the same choice');
+    }
     logger.info('WebSocketInteractionHandler: emitting player_choice_required', {
       gameId: choice.gameId,
       playerNumber: choice.playerNumber,
@@ -93,7 +152,8 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
       timeoutMs,
     });
 
-    const initialStatus = makePendingChoiceStatus(choice, timeoutMs);
+    const now = Date.now();
+    const initialStatus = makePendingChoiceStatus(choice, timeoutMs, now);
     this.lastChoiceStatuses.set(key, initialStatus);
 
     return new Promise<PlayerChoiceResponse<unknown>>((resolve, reject) => {
@@ -107,6 +167,16 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
         this.lastChoiceStatuses.set(key, expiredStatus);
         this.pending.delete(key);
 
+        this.io.to(this.gameId).emit('player_choice_canceled', choice.id);
+        if (fallback) {
+          resolve({
+            choiceId: choice.id,
+            playerNumber: choice.playerNumber,
+            choiceType: choice.type,
+            selectedOption: fallback.selection,
+          });
+          return;
+        }
         const err = new Error(
           `Player choice timed out after ${timeoutMs}ms (choiceId=${choice.id})`
         );
@@ -125,114 +195,73 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
         reject,
         timeoutHandle,
         status: initialStatus,
+        target,
+        deadline: now + timeoutMs,
       });
 
       // Emit the choice to the client. This can target a specific socket id,
       // a per-user room, or any other Socket.IO namespace configured by
       // WebSocketServer.
-      this.io.to(target).emit('player_choice_required', choice);
+      if (target)
+        this.io.to(target).emit('player_choice_required', this.wireChoice(choice, timeoutMs));
     });
   }
 
-  /**
-   * Called from WebSocketServer when a client sends `player_choice_response`.
-   *
-   * This method:
-   * - Locates the matching pending choice
-   * - Validates the selectedOption against choice.options
-   * - Resolves or rejects the corresponding Promise
-   */
-  handleChoiceResponse(response: PlayerChoiceResponse<unknown>): void {
-    const { choiceId, playerNumber } = response;
-    let key = this.getKey(this.gameId, choiceId, playerNumber);
-    let pending = this.pending.get(key);
+  private wireChoice(choice: PlayerChoice, remaining: number): PlayerChoice {
+    // The intermediate board is serialized by GameSession. Do not send a
+    // second, un-serialized copy (Maps disappear during JSON transport).
+    const { intermediateState: _state, ...wire } = choice;
+    return { ...wire, timeoutMs: remaining };
+  }
 
-    if (!pending) {
-      // Fallback: locate any pending choice with the same gameId + choiceId,
-      // regardless of playerNumber. This allows us to reject mismatched
-      // responses instead of leaving choices dangling indefinitely.
-      for (const [pendingKey, value] of this.pending.entries()) {
-        const parts = pendingKey.split(':');
-        if (parts.length === 3) {
-          const [gId, _pNum, cId] = parts;
-          if (gId === this.gameId && cId === choiceId) {
-            key = pendingKey;
-            pending = value;
-            break;
-          }
-        }
-      }
-
-      if (!pending) {
-        logger.warn('WebSocketInteractionHandler: no pending choice for response', {
-          gameId: this.gameId,
-          choiceId,
-          playerNumber,
-        });
-        return;
+  pendingForPlayer(playerNumber: number) {
+    for (const pending of this.pending.values()) {
+      const remaining = pending.deadline - Date.now();
+      if (pending.choice.playerNumber === playerNumber && remaining > 0) {
+        return {
+          choice: this.wireChoice(pending.choice, remaining),
+          intermediateState: pending.choice.intermediateState,
+        };
       }
     }
+    return undefined;
+  }
 
-    const { choice, resolve, reject, timeoutHandle, status } = pending;
+  resumeChoice(playerNumber: number, choiceId: string, socketId: string): boolean {
+    const pending = this.pending.get(this.getKey(this.gameId, choiceId, playerNumber));
+    if (!pending) return false;
+    const remaining = pending.deadline - Date.now();
+    if (remaining <= 0) return false;
+    pending.target = socketId;
+    this.io.to(socketId).emit('player_choice_required', this.wireChoice(pending.choice, remaining));
+    return true;
+  }
 
-    // Optional assertion: log a warning if the response's choiceType
-    // is present and does not match the original choice.type. This is
-    // non-fatal and exists primarily as a diagnostic aid while the
-    // choice system is still being integrated across transports.
-    if (response.choiceType && response.choiceType !== choice.type) {
-      logger.warn('WebSocketInteractionHandler: choiceType mismatch', {
-        gameId: this.gameId,
-        choiceId,
-        expectedType: choice.type,
-        actualType: response.choiceType,
-      });
+  /** Reject a stale reply without destroying the legitimate player's prompt. */
+  handleChoiceResponse(response: PlayerChoiceResponse<unknown>, socketId?: string): boolean {
+    const key = this.getKey(this.gameId, response.choiceId, response.playerNumber);
+    const pending = this.pending.get(key);
+    if (
+      !pending ||
+      pending.deadline <= Date.now() ||
+      (socketId !== undefined && pending.target !== socketId)
+    )
+      return false;
+    const { choice, resolve, timeoutHandle, status } = pending;
+    if (
+      (response.choiceType && response.choiceType !== choice.type) ||
+      !this.isValidSelectedOption(choice, response.selectedOption)
+    ) {
+      // Clients optimistically dismiss submitted choices. Restore the same
+      // prompt for a valid owner who submitted an invalid option.
+      if (socketId) this.resumeChoice(choice.playerNumber, choice.id, socketId);
+      return false;
     }
-
-    // Basic sanity check: the same player must answer the choice.
-    if (playerNumber !== choice.playerNumber) {
-      clearTimeout(timeoutHandle);
-      this.pending.delete(key);
-
-      const rejectedStatus = markChoiceRejected(status, 'PLAYER_MISMATCH');
-      this.lastChoiceStatuses.set(key, rejectedStatus);
-
-      const err = new Error(
-        `playerNumber mismatch for choice ${choiceId}: expected ${choice.playerNumber}, got ${playerNumber}`
-      );
-      logger.warn('WebSocketInteractionHandler: playerNumber mismatch', {
-        gameId: this.gameId,
-        choiceId,
-        expectedPlayer: choice.playerNumber,
-        actualPlayer: playerNumber,
-      });
-      return reject(err);
-    }
-
-    // Server-side validation: ensure selectedOption is one of choice.options.
-    if (!this.isValidSelectedOption(choice, response.selectedOption)) {
-      clearTimeout(timeoutHandle);
-      this.pending.delete(key);
-
-      const rejectedStatus = markChoiceRejected(status, 'INVALID_OPTION');
-      this.lastChoiceStatuses.set(key, rejectedStatus);
-
-      const err = new Error(`Invalid selectedOption for choice ${choiceId} (type=${choice.type})`);
-      logger.warn('WebSocketInteractionHandler: invalid selectedOption', {
-        gameId: this.gameId,
-        choiceId,
-        playerNumber,
-        type: choice.type,
-      });
-      return reject(err);
-    }
-
     clearTimeout(timeoutHandle);
     this.pending.delete(key);
-
-    const fulfilledStatus = markChoiceFulfilled(status);
-    this.lastChoiceStatuses.set(key, fulfilledStatus);
-
+    this.lastChoiceStatuses.set(key, markChoiceFulfilled(status));
     resolve(response);
+    return true;
   }
 
   /**
@@ -348,7 +377,14 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
       return false;
     }
 
-    return options.some((opt) => this.shallowOptionEquals(opt, selectedOption));
+    if (options.some((opt) => this.shallowOptionEquals(opt, selectedOption))) {
+      return true;
+    }
+    // A click on an overlength-line segment answers with that segment's id.
+    if (choice.type === 'line_reward_option' && typeof selectedOption === 'string') {
+      return (choice.segments ?? []).some((s) => s.optionId === selectedOption);
+    }
+    return false;
   }
 
   private shallowOptionEquals(a: unknown, b: unknown): boolean {

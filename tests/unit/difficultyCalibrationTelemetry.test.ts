@@ -51,6 +51,17 @@ describe('difficultyCalibrationTelemetry helper', () => {
     expect(mockedApi.post).toHaveBeenCalledWith('/telemetry/difficulty-calibration', event);
   });
 
+  it('does not transmit a calibration event without an explicit opt-in', async () => {
+    await sendDifficultyCalibrationEvent({
+      type: 'difficulty_calibration_game_started',
+      boardType: 'square8',
+      numPlayers: 2,
+      difficulty: 2,
+      isCalibrationOptIn: false,
+    });
+    expect(mockedApi.post).not.toHaveBeenCalled();
+  });
+
   it('swallows errors from the underlying HTTP call and still resolves', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (globalThis as any).__VITE_ENV__ = {
@@ -113,6 +124,43 @@ describe('difficultyCalibrationTelemetry helper', () => {
     clearDifficultyCalibrationSession(gameId);
 
     expect(getDifficultyCalibrationSession(gameId)).toBeNull();
+  });
+
+  it('treats unreadable session data as unavailable and never interrupts game over', () => {
+    const spy = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    try {
+      expect(getDifficultyCalibrationSession('blocked')).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each([
+    { isCalibrationOptIn: 'false' },
+    { isCalibrationOptIn: 1 },
+    { boardType: 'private-label' },
+    { numPlayers: 2.1 },
+    { numPlayers: 30 },
+    { difficulty: 0 },
+    { difficulty: 2.1 },
+  ])('rejects invalid stored calibration metadata %o', (bad) => {
+    const key = 'rr_difficulty_calibration_game:incorrect';
+    window.sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        boardType: 'hex8',
+        numPlayers: 2,
+        difficulty: 4,
+        isCalibrationOptIn: true,
+        ...bad,
+      })
+    );
+    try {
+      expect(getDifficultyCalibrationSession('incorrect')).toBeNull();
+    } finally {
+      window.sessionStorage.removeItem(key);
+    }
   });
 
   it('returns null for malformed session data in storage', () => {

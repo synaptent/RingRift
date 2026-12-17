@@ -82,9 +82,15 @@ export function hasAnyPlacementForPlayer(state: GameState, player: number): bool
     maxAvailableGlobal,
   };
 
+  // 1 ring on a stack; 1-3 on an empty cell. Trying only 1 ring missed cells
+  // where only a taller placement is legal (see enumeratePlacementOptions).
   const hasPlacementAt = (pos: Position): boolean => {
-    const result = validatePlacementOnBoard(board, pos, 1, baseContext);
-    return result.valid;
+    const stack = board.stacks.get(positionToString(pos));
+    const maxCount = Math.min(stack && stack.rings.length > 0 ? 1 : 3, maxAvailableGlobal);
+    for (let count = 1; count <= maxCount; count += 1) {
+      if (validatePlacementOnBoard(board, pos, count, baseContext).valid) return true;
+    }
+    return false;
   };
 
   if (board.type === 'square8' || board.type === 'square19') {

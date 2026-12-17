@@ -5,6 +5,12 @@ import { GameState, Move, AIProfile } from '../../../src/shared/types/game';
 // control the validMoves seen by AIEngine.getAIMove.
 let mockRuleEngineMoves: Move[] = [];
 
+// AIEngine takes its legal-move list from the shared orchestrator.
+jest.mock('../../../src/shared/engine/orchestration/turnOrchestrator', () => ({
+  ...jest.requireActual('../../../src/shared/engine/orchestration/turnOrchestrator'),
+  getValidMoves: () => mockRuleEngineMoves,
+}));
+
 jest.mock('../../../src/server/game/RuleEngine', () => ({
   RuleEngine: jest.fn().mockImplementation(() => ({
     getValidMoves: () => mockRuleEngineMoves,

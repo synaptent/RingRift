@@ -473,3 +473,15 @@ def test_ai_healthcheck_profile_cli_writes_summary_json(
 
 
 # (duplicate test_* definitions removed; single copies remain above)
+
+
+@pytest.mark.parametrize("seats", [2, 3, 4])
+def test_portable_band_never_needs_a_checkpoint(seats):
+    levels = set()
+    for index in range(5):
+        _, info = soak._build_mixed_ai_pool(
+            index, list(range(1, seats + 1)), "mixed", 177, BoardType.SQUARE8, "portable"
+        )
+        levels.update(info[f"player_{seat}_difficulty"] for seat in range(1, seats + 1))
+        assert not any(k.endswith("_nn_model_id") for k in info)
+    assert levels == {1, 2}

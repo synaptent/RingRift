@@ -17,6 +17,7 @@ jest.mock('../../src/server/services/PythonRulesClient', () => ({
 
 jest.mock('../../src/server/game/ai/AIEngine', () => ({
   globalAIEngine: {
+    clearGame: jest.fn(),
     createAI: jest.fn(),
     createAIFromProfile: jest.fn(),
     getAIConfig: jest.fn(),
@@ -177,6 +178,83 @@ describe('GameSession decision phase runtime behaviour', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.clearAllMocks();
+  });
+
+  function scheduledDecision(lock?: <T>(op: () => Promise<T>) => Promise<T>) {
+    const active = new GameSession('deadline', mockIo, {} as never, new Map(), lock);
+    const host = active as any;
+    const state = {
+      gameStatus: 'active',
+      currentPlayer: 1,
+      currentPhase: 'line_processing',
+      players: [{ playerNumber: 1, type: 'human', id: 'p1' }],
+      moveHistory: [] as Array<{ id: string }>,
+    };
+    const applyMoveById = jest.fn().mockResolvedValue({ success: true, gameState: state });
+    host.gameEngine = {
+      getGameState: () => state,
+      getValidMoves: () => [
+        { id: 'line-' + state.moveHistory.length, type: 'process_line', player: 1 },
+      ],
+    };
+    host.rulesFacade = { applyMoveById };
+    host.persistMove = jest.fn();
+    host.broadcastUpdate = jest.fn();
+    host.maybePerformAITurn = jest.fn();
+    host.scheduleDecisionPhaseTimeout(state);
+    return { active, host, state, applyMoveById };
+  }
+
+  it.each(['new-prompt', 'new-move', 'terminated'])(
+    'discards an expired decision queued behind the game lock after %s',
+    async (change) => {
+      let release!: () => void;
+      const blocking = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { active, host, state, applyMoveById } = scheduledDecision(async (op) => {
+        await blocking;
+        return op();
+      });
+      const queued = host.handleDecisionPhaseTimedOut();
+      if (change === 'new-prompt') host.scheduleDecisionPhaseTimeout(state);
+      if (change === 'new-move') state.moveHistory.push({ id: 'placed' });
+      if (change === 'terminated') active.terminate();
+      release();
+      await queued;
+      expect(applyMoveById).not.toHaveBeenCalled();
+      if (change === 'new-prompt') {
+        await jest.advanceTimersByTimeAsync(config.decisionPhaseTimeouts.defaultTimeoutMs + 5);
+        expect(applyMoveById).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
+
+  it('does not warn or cancel a nested prompt whose answer has its own deadline', async () => {
+    const { host, applyMoveById } = scheduledDecision();
+    host.wsHandler = { getPendingCount: () => 1, cancelAllChoicesForPlayer: jest.fn() };
+    await jest.advanceTimersByTimeAsync(config.decisionPhaseTimeouts.defaultTimeoutMs + 5);
+    expect(mockIo.emit).not.toHaveBeenCalled();
+    expect(host.wsHandler.cancelAllChoicesForPlayer).not.toHaveBeenCalled();
+    expect(applyMoveById).not.toHaveBeenCalled();
+    host.resetDecisionPhaseTimeout();
+  });
+
+  it('retries a busy lock once it is available but never replays a failed write', async () => {
+    let tries = 0;
+    const { host, applyMoveById, state } = scheduledDecision(async (op) => {
+      if (++tries === 1) throw new Error('Game is busy, please try again');
+      return op();
+    });
+    state.moveHistory.push({ id: 'begin' });
+    host.scheduleDecisionPhaseTimeout(state);
+    host.persistMove.mockRejectedValue(new Error('storage offline'));
+    await expect(host.handleDecisionPhaseTimedOut()).resolves.toBeUndefined();
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(tries).toBe(2);
+    expect(applyMoveById).toHaveBeenCalledTimes(1);
+    expect(host.persistMove).toHaveBeenCalledTimes(1);
+    expect(host.broadcastUpdate).not.toHaveBeenCalled();
   });
 
   it('emits a decision_phase_timeout_warning event with remaining time', () => {

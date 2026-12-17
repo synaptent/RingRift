@@ -226,6 +226,15 @@ export default function HomePage() {
           </p>
         </Link>
 
+        <Link
+          to="/puzzles"
+          className="rounded-2xl border border-slate-700 bg-slate-900/70 px-5 py-6 transition-colors hover:border-emerald-400 focus-visible:ring-2 focus-visible:ring-emerald-400"
+        >
+          <h2 className="text-lg font-semibold text-slate-100">Chain capture puzzles</h2>
+          <p className="mt-1 text-sm text-slate-300">
+            Find the longest jump sequence in 60 Hex8 positions.
+          </p>
+        </Link>
         <ChallengeLink />
 
         <Link
@@ -292,7 +301,7 @@ export default function HomePage() {
           <div className="bg-slate-800 rounded-xl border border-slate-700 divide-y divide-slate-700 overflow-hidden">
             {recentGames.map((game) => {
               const won = game.winnerId === user.id;
-              const drew = !game.winnerId;
+              const drew = !game.winnerId && game.winnerSeat == null;
               return (
                 <Link
                   key={game.id}

@@ -46,19 +46,11 @@
  * - Backward compatibility: Source files continue to export their functions
  */
 
-import type {
-  GameState,
-  BoardState,
-  Position,
-  Move,
-  Territory,
-  AdjacencyType,
-} from '../../types/game';
-import { BOARD_CONFIGS, positionToString } from '../../types/game';
+import type { GameState, BoardState, Position, Move, Territory } from '../../types/game';
+import { positionToString } from '../../types/game';
 
 import type { ProcessTerritoryAction, EliminateStackAction } from '../types';
 
-import { SQUARE_MOORE_DIRECTIONS } from '../core';
 import {
   eliminateFromStack,
   isStackEligibleForElimination,
@@ -66,7 +58,11 @@ import {
   calculateCapHeight,
   type EliminationContext,
 } from './EliminationAggregate';
-import { findDisconnectedRegions as findDisconnectedRegionsShared } from '../territoryDetection';
+import {
+  findDisconnectedRegions as findDisconnectedRegionsShared,
+  matchesLegacyIslandLabel,
+} from '../territoryDetection';
+import { getBorderMarkerPositionsForRegion as getSharedBorderMarkerPositions } from '../territoryBorders';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -224,43 +220,9 @@ export interface EliminateRingsFromStackOutcome {
   nextState: GameState;
 }
 
-/**
- * Mode for border marker computation.
- */
-export type TerritoryBorderMode =
-  | 'ts_legacy'
-  | 'rust_aligned'
-  | 'own_markers'
-  | 'opponent_markers'
-  | 'all_markers';
-
-/**
- * Options for border marker computation.
- */
-export interface TerritoryBorderOptions {
-  mode?: TerritoryBorderMode;
-  player?: number;
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // Internal Helpers - Position & Board Utilities
 // ═══════════════════════════════════════════════════════════════════════════
-
-function isValidPosition(position: Position, board: BoardState): boolean {
-  const size = board.size;
-  if (board.type === 'hexagonal' || board.type === 'hex8') {
-    // boardSize is the bounding box (2*radius + 1)
-    const radius = (size - 1) / 2;
-    const q = position.x;
-    const r = position.y;
-    const s = position.z || -q - r;
-    return (
-      Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
-    );
-  } else {
-    return position.x >= 0 && position.x < size && position.y >= 0 && position.y < size;
-  }
-}
 
 function cloneBoard(board: BoardState): BoardState {
   return {
@@ -336,108 +298,6 @@ function deriveTerritoryEliminationContext(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Internal Helpers - Border Markers
-// ═══════════════════════════════════════════════════════════════════════════
-
-function getTerritoryNeighbors(
-  board: BoardState,
-  position: Position,
-  adjacencyType: AdjacencyType
-): Position[] {
-  const neighbors: Position[] = [];
-  const { x, y, z } = position;
-
-  if (adjacencyType === 'hexagonal') {
-    const directions = [
-      { x: 1, y: 0, z: -1 },
-      { x: 1, y: -1, z: 0 },
-      { x: 0, y: -1, z: 1 },
-      { x: -1, y: 0, z: 1 },
-      { x: -1, y: 1, z: 0 },
-      { x: 0, y: 1, z: -1 },
-    ];
-    for (const dir of directions) {
-      const neighbor: Position = {
-        x: x + dir.x,
-        y: y + dir.y,
-        z: (z ?? 0) + dir.z,
-      };
-      if (isValidPosition(neighbor, board)) {
-        neighbors.push(neighbor);
-      }
-    }
-    return neighbors;
-  }
-
-  if (adjacencyType === 'von_neumann') {
-    const directions = [
-      { x: 0, y: 1 },
-      { x: 1, y: 0 },
-      { x: 0, y: -1 },
-      { x: -1, y: 0 },
-    ];
-    for (const dir of directions) {
-      const neighbor: Position = { x: x + dir.x, y: y + dir.y };
-      if (isValidPosition(neighbor, board)) {
-        neighbors.push(neighbor);
-      }
-    }
-    return neighbors;
-  }
-
-  // Fallback: Moore adjacency on square boards
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      if (dx === 0 && dy === 0) continue;
-      const neighbor: Position = { x: x + dx, y: y + dy };
-      if (isValidPosition(neighbor, board)) {
-        neighbors.push(neighbor);
-      }
-    }
-  }
-
-  return neighbors;
-}
-
-function getMooreNeighbors(board: BoardState, position: Position): Position[] {
-  const neighbors: Position[] = [];
-
-  // Moore adjacency is only meaningful on square boards; for hexagonal boards we
-  // deliberately return an empty set so that border expansion remains seed-only.
-  // NOTE: hex8 boards DO use Moore expansion for border marker detection.
-  if (board.type === 'hexagonal') {
-    return neighbors;
-  }
-
-  for (const dir of SQUARE_MOORE_DIRECTIONS) {
-    const nx = position.x + dir.x;
-    const ny = position.y + dir.y;
-    // RR-PARITY-FIX-2026-01-13: For hex8 boards, compute z = -x-y to match
-    // marker storage keys. Markers on hex8 use 3D keys (e.g., "3,-4,1").
-    // Without z, positionToString returns 2D key ("3,-4") which fails lookup.
-    const neighbor: Position =
-      board.type === 'hex8' ? { x: nx, y: ny, z: -nx - ny } : { x: nx, y: ny };
-    if (isValidPosition(neighbor, board)) {
-      neighbors.push(neighbor);
-    }
-  }
-
-  return neighbors;
-}
-
-function comparePositionsStable(a: Position, b: Position): number {
-  // For pure square boards, sort row-major (y, then x).
-  if (a.z === undefined && b.z === undefined) {
-    return a.y - b.y || a.x - b.x;
-  }
-
-  // Cube-lexicographic ordering for hex coordinates (x, then y, then z).
-  const az = a.z ?? -a.x - a.y;
-  const bz = b.z ?? -b.x - b.y;
-  return a.x - b.x || a.y - b.y || az - bz;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
 // Detection Functions
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -456,7 +316,7 @@ export function findDisconnectedRegions(state: GameState, player?: number): Disc
   const board = state.board;
 
   // Delegate to shared territory detection for core region finding
-  const baseRegions = findDisconnectedRegionsShared(board);
+  const baseRegions = findDisconnectedRegionsShared(board, state.currentPlayer);
 
   // Cast Territory[] to DisconnectedRegion[] (compatible structure)
   const disconnectedRegions: DisconnectedRegion[] = baseRegions.map((region) => ({
@@ -479,90 +339,33 @@ export function findDisconnectedRegions(state: GameState, player?: number): Disc
 }
 
 /**
- * Compute border marker positions for a disconnected region.
+ * Compute the border markers that collapse when `region` is processed
+ * (RR-CANON-R145 step 2): markers territory-adjacent to the region, which by
+ * construction of a disconnected region are all of the single border colour.
  *
  * @param state GameState containing board
  * @param region The disconnected region
- * @returns Array of border marker positions
+ * @returns Array of border marker positions in stable order
  */
 export function computeBorderMarkers(state: GameState, region: DisconnectedRegion): Position[] {
-  return getBorderMarkerPositionsForRegion(state.board, region.spaces, {
-    mode: 'rust_aligned',
-  });
+  return getBorderMarkerPositionsForRegion(state.board, region.spaces);
 }
 
 /**
  * Get border marker positions for a territory region.
  *
+ * Delegates to the single shared definition in ../territoryBorders.ts so
+ * that aggregate, mutator, backend and sandbox paths cannot drift.
+ *
  * @param board The board state
  * @param regionSpaces Positions forming the region
- * @param opts Border computation options
  * @returns Array of border marker positions in stable order
  */
 export function getBorderMarkerPositionsForRegion(
   board: BoardState,
-  regionSpaces: Position[],
-  opts?: TerritoryBorderOptions
+  regionSpaces: Position[]
 ): Position[] {
-  const mode = opts?.mode ?? 'rust_aligned';
-
-  if (regionSpaces.length === 0) {
-    return [];
-  }
-
-  const regionSet = new Set(regionSpaces.map((p) => positionToString(p)));
-  const config = BOARD_CONFIGS[board.type];
-  const territoryAdjacency: AdjacencyType = config.territoryAdjacency;
-
-  // Step 1: seed border markers = direct territory-adjacent markers.
-  const seedMap = new Map<string, Position>();
-
-  for (const space of regionSpaces) {
-    const neighbors = getTerritoryNeighbors(board, space, territoryAdjacency);
-    for (const neighbor of neighbors) {
-      const key = positionToString(neighbor);
-      if (regionSet.has(key)) continue;
-      const marker = board.markers.get(key);
-      if (marker && !seedMap.has(key)) {
-        seedMap.set(key, neighbor);
-      }
-    }
-  }
-
-  if (seedMap.size === 0) {
-    return [];
-  }
-
-  // Step 2: expand across connected markers using Moore adjacency on square boards
-  const borderMarkers = new Map<string, Position>(seedMap);
-
-  if (board.type !== 'hexagonal' && (mode === 'rust_aligned' || mode === 'ts_legacy')) {
-    const queue: Position[] = Array.from(seedMap.values());
-    const visited = new Set<string>(seedMap.keys());
-
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (!current) continue;
-      const neighbors = getMooreNeighbors(board, current);
-
-      for (const neighbor of neighbors) {
-        const key = positionToString(neighbor);
-        if (visited.has(key)) continue;
-        if (regionSet.has(key)) continue; // never step into region
-
-        const marker = board.markers.get(key);
-        if (marker) {
-          visited.add(key);
-          borderMarkers.set(key, neighbor);
-          queue.push(neighbor);
-        }
-      }
-    }
-  }
-
-  const result = Array.from(borderMarkers.values());
-  result.sort(comparePositionsStable);
-  return result;
+  return getSharedBorderMarkerPositions(board, regionSpaces);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -694,6 +497,76 @@ export function enumerateTerritoryDecisions(
   });
 
   return decisions;
+}
+
+/**
+ * R075 and R143–145. Compare the submitted decision to options computed
+ * before applying it. An FSM region index cannot establish the actual
+ * cells, and a payment target alone cannot establish the price.
+ */
+export function matchesTerritoryDecision(
+  state: GameState,
+  move: Move,
+  options: readonly Move[]
+): boolean {
+  if (move.player !== state.currentPlayer || state.currentPhase !== 'territory_processing')
+    return false;
+  const last = state.moveHistory[state.moveHistory.length - 1];
+  const paymentDue = last?.player === move.player && last.type === 'choose_territory_option';
+  if (paymentDue !== (move.type === 'eliminate_rings_from_stack')) return false;
+  switch (move.type) {
+    case 'no_territory_action':
+      return options.length === 0;
+    case 'skip_territory_processing':
+      return options.some((option) => option.type === move.type);
+    case 'choose_territory_option': {
+      const region = move.disconnectedRegions?.[0];
+      if (
+        !move.to ||
+        move.disconnectedRegions?.length !== 1 ||
+        !region?.isDisconnected ||
+        !region.spaces?.length
+      )
+        return false;
+      const keys = new Set(region.spaces.map(positionToString));
+      if (keys.size !== region.spaces.length || !keys.has(positionToString(move.to))) return false;
+      // Flood-fill order and the representative can differ between engines.
+      return options.some((option) => {
+        const candidate = option.disconnectedRegions?.[0];
+        return (
+          option.type === move.type &&
+          candidate &&
+          candidate.spaces.length === keys.size &&
+          candidate.spaces.every((pos) => keys.has(positionToString(pos))) &&
+          // The border, the legacy Python beneficiary and an older TS
+          // island label are metadata only. R145 always awards the actor.
+          (candidate.controllingPlayer === region.controllingPlayer ||
+            region.controllingPlayer === move.player ||
+            (state.rulesOptions?.turnProtocol === undefined &&
+              state.players.some((p) => p.playerNumber === region.controllingPlayer) &&
+              matchesLegacyIslandLabel(state.board, candidate.spaces, region.controllingPlayer)))
+        );
+      });
+    }
+    case 'eliminate_rings_from_stack': {
+      if (!move.to) return false;
+      const target = positionToString(move.to);
+      const option = options.find((m) => m.type === move.type && positionToString(m.to) === target);
+      if (!option || (move.eliminationContext ?? 'territory') !== option.eliminationContext)
+        return false;
+      // Older Python hosts omitted the amount. In that case the board
+      // determines the price. Never accept a contradictory receipt.
+      const cost = move.eliminatedRings;
+      return (
+        cost == null ||
+        (cost.length === 1 &&
+          cost[0].player === move.player &&
+          cost[0].count === option.eliminatedRings?.[0].count)
+      );
+    }
+    default:
+      return false;
+  }
 }
 
 /**
@@ -914,7 +787,7 @@ export function getProcessableTerritoryRegions(
   ctx: TerritoryProcessingContext
 ): Territory[] {
   // Delegate to shared territory detection
-  const allRegions = findDisconnectedRegionsShared(board);
+  const allRegions = findDisconnectedRegionsShared(board, ctx.player);
 
   return filterProcessableTerritoryRegions(board, allRegions, ctx);
 }
@@ -988,9 +861,7 @@ export function applyTerritoryRegion(
   const nextBoard = cloneBoard(board);
 
   // 1. Determine border markers for this region
-  const borderMarkers = getBorderMarkerPositionsForRegion(board, region.spaces, {
-    mode: 'rust_aligned',
-  });
+  const borderMarkers = getBorderMarkerPositionsForRegion(board, region.spaces);
 
   const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
 

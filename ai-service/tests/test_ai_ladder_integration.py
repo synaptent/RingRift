@@ -129,7 +129,7 @@ def test_ai_move_uses_ladder_config_overrides(monkeypatch) -> None:
                 self.config = cfg
 
             def select_move(self, game_state: GameState):
-                return None
+                return main_mod.GameEngine.get_valid_moves(game_state, self.player_number)[0]
 
             def evaluate_position(self, game_state: GameState) -> float:
                 return 0.0
@@ -215,7 +215,7 @@ def test_ai_move_threads_ladder_neural_settings(monkeypatch) -> None:
                 self.config = cfg
 
             def select_move(self, game_state: GameState):
-                return None
+                return main_mod.GameEngine.get_valid_moves(game_state, self.player_number)[0]
 
             def evaluate_position(self, game_state: GameState) -> float:
                 return 0.0

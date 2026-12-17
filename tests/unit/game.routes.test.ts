@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { useLoopbackApp } from '../helpers/loopbackApp';
 
 // Simple error handler
 function testErrorHandler(err: any, _req: any, res: any, _next: any) {
@@ -23,9 +24,14 @@ const mockGameCount = jest.fn();
 const mockUserFindUnique = jest.fn();
 const mockMoveFindMany = jest.fn();
 const mockMoveCount = jest.fn();
+const mockCreateDecisionPhaseFixtureGame = jest.fn().mockResolvedValue('fixture-game-123');
+const mockQueueRows = jest.fn();
+const mockQueueMetrics = jest.fn();
 
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: jest.fn(() => ({
+    matchmakingQueue: { findMany: mockQueueRows },
+    matchmakingMetrics: { aggregate: mockQueueMetrics },
     game: {
       findUnique: mockGameFindUnique,
       findMany: mockGameFindMany,
@@ -94,7 +100,7 @@ jest.mock('../../src/server/services/AIServiceClient', () => ({
 }));
 
 jest.mock('../../src/server/game/testFixtures/decisionPhaseFixtures', () => ({
-  createDecisionPhaseFixtureGame: jest.fn().mockResolvedValue('fixture-game-123'),
+  createDecisionPhaseFixtureGame: mockCreateDecisionPhaseFixtureGame,
 }));
 
 jest.mock('../../src/server/services/RatingService', () => ({
@@ -103,17 +109,18 @@ jest.mock('../../src/server/services/RatingService', () => ({
 }));
 
 // Import after mocks
+import { consumeRateLimit } from '../../src/server/middleware/rateLimiter';
 import gameRoutes, { setWebSocketServer } from '../../src/server/routes/game';
 import { authenticate } from '../../src/server/middleware/auth';
 
-function createTestApp() {
+const createTestApp = useLoopbackApp(() => {
   setWebSocketServer(null);
   const app = express();
   app.use(express.json());
   app.use('/api/games', authenticate as any, gameRoutes);
   app.use(testErrorHandler);
   return app;
-}
+});
 
 const mockGame = {
   id: 'game-abc',
@@ -148,6 +155,370 @@ describe('Game HTTP routes', () => {
     mockAuthError = null;
   });
 
+  describe('user history', () => {
+    const id = 'c' + 'a'.repeat(24);
+    it('accepts a Prisma user ID, counts the AI seats and reports a bot win without inventing a user ID', async () => {
+      mockAuthUser = { id };
+      mockGameCount.mockResolvedValue(1);
+      mockGameFindMany.mockResolvedValue([
+        {
+          ...mockGame,
+          player1Id: id,
+          status: 'completed',
+          maxPlayers: 3,
+          allowSpectators: false,
+          _count: { moves: 32 },
+          gameState: JSON.stringify({
+            aiOpponents: { count: 2 },
+            result: { reason: 'ring_elimination', winner: 3 },
+          }),
+        },
+      ]);
+      const result = await request(createTestApp())
+        .get('/api/games/user/' + id)
+        .expect(200);
+      expect(result.body.data.games[0]).toMatchObject({
+        winnerId: null,
+        winnerSeat: 3,
+        numPlayers: 3,
+        playerCount: 3,
+        resultReason: 'ring_elimination',
+      });
+      expect(result.body.data.games[0]).not.toHaveProperty('gameState');
+    });
+    it('does not list another user’s private games or include them in the count', async () => {
+      mockGameCount.mockResolvedValue(0);
+      mockGameFindMany.mockResolvedValue([]);
+      await request(createTestApp())
+        .get('/api/games/user/22b9e06f-23ed-4856-927b-507f6a51ba45')
+        .expect(200);
+      for (const query of [mockGameCount, mockGameFindMany])
+        expect(query.mock.calls[0][0].where).toMatchObject({ allowSpectators: true });
+      await request(createTestApp()).get('/api/games/user/not-an-id').expect(400);
+      expect(mockGameCount).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('lobby visibility', () => {
+    const id = '550e8400-e29b-41d4-a716-446655440002';
+    const game = {
+      ...mockGame,
+      id,
+      player1Id: 'host',
+      inviteCode: 'aBCd-123',
+      allowSpectators: false,
+    };
+    function lobby() {
+      const app = createTestApp();
+      const ws = {
+        broadcastLobbyEvent: jest.fn(),
+        refreshSeatsAfterJoin: jest.fn().mockResolvedValue('active'),
+        refreshSeatsAfterLeave: jest.fn(),
+        notifyLobbyPlayers: jest.fn(),
+      };
+      setWebSocketServer(ws as unknown as Parameters<typeof setWebSocketServer>[0]);
+      return { app, ws };
+    }
+    afterEach(() => setWebSocketServer(null));
+
+    it('filters public waiting games in the database and keeps board and player filters', async () => {
+      mockGameFindMany.mockResolvedValueOnce([]);
+      await request(createTestApp())
+        .get('/api/games/lobby/available?boardType=hex8&maxPlayers=3')
+        .expect(200);
+      expect(mockGameFindMany.mock.calls[0][0].where).toMatchObject({
+        status: 'waiting',
+        boardType: 'hex8',
+        maxPlayers: 3,
+        allowSpectators: true,
+      });
+    });
+
+    it.each([true, false])(
+      'only announces public games on creation (private %s)',
+      async (isPrivate) => {
+        const { app, ws } = lobby();
+        (consumeRateLimit as jest.Mock).mockResolvedValue({ allowed: true });
+        mockGameFindUnique.mockResolvedValueOnce(null);
+        mockGameCreate.mockResolvedValueOnce({ ...game, allowSpectators: !isPrivate });
+        await request(app)
+          .post('/api/games')
+          .send({
+            boardType: 'square8',
+            timeControl: { type: 'rapid', initialTime: 600, increment: 5 },
+            isPrivate,
+          })
+          .expect(201);
+        expect(mockGameCreate.mock.calls[0][0].data.allowSpectators).toBe(!isPrivate);
+        expect(ws.broadcastLobbyEvent).toHaveBeenCalledTimes(isPrivate ? 0 : 1);
+      }
+    );
+
+    it.each([id, 'invite/' + game.inviteCode])(
+      'checks the same waiting seats at write time for %s',
+      async (path) => {
+        const { app, ws } = lobby();
+        const waiting = { ...game, allowSpectators: true, maxPlayers: 3 };
+        mockGameFindUnique.mockResolvedValueOnce(waiting);
+        mockGameUpdate.mockResolvedValueOnce({ ...waiting, player2Id: mockAuthUser.id });
+        await request(app)
+          .post('/api/games/' + path + '/join')
+          .expect(200);
+        expect(mockGameUpdate.mock.calls[0][0]).toMatchObject({
+          where: {
+            id,
+            status: 'waiting',
+            player1Id: 'host',
+            player2Id: null,
+            player3Id: null,
+            player4Id: null,
+            allowSpectators: true,
+          },
+          data: { player2Id: mockAuthUser.id },
+        });
+        expect(ws.refreshSeatsAfterJoin).toHaveBeenCalledWith(id);
+      }
+    );
+    it.each([id, 'invite/' + game.inviteCode])(
+      'treats a concurrent seat change as a conflict for %s',
+      async (path) => {
+        const { app, ws } = lobby();
+        mockGameFindUnique.mockResolvedValueOnce({ ...game, allowSpectators: true });
+        mockGameUpdate.mockRejectedValueOnce(
+          Object.assign(new Error('changed'), { code: 'P2025' })
+        );
+        await request(app)
+          .post('/api/games/' + path + '/join')
+          .expect(409);
+        expect(ws.refreshSeatsAfterJoin).not.toHaveBeenCalled();
+        expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      }
+    );
+    it.each([true, false])(
+      'does not give a human a configured AI seat (string snapshot %s)',
+      async (serialized) => {
+        const { app } = lobby();
+        const snapshot = { aiOpponents: { count: 1, difficulty: [7] } };
+        mockGameFindUnique.mockResolvedValueOnce({
+          ...game,
+          maxPlayers: 3,
+          player2Id: 'guest',
+          gameState: serialized ? JSON.stringify(snapshot) : snapshot,
+        });
+        await request(app)
+          .post('/api/games/invite/' + game.inviteCode + '/join')
+          .expect(400);
+        expect(mockGameUpdate).not.toHaveBeenCalled();
+      }
+    );
+    it.each([false, true])(
+      'returns the actual spectator policy and includes AI seats for invitations (public %s)',
+      async (allowSpectators) => {
+        const { app } = lobby();
+        mockGameFindUnique.mockResolvedValueOnce({
+          ...game,
+          allowSpectators,
+          maxPlayers: 3,
+          gameState: JSON.stringify({ aiOpponents: { count: 1 } }),
+        });
+        const result = await request(app)
+          .get('/api/games/invite/' + game.inviteCode)
+          .expect(200);
+        expect(result.body.data.game).toMatchObject({ id, playerCount: 2, allowSpectators });
+        expect(mockGameUpdate).not.toHaveBeenCalled();
+      }
+    );
+
+    it('refreshes the private waiting list on seated accounts alone', async () => {
+      const { app, ws } = lobby();
+      ws.refreshSeatsAfterJoin.mockResolvedValueOnce('waiting');
+      mockGameFindUnique.mockResolvedValueOnce({ ...game, maxPlayers: 3 });
+      mockGameUpdate.mockResolvedValueOnce({ ...game, maxPlayers: 3, player2Id: mockAuthUser.id });
+      await request(app)
+        .post('/api/games/invite/' + game.inviteCode + '/join')
+        .expect(200);
+      expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      expect(ws.notifyLobbyPlayers).toHaveBeenCalledWith(['host', mockAuthUser.id]);
+    });
+    it('keeps the invited participant retry idempotent', async () => {
+      const { app } = lobby();
+      mockGameFindUnique.mockResolvedValueOnce({ ...game, player2Id: mockAuthUser.id });
+      await request(app)
+        .post('/api/games/invite/' + game.inviteCode + '/join')
+        .expect(200);
+      expect(mockGameUpdate).not.toHaveBeenCalled();
+    });
+
+    it('requires the invite for a private seat', async () => {
+      const { app, ws } = lobby();
+      mockGameFindUnique.mockResolvedValueOnce(game);
+      mockGameUpdate.mockResolvedValue({ ...game, player2Id: mockAuthUser.id });
+      await request(app)
+        .post('/api/games/' + id + '/join')
+        .expect(403);
+      expect(mockGameUpdate).not.toHaveBeenCalled();
+      expect(ws.refreshSeatsAfterJoin).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      'refreshes invited seats but only publishes public changes (public %s)',
+      async (allowSpectators) => {
+        const { app, ws } = lobby();
+        mockGameFindUnique.mockResolvedValueOnce({ ...game, allowSpectators });
+        mockGameUpdate.mockResolvedValueOnce({
+          ...game,
+          allowSpectators,
+          player2Id: mockAuthUser.id,
+        });
+        await request(app)
+          .post('/api/games/invite/' + game.inviteCode + '/join')
+          .expect(200);
+        expect(ws.refreshSeatsAfterJoin).toHaveBeenCalledWith(id);
+        expect(ws.broadcastLobbyEvent.mock.calls.map(([name]) => name)).toEqual(
+          allowSpectators ? ['lobby:game_joined', 'lobby:game_started'] : []
+        );
+      }
+    );
+
+    it.each([null, 'host'])('keeps waiting departures private with host %s', async (player1Id) => {
+      const { app, ws } = lobby();
+      mockGameFindUnique.mockResolvedValueOnce({ ...game, player1Id, player2Id: mockAuthUser.id });
+      mockGameUpdate.mockResolvedValue({ ...game, player1Id });
+      await request(app)
+        .post('/api/games/' + id + '/leave')
+        .expect(200);
+      expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      expect(ws.notifyLobbyPlayers).toHaveBeenCalledWith(
+        player1Id ? [player1Id, mockAuthUser.id] : [mockAuthUser.id]
+      );
+    });
+    it.each(['completed', 'finished', 'cancelled', 'abandoned', 'paused'])(
+      'never removes player identities on a %s game',
+      async (status) => {
+        const { app, ws } = lobby();
+        mockGameFindUnique.mockResolvedValueOnce({ ...game, status, player2Id: mockAuthUser.id });
+        await request(app)
+          .post('/api/games/' + id + '/leave')
+          .expect(status === 'paused' ? 409 : 200);
+        expect(mockGameUpdate).not.toHaveBeenCalled();
+        expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ['waiting', 'active', 409],
+      ['active', 'waiting', 409],
+      ['waiting', 'completed', 409],
+      ['typo', 'active', 400],
+      [null, 'active', 400],
+    ] as const)(
+      'refuses to leave with expectation %s when status is %s',
+      async (expectedStatus, status, code) => {
+        const { app, ws } = lobby();
+        const resign = jest.fn().mockResolvedValue({ winner: 2 });
+        Object.assign(ws, { handlePlayerResignFromHttp: resign });
+        mockGameFindUnique.mockResolvedValueOnce({ ...game, status, player1Id: mockAuthUser.id });
+        await request(app)
+          .post('/api/games/' + id + '/leave')
+          .send({ expectedStatus })
+          .expect(code);
+        expect(resign).not.toHaveBeenCalled();
+        expect(mockGameUpdate).not.toHaveBeenCalled();
+        expect(ws.refreshSeatsAfterLeave).not.toHaveBeenCalled();
+        expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      }
+    );
+
+    it('does not invent a winner if the authoritative resignation failed', async () => {
+      const { app, ws } = lobby();
+      Object.assign(ws, {
+        handlePlayerResignFromHttp: jest.fn().mockRejectedValue(new Error('failed save')),
+      });
+      mockGameFindUnique.mockResolvedValueOnce({
+        ...game,
+        status: 'active',
+        player2Id: mockAuthUser.id,
+        allowSpectators: true,
+      });
+      await request(app)
+        .post('/api/games/' + id + '/leave')
+        .expect(503);
+      expect(mockGameUpdate).not.toHaveBeenCalled();
+      expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+    });
+    it('reports a stale active request when no resignation was accepted', async () => {
+      const { app, ws } = lobby();
+      Object.assign(ws, { handlePlayerResignFromHttp: jest.fn().mockResolvedValue(false) });
+      mockGameFindUnique.mockResolvedValueOnce({
+        ...game,
+        status: 'active',
+        player2Id: mockAuthUser.id,
+      });
+      await request(app)
+        .post('/api/games/' + id + '/leave')
+        .expect(409);
+      expect(mockGameUpdate).not.toHaveBeenCalled();
+    });
+    it('passes a waiting host seat to the next human, retaining the same reserved bots', async () => {
+      const { app, ws } = lobby();
+      const row = {
+        ...game,
+        maxPlayers: 4,
+        allowSpectators: true,
+        player1Id: mockAuthUser.id,
+        player2Id: 'guest',
+        gameState: { aiOpponents: { count: 1, difficulty: [7] } },
+      };
+      mockGameFindUnique.mockResolvedValueOnce(row);
+      mockGameUpdate.mockResolvedValueOnce({ ...row, player1Id: 'guest', player2Id: null });
+      await request(app)
+        .post('/api/games/' + id + '/leave')
+        .expect(200);
+      expect(mockGameUpdate).toHaveBeenCalledTimes(1);
+      expect(mockGameUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id,
+            status: 'waiting',
+            player1Id: mockAuthUser.id,
+            player2Id: 'guest',
+            player3Id: null,
+            player4Id: null,
+          }),
+          data: expect.objectContaining({ player1Id: 'guest', player2Id: null }),
+        })
+      );
+      expect(ws.refreshSeatsAfterLeave).toHaveBeenCalledWith(id, mockAuthUser.id, false);
+      expect(ws.broadcastLobbyEvent).toHaveBeenCalledWith('lobby:game_joined', {
+        gameId: id,
+        playerCount: 2,
+      });
+    });
+
+    it('refuses a concurrent game start instead of dropping an active player', async () => {
+      const { app, ws } = lobby();
+      mockGameFindUnique.mockResolvedValueOnce({ ...game, player2Id: mockAuthUser.id });
+      mockGameUpdate.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'P2025' }));
+      await request(app)
+        .post('/api/games/' + id + '/leave')
+        .expect(409);
+      expect(ws.refreshSeatsAfterLeave).not.toHaveBeenCalled();
+      expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+    });
+
+    it('keeps a private resignation out of the lobby', async () => {
+      const { app, ws } = lobby();
+      Object.assign(ws, { handlePlayerResignFromHttp: jest.fn().mockResolvedValue(true) });
+      mockGameFindUnique
+        .mockResolvedValueOnce({ ...game, status: 'active', player2Id: mockAuthUser.id })
+        .mockResolvedValueOnce({ winnerId: 'host' });
+      await request(app)
+        .post('/api/games/' + id + '/leave')
+        .expect(200);
+      expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+    });
+  });
+
   describe('GET /api/games (list games)', () => {
     it('returns 401 when not authenticated', async () => {
       mockAuthError = Object.assign(new Error('Auth required'), {
@@ -159,6 +530,65 @@ describe('Game HTTP routes', () => {
 
       expect(res.body.success).toBe(false);
     });
+  });
+
+  describe('POST /api/games/fixtures/decision-phase', () => {
+    it('persists a distinct registered second player for multiplayer fixtures', async () => {
+      mockUserFindUnique.mockResolvedValue({ id: 'user-456' });
+      const app = createTestApp();
+
+      const res = await request(app)
+        .post('/api/games/fixtures/decision-phase')
+        .send({
+          scenario: 'line_processing',
+          isRated: false,
+          secondPlayerUsername: 'opponent',
+        })
+        .expect(201);
+
+      expect(res.body.data.gameId).toBe('fixture-game-123');
+      expect(mockUserFindUnique).toHaveBeenCalledWith({
+        where: { username: 'opponent' },
+        select: { id: true },
+      });
+      expect(mockCreateDecisionPhaseFixtureGame).toHaveBeenCalledWith(
+        expect.objectContaining({
+          creatorUserId: 'user-123',
+          secondPlayerUserId: 'user-456',
+          scenario: 'line_processing',
+          isRated: false,
+        })
+      );
+    });
+
+    it('rejects an unknown second player', async () => {
+      mockUserFindUnique.mockResolvedValue(null);
+      const app = createTestApp();
+
+      const res = await request(app)
+        .post('/api/games/fixtures/decision-phase')
+        .send({ scenario: 'line_processing', secondPlayerUsername: 'missing-user' })
+        .expect(400);
+
+      expect(res.body.error.code).toBe('VALIDATION_INVALID_REQUEST');
+      expect(mockCreateDecisionPhaseFixtureGame).not.toHaveBeenCalled();
+    });
+
+    it.each([42, null, true, {}, []])(
+      'rejects a non-string second player username (%p)',
+      async (secondPlayerUsername) => {
+        const app = createTestApp();
+
+        const res = await request(app)
+          .post('/api/games/fixtures/decision-phase')
+          .send({ scenario: 'line_processing', secondPlayerUsername })
+          .expect(400);
+
+        expect(res.body.error.code).toBe('VALIDATION_INVALID_REQUEST');
+        expect(mockUserFindUnique).not.toHaveBeenCalled();
+        expect(mockCreateDecisionPhaseFixtureGame).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('GET /api/games/:gameId (game details)', () => {
@@ -197,4 +627,148 @@ describe('Game HTTP routes', () => {
         .expect(401);
     });
   });
+});
+
+describe('persisted history', () => {
+  it('does not publish a mixture of old metadata and a newer action', async () => {
+    mockAuthUser = { id: 'user-123' };
+    mockAuthError = null;
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+    mockGameFindUnique.mockResolvedValue({
+      ...mockGame,
+      id: gameId,
+      status: 'active',
+      maxPlayers: 2,
+      gameState: JSON.stringify({ _checkpoint: 1, _stateHash: 'saved', moveHistory: [{}] }),
+    });
+    mockMoveFindMany.mockResolvedValue([]);
+    await request(createTestApp())
+      .get('/api/games/' + gameId + '/history')
+      .expect(409);
+  });
+  it.each([
+    'winner seat',
+    'winner account',
+    'outcome',
+    'score',
+    'absent result winner',
+    'wrong timeout winner',
+  ])('withholds a completed game with a conflicting %s before its first move', async (field) => {
+    mockAuthUser = { id: 'user-123' };
+    mockAuthError = null;
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+    const score = {
+      ringsEliminated: { 1: 0, 2: 0 },
+      territorySpaces: { 1: 0, 2: 0 },
+      ringsRemaining: { 1: 18, 2: 18 },
+    };
+    const winner = field === 'wrong timeout winner' ? 1 : 2;
+    mockGameFindUnique.mockResolvedValue({
+      ...mockGame,
+      id: gameId,
+      player2Id: 'other',
+      status: 'completed',
+      winnerId: field === 'winner account' || winner === 1 ? 'user-123' : 'other',
+      outcome: field === 'outcome' ? 'resignation' : 'timeout',
+      finalScore: field === 'score' ? { ...score, territorySpaces: { 1: 2, 2: 0 } } : score,
+      gameState: JSON.stringify({
+        result: {
+          reason: 'timeout',
+          winner: field === 'absent result winner' ? undefined : winner,
+          finalScore: score,
+        },
+      }),
+      finalState: {
+        winner: field === 'winner seat' ? 1 : winner,
+        currentPlayer: 1,
+        currentPhase: 'game_over',
+      },
+    });
+    mockMoveFindMany.mockResolvedValue([]);
+    const response = await request(createTestApp())
+      .get('/api/games/' + gameId + '/history')
+      .expect(409);
+    expect(response.body.data).toBeUndefined();
+  });
+  it('serves only public score counters on completed history', async () => {
+    mockAuthUser = { id: 'user-123' };
+    mockAuthError = null;
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+    const score = {
+      ringsEliminated: { 1: 3, 2: 2 },
+      territorySpaces: { 1: 6, 2: 12 },
+      ringsRemaining: { 1: 15, 2: 16 },
+    };
+    mockGameFindUnique.mockResolvedValue({
+      ...mockGame,
+      id: gameId,
+      maxPlayers: 2,
+      status: 'completed',
+      finalScore: { ...score, debug: 'private' },
+      gameState: JSON.stringify({
+        result: { reason: 'timeout', winner: 2, finalScore: score, private: 'omit' },
+      }),
+    });
+    mockMoveFindMany.mockResolvedValue([]);
+    const { body } = await request(createTestApp())
+      .get('/api/games/' + gameId + '/history')
+      .expect(200);
+    expect(body.data.result).toEqual({ reason: 'timeout', winner: 2, finalScore: score });
+    expect(mockGameFindUnique.mock.calls[0][0].select).toMatchObject({
+      finalScore: true,
+      winnerId: true,
+    });
+  });
+  it.each(['completed', 'active'])(
+    'projects metadata from serialized gameState for a %s game',
+    async (status) => {
+      mockAuthUser = { id: 'user-123' };
+      mockAuthError = null;
+      const gameId = '550e8400-e29b-41d4-a716-446655440000';
+      const rulesOptions = { swapRuleEnabled: true, ringsPerPlayer: 14 };
+      const result = { reason: 'resignation', winner: 2 };
+      mockGameFindUnique.mockResolvedValue({
+        ...mockGame,
+        id: gameId,
+        status,
+        rngSeed: 0,
+        gameState: JSON.stringify({ rulesOptions, result, _internalState: { secret: 'excluded' } }),
+        finalState: JSON.stringify({ winner: 2 }),
+      });
+      mockMoveFindMany.mockResolvedValue([]);
+      const { body } = await request(createTestApp())
+        .get('/api/games/' + gameId + '/history')
+        .expect(200);
+      expect(body.data).toEqual({
+        gameId,
+        moves: [],
+        totalMoves: 0,
+        rngSeed: 0,
+        rulesOptions,
+        ...(status === 'completed' ? { result } : {}),
+      });
+    }
+  );
+});
+
+it('counts distinct paired games instead of per-seat metrics and open searches', async () => {
+  mockAuthUser = { id: 'user-123' };
+  mockAuthError = null;
+  mockQueueRows
+    .mockResolvedValueOnce([{ boardType: 'hex8', joinedAt: new Date() }])
+    .mockResolvedValueOnce([{ gameId: 'one' }]);
+  mockQueueMetrics.mockResolvedValue({ _avg: { waitTimeMs: 123 }, _count: 2 });
+  const { body } = await request(createTestApp()).get('/api/games/matchmaking/stats').expect(200);
+  expect(body.data).toMatchObject({
+    queueSize: 1,
+    byBoardType: { hex8: 1 },
+    recentStats: { avgWaitTimeMs: 123, matchCount24h: 1 },
+  });
+  expect(mockQueueRows).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      distinct: ['gameId'],
+      where: expect.objectContaining({ status: 'matched', gameId: { not: null } }),
+    })
+  );
+  expect(mockQueueMetrics.mock.calls[0][0].where.matchedAt.gte).toBeInstanceOf(Date);
 });

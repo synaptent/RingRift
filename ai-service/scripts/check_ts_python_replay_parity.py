@@ -73,6 +73,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -88,10 +89,12 @@ import contextlib
 from app.db.game_replay import GameReplayDB, _compute_state_hash
 from app.db.parity_validator import _find_npx
 from app.game_engine import GameEngine
-from app.models import BoardType
+from app.models import BoardType, GameState
 from app.rules import global_actions as ga
 from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.serialization import serialize_game_state
+
+
 def _load_create_initial_state():
     path = AI_SERVICE_ROOT / "app" / "training" / "initial_state.py"
     spec = importlib.util.spec_from_file_location(
@@ -118,6 +121,7 @@ class StateSummary:
     # populated for both Python and TS summaries whenever the underlying
     # harness exposes an ANM flag.
     is_anm: bool | None = None
+    winner: int | None = None
 
 
 @dataclass
@@ -498,11 +502,15 @@ def replay_python_post_move_summaries(
     game_id: str,
     *,
     limit_moves: int | None = None,
+    strict: bool = False,
+    on_state: Callable[[int, GameState], None] | None = None,
 ) -> dict[int, StateSummary]:
     """Replay a game once and return per-move post-move summaries.
 
     This is an O(N) alternative to calling GameReplayDB.get_state_at_move(k)
     repeatedly (which is O(N^2) when implemented as "replay from initial state").
+    The optional read-only observer receives the zero-based action index
+    and the live post-move state, for checks beyond the cross-engine hash.
     """
     progress_every = int(os.environ.get("RINGRIFT_PARITY_PROGRESS_EVERY", "250") or "250")
     if progress_every > 0:
@@ -528,7 +536,19 @@ def replay_python_post_move_summaries(
     working_state = state
 
     for idx, move in enumerate(moves):
-        working_state = GameEngine.apply_move(working_state, move, trace_mode=True)
+        if strict:
+            from app.rules.history_contract import validate_canonical_move
+            phase = working_state.current_phase.value
+            pair = validate_canonical_move(phase, move.type.value)
+            if not pair.ok or working_state.current_player != move.player:
+                raise ValueError(f"{game_id} at move {idx + 1}: {pair.reason or 'wrong_player'}")
+        try:
+            working_state = GameEngine.apply_move(working_state, move, trace_mode=True)
+        except ValueError as exc:
+            raise ValueError(f"{game_id} at move {idx + 1}: {exc}") from exc
+
+        if on_state is not None:
+            on_state(idx, working_state)
 
         summaries[idx] = StateSummary(
             move_index=idx,
@@ -542,6 +562,7 @@ def replay_python_post_move_summaries(
                 else str(working_state.game_status)
             ),
             state_hash=_compute_state_hash(working_state),
+            winner=working_state.winner,
             is_anm=ga.is_anm_state(working_state),
         )
 
@@ -667,6 +688,7 @@ def run_ts_replay(
     db_path: Path,
     game_id: str,
     view_mode: str = "post_move",
+    strict: bool = False,
 ) -> tuple[int, dict[int, StateSummary], dict[int, TsEventMetadata]]:
     """Invoke the TS harness and parse its per-move summaries.
 
@@ -715,6 +737,7 @@ def run_ts_replay(
     ]
 
     env = os.environ.copy()
+    env["RINGRIFT_STRICT_REPLAY"] = "1" if strict else "0"
     env.setdefault("TS_NODE_PROJECT", "tsconfig.server.json")
     # Default to minimal TS replay output for parity (skip FSM traces/bridge logs).
     env.setdefault("RINGRIFT_TS_REPLAY_MINIMAL", "1")
@@ -764,6 +787,7 @@ def run_ts_replay(
                 current_phase=summary.get("currentPhase"),
                 game_status=_canonicalize_status(summary.get("gameStatus")),
                 state_hash=summary.get("stateHash"),
+                winner=summary.get("winner"),
                 is_anm=is_anm_ts,
             )
             meta = TsEventMetadata(
@@ -791,6 +815,7 @@ def run_ts_replay(
                 current_phase=summary.get("currentPhase"),
                 game_status=_canonicalize_status(summary.get("gameStatus")),
                 state_hash=summary.get("stateHash"),
+                winner=summary.get("winner"),
                 is_anm=is_anm_ts,
             )
 
@@ -848,6 +873,7 @@ def run_ts_replay(
                 current_phase=summary.get("currentPhase"),
                 game_status=_canonicalize_status(summary.get("gameStatus")),
                 state_hash=summary.get("stateHash"),
+                winner=summary.get("winner"),
                 is_anm=is_anm_ts,
             )
 
@@ -875,6 +901,7 @@ def run_ts_replay(
                     current_phase=summary.get("currentPhase"),
                     game_status=_canonicalize_status(summary.get("gameStatus")),
                     state_hash=summary.get("stateHash"),
+                    winner=summary.get("winner"),
                     is_anm=summary.get("is_anm") if isinstance(summary, dict) else None,
                 )
         else:
@@ -1047,6 +1074,7 @@ def dump_state_bundle(
         "total_moves_ts": result.total_moves_ts,
         "view_mode": view_mode,
         "ts_k_values": ks,
+        "python_ring_order": "top_first",
         "python_states": {str(k): py_states.get(k) for k in ks},
         "ts_states": {str(k): ts_states.get(k) for k in ks},
     }
@@ -1071,6 +1099,16 @@ def dump_state_bundle(
         return
 
 
+def recorded_outcome_mismatches(meta: dict, final: StateSummary) -> list[str]:
+    issues = []
+    if (_canonicalize_status(meta.get("game_status")) != "completed"
+            or final.game_status != "completed" or final.current_phase != "game_over"):
+        issues.append("terminal_status")
+    if meta.get("winner") != final.winner:
+        issues.append("recorded_winner")
+    return issues
+
+
 def check_game_parity(
     db_path: Path,
     game_id: str,
@@ -1078,8 +1116,12 @@ def check_game_parity(
     state_bundles_dir: Path | None = None,
     *,
     enforce_canonical_history: bool = True,
+    read_only_snapshot: bool = False,
 ) -> GameParityResult:
-    db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
+    db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history,
+                      read_only_snapshot=read_only_snapshot)
+    if read_only_snapshot and db.get_initial_state(game_id) is None:
+        raise ValueError("missing initial state")
     meta = db.get_game_metadata(game_id)
     if not meta:
         raise RuntimeError(f"Game {game_id} not found in {db_path}")
@@ -1126,11 +1168,15 @@ def check_game_parity(
             ts_summary=None,
         )
 
-    total_moves_ts, ts_summaries, ts_event_meta = run_ts_replay(db_path, game_id, view_mode=view)
-    py_post_move_summaries = replay_python_post_move_summaries(db, game_id)
-    # Trust the replayed move count over metadata if they drift.
-    if len(py_post_move_summaries) != total_moves_py:
-        total_moves_py = len(py_post_move_summaries)
+    total_moves_ts, ts_summaries, ts_event_meta = run_ts_replay(
+        db_path, game_id, view_mode=view, strict=enforce_canonical_history
+    )
+    py_post_move_summaries = replay_python_post_move_summaries(
+        db, game_id, strict=enforce_canonical_history
+    )
+    if enforce_canonical_history and len(py_post_move_summaries) != total_moves_py:
+        raise ValueError(f"Recorded move count mismatch for {game_id}")
+    total_moves_py = len(py_post_move_summaries)
 
     diverged_at: int | None = None
     py_summary_at_diverge: StateSummary | None = None
@@ -1148,13 +1194,16 @@ def check_game_parity(
     # So: TS k=0 ↔ Python initial_state
     #     TS k=N (N>=1) ↔ Python get_state_at_move(N-1)
 
+    anm_only_at = None
     # First, compare initial states (TS k=0 vs Python initial_state)
-    # Note: We compare currentPlayer, currentPhase, gameStatus but NOT state_hash
-    # because Python uses SHA-256 while TS uses a custom human-readable format.
     ts_initial = ts_summaries.get(0)
+    if enforce_canonical_history and ts_initial is None:
+        raise ValueError(f"Missing TS initial state for {game_id}")
     if ts_initial is not None:
         py_initial = summarize_python_initial_state(db, game_id)
         init_mismatches: list[str] = []
+        if enforce_canonical_history and py_initial.state_hash != ts_initial.state_hash:
+            init_mismatches.append("state_hash")
         if py_initial.current_player != ts_initial.current_player:
             init_mismatches.append("current_player")
         if py_initial.current_phase != ts_initial.current_phase:
@@ -1176,11 +1225,7 @@ def check_game_parity(
                 py_is_anm = py_initial.is_anm
                 ts_is_anm = ts_initial.is_anm
                 if py_is_anm is None or bool(py_is_anm) != bool(ts_is_anm):
-                    diverged_at = 0
-                    py_summary_at_diverge = py_initial
-                    ts_summary_at_diverge = ts_initial
-                    mismatch_kinds = ["anm_state"]
-                    mismatch_context = "initial_state"
+                    anm_only_at = (0, py_initial, ts_initial, "initial_state")
 
     # Then compare post-move (or post-bridge) states:
     #   TS k ↔ Python get_state_at_move(k-1)
@@ -1214,6 +1259,13 @@ def check_game_parity(
                 step_mismatches.append("current_player")
             if py_summary.current_phase != ts_summary.current_phase:
                 step_mismatches.append("current_phase")
+            if enforce_canonical_history:
+                if py_summary.winner != ts_summary.winner:
+                    step_mismatches.append("winner")
+                if ts_k < total_moves_py and py_summary.game_status == "completed":
+                    step_mismatches.append("move_after_game_over")
+                if ts_k == total_moves_py:
+                    step_mismatches.extend(recorded_outcome_mismatches(meta, py_summary))
             if py_summary.game_status != ts_summary.game_status:
                 step_mismatches.append("game_status")
             # ANM parity: when TS exposes an ANM flag for this k, compare it
@@ -1227,6 +1279,12 @@ def check_game_parity(
             if py_summary.state_hash != ts_summary.state_hash:
                 step_mismatches.append("state_hash")
 
+            # An isolated ANM difference should not hide a later unequal board,
+            # missing move, or winner. Preserve the warning if nothing else differs.
+            if step_mismatches == ["anm_state"]:
+                if anm_only_at is None:
+                    anm_only_at = (ts_k, py_summary, ts_summary, view)
+                continue
             if step_mismatches:
                 diverged_at = ts_k
                 py_summary_at_diverge = py_summary
@@ -1235,47 +1293,17 @@ def check_game_parity(
                 mismatch_context = view
                 break
 
-    # If we had no per-move divergence but move counts differ, check whether
-    # TS terminated early due to victory detection. If both engines show the
-    # game as "completed" at TS's termination point with matching state hash,
-    # treat the move count difference as acceptable (the DB just has extra
-    # moves recorded after victory that should not have been recorded).
-    if diverged_at is None and total_moves_py != total_moves_ts:
-        # Check if TS terminated early with a completed game
-        ts_final_summary = ts_summaries.get(total_moves_ts)
-        early_victory_acceptable = False
+    if diverged_at is None and (total_moves_py != total_moves_ts or not total_moves_py):
+        diverged_at = min(total_moves_py, total_moves_ts)
+        mismatch_kinds = ["move_count"]
+        mismatch_context = "global"
 
-        if (
-            ts_final_summary is not None
-            and ts_final_summary.game_status == "completed"
-            and total_moves_ts < total_moves_py
-        ):
-            # TS ended early claiming victory - compare against Python's state
-            # at the same move index to verify they agree on the outcome.
-            py_move_index = total_moves_ts - 1  # Python uses 0-based move indexing
-            if py_move_index >= 0:
-                py_final_summary = py_post_move_summaries.get(py_move_index)
-                # Accept if Python also shows completed AND state hashes match
-                if (
-                    py_final_summary is not None
-                    and py_final_summary.game_status == "completed"
-                    and py_final_summary.state_hash == ts_final_summary.state_hash
-                ):
-                    early_victory_acceptable = True
+    if diverged_at is None and anm_only_at is not None:
+        diverged_at, py_summary_at_diverge, ts_summary_at_diverge, mismatch_context = anm_only_at
+        mismatch_kinds = ["anm_state"]
 
-        if not early_victory_acceptable:
-            diverged_at = None  # keep as None; mismatch is global, not at a single k
-            mismatch_kinds = ["move_count"]
-            mismatch_context = "global"
-
-    # Determine if divergence is only at the very last move (end-of-game only)
-    # AND the canonical state hash matches. Pure metadata differences in
-    # player/phase/status at the terminal snapshot are insignificant for
-    # training; any structural difference (state_hash mismatch) is treated as
-    # a full semantic divergence.
+    # Final status, actor, phase and winner are part of the canonical result.
     is_end_of_game_only = False
-    if diverged_at is not None and diverged_at == total_moves_py and diverged_at == total_moves_ts and py_summary_at_diverge is not None and ts_summary_at_diverge is not None and py_summary_at_diverge.state_hash == ts_summary_at_diverge.state_hash:
-        is_end_of_game_only = True
 
     result = GameParityResult(
         db_path=str(db_path),
@@ -1319,6 +1347,8 @@ def trace_game(
     game_id: str,
     max_k: int | None = None,
     view: str = "post_move",
+    *,
+    enforce_canonical_history: bool = True,
 ) -> None:
     """Emit a per-step TS vs Python trace for a single game.
 
@@ -1327,7 +1357,7 @@ def trace_game(
     move metadata so rule/phase alignment issues can be inspected without
     re-running the full parity sweep.
     """
-    db = GameReplayDB(str(db_path))
+    db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
     meta = db.get_game_metadata(game_id)
     if not meta:
         print(f"[trace] game {game_id} not found in {db_path}")
@@ -1337,7 +1367,9 @@ def trace_game(
     total_moves_py = int(meta.get("total_moves", 0))
 
     try:
-        total_moves_ts, ts_summaries, _ = run_ts_replay(db_path, game_id, view_mode=view)
+        total_moves_ts, ts_summaries, _ = run_ts_replay(
+            db_path, game_id, view_mode=view, strict=enforce_canonical_history
+        )
     except Exception as exc:
         print("[trace] TS replay failed " f"for db={db_path} game={game_id}: {exc}")
         return
@@ -1400,6 +1432,7 @@ def trace_game(
             db,
             game_id,
             limit_moves=limit_k,
+            strict=enforce_canonical_history,
         )
     except Exception as exc:
         print("[trace] Python replay failed " f"for db={db_path} game={game_id}: {exc}")
@@ -1418,6 +1451,13 @@ def trace_game(
                 dims.append("current_player")
             if py_summary.current_phase != ts_summary.current_phase:
                 dims.append("current_phase")
+            if enforce_canonical_history:
+                if py_summary.winner != ts_summary.winner:
+                    dims.append("winner")
+                if ts_k < total_moves_py and py_summary.game_status == "completed":
+                    dims.append("move_after_game_over")
+                if ts_k == total_moves_py:
+                    dims.extend(recorded_outcome_mismatches(meta, py_summary))
             if py_summary.game_status != ts_summary.game_status:
                 dims.append("game_status")
             if py_summary.state_hash != ts_summary.state_hash:
@@ -1693,7 +1733,13 @@ def main() -> None:
                 meta = None
             if meta:
                 max_k = args.trace_max_k if args.trace_max_k and args.trace_max_k > 0 else None
-                trace_game(db_path, args.trace_game, max_k=max_k, view=args.view)
+                trace_game(
+                    db_path,
+                    args.trace_game,
+                    max_k=max_k,
+                    view=args.view,
+                    enforce_canonical_history=enforce_canonical_history,
+                )
                 return
 
         print(f"[trace] game {args.trace_game} not found in any GameReplayDB " f"(searched {len(db_paths)} databases)")
@@ -1791,8 +1837,6 @@ def main() -> None:
 
             # A game is considered divergent if there's a specific divergence point
             # OR if there's a move count mismatch (indicated by "move_count" in mismatch_kinds).
-            # When TS terminates early due to acceptable early victory detection,
-            # total_moves may differ but mismatch_kinds will be empty.
             has_move_count_mismatch = "move_count" in (result.mismatch_kinds or [])
             if result.diverged_at is not None or has_move_count_mismatch:
                 payload = asdict(result)
@@ -1916,6 +1960,8 @@ def main() -> None:
             and total_structural_issues == 0
             and games_with_non_canonical_history == 0
             and total_semantic_divergent == 0
+            and total_end_of_game_only == 0
+            and total_anm_warning_only == 0
         )
 
     summary = {

@@ -5,6 +5,7 @@
  * self-play soaks, and other AI training activities.
  */
 
+import { apiPath } from '../utils/apiBase';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import type { BoardType, Move, Position } from '../../shared/types/game';
@@ -67,11 +68,8 @@ export interface SelfPlayBrowserProps {
  * Normalize a recorded move from the self-play database into the canonical
  * Move surface expected by the sandbox engine.
  *
- * Responsibilities:
- * - Map legacy `forced_elimination` records to `eliminate_rings_from_stack`
- *   so ClientSandboxEngine.applyCanonicalMove can consume them.
- * - Ensure timestamp is a Date instance.
- * - Provide a sane moveNumber/thinkTime when the recorder omitted them.
+ * Preserve forced_elimination as its own action. Its cost and phase
+ * differ from a territory payment.
  */
 interface RawRecordedMove {
   type?: string;
@@ -85,14 +83,11 @@ interface RawRecordedMove {
   [key: string]: unknown;
 }
 
-function normalizeRecordedMove(rawMove: Move, fallbackMoveNumber: number): Move {
+function normalizeRecordedMove(rawMove: Move): Move {
   // Cast to a raw format that allows loose property access for normalization
   const recordedMove = rawMove as unknown as RawRecordedMove;
 
-  const type: Move['type'] =
-    recordedMove.type === 'forced_elimination'
-      ? 'eliminate_rings_from_stack'
-      : (recordedMove.type as Move['type']);
+  const type = rawMove.type;
 
   const timestampRaw = recordedMove.timestamp;
   const timestamp: Date =
@@ -100,18 +95,14 @@ function normalizeRecordedMove(rawMove: Move, fallbackMoveNumber: number): Move 
       ? timestampRaw
       : typeof timestampRaw === 'string'
         ? new Date(timestampRaw)
-        : new Date();
+        : new Date(0);
 
   const from: Position | undefined =
     recordedMove.from && typeof recordedMove.from === 'object'
       ? (recordedMove.from as Position)
       : undefined;
 
-  const moveNumber =
-    typeof recordedMove.moveNumber === 'number' && Number.isFinite(recordedMove.moveNumber)
-      ? recordedMove.moveNumber
-      : fallbackMoveNumber;
-
+  const moveNumber = recordedMove.moveNumber;
   const thinkTime =
     typeof recordedMove.thinkTime === 'number'
       ? recordedMove.thinkTime
@@ -157,7 +148,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       setLoading(true);
       setError(null);
       try {
-        const response = await fetch('/api/selfplay/databases');
+        const response = await fetch(apiPath('/selfplay/databases'));
 
         if (!response.ok) {
           // Attempt to parse an error payload, but tolerate empty/non‑JSON bodies.
@@ -211,7 +202,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         if (sourceFilter !== 'all') params.set('source', sourceFilter);
         if (hasWinnerFilter !== 'all') params.set('hasWinner', String(hasWinnerFilter));
 
-        const response = await fetch(`/api/selfplay/games?${params}`);
+        const response = await fetch(apiPath(`/selfplay/games?${params}`));
 
         if (!response.ok) {
           let errorMessage = `Failed to load games (HTTP ${response.status})`;
@@ -253,7 +244,9 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
       try {
         const response = await fetch(
-          `/api/selfplay/games/${encodeURIComponent(game.gameId)}?db=${encodeURIComponent(selectedDb)}`
+          apiPath(
+            `/selfplay/games/${encodeURIComponent(game.gameId)}?db=${encodeURIComponent(selectedDb)}`
+          )
         );
 
         if (!response.ok) {
@@ -331,13 +324,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             dbPath: selectedDb,
             gameId: detail.gameId,
             totalMoves: detail.totalMoves,
-            // Include a canonicalized move sequence so the sandbox host can
-            // reconstruct the full game trajectory locally via the
-            // ClientSandboxEngine without needing an extra round-trip to
-            // the self-play service. Legacy forced_elimination records are
-            // mapped to eliminate_rings_from_stack for compatibility with
-            // the canonical Move surface.
-            moves: detail.moves.map((m) => normalizeRecordedMove(m.move, m.moveNumber)),
+            rows: detail.moves.map(({ moveNumber, phase, player, moveType }) => ({
+              moveNumber,
+              phase,
+              player,
+              moveType,
+            })),
+            completed: Boolean(detail.completedAt),
+            winner: detail.winner,
+            moves: detail.moves.map((m) => normalizeRecordedMove(m.move)),
           },
         };
 

@@ -1,21 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeouts';
 
-/**
- * Estimate AI think time based on difficulty level.
- * Higher difficulty = longer expected think time.
- */
-function getExpectedThinkTimeMs(difficulty: number): number {
-  // Rough estimates based on AI type at each difficulty:
-  // 1-2 (Random/Heuristic): 500-800ms
-  // 3-4 (Minimax): 1000-1500ms
-  // 5-8 (MCTS): 2000-4000ms
-  // 9-10 (Descent): 4000-6000ms
-  if (difficulty <= 2) return 600;
-  if (difficulty <= 4) return 1200;
-  if (difficulty <= 6) return 2500;
-  if (difficulty <= 8) return 3500;
-  return 5000;
-}
+/** Upper bound the server waits for one AI move (shared with the server). */
+const SERVICE_DEFAULT_TIMEOUT_MS = 30_000;
 
 interface AIThinkTimeProgressProps {
   /** Whether an AI is currently thinking */
@@ -40,7 +27,8 @@ export function AIThinkTimeProgress({
 }: AIThinkTimeProgressProps) {
   const [elapsed, setElapsed] = useState(0);
 
-  const expectedMs = getExpectedThinkTimeMs(aiDifficulty);
+  const expectedMs = expectedAIThinkMs(aiDifficulty);
+  const maxWaitMs = aiMoveTimeoutMs(aiDifficulty, SERVICE_DEFAULT_TIMEOUT_MS);
 
   // Update elapsed time while AI is thinking
   useEffect(() => {
@@ -69,12 +57,11 @@ export function AIThinkTimeProgress({
   // Remaining percentage (shrinking bar)
   const remainingPercent = Math.max(0, 100 - progress * 100);
 
-  // Color shifts from blue to amber as time elapses
-  const barColorClass =
-    progress < 0.5 ? 'bg-blue-500' : progress < 0.8 ? 'bg-amber-500' : 'bg-orange-500';
-
-  // Pulse animation when close to expected time
-  const pulseClass = progress > 0.8 ? 'animate-pulse' : '';
+  // Past the typical time the search is still normal for strong levels, so
+  // keep the bar calm (no alarm colours) and say how long it may take.
+  const overTypical = elapsed > expectedMs;
+  const barColorClass = 'bg-blue-500';
+  const pulseClass = overTypical ? 'animate-pulse' : '';
 
   return (
     <div
@@ -89,7 +76,9 @@ export function AIThinkTimeProgress({
           <span className="inline-block w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
           <span className="font-medium text-slate-100">{aiPlayerName} is thinking...</span>
         </span>
-        <span className="text-slate-400 font-mono text-[10px]">{(elapsed / 1000).toFixed(1)}s</span>
+        <span aria-hidden="true" className="text-slate-300 font-mono text-xs">
+          {(elapsed / 1000).toFixed(1)}s
+        </span>
       </div>
       <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
         <div
@@ -97,8 +86,10 @@ export function AIThinkTimeProgress({
           style={{ width: `${remainingPercent}%` }}
         />
       </div>
-      <div className="mt-1 text-[10px] text-slate-500 text-right">
-        Expected: ~{(expectedMs / 1000).toFixed(1)}s
+      <div className="mt-1 text-xs text-slate-300">
+        {overTypical
+          ? `Still searching. Level ${aiDifficulty} can take up to ~${Math.round(maxWaitMs / 1000)}s per decision.`
+          : `Typical wait per decision ~${Math.round(expectedMs / 1000)}s`}
       </div>
     </div>
   );

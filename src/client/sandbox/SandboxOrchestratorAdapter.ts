@@ -32,7 +32,9 @@
  */
 
 import type { GameState, Move, GameResult, Position } from '../../shared/engine';
-import { hashGameState } from '../../shared/engine';
+import { hashGameState, chooseLocalMoveFromCandidates } from '../../shared/engine';
+import { matchServiceMove } from '../../shared/engine/serviceMove';
+import { SeededRNG } from '../../shared/utils/rng';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { createHistoryEntry } from '../../shared/engine/historyHelpers';
 import { serializeGameState } from '../../shared/engine/contracts/serialization';
@@ -44,7 +46,8 @@ import {
 import { validateMoveWithFSM } from '../../shared/engine/fsm/FSMAdapter';
 import { validatePlacement } from '../../shared/engine/aggregates/PlacementAggregate';
 import { normalizeLegacyMove } from '../../shared/engine/legacy/legacyMoveTypes';
-import { getSandboxAIServiceAvailable } from '../utils/aiServiceAvailability';
+import { SandboxTurnCancelled } from '../utils/aiOpponent';
+import { tryRequestSandboxAIMove } from './sandboxServiceMove';
 import {
   debugLog,
   isSandboxAiStallDiagnosticsEnabled,
@@ -68,6 +71,7 @@ const SANDBOX_ORCHESTRATOR_TRACE_DEBUG = isSandboxAiStallDiagnosticsEnabled();
  * Provides read/write access to the local game state.
  */
 export interface SandboxStateAccessor {
+  opponents?: () => import('../utils/aiOpponent').SandboxOpponents | undefined;
   /** Get a defensive copy of the current game state */
   getGameState(): GameState;
 
@@ -100,6 +104,10 @@ export interface SandboxDecisionHandler {
 export interface SandboxAdapterCallbacks {
   /** Called before applying a move (for preview/animation) */
   onMoveStarted?: (move: Move) => void;
+
+  /** Preserve each intermediate position before a follow-up action.
+   * The host takes the last snapshot after updating its own turn state. */
+  onIntermediatePosition?: (initial: GameState, after: GameState) => void;
 
   /** Called after a move is applied successfully */
   onMoveCompleted?: (move: Move, result: SandboxMoveResult) => void;
@@ -414,22 +422,10 @@ export class SandboxOrchestratorAdapter {
           break;
         }
 
-        // Territory decisions (region_order) are skipped when skipTerritoryAutoResolve
-        // is enabled. This is used in replay/traceMode contexts where explicit
-        // choose_territory_option moves should come from the recording
-        // (legacy alias: process_territory_region).
-        if (decision.type === 'region_order' && this.skipTerritoryAutoResolve) {
-          break;
-        }
-
-        // Line-order decisions are also skipped when skipTerritoryAutoResolve
-        // is enabled (trace/replay mode). In that context we want explicit
-        // process_line / choose_line_option moves from the recording to drive
-        // line processing, rather than auto-selecting a line inside the
-        // adapter.
-        if (decision.type === 'line_order' && this.skipTerritoryAutoResolve) {
-          break;
-        }
+        // A replay advances by exactly one recorded move, including line
+        // payments and forced eliminations. Never ask a live player to fill
+        // in a missing action or consume the recording's next decision.
+        if (this.skipTerritoryAutoResolve) break;
 
         // RR-CANON-R076: Handle required no-action decisions from core layer.
         // These are returned when a phase has no available actions.
@@ -441,10 +437,6 @@ export class SandboxOrchestratorAdapter {
           decision.type === 'no_movement_action_required' ||
           decision.type === 'no_placement_action_required'
         ) {
-          if (this.skipTerritoryAutoResolve) {
-            // Replay/traceMode: require explicit move from recording
-            break;
-          }
           // Live play: synthesize and auto-apply the required no-action move
           const stateForMove = this.stateAccessor.getGameState();
           const moveNumber = stateForMove.moveHistory.length + 1;
@@ -499,6 +491,7 @@ export class SandboxOrchestratorAdapter {
             history: [...beforeNoAction.history, entry],
             lastMoveAt: new Date(),
           };
+          this.callbacks?.onIntermediatePosition?.(initialState, beforeNoAction);
           this.stateAccessor.updateGameState(workingState);
           continue;
         }
@@ -512,7 +505,15 @@ export class SandboxOrchestratorAdapter {
           payload: { decision },
         });
 
-        let chosenMove = await delegates.resolveDecision(decision);
+        let chosenMove: Move;
+        try {
+          chosenMove = await delegates.resolveDecision(decision);
+        } catch (error) {
+          // The preceding action is already in workingState. Leave the
+          // decision for the next visit instead of guessing or rolling back.
+          if (error instanceof SandboxTurnCancelled) break;
+          throw error;
+        }
 
         // DEBUG: Trace resolved decision for choose_line_option
         debugLog(
@@ -529,24 +530,8 @@ export class SandboxOrchestratorAdapter {
           }
         );
 
-        // WORKAROUND: The shared engine's TerritoryAggregate throws if passed 'forced_elimination',
-        // but turnOrchestrator passes it through. We must convert to 'eliminate_rings_from_stack'
-        // and rely on ClientSandboxEngine's phase coercion to 'territory_processing' to apply it.
-        if (chosenMove.type === 'forced_elimination') {
-          chosenMove = {
-            ...chosenMove,
-            type: 'eliminate_rings_from_stack',
-          } as Move;
-
-          // Also coerce the phase in workingState so assertPhaseMoveInvariant accepts it
-          if (workingState.currentPhase === 'forced_elimination') {
-            workingState = {
-              ...workingState,
-              currentPhase: 'territory_processing',
-            };
-          }
-        }
-
+        // RR-CANON-R100 requires an explicit forced_elimination move.
+        // Turning it into a territory payment changes both the cost and replay.
         delegates.onProcessingEvent?.({
           type: 'decision_resolved',
           timestamp: new Date(),
@@ -568,6 +553,7 @@ export class SandboxOrchestratorAdapter {
           history: [...beforeDecisionMove.history, entry],
           lastMoveAt: new Date(),
         };
+        this.callbacks?.onIntermediatePosition?.(initialState, beforeDecisionMove);
         this.stateAccessor.updateGameState(workingState);
       }
 
@@ -944,8 +930,7 @@ export class SandboxOrchestratorAdapter {
         this.callbacks?.onDecisionRequired?.(decision);
 
         // Check if this is an AI player
-        const currentPlayer = this.stateAccessor.getGameState().currentPlayer;
-        const playerId = `player-${currentPlayer}`;
+        const playerId = `player-${decision.player}`;
         const playerInfo = this.stateAccessor.getPlayerInfo(playerId);
 
         if (playerInfo.type === 'ai') {
@@ -956,36 +941,31 @@ export class SandboxOrchestratorAdapter {
               : 5;
 
           const stateForService = this.stateAccessor.getGameState();
-          const serviceResult = await this.tryRequestSandboxAIMove({
-            state: serializeGameState(stateForService),
-            difficulty,
-            playerNumber: decision.player,
-          });
-
-          if (serviceResult) {
-            const desiredKey = this.moveMatchKey(serviceResult.move);
-            const matched = decision.options.find((opt) => this.moveMatchKey(opt) === desiredKey);
-            if (matched) {
-              recordSandboxAiDiagnostics({
-                timestamp: Date.now(),
-                gameId: stateForService.id,
-                boardType: stateForService.boardType,
-                numPlayers: stateForService.players.length,
+          const policy = this.stateAccessor.opponents?.();
+          const signal = policy?.signal;
+          const request = () =>
+            tryRequestSandboxAIMove(
+              {
+                state: serializeGameState(stateForService),
+                difficulty,
                 playerNumber: decision.player,
-                requestedDifficulty: difficulty,
-                source: 'service',
-                aiType: serviceResult.aiType,
-                difficulty: serviceResult.difficulty,
-                heuristicProfileId: serviceResult.heuristicProfileId,
-                useNeuralNet: serviceResult.useNeuralNet,
-                nnModelId: serviceResult.nnModelId,
-                nnCheckpoint: serviceResult.nnCheckpoint,
-                nnueCheckpoint: serviceResult.nnueCheckpoint,
-                thinkingTimeMs: serviceResult.thinkingTimeMs,
-              });
-              return matched;
-            }
+              },
+              signal
+            );
+          const serviceResult = policy
+            ? await policy.request(
+                stateForService.players.find((p) => p.playerNumber === decision.player)?.id ??
+                  playerId,
+                difficulty,
+                request,
+                (reply) => !!matchServiceMove(reply.move, decision.options)
+              )
+            : await request();
 
+          if (signal?.aborted) throw new SandboxTurnCancelled();
+          if (serviceResult) {
+            const matched = matchServiceMove(serviceResult.move, decision.options);
+            const { move: _move, evaluation: _evaluation, ...details } = serviceResult;
             recordSandboxAiDiagnostics({
               timestamp: Date.now(),
               gameId: stateForService.id,
@@ -993,17 +973,11 @@ export class SandboxOrchestratorAdapter {
               numPlayers: stateForService.players.length,
               playerNumber: decision.player,
               requestedDifficulty: difficulty,
-              source: 'mismatch',
-              aiType: serviceResult.aiType,
-              difficulty: serviceResult.difficulty,
-              heuristicProfileId: serviceResult.heuristicProfileId,
-              useNeuralNet: serviceResult.useNeuralNet,
-              nnModelId: serviceResult.nnModelId,
-              nnCheckpoint: serviceResult.nnCheckpoint,
-              nnueCheckpoint: serviceResult.nnueCheckpoint,
-              thinkingTimeMs: serviceResult.thinkingTimeMs,
-              error: 'service_move_not_in_candidates',
+              ...details,
+              source: matched ? 'service' : 'mismatch',
+              ...(!matched ? { error: 'service_move_not_in_candidates' } : {}),
             });
+            if (matched) return matched;
           } else {
             recordSandboxAiDiagnostics({
               timestamp: Date.now(),
@@ -1038,9 +1012,8 @@ export class SandboxOrchestratorAdapter {
    * the decisionHandler should implement custom logic.
    */
   private autoSelectDecision(decision: PendingDecision): Move {
-    // Default to first option
     if (decision.options.length > 0) {
-      return decision.options[0];
+      return localDecision(this.stateAccessor.getGameState(), decision);
     }
 
     // RR-FIX-2025-12-27: Create phase-appropriate fallback move based on decision type.
@@ -1094,185 +1067,6 @@ export class SandboxOrchestratorAdapter {
         }
         // Last resort fallback
         return { ...baseMoveProps, type: 'skip_placement' };
-    }
-  }
-
-  private moveMatchKey(move: Move): string {
-    const positionKey = (pos: unknown): string => {
-      if (!pos || typeof pos !== 'object') return '';
-      const rec = pos as Record<string, unknown>;
-      const x = typeof rec.x === 'number' ? rec.x : '';
-      const y = typeof rec.y === 'number' ? rec.y : '';
-      const z = typeof rec.z === 'number' ? rec.z : '';
-      return `${x},${y},${z}`;
-    };
-
-    const positionsKey = (positions: unknown): string => {
-      if (!Array.isArray(positions) || positions.length === 0) return '';
-      return positions.map((p) => positionKey(p)).join('|');
-    };
-
-    const formedLinesKey = (lines: unknown): string => {
-      if (!Array.isArray(lines) || lines.length === 0) return '';
-      return lines
-        .map((line) => {
-          if (!line || typeof line !== 'object') return '';
-          const l = line as Record<string, unknown>;
-          const player = typeof l.player === 'number' ? l.player : '';
-          return `${player}:${positionsKey(l.positions)}`;
-        })
-        .join('||');
-    };
-
-    const territoriesKey = (territories: unknown): string => {
-      if (!Array.isArray(territories) || territories.length === 0) return '';
-      return territories
-        .map((territory) => {
-          if (!territory || typeof territory !== 'object') return '';
-          const t = territory as Record<string, unknown>;
-          const controllingPlayer =
-            typeof t.controllingPlayer === 'number' ? t.controllingPlayer : '';
-          const isDisconnected = t.isDisconnected ? 'd' : 'c';
-          return `${controllingPlayer}:${isDisconnected}:${positionsKey(t.spaces)}`;
-        })
-        .join('||');
-    };
-
-    const rec = move as unknown as Record<string, unknown>;
-    const buildAmount = typeof rec.buildAmount === 'number' ? rec.buildAmount : '';
-    const placementCount = typeof rec.placementCount === 'number' ? rec.placementCount : '';
-    const recoveryOption = typeof rec.recoveryOption === 'number' ? rec.recoveryOption : '';
-
-    const eliminationContext =
-      typeof rec.eliminationContext === 'string' ? rec.eliminationContext : '';
-    const eliminationFromStackPos =
-      rec.eliminationFromStack && typeof rec.eliminationFromStack === 'object'
-        ? positionKey((rec.eliminationFromStack as Record<string, unknown>).position)
-        : '';
-
-    return [
-      move.type,
-      String(move.player),
-      positionKey(move.from),
-      positionKey(move.to),
-      positionKey(rec['captureTarget']),
-      String(buildAmount),
-      String(placementCount),
-      String(recoveryOption),
-      positionsKey(rec['collapsedMarkers']),
-      formedLinesKey(rec['formedLines']),
-      territoriesKey(rec['disconnectedRegions']),
-      eliminationContext,
-      eliminationFromStackPos,
-    ].join('|');
-  }
-
-  private async tryRequestSandboxAIMove(payload: {
-    state: ReturnType<typeof serializeGameState>;
-    difficulty: number;
-    playerNumber: number;
-  }): Promise<{
-    move: Move;
-    evaluation?: unknown;
-    thinkingTimeMs?: number | null;
-    aiType?: string;
-    difficulty?: number;
-    heuristicProfileId?: string | null;
-    useNeuralNet?: boolean | null;
-    nnModelId?: string | null;
-    nnCheckpoint?: string | null;
-    nnueCheckpoint?: string | null;
-  } | null> {
-    if (typeof fetch !== 'function') {
-      return null;
-    }
-
-    // Skip API call in production without AI service configured
-    if (!getSandboxAIServiceAvailable()) {
-      return null;
-    }
-
-    try {
-      const response = await fetch('/api/games/sandbox/ai/move', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        return null;
-      }
-
-      const raw = (await response.json()) as unknown;
-      if (!raw || typeof raw !== 'object') {
-        return null;
-      }
-
-      const data = raw as Record<string, unknown>;
-      const move = data.move as Move | null | undefined;
-      if (!move) {
-        return null;
-      }
-
-      const aiType = typeof data.aiType === 'string' ? data.aiType : undefined;
-      const difficulty = typeof data.difficulty === 'number' ? data.difficulty : undefined;
-
-      const heuristicProfileId =
-        typeof data.heuristicProfileId === 'string'
-          ? data.heuristicProfileId
-          : data.heuristicProfileId === null
-            ? null
-            : undefined;
-
-      const useNeuralNet =
-        typeof data.useNeuralNet === 'boolean'
-          ? data.useNeuralNet
-          : data.useNeuralNet === null
-            ? null
-            : undefined;
-
-      const nnModelId =
-        typeof data.nnModelId === 'string'
-          ? data.nnModelId
-          : data.nnModelId === null
-            ? null
-            : undefined;
-      const nnCheckpoint =
-        typeof data.nnCheckpoint === 'string'
-          ? data.nnCheckpoint
-          : data.nnCheckpoint === null
-            ? null
-            : undefined;
-      const nnueCheckpoint =
-        typeof data.nnueCheckpoint === 'string'
-          ? data.nnueCheckpoint
-          : data.nnueCheckpoint === null
-            ? null
-            : undefined;
-
-      const thinkingTimeMs =
-        typeof data.thinkingTimeMs === 'number'
-          ? data.thinkingTimeMs
-          : data.thinkingTimeMs === null
-            ? null
-            : undefined;
-
-      return {
-        move,
-        evaluation: data.evaluation,
-        thinkingTimeMs,
-        aiType,
-        difficulty,
-        heuristicProfileId,
-        useNeuralNet,
-        nnModelId,
-        nnCheckpoint,
-        nnueCheckpoint,
-      };
-    } catch {
-      return null;
     }
   }
 
@@ -1352,6 +1146,17 @@ export function createSandboxAdapter(
   });
 }
 
+function localDecision(state: GameState, decision: PendingDecision): Move {
+  const random = new SeededRNG(
+    ((state.rngSeed ?? 0) ^ state.moveHistory.length ^ (decision.player * 0x9e3779b1)) >>> 0
+  );
+  const move = chooseLocalMoveFromCandidates(decision.player, state, [...decision.options], () =>
+    random.next()
+  );
+  if (!move) throw new Error('No decision options available');
+  return move;
+}
+
 /**
  * Create a sandbox adapter configured for AI-only games.
  *
@@ -1369,11 +1174,7 @@ export function createAISandboxAdapter(
     },
     decisionHandler: {
       requestDecision: async (decision) => {
-        // Return first option for AI
-        if (decision.options.length > 0) {
-          return decision.options[0];
-        }
-        throw new Error('No decision options available');
+        return localDecision(getState(), decision);
       },
     },
   });

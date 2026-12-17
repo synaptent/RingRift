@@ -63,8 +63,13 @@ jest-results.json
 test-results/
 playwright-report/
 playwright/.cache/
-# E2E test snapshots (platform-specific, not committed)
-tests/e2e/__snapshots__/
+# Keep the canonical Chromium visual-regression baselines in git while
+# ignoring snapshots created by optional browser projects.
+tests/e2e/__snapshots__/*
+!tests/e2e/__snapshots__/visual-regression.e2e.spec.ts-snapshots/
+tests/e2e/__snapshots__/visual-regression.e2e.spec.ts-snapshots/*
+!tests/e2e/__snapshots__/visual-regression.e2e.spec.ts-snapshots/*-chromium.png
+.playwright-mcp/
 
 # Temporary files
 *.tmp
@@ -214,6 +219,7 @@ ai-service/data/*evaluation_bundle*.json
 # Lint / tooling reports
 eslint-report*.json
 ci-results.json
+docs/audit/
 
 # Load test result artifacts
 tests/load/*.load.results.json
@@ -255,6 +261,7 @@ test_*.py
 # But DO track test files in the tests/ directories
 !tests/**/test_*.py
 !ai-service/tests/**/test_*.py
+!packages/*/tests/test_*.py
 
 # One-off debug scripts with specific seeds/moves (local debugging only)
 ai-service/scripts/debug_seed*.py
@@ -384,7 +391,7 @@ ai-service/docs/planning/NEXT_AREAS_EXECUTION_PLAN.md
 # Removed from gitignore (Dec 27, 2025) - valuable cluster documentation:
 # ai-service/app/distributed/CLUSTER_MONITOR_QUICKSTART.md
 ai-service/app/distributed/README_cluster_monitor.md
-ai-service/TRAINING_DATA_REGISTRY.md
+!ai-service/TRAINING_DATA_REGISTRY.md
 ai-service/data/.manifest_cache.json
 ai-service/config/robust_cmaes_extended.json
 ai-service/scripts/analyze_cluster_games.py
@@ -436,3 +443,8 @@ diagnostics-output/
 ls/
 cd/
 -la/
+
+# Elves ephemeral artifacts
+.playwright-mcp/
+docs/audit/
+*.egg-info/

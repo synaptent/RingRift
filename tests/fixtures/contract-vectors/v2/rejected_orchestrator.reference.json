@@ -1,0 +1,998 @@
+[
+  {
+    "id": "forced_elimination.monotone_chain.step1.square8",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Monotone forced-elimination chain, step 1 (square8)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "monotone_chain",
+      "forced_elimination"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-01T08:02:22.541Z",
+    "input": {
+      "state": {
+        "gameId": "contract-forced-elim-monotone-square8",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {
+            "0,0": {
+              "position": {
+                "x": 0,
+                "y": 0
+              },
+              "rings": [
+                1
+              ],
+              "stackHeight": 1,
+              "capHeight": 1,
+              "controllingPlayer": 1
+            },
+            "2,0": {
+              "position": {
+                "x": 2,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1
+              ],
+              "stackHeight": 2,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            },
+            "4,0": {
+              "position": {
+                "x": 4,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1,
+                1
+              ],
+              "stackHeight": 3,
+              "capHeight": 3,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 0
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 0,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 10,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 0
+      },
+      "move": {
+        "id": "forced-elim-0,0-1",
+        "type": "eliminate_rings_from_stack",
+        "player": 1,
+        "to": {
+          "x": 0,
+          "y": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 2,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 1,
+        "player1RingsInHand": 0,
+        "player1EliminatedRings": 1
+      }
+    }
+  },
+  {
+    "id": "forced_elimination.monotone_chain.step2.square8",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Monotone forced-elimination chain, step 2 (square8)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "monotone_chain",
+      "forced_elimination"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-01T08:02:22.541Z",
+    "input": {
+      "state": {
+        "gameId": "contract-forced-elim-monotone-square8",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {
+            "2,0": {
+              "position": {
+                "x": 2,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1
+              ],
+              "stackHeight": 2,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            },
+            "4,0": {
+              "position": {
+                "x": 4,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1,
+                1
+              ],
+              "stackHeight": 3,
+              "capHeight": 3,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 1
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 0,
+            "eliminatedRings": 1,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "ring_placement",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 10,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 1
+      },
+      "move": {
+        "id": "forced-elim-2,0-2",
+        "type": "eliminate_rings_from_stack",
+        "player": 1,
+        "to": {
+          "x": 2,
+          "y": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 2
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 1,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 2,
+        "player1RingsInHand": 0,
+        "player1EliminatedRings": 3
+      }
+    }
+  },
+  {
+    "id": "forced_elimination.monotone_chain.final.square8",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Monotone forced-elimination chain, final step (square8)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "monotone_chain",
+      "forced_elimination"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-01T08:02:22.541Z",
+    "input": {
+      "state": {
+        "gameId": "contract-forced-elim-monotone-square8",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {
+            "4,0": {
+              "position": {
+                "x": 4,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1,
+                1
+              ],
+              "stackHeight": 3,
+              "capHeight": 3,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 3
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 0,
+            "eliminatedRings": 3,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "ring_placement",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 10,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 3
+      },
+      "move": {
+        "id": "forced-elim-4,0-3",
+        "type": "eliminate_rings_from_stack",
+        "player": 1,
+        "to": {
+          "x": 4,
+          "y": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 3
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 0,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 3,
+        "player1RingsInHand": 0,
+        "player1EliminatedRings": 6,
+        "victoryWinner": null
+      }
+    }
+  },
+  {
+    "id": "forced_elimination.territory_explicit.square8",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Territory-explicit forced elimination (square8)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "forced_elimination",
+      "territory"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-01T08:02:22.544Z",
+    "input": {
+      "state": {
+        "gameId": "contract-forced-elim-territory-explicit-square8",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {
+            "2,2": {
+              "position": {
+                "x": 2,
+                "y": 2
+              },
+              "rings": [
+                1,
+                1,
+                1
+              ],
+              "stackHeight": 3,
+              "capHeight": 3,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 0,
+            "2": 15
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 18,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 18,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 18,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 15
+      },
+      "move": {
+        "id": "territory-explicit-elim",
+        "type": "eliminate_rings_from_stack",
+        "player": 1,
+        "to": {
+          "x": 2,
+          "y": 2
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 0,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 3,
+        "player1RingsInHand": 18,
+        "player1EliminatedRings": 3,
+        "player2RingsInHand": 18,
+        "player2EliminatedRings": 0
+      }
+    }
+  },
+  {
+    "id": "forced_elimination.territory_no_host_fe.square8",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Territory processing with elimination from hand (square8)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "forced_elimination",
+      "territory"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-01T08:02:22.545Z",
+    "input": {
+      "state": {
+        "gameId": "contract-forced-elim-no-host-fe-square8",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {},
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 0,
+            "2": 0
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 18,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 18,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 18,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 0
+      },
+      "move": {
+        "id": "territory-no-host-fe",
+        "type": "choose_territory_option",
+        "player": 1,
+        "to": {
+          "x": 0,
+          "y": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 0,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 0,
+        "player1RingsInHand": 18,
+        "player1EliminatedRings": 0,
+        "player2RingsInHand": 18,
+        "player2EliminatedRings": 0
+      }
+    }
+  },
+  {
+    "id": "hex_edge_case.corner_region.case1.hexagonal",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Hex corner region territory (case 1)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "hex",
+      "corner",
+      "territory"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-10T11:21:21.545Z",
+    "input": {
+      "state": {
+        "gameId": "contract-hex-corner-region",
+        "board": {
+          "type": "hexagonal",
+          "size": 13,
+          "stacks": {
+            "4,-4,0": {
+              "position": {
+                "x": 4,
+                "y": -4,
+                "z": 0
+              },
+              "rings": [
+                1,
+                1
+              ],
+              "stackHeight": 2,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 0,
+            "2": 0
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 72,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 72,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 73,
+        "territoryVictoryThreshold": 235,
+        "totalRingsEliminated": 0
+      },
+      "move": {
+        "id": "hex-corner-territory",
+        "type": "choose_territory_option",
+        "player": 1,
+        "to": {
+          "x": 4,
+          "y": -4,
+          "z": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 1,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 0,
+        "player1RingsInHand": 72,
+        "player1EliminatedRings": 0,
+        "player2RingsInHand": 72,
+        "player2EliminatedRings": 0
+      }
+    }
+  },
+  {
+    "id": "hex_edge_case.forced_elim_3p.hexagonal",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "3-player forced elimination on hexagonal board",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "hex",
+      "forced_elimination",
+      "3p"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-10T11:21:21.547Z",
+    "input": {
+      "state": {
+        "gameId": "contract-hex-forced-elim-3p",
+        "board": {
+          "type": "hexagonal",
+          "size": 13,
+          "stacks": {
+            "0,0,0": {
+              "position": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "rings": [
+                1,
+                1
+              ],
+              "stackHeight": 2,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 0,
+            "2": 0,
+            "3": 18
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 72,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 72,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 3,
+            "ringsInHand": 72,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "forced_elimination",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 109,
+        "territoryVictoryThreshold": 235,
+        "totalRingsEliminated": 18
+      },
+      "move": {
+        "id": "hex-3p-forced-elim",
+        "type": "forced_elimination",
+        "player": 1,
+        "to": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 0,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 2,
+        "player1RingsInHand": 72,
+        "player1EliminatedRings": 2,
+        "player2RingsInHand": 72,
+        "player2EliminatedRings": 0
+      }
+    }
+  },
+  {
+    "id": "territory_line.single_point_swing.square19",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Single point territory swing (square19)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "territory",
+      "swing",
+      "endgame"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-10T11:21:21.541Z",
+    "input": {
+      "state": {
+        "gameId": "contract-territory-line-swing-square19",
+        "board": {
+          "type": "square19",
+          "size": 19,
+          "stacks": {
+            "9,9": {
+              "position": {
+                "x": 9,
+                "y": 9
+              },
+              "rings": [
+                2
+              ],
+              "stackHeight": 1,
+              "capHeight": 1,
+              "controllingPlayer": 2
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 8,
+            "2": 8
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 48,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 48,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 2,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 49,
+        "territoryVictoryThreshold": 181,
+        "totalRingsEliminated": 16
+      },
+      "move": {
+        "id": "single-point-swing",
+        "type": "choose_territory_option",
+        "player": 2,
+        "to": {
+          "x": 9,
+          "y": 9
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 1,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 0,
+        "player1RingsInHand": 48,
+        "player1EliminatedRings": 0,
+        "player2RingsInHand": 48,
+        "player2EliminatedRings": 0
+      }
+    }
+  },
+  {
+    "id": "territory_line.decision_auto_exit.square8",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Decision auto-exit (square8)",
+    "tags": [
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "territory",
+      "auto_exit",
+      "endgame"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-10T11:21:21.541Z",
+    "input": {
+      "state": {
+        "gameId": "contract-territory-decision-auto-exit-square8",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {},
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 15,
+            "2": 15
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 18,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 18,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 18,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 30
+      },
+      "move": {
+        "id": "decision-auto-exit",
+        "type": "choose_territory_option",
+        "player": 1,
+        "to": {
+          "x": 0,
+          "y": 0
+        },
+        "timestamp": "1970-01-01T00:00:00.000Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "stackCount": 0,
+        "markerCount": 0,
+        "collapsedCount": 0,
+        "sInvariantDelta": 0,
+        "player1RingsInHand": 18,
+        "player1EliminatedRings": 0,
+        "player2RingsInHand": 18,
+        "player2EliminatedRings": 0
+      }
+    }
+  },
+  {
+    "id": "territory_processing.mizw0rb1.wpbd",
+    "version": "v2",
+    "category": "territory_processing",
+    "description": "Territory region processing (two-space region, square8)",
+    "tags": [
+      "territory",
+      "territory_processing",
+      "orchestrator",
+      "parity",
+      "sequence:territory.region.self_elim.square8"
+    ],
+    "source": "generated",
+    "createdAt": "2025-12-10T10:49:51.421Z",
+    "input": {
+      "state": {
+        "gameId": "contract-territory-composite",
+        "board": {
+          "type": "square8",
+          "size": 8,
+          "stacks": {
+            "0,0": {
+              "position": {
+                "x": 0,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1
+              ],
+              "stackHeight": 2,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            },
+            "1,0": {
+              "position": {
+                "x": 1,
+                "y": 0
+              },
+              "rings": [
+                1,
+                1,
+                1
+              ],
+              "stackHeight": 3,
+              "capHeight": 3,
+              "controllingPlayer": 1
+            },
+            "3,3": {
+              "position": {
+                "x": 3,
+                "y": 3
+              },
+              "rings": [
+                1
+              ],
+              "stackHeight": 1,
+              "capHeight": 1,
+              "controllingPlayer": 1
+            }
+          },
+          "markers": {},
+          "collapsedSpaces": {},
+          "eliminatedRings": {
+            "1": 0,
+            "2": 0
+          },
+          "formedLines": []
+        },
+        "players": [
+          {
+            "playerNumber": 1,
+            "ringsInHand": 0,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          },
+          {
+            "playerNumber": 2,
+            "ringsInHand": 0,
+            "eliminatedRings": 0,
+            "territorySpaces": 0,
+            "isActive": true
+          }
+        ],
+        "currentPlayer": 1,
+        "currentPhase": "territory_processing",
+        "turnNumber": 1,
+        "moveHistory": [],
+        "gameStatus": "active",
+        "victoryThreshold": 18,
+        "territoryVictoryThreshold": 33,
+        "totalRingsEliminated": 0
+      },
+      "move": {
+        "id": "territory-composite-region",
+        "type": "choose_territory_option",
+        "player": 1,
+        "to": {
+          "x": 0,
+          "y": 0
+        },
+        "disconnectedRegions": [
+          {
+            "spaces": [
+              {
+                "x": 0,
+                "y": 0
+              },
+              {
+                "x": 1,
+                "y": 0
+              }
+            ],
+            "controllingPlayer": 1,
+            "isDisconnected": true
+          }
+        ],
+        "timestamp": "2025-12-10T10:49:51.418Z",
+        "thinkTime": 0,
+        "moveNumber": 1
+      }
+    },
+    "expectedOutput": {
+      "status": "complete",
+      "assertions": {
+        "currentPlayer": 1,
+        "currentPhase": "game_over",
+        "gameStatus": "completed",
+        "stackCount": 1,
+        "markerCount": 0,
+        "collapsedCount": 2,
+        "sInvariantDelta": 7,
+        "player1RingsInHand": 0,
+        "player1EliminatedRings": 5,
+        "player2RingsInHand": 0,
+        "player2EliminatedRings": 0,
+        "victoryWinner": 1
+      }
+    }
+  }
+]

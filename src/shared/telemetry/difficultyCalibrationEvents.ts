@@ -1,4 +1,15 @@
-import type { BoardType } from '../types/game';
+import { BOARD_CONFIGS, type BoardType } from '../types/game';
+
+/** Only bounded values can become calibration counter labels. */
+export function isCalibrationBoard(value: unknown): value is BoardType {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, value);
+}
+export function isCalibrationPlayerCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 4;
+}
+export function isCalibrationLevel(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 10;
+}
 
 /**
  * Discriminant for lightweight AI difficulty calibration telemetry events.

@@ -5,6 +5,7 @@ import { Button } from './ui/Button';
 export interface RingPlacementCountDialogProps {
   isOpen: boolean;
   maxCount: number;
+  legalCounts?: number[] | undefined;
   defaultCount?: number;
   isStackPlacement?: boolean;
   onClose: () => void;
@@ -14,6 +15,7 @@ export interface RingPlacementCountDialogProps {
 export function RingPlacementCountDialog({
   isOpen,
   maxCount,
+  legalCounts,
   defaultCount,
   isStackPlacement,
   onClose,
@@ -27,8 +29,9 @@ export function RingPlacementCountDialog({
     const fallback = Math.min(2, Math.max(1, maxCount));
     const raw = defaultCount ?? fallback;
     if (!Number.isFinite(raw)) return fallback;
-    return Math.max(1, Math.min(maxCount, Math.floor(raw)));
-  }, [defaultCount, maxCount]);
+    const chosen = Math.max(1, Math.min(maxCount, Math.floor(raw)));
+    return legalCounts?.length && !legalCounts.includes(chosen) ? legalCounts[0] : chosen;
+  }, [defaultCount, maxCount, legalCounts]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -38,24 +41,32 @@ export function RingPlacementCountDialog({
 
   const hint = isStackPlacement
     ? 'On stacks, canonical placement is 1 ring.'
-    : `Place 1–${maxCount} rings on this cell.`;
+    : legalCounts?.length
+      ? `Place ${legalCounts.join(' or ')} rings on this cell.`
+      : `Place 1–${maxCount} rings on this cell.`;
+
+  const allows = (n: number) =>
+    Number.isInteger(n) && n >= 1 && n <= maxCount && (!legalCounts || legalCounts.includes(n));
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
 
-    const parsed = Number.parseInt(value, 10);
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > maxCount) {
-      setError(`Enter a number from 1 to ${maxCount}.`);
+    const parsed = Number(value);
+    if (!allows(parsed)) {
+      setError(
+        legalCounts
+          ? `Choose ${legalCounts.join(' or ')} rings.`
+          : `Enter a number from 1 to ${maxCount}.`
+      );
       return;
     }
 
     onConfirm(parsed);
   };
 
-  const parsedValue = Number.parseInt(value, 10);
-  const canSubmit =
-    Number.isFinite(parsedValue) && parsedValue >= 1 && parsedValue <= maxCount && !error;
+  const parsedValue = Number(value);
+  const canSubmit = allows(parsedValue) && !error;
 
   return (
     <Dialog
@@ -88,7 +99,7 @@ export function RingPlacementCountDialog({
             ref={inputRef}
             id="ring-placement-count-input"
             type="number"
-            min={1}
+            min={legalCounts?.[0] ?? 1}
             max={Math.max(1, maxCount)}
             inputMode="numeric"
             value={value}

@@ -7,18 +7,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import json
 import os
+import random
 import secrets
+import zlib
 import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from numbers import Real
 from pathlib import Path
-from typing import Any, TypedDict
+from collections.abc import Coroutine
+from typing import Any, TypedDict, TypeVar
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -64,14 +69,19 @@ except ImportError:  # pragma: no cover
     _clear_model_cache = None  # type: ignore[assignment]
 
 from .ai.descent_ai import DescentAI
+from .ai.inference_evidence import SearchEvidence, observe_search
+from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
+from .ai.turn_budget import selection_deadline
 from .ai.heuristic_ai import HeuristicAI
 from .ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES, load_trained_profiles_if_available
 from .ai.random_ai import RandomAI
+from .ai.serving_checkpoint import QUARANTINED, checkpoint_digest, checksum_matches, serving_path
 from .board_manager import BoardManager
 from .game_engine import GameEngine
 from .models import (
     AIConfig,
     AIType,
+    BoardType,
     CaptureDirectionChoiceOption,
     CaptureDirectionChoiceRequest,
     CaptureDirectionChoiceResponse,
@@ -91,6 +101,7 @@ from .models import (
     RingEliminationChoiceRequest,
     RingEliminationChoiceResponse,
 )
+from .models.core import WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
 
@@ -396,7 +407,7 @@ AI_OPERATION_TIMEOUT = float(os.getenv("RINGRIFT_AI_TIMEOUT", "30.0"))
 
 
 # Mount all modular routers (replay, cluster, training, human-games, online-learning)
-include_all_routes(app)
+include_all_routes(app, verify_admin=verify_admin_api_key)
 
 # AI instances cache
 @dataclass
@@ -461,6 +472,7 @@ def _ai_cache_key(
             str(config.nn_model_id or ""),
             str(bool(config.use_neural_net) if config.use_neural_net is not None else ""),
             str(bool(config.use_incremental_search)),
+            str(config.gpu_tree_eval_mode),
             str(config.gumbel_simulation_budget or ""),
         ]
     )
@@ -513,7 +525,7 @@ def _put_cached_ai(key: str, ai: Any) -> None:
 
 class MoveRequest(BaseModel):
     """Request model for AI move selection"""
-    game_state: GameState
+    game_state: WireGameState
     player_number: int = Field(ge=1, description="Player number (1-indexed)")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: AIType | None = None
@@ -670,7 +682,7 @@ def _resolve_persona_profile_id(persona_id: str | None) -> str | None:
 class MoveResponse(BaseModel):
     """Response model for AI move selection"""
     move: Move | None
-    evaluation: float
+    evaluation: float | None  # A missing diagnostic score is not a draw.
     thinking_time_ms: int
     ai_type: str
     difficulty: int
@@ -680,7 +692,11 @@ class MoveResponse(BaseModel):
     nn_model_id: str | None = None
     nn_checkpoint: str | None = None
     nnue_checkpoint: str | None = None
+    nnue_forward_passes: int | None = None
+    cnn_forward_passes: int | None = None
+    cnn_positions: int | None = None
     model_id: str | None = None
+    model_sha256: str | None = None
     eval_mode: str | None = None
     simulation_budget: int | None = None
     device: str | None = None
@@ -690,6 +706,10 @@ class MoveResponse(BaseModel):
     # active (random/heuristic/minimax-without-NNUE or silent fallback).
     # Mirrored as X-RingRift-Model-Version response header.
     nn_model_version: str | None = None
+    # Why the requested neural engine did not serve this move (for example
+    # "requested_neural_net_unavailable"); null when it did. Previously only
+    # logged, so clients could not tell players they got a weaker engine.
+    fallback_reason: str | None = None
     # C2: echoes the persona that actually served this move, or null when
     # no persona was requested / the personas feature flag is off.
     persona_id: str | None = None
@@ -699,6 +719,13 @@ class MoveResponse(BaseModel):
     # as a quality signal.
     ensemble_size: int | None = None
     ensemble_agreement: int | None = None
+    # Primary first. Simulation budget, stats and evaluation refer to that voter.
+    ensemble_model_sha256: list[str] | None = None
+
+
+def _is_count(value: Any) -> bool:
+    # Counts travel as JSON numbers to the JavaScript client.
+    return type(value) in (int, float) and 0 <= value <= 2**53 - 1 and int(value) == value
 
 
 def _summarize_search_stats(stats: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -709,22 +736,39 @@ def _summarize_search_stats(stats: dict[str, Any] | None) -> dict[str, Any] | No
     summary: dict[str, Any] = {}
     for key in (
         "total_simulations",
+        "effective_budget",
         "nodes_explored",
+        "inference_calls",
+        "inference_positions",
+        "legal_policy_mass",
+        "ordinary_policy_mass",
         "search_depth",
         "uncertainty",
         "root_value",
     ):
         value = stats.get(key)
-        if isinstance(value, (int, float)):
+        if key in {"total_simulations", "effective_budget", "nodes_explored", "inference_calls", "inference_positions"}:
+            if _is_count(value):
+                summary[key] = int(value)
+        elif type(value) in (int, float) and abs(value) <= 2**53 - 1 and math.isfinite(value):
             summary[key] = value
 
+    if stats.get("prior_source") in (
+        "network", "low_mass", "unencoded", "heuristic", "uniform",
+        "policy_shape_mismatch", "neural_inference_failed",
+    ):
+        summary["prior_source"] = stats["prior_source"]
+    if stats.get("search_mode") in ("reply", "tree", "forced", "legacy", "incremental"):
+        summary["search_mode"] = stats["search_mode"]
     visit_counts = stats.get("visit_counts")
     if isinstance(visit_counts, dict) and visit_counts:
-        values = [v for v in visit_counts.values() if isinstance(v, (int, float))]
-        if values:
+        # Dropping individual corrupt rows would overstate action coverage.
+        values = list(visit_counts.values())
+        if all(map(_is_count, values)) and _is_count(sum(values)):
             summary["visit_count_total"] = int(sum(values))
             summary["max_visit_count"] = int(max(values))
-            summary["visited_actions"] = len(values)
+            summary["legal_actions"] = len(values)
+            summary["visited_actions"] = sum(v > 0 for v in values)
 
     return summary or None
 
@@ -800,14 +844,16 @@ class BatchMoveRequest(BaseModel):
         ...,
         description="Player number for each game state (1-indexed)"
     )
-    difficulty: int = Field(ge=1, le=10, default=8)
+    difficulty: int = Field(
+        ge=1, le=10, default=8, description="Compatibility field. This route does not use the ladder."
+    )
     mode: str = Field(
         default="batch",
-        description="MCTS mode: 'batch' (batched NN) or 'tensor' (full GPU tree)"
+        description="Heuristic batch search via the move-only or tensor interface"
     )
     device: str = Field(
         default="auto",
-        description="Device: 'auto', 'cpu', 'cuda', 'mps'"
+        description="Device: auto, cpu, or cuda"
     )
     simulation_budget: int = Field(
         ge=10,
@@ -833,6 +879,9 @@ class BatchMoveRequest(BaseModel):
                 f"game_states ({len(self.game_states)}) and player_numbers "
                 f"({len(self.player_numbers)}) must have the same length"
             )
+        for i, (state, seat) in enumerate(zip(self.game_states, self.player_numbers, strict=True)):
+            if not 1 <= seat <= len(state.players) or seat != state.current_player:
+                raise ValueError(f"player_numbers[{i}] must identify the current seat")
         return self
 
 
@@ -850,11 +899,15 @@ class BatchMoveResponse(BaseModel):
     games_processed: int
     mode: str
     throughput_games_per_sec: float
+    device: str
+    eval_mode: str
+    difficulty_applied: bool
+    evaluation_available: bool
 
 
 class EvaluationRequest(BaseModel):
     """Request model for position evaluation"""
-    game_state: GameState
+    game_state: WireGameState
     player_number: int = Field(ge=1, description="Player number (1-indexed)")
 
     @model_validator(mode="after")
@@ -888,8 +941,8 @@ class PositionEvaluationByPlayer(BaseModel):
 class PositionEvaluationRequest(BaseModel):
     """Request model for multi-player position evaluation."""
 
-    game_state: GameState
-    # Optional label for the underlying engine profile used to evaluate.
+    game_state: WireGameState
+    # Kept for old clients. The response always identifies the evaluator that ran.
     engine_profile: str | None = None
     # Optional explicit RNG seed for deterministic evaluations.
     random_seed: int | None = None
@@ -912,7 +965,7 @@ class PositionEvaluationResponse(BaseModel):
 
 class RulesEvalRequest(BaseModel):
     """Request model for rules-engine evaluation (parity/shadow mode)."""
-    game_state: GameState
+    game_state: WireGameState
     move: Move
 
 
@@ -938,6 +991,13 @@ def _derive_non_ssot_seed(request: MoveRequest) -> int:
     """
     base = (request.difficulty * 1_000_003) ^ (request.player_number * 97_911)
     return int(base & 0x7FFFFFFF)
+
+
+def _per_move_seed(seed: int, game_state: GameState, player_number: int) -> int:
+    """Deterministic seed for one move: the game seed mixed with ply and player."""
+    ply = len(getattr(game_state, "move_history", None) or [])
+    mixed = zlib.crc32(f"{int(seed)}:{ply}:{int(player_number)}".encode())
+    return mixed & 0x7FFFFFFF
 
 
 def _select_effective_seed(request: MoveRequest) -> tuple[int, str]:
@@ -1379,8 +1439,176 @@ async def admin_velocity_dashboard(
         )
 
 
-@app.post("/ai/move", response_model=MoveResponse)
+_move_capacity = MoveCapacity(int(os.getenv("AI_MAX_CONCURRENT_REQUESTS", "16")))
+
+
+def _selection_timeout(think_time_ms: int) -> float:
+    return max(AI_OPERATION_TIMEOUT, think_time_ms / 1000 + 5)
+
+
+_MoveResult = TypeVar("_MoveResult")
+
+
+async def _while_connected(connection: Request, operation: Coroutine[Any, Any, _MoveResult]) -> _MoveResult:
+    """The request body has already been consumed by FastAPI.
+
+    An ASGI disconnect does not itself cancel a running route. Cancel the
+    move coroutine so MoveSlot signals the worker. Only the worker's actual
+    exit can free its seat. Drain both tasks even on server shutdown.
+    """
+    async def disconnected() -> None:
+        while True:
+            event = await connection.receive()
+            if event["type"] == "http.disconnect":
+                return
+
+    search = asyncio.create_task(operation)
+    watcher = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait((search, watcher), return_when=asyncio.FIRST_COMPLETED)
+        if search in done:
+            return search.result()
+        watcher.result()
+        raise HTTPException(status_code=499, detail="client_disconnected")
+    finally:
+        for task in (watcher, search):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(watcher, search, return_exceptions=True)
+
+
+@app.post("/ai/move", response_model=MoveResponse, name="get_ai_move")
+async def _serve_move(request: MoveRequest, response: Response, connection: Request):
+    """Admit one move search per game and seat until the worker exits."""
+    return await _while_connected(connection, get_ai_move(request, response))
+
+
 async def get_ai_move(request: MoveRequest, response: Response):
+    """Admit a single search for this game and seat, including late workers."""
+    try:
+        slot = _move_capacity.reserve(request.game_state.id, request.player_number)
+    except MoveBusy as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"}) from exc
+    reusable = False
+    try:
+        with observe_search() as evidence:
+            result = await _get_ai_move(request, response, evidence, slot)
+            reusable = result.fallback_reason is None and result.evaluation is not None
+            return result
+    finally:
+        try:
+            if not reusable:
+                # A cancelled or degraded instance can carry an incomplete tree
+                # or a detached network. Let the next retry load a clean instance.
+                with _ai_cache_lock:
+                    for key in slot.cache_keys:
+                        ai_instances.pop(key, None)
+                    AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+        finally:
+            slot.close()
+
+
+async def _move_ai(
+    request: MoveRequest, slot: MoveSlot, ai_type: AIType, config: AIConfig, digest: str | None,
+) -> Any:
+    """Bind every reusable tree, including optional voters, to the exact bytes."""
+    key = None
+    ai = None
+    if _should_cache_ai(ai_type, request.game_state):
+        key = _ai_cache_key(request.game_state, request.player_number, ai_type, config) + f"|{digest}"
+        slot.cache_keys.add(key)
+        ai = _get_cached_ai(key)
+        AI_INSTANCE_CACHE_LOOKUPS.labels(ai_type.value, "miss" if ai is None else "hit").inc()
+    if ai is None:
+        ai = await slot.run(
+            _create_ai_instance, ai_type, request.player_number, config,
+            board_type=request.game_state.board_type,
+        )
+        if key is not None:
+            _put_cached_ai(key, ai)
+    # A failed or degraded request evicts its tree. Give the next decision
+    # the same per-ply stream whether it hits that cache or starts cold.
+    # Reseed in place so search helpers keep the same generator reference.
+    rng = getattr(ai, "rng", None)
+    if key is not None and config.rng_seed is not None and isinstance(rng, random.Random):
+        rng.seed(_per_move_seed(config.rng_seed, request.game_state, request.player_number))
+    return ai
+
+
+def _vote_artifacts(primary: Path, digest: str, extras: list[str]) -> list[tuple[Path, str]]:
+    """The optional vote requires distinct, available and permitted weights."""
+    artifacts = [(primary, digest)]
+    seen = {digest}
+    for name in extras:
+        alias = Path(name)
+        sha = checkpoint_digest(alias)
+        if not sha or sha in seen or sha in QUARANTINED or not checksum_matches(alias, sha):
+            logger.warning("Skipping duplicate or unverified ensemble checkpoint %s", alias.name)
+            continue
+        seen.add(sha)
+        artifacts.append((alias, sha))
+    return artifacts
+
+
+def _voters_verified(voters: list[Any], artifacts: list[tuple[Path, str]]) -> bool:
+    for ai, (alias, digest) in zip(voters, artifacts, strict=True):
+        backend = getattr(ai, "neural_net", None)
+        path = getattr(backend, "loaded_checkpoint_path", None)
+        if (
+            not path
+            or getattr(backend, "loaded_checkpoint_sha256", None) != digest
+            or checkpoint_digest(alias) != digest
+            or not checksum_matches(alias, digest)
+            or Path(path).resolve() != alias.resolve()
+        ):
+            return False
+    return True
+
+
+async def _prepare_vote(
+    request: MoveRequest, slot: MoveSlot, ai_type: AIType, config: AIConfig,
+    artifacts: list[tuple[Path, str]], budget: int | None,
+) -> list[Any]:
+    """Only split the normal move budget if the complete group can vote."""
+    voters = []
+    try:
+        for alias, sha in artifacts:
+            updates: dict[str, Any] = {"nn_model_id": str(alias.resolve(strict=True))}
+            if budget is not None:
+                updates["gumbel_simulation_budget"] = max(1, budget // len(artifacts))
+            voters.append(await _move_ai(request, slot, ai_type, config.model_copy(update=updates), sha))
+        if await slot.run(_voters_verified, voters, artifacts):
+            return voters
+    except Exception:
+        logger.warning("Optional ensemble construction failed", exc_info=True)
+    # No vote started. Discard incomplete trees and use the original advertised
+    # tier, with the full budget, exactly as when no extras are configured.
+    with _ai_cache_lock:
+        for key in slot.cache_keys:
+            ai_instances.pop(key, None)
+        AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+    return []
+
+
+def _valid_ai_move(state: GameState, player: int, move: Move | None) -> bool:
+    """Use the same complete decision identity for serving and opening probes."""
+    from .ai.mcts_tree import _move_key
+    from .rules.default_engine import DefaultRulesEngine
+
+    if state.game_status != GameStatus.ACTIVE:
+        return move is None
+    if move is None:
+        # The API also supports querying an inactive seat for analysis.
+        return player != state.current_player
+    if move.player != player:
+        return False
+    key = _move_key(move)
+    return any(key == _move_key(legal) for legal in DefaultRulesEngine().get_valid_moves(state, player))
+
+
+async def _get_ai_move(
+    request: MoveRequest, response: Response, evidence: SearchEvidence, slot: MoveSlot,
+):
     """
     Get AI-selected move for current game state.
 
@@ -1431,12 +1659,21 @@ async def get_ai_move(request: MoveRequest, response: Response):
     #   2. game_state.rng_seed (engine-provided)
     #   3. derived non-SSOT fallback for ad-hoc callers.
     effective_seed, seed_source = _select_effective_seed(request)
+    # Heuristic and random AIs are rebuilt on every move. With the game seed
+    # alone, their first random draw was the same on every move, so a game
+    # played either all random moves or none (35% of level-2 seeds were
+    # all-random). Mix the move number and player in for those AIs; cached
+    # search AIs keep the game seed in their cache key and mix the ply
+    # and seat into the decision stream in _move_ai on hits and misses.
+    if not _should_cache_ai(ai_type, request.game_state):
+        effective_seed = _per_move_seed(effective_seed, request.game_state, request.player_number)
+
 
     try:
         use_neural_net = (
             ladder_config.use_neural_net
             if ladder_config is not None
-            else bool(profile.get("use_neural_net", False))
+            else _generic_profile_use_neural_net(profile, ai_type, num_players)
         )
 
         heuristic_profile_id: str | None = None
@@ -1494,6 +1731,19 @@ async def get_ai_move(request: MoveRequest, response: Response):
             else profile["think_time_ms"]
         )
 
+        # Resolve readiness and live search against the same artifact.
+        artifact = None
+        digest = None
+        if use_neural_net and ladder_config and ai_type == base_ai_type:
+            artifact = serving_path(Path(__file__).resolve().parent.parent / "models", ladder_config)
+            digest = await asyncio.to_thread(checkpoint_digest, artifact) if artifact else None
+            if digest in QUARANTINED:
+                raise HTTPException(status_code=503, detail="quarantined_checkpoint")
+            if digest and not await asyncio.to_thread(checksum_matches, artifact, digest):
+                raise HTTPException(status_code=503, detail="checkpoint_checksum_mismatch")
+            if digest and ai_type != AIType.MINIMAX:
+                nn_model_id = str(artifact.resolve())
+
         # Enable GPU tree acceleration for Gumbel MCTS
         use_gpu_tree = ai_type == AIType.GUMBEL_MCTS
 
@@ -1525,210 +1775,66 @@ async def get_ai_move(request: MoveRequest, response: Response):
             use_neural_net=use_neural_net,
             use_gpu_tree=use_gpu_tree,
             gpu_tree_eval_mode=eval_mode,
+            num_players=len(request.game_state.players),
             **({"gumbel_simulation_budget": gumbel_budget} if gumbel_budget is not None else {}),
         )
-        ai = None
-        cache_key: str | None = None
-        if _should_cache_ai(ai_type, request.game_state):
-            cache_key = _ai_cache_key(
-                request.game_state,
-                request.player_number,
-                ai_type,
-                config,
-            )
-            ai = _get_cached_ai(cache_key)
-            if ai is None:
-                AI_INSTANCE_CACHE_LOOKUPS.labels(ai_type.value, "miss").inc()
-            else:
-                AI_INSTANCE_CACHE_LOOKUPS.labels(ai_type.value, "hit").inc()
-
-        if ai is None:
-            ai = _create_ai_instance(
-                ai_type,
-                request.player_number,
-                config,
-                board_type=board_type,
-            )
-            if cache_key is not None:
-                _put_cached_ai(cache_key, ai)
-
-        # C1: move-level ensemble for D9/D10 when enabled AND extra
-        # checkpoints are configured for this (board, num_players). The
-        # existing single-model path is the fallback, and this whole
-        # branch is a no-op when either gate is off.
         ensemble_applied = False
         ensemble_agreement = 0
         ensemble_size = 0
-        ensemble_extra_paths: list[str] = []
+        artifacts: list[tuple[Path, str]] = []
+        voters: list[Any] = []
         if (
             _ensemble_feature_enabled()
             and request.difficulty in (9, 10)
             and ai_type in (AIType.GUMBEL_MCTS, AIType.MCTS, AIType.DESCENT)
+            and artifact and digest
         ):
-            ensemble_extra_paths = _ensemble_extra_checkpoints(
-                board_type, num_players,
-            )
+            extras = _ensemble_extra_checkpoints(board_type, num_players)
+            if extras:
+                artifacts = await slot.run(_vote_artifacts, artifact, digest, extras)
+                if len(artifacts) >= 2:
+                    voters = await _prepare_vote(request, slot, ai_type, config, artifacts, gumbel_budget)
 
-        if ensemble_extra_paths:
-            from app.ai.ensemble_move import (
-                EnsembleFailure,
-                select_move_ensemble,
-            )
-            # CPU-bound production boxes cannot run N full-budget MCTS
-            # instances in parallel — the first deploy attempt
-            # (2026-04-17) timed out because 2× 400-sim searches
-            # exceeded the 30s AI_OPERATION_TIMEOUT.  Fix: divide the
-            # per-instance simulation budget by the ensemble size so
-            # total CPU work ≈ single-model.  Ensemble benefit comes
-            # from exploring different branches of the tree with
-            # different weights, not from deeper per-model search.
-            ensemble_size_total = 1 + len(ensemble_extra_paths)
-            reduced_budget: int | None = None
-            if gumbel_budget is not None:
-                reduced_budget = max(1, gumbel_budget // ensemble_size_total)
+        selection_timeout = _selection_timeout(think_time_ms)
+        if voters:
+            from app.ai.ensemble_move import EnsembleFailure, select_move_ensemble
 
-            # Build a reduced-budget primary SPECIFICALLY for the
-            # ensemble path. The full-budget `ai` remains cached and
-            # is used for the single-model fallback branch below.
-            ensemble_primary_config = config.model_copy(
-                update=(
-                    {"gumbel_simulation_budget": reduced_budget}
-                    if reduced_budget is not None
-                    else {}
-                ),
-            )
-            ensemble_primary_cache_key: str | None = None
-            ensemble_primary = None
-            if cache_key is not None and reduced_budget is not None:
-                ensemble_primary_cache_key = _ai_cache_key(
-                    request.game_state,
-                    request.player_number,
-                    ai_type,
-                    ensemble_primary_config,
-                )
-                ensemble_primary = _get_cached_ai(ensemble_primary_cache_key)
-            if ensemble_primary is None:
-                try:
-                    ensemble_primary = _create_ai_instance(
-                        ai_type,
-                        request.player_number,
-                        ensemble_primary_config,
-                        board_type=board_type,
-                    )
-                    if ensemble_primary_cache_key is not None:
-                        _put_cached_ai(ensemble_primary_cache_key, ensemble_primary)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "C1 ensemble: failed to build reduced-budget primary "
-                        "(falling back to full-budget cached primary): %s",
-                        exc,
-                    )
-                    ensemble_primary = ai
-
-            # Build extra AI instances pointing at the alternate
-            # checkpoints.  Each uses the reduced-budget config and is
-            # cached independently so re-use across requests stays cheap.
-            ensemble_ais = [ensemble_primary]
-            for extra_path in ensemble_extra_paths:
-                try:
-                    extra_config_updates = {"nn_model_id": extra_path}
-                    if reduced_budget is not None:
-                        extra_config_updates["gumbel_simulation_budget"] = (
-                            reduced_budget
-                        )
-                    extra_config = config.model_copy(update=extra_config_updates)
-                    extra_cache_key = None
-                    if cache_key is not None:
-                        extra_cache_key = _ai_cache_key(
-                            request.game_state,
-                            request.player_number,
-                            ai_type,
-                            extra_config,
-                        )
-                        cached_extra = _get_cached_ai(extra_cache_key)
-                        if cached_extra is not None:
-                            ensemble_ais.append(cached_extra)
-                            continue
-                    extra_ai = _create_ai_instance(
-                        ai_type,
-                        request.player_number,
-                        extra_config,
-                        board_type=board_type,
-                    )
-                    ensemble_ais.append(extra_ai)
-                    if extra_cache_key is not None:
-                        _put_cached_ai(extra_cache_key, extra_ai)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "C1 ensemble: failed to load extra checkpoint %s: %s",
-                        extra_path, exc,
-                    )
-            if len(ensemble_ais) >= 2:
-                try:
-                    vote = await select_move_ensemble(
-                        ensemble_ais,
-                        request.game_state,
-                        timeout=AI_OPERATION_TIMEOUT,
-                    )
-                    move = vote.move
-                    ensemble_applied = True
-                    ensemble_agreement = vote.agreement_count
-                    ensemble_size = vote.ensemble_size
-                    logger.info(
-                        "C1 ensemble vote: size=%d agreement=%d/%d failures=%d "
-                        "per_model_budget=%s picks=%s",
-                        vote.ensemble_size,
-                        vote.agreement_count,
-                        vote.ensemble_size,
-                        vote.failures,
-                        reduced_budget if reduced_budget is not None else "inherit",
-                        vote.individual_move_repr,
-                    )
-                except EnsembleFailure as exc:
-                    logger.warning(
-                        "C1 ensemble failed, falling back to single model: %s",
-                        exc,
-                    )
-                    # Fall through to single-model path below.
-                    ensemble_applied = False
-
-        # Single-model path (default and ensemble-fallback).
-        if not ensemble_applied:
             try:
-                move = await asyncio.wait_for(
-                    asyncio.to_thread(ai.select_move, request.game_state),
-                    timeout=AI_OPERATION_TIMEOUT
-                )
+                with selection_deadline(think_time_ms):
+                    vote = await select_move_ensemble(
+                        voters, request.game_state, timeout=selection_timeout, run=slot.run,
+                    )
+            except EnsembleFailure as exc:
+                if isinstance(exc.__cause__, asyncio.TimeoutError):
+                    raise HTTPException(status_code=504, detail="AI ensemble timed out") from exc
+                raise HTTPException(status_code=503, detail="unverified_ensemble") from exc
+            # Do not certify a changed module, a partial vote or a spare AI
+            # which never took part in selection. Avoid a second search budget.
+            if vote.failures or not await slot.run(_voters_verified, voters, artifacts):
+                raise HTTPException(status_code=503, detail="unverified_ensemble")
+            ai = voters[0]
+            move = vote.move
+            ensemble_applied = True
+            ensemble_agreement = vote.agreement_count
+            ensemble_size = vote.ensemble_size
+        else:
+            ai = await _move_ai(request, slot, ai_type, config, digest)
+            try:
+                # Give the search a chance to finish its best complete round
+                # before the hard HTTP timeout cancels the native worker.
+                with selection_deadline(think_time_ms):
+                    move = await asyncio.wait_for(
+                        slot.run(ai.select_move, request.game_state),
+                        timeout=selection_timeout,
+                    )
             except asyncio.TimeoutError:
                 raise HTTPException(
                     status_code=504,
-                    detail=f"AI move selection timed out after {AI_OPERATION_TIMEOUT}s"
+                    detail=f"AI move selection timed out after {selection_timeout}s"
                 )
 
-        # Evaluate position with timeout protection
-        try:
-            evaluation = await asyncio.wait_for(
-                asyncio.to_thread(ai.evaluate_position, request.game_state),
-                timeout=AI_OPERATION_TIMEOUT
-            )
-        except asyncio.TimeoutError:
-            # Use a default evaluation if timeout - move was already selected
-            evaluation = 0.0
-            logger.warning("AI position evaluation timed out, using default")
-
-        thinking_time = int((time.time() - start_time) * 1000)
-
-        # Record success metrics
-        duration_seconds = time.time() - start_time
-        AI_MOVE_REQUESTS.labels(
-            labels_ai_type,
-            labels_difficulty,
-            "success",
-        ).inc()
-        AI_MOVE_LATENCY.labels(
-            labels_ai_type,
-            labels_difficulty,
-        ).observe(duration_seconds)
+        if not await slot.run(_valid_ai_move, request.game_state, request.player_number, move):
+            raise HTTPException(status_code=503, detail="invalid_ai_move")
 
         nn_checkpoint: str | None = None
         try:
@@ -1764,7 +1870,7 @@ async def get_ai_move(request: MoveRequest, response: Response):
                 effective_use_neural_net = False
         except (AttributeError, TypeError):
             # Preserve backward compatible behaviour on unexpected AI types.
-            effective_use_neural_net = bool(use_neural_net)
+            effective_use_neural_net = False
 
         search_stats: dict[str, Any] | None = None
         try:
@@ -1773,10 +1879,11 @@ async def get_ai_move(request: MoveRequest, response: Response):
                 raw_stats = stats_getter()
                 if isinstance(raw_stats, dict):
                     search_stats = raw_stats
-        except (AttributeError, TypeError, ValueError):
-            search_stats = None
+            search_stats_summary = _summarize_search_stats(search_stats)
+        except Exception:
+            logger.warning("AI statistics unavailable, omitting telemetry", exc_info=True)
+            search_stats_summary = None
 
-        search_stats_summary = _summarize_search_stats(search_stats)
         actual_simulations: int | None = None
         if search_stats_summary is not None:
             for key in ("total_simulations", "visit_count_total"):
@@ -1790,18 +1897,80 @@ async def get_ai_move(request: MoveRequest, response: Response):
             simulation_budget = gumbel_budget
 
         device = _infer_ai_device(ai)
-        model_id = nn_model_id
-        fallback_reason: str | None = None
-        if use_neural_net and not effective_use_neural_net:
-            fallback_reason = "requested_neural_net_unavailable"
-        elif model_id and not effective_use_neural_net:
-            fallback_reason = "configured_model_not_active"
+        actual = None
+        if effective_use_neural_net and (nn_checkpoint or nnue_checkpoint):
+            backend = nnue_model if ai_type == AIType.MINIMAX else neural_net
+            loaded_path = Path(backend.loaded_checkpoint_path)
+            actual = await asyncio.to_thread(checkpoint_digest, loaded_path)
+            if actual in QUARANTINED:
+                raise HTTPException(status_code=503, detail="quarantined_checkpoint")
+            if actual and not await asyncio.to_thread(checksum_matches, loaded_path, actual):
+                raise HTTPException(status_code=503, detail="checkpoint_checksum_mismatch")
+            if digest and artifact != loaded_path and not await asyncio.to_thread(checksum_matches, artifact, digest):
+                raise HTTPException(status_code=503, detail="checkpoint_checksum_mismatch")
+            # Checking the current file alone would assign its identity to
+            # stale or unverified weights returned from a lower-level cache.
+            if (
+                not actual
+                or getattr(backend, "loaded_checkpoint_sha256", None) != actual
+                or (digest and actual != digest)
+            ):
+                raise HTTPException(status_code=503, detail="unexpected_checkpoint")
+
+        # A tree may have replaced a failed evaluation with a heuristic
+        # without detaching its model. Never attribute that move to the model.
+        fallback_reason = evidence.failure
+        if fallback_reason or not actual or (use_neural_net and not digest and ai_type == base_ai_type):
+            effective_use_neural_net = False
+        model_id = (nn_checkpoint or nnue_checkpoint) if effective_use_neural_net else None
+        if use_neural_net and not model_id:
+            fallback_reason = fallback_reason or "requested_neural_net_unavailable"
+        elif ladder_config is None and request.difficulty > 1 and not request.ai_type:
+            fallback_reason = "unconfigured_tier"
 
         # Extract the served model's architecture version for telemetry.
         # "none" is used when no NN is active so the Prometheus label cardinality
         # stays bounded even for random/heuristic/minimax traffic.
         nn_model_version = _extract_model_version(ai) if effective_use_neural_net else None
         version_label = nn_model_version or "none"
+
+        # Read all search evidence before the optional diagnostic. A late
+        # evaluator may still own this tree after the HTTP response is sent.
+        with observe_search() as diagnostic:
+            try:
+                evaluation = await asyncio.wait_for(
+                    slot.run(ai.evaluate_position, request.game_state),
+                    timeout=min(2.0, AI_OPERATION_TIMEOUT),
+                )
+                if (
+                    diagnostic.failure
+                    or isinstance(evaluation, bool)
+                    or not isinstance(evaluation, Real)
+                    or not math.isfinite(evaluation)
+                ):
+                    evaluation = None
+            except asyncio.TimeoutError:
+                evaluation = None
+                logger.warning("AI position evaluation timed out, omitting score")
+            except Exception:
+                # Selection and identity already passed. A broken optional
+                # diagnostic cannot undo the move or be mistaken for a draw.
+                evaluation = None
+                logger.warning("AI position evaluation failed, omitting score", exc_info=True)
+
+        thinking_time = int((time.time() - start_time) * 1000)
+
+        # Record success metrics
+        duration_seconds = time.time() - start_time
+        AI_MOVE_REQUESTS.labels(
+            labels_ai_type,
+            labels_difficulty,
+            "success",
+        ).inc()
+        AI_MOVE_LATENCY.labels(
+            labels_ai_type,
+            labels_difficulty,
+        ).observe(duration_seconds)
 
         # Record per-version counter.  Already-observed latency/request metrics
         # stay unchanged so existing dashboards are not disturbed.
@@ -1819,8 +1988,8 @@ async def get_ai_move(request: MoveRequest, response: Response):
         # reverse proxies, and TS-side logs can correlate moves to models
         # without parsing the JSON body.
         response.headers["X-RingRift-Model-Version"] = version_label
-        if nn_checkpoint:
-            response.headers["X-RingRift-Model-Checkpoint"] = nn_checkpoint
+        if model_id:
+            response.headers["X-RingRift-Model-Checkpoint"] = model_id
         if persona_applied:
             # Clients and proxies can confirm their persona request was
             # actually honored — useful because it silently no-ops when the
@@ -1832,7 +2001,7 @@ async def get_ai_move(request: MoveRequest, response: Response):
 
         logger.info(
             (
-                "AI move: type=%s, difficulty=%d, time=%dms, eval=%.2f, "
+                "AI move: type=%s, difficulty=%d, time=%dms, eval=%s, "
                 "model_id=%s, model_version=%s, eval_mode=%s, "
                 "simulation_budget=%s, actual_simulations=%s, device=%s, "
                 "fallback_reason=%s, persona=%s"
@@ -1859,10 +2028,17 @@ async def get_ai_move(request: MoveRequest, response: Response):
             difficulty=request.difficulty,
             heuristic_profile_id=heuristic_profile_id,
             use_neural_net=effective_use_neural_net,
-            nn_model_id=nn_model_id,
-            nn_checkpoint=nn_checkpoint,
-            nnue_checkpoint=nnue_checkpoint,
+            fallback_reason=fallback_reason,
+            nn_model_id=model_id,
+            nn_checkpoint=nn_checkpoint if effective_use_neural_net else None,
+            nnue_checkpoint=nnue_checkpoint if effective_use_neural_net else None,
+            nnue_forward_passes=evidence.nnue_forward_passes if ai_type == AIType.MINIMAX else None,
+            # Zero can be legitimate for a forced move. Only the fresh, highly
+            # branching opening is required to exercise the advertised model.
+            cnn_forward_passes=evidence.cnn_forward_passes if nn_checkpoint else None,
+            cnn_positions=evidence.cnn_positions if nn_checkpoint else None,
             model_id=model_id,
+            model_sha256=actual if effective_use_neural_net else None,
             eval_mode=eval_mode if ai_type == AIType.GUMBEL_MCTS else None,
             simulation_budget=simulation_budget,
             device=device,
@@ -1871,6 +2047,9 @@ async def get_ai_move(request: MoveRequest, response: Response):
             persona_id=request.persona_id if persona_applied else None,
             ensemble_size=ensemble_size if ensemble_applied else None,
             ensemble_agreement=ensemble_agreement if ensemble_applied else None,
+            ensemble_model_sha256=(
+                [sha for _, sha in artifacts] if ensemble_applied and effective_use_neural_net else None
+            ),
         )
 
     except Exception as e:
@@ -1885,122 +2064,114 @@ async def get_ai_move(request: MoveRequest, response: Response):
             labels_ai_type,
             labels_difficulty,
         ).observe(duration_seconds)
+        if isinstance(e, HTTPException):
+            raise
         logger.error("Error generating AI move: %s", str(e), exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
 
 
-@app.post("/ai/moves_batch", response_model=BatchMoveResponse)
+def _select_batch(request: BatchMoveRequest) -> BatchMoveResponse:
+    """Construct, search and validate in the admitted worker."""
+    start_time = time.monotonic()
+    from app.ai.factory import create_mcts
+    from app.ai.mcts_tree import _move_key
+    from app.rules.default_engine import DefaultRulesEngine
+    from app.utils.torch_utils import cuda_tree_enabled
+
+    device = request.device.lower()
+    if device not in {"cpu", "auto", "cuda"}:
+        raise HTTPException(status_code=422, detail="Expected cpu, auto or cuda")
+    if device == "cuda" and not cuda_tree_enabled():
+        raise HTTPException(status_code=503, detail="CUDA unavailable for batch search")
+
+    # Validate mode
+    mode = request.mode.lower()
+    if mode not in ("batch", "tensor"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid mode '{mode}'. Must be 'batch' or 'tensor'."
+        )
+
+    # Create the appropriate MCTS instance
+    mcts = create_mcts(
+        board_type=request.game_states[0].board.type,
+        num_players=len(request.game_states[0].players),
+        mode=mode,
+        device=device,
+        simulation_budget=request.simulation_budget,
+        batch_size=len(request.game_states),
+        eval_mode="heuristic",  # Fast mode for batch processing
+    )
+
+    if mode == "tensor":
+        moves, _ = mcts.search_batch(request.game_states, None)
+    else:
+        moves = mcts.select_moves_batch(request.game_states)
+
+    thinking_time_ms = int((time.monotonic() - start_time) * 1000)
+    games_processed = len(request.game_states)
+    throughput = games_processed / max(0.001, time.monotonic() - start_time)
+
+    # Build response items
+    move_items = []
+    rules = DefaultRulesEngine()
+    for idx, (state, move) in enumerate(zip(request.game_states, moves, strict=True)):
+        if state.game_status == GameStatus.ACTIVE:
+            if move is None or not any(
+                _move_key(move) == _move_key(legal)
+                for legal in rules.get_valid_moves(state, state.current_player)
+            ):
+                raise ValueError(f"Missing or invalid batch move at index {idx}")
+        elif move is not None:
+            raise ValueError(f"Unexpected batch move for finished game {idx}")
+        move_items.append(BatchMoveItem(
+            move=move,
+            evaluation=0.0,  # Batch mode doesn't compute per-game evaluation
+            game_index=idx,
+        ))
+
+    logger.info(
+        "Batch AI moves: mode=%s, games=%d, time=%dms, throughput=%.1f games/sec",
+        mode,
+        games_processed,
+        thinking_time_ms,
+        throughput,
+    )
+
+    return BatchMoveResponse(
+        moves=move_items,
+        total_thinking_time_ms=thinking_time_ms,
+        games_processed=games_processed,
+        mode=mode,
+        throughput_games_per_sec=throughput,
+        device=str(mcts.device),
+        eval_mode="heuristic",
+        difficulty_applied=False,
+        evaluation_available=False,
+    )
+
+@app.post("/ai/moves_batch", response_model=BatchMoveResponse, name="get_ai_moves_batch")
+async def _serve_batch(request: BatchMoveRequest, connection: Request):
+    """Select heuristic moves in input order. Use /ai/move for the ladder."""
+    return await _while_connected(connection, get_ai_moves_batch(request))
+
+
 async def get_ai_moves_batch(request: BatchMoveRequest):
+    """Select heuristic search moves in input order. No ladder model is used.
+
+    Both interfaces share the same real-rules search. Evaluation is a numeric
+    placeholder for backwards compatibility. Use /ai/move for ladder play.
     """
-    Get AI-selected moves for multiple game states in a single batched call.
-
-    This endpoint uses GPU-accelerated batch processing for maximum throughput.
-    Ideal for:
-    - Gauntlet evaluation (running many games in parallel)
-    - Tournament simulations
-    - Multi-game spectator mode
-
-    Modes:
-    - 'batch': BatchedGumbelMCTS - Batched NN evaluation, 3-4x speedup
-    - 'tensor': MultiTreeMCTS - Full GPU tree, 6,671x speedup (best for selfplay)
-
-    Args:
-        request: BatchMoveRequest with list of game states and configuration.
-
-    Returns:
-        BatchMoveResponse with moves for all games and throughput metrics.
-    """
-    start_time = time.time()
-
     try:
-        from app.ai.factory import create_mcts
-
-        # Determine board type from first game state
-        board_type = "square8"  # Default
-        if request.game_states:
-            first_board = getattr(request.game_states[0], "board", None)
-            if first_board:
-                board_type_attr = getattr(first_board, "type", None)
-                if board_type_attr:
-                    board_type = board_type_attr.value if hasattr(board_type_attr, "value") else str(board_type_attr)
-
-        # Determine number of players
-        num_players = 2  # Default
-        if request.game_states:
-            players = getattr(request.game_states[0], "players", None)
-            if players:
-                num_players = len(players)
-
-        # Validate mode
-        mode = request.mode.lower()
-        if mode not in ("batch", "tensor"):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid mode '{mode}'. Must be 'batch' or 'tensor'."
-            )
-
-        # Create the appropriate MCTS instance
-        mcts = create_mcts(
-            board_type=board_type,
-            num_players=num_players,
-            mode=mode,
-            device=request.device,
-            simulation_budget=request.simulation_budget,
-            batch_size=len(request.game_states),
-            eval_mode="heuristic",  # Fast mode for batch processing
+        slot = _move_capacity.reserve_many(
+            (state.id, state.current_player) for state in request.game_states
         )
-
-        # Get moves based on mode
-        if mode == "tensor":
-            # MultiTreeMCTS returns (moves, policies)
-            moves_result, _ = await asyncio.wait_for(
-                asyncio.to_thread(
-                    mcts.search_batch,
-                    request.game_states,
-                    None,  # neural_net=None for heuristic mode
-                ),
-                timeout=AI_OPERATION_TIMEOUT * 2,  # Allow more time for batch
-            )
-            moves = moves_result
-        else:
-            # BatchedGumbelMCTS returns list of moves
-            moves = await asyncio.wait_for(
-                asyncio.to_thread(
-                    mcts.select_moves_batch,
-                    request.game_states,
-                ),
-                timeout=AI_OPERATION_TIMEOUT * 2,
-            )
-
-        thinking_time_ms = int((time.time() - start_time) * 1000)
-        games_processed = len(request.game_states)
-        throughput = games_processed / max(0.001, time.time() - start_time)
-
-        # Build response items
-        move_items = []
-        for idx, move in enumerate(moves):
-            move_items.append(BatchMoveItem(
-                move=move,
-                evaluation=0.0,  # Batch mode doesn't compute per-game evaluation
-                game_index=idx,
-            ))
-
-        logger.info(
-            "Batch AI moves: mode=%s, games=%d, time=%dms, throughput=%.1f games/sec",
-            mode,
-            games_processed,
-            thinking_time_ms,
-            throughput,
+    except MoveBusy as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"}) from exc
+    try:
+        return await asyncio.wait_for(
+            slot.run(_select_batch, request), timeout=AI_OPERATION_TIMEOUT * 2
         )
-
-        return BatchMoveResponse(
-            moves=move_items,
-            total_thinking_time_ms=thinking_time_ms,
-            games_processed=games_processed,
-            mode=mode,
-            throughput_games_per_sec=throughput,
-        )
-
     except asyncio.TimeoutError:
         raise HTTPException(
             status_code=504,
@@ -2011,6 +2182,8 @@ async def get_ai_moves_batch(request: BatchMoveRequest):
     except Exception as e:
         logger.error("Error generating batch AI moves: %s", str(e), exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
+    finally:
+        slot.close()
 
 
 @app.post("/ai/evaluate", response_model=EvaluationResponse)
@@ -2096,7 +2269,7 @@ async def evaluate_position_multi(request: PositionEvaluationRequest):
         # remaining fast enough for live usage. Stronger engines
         # (Minimax/Descent+NN) can be plugged in behind the same contract
         # later.
-        engine_profile = request.engine_profile or "heuristic_v1_d5"
+        engine_profile = "heuristic_v1_d5"
         base_seed = _select_effective_eval_seed(state, request.random_seed)
 
         raw_total: dict[int, float] = {}
@@ -2122,7 +2295,7 @@ async def evaluate_position_multi(request: PositionEvaluationRequest):
             ai = HeuristicAI(player_number, config)
 
             breakdown = ai.get_evaluation_breakdown(state)
-            total = float(breakdown.get("total", ai.evaluate_position(state)))
+            total = float(breakdown["total"] if "total" in breakdown else ai.evaluate_position(state))
             territory = float(breakdown.get("territory", 0.0))
             eliminated_rings = float(breakdown.get("eliminated_rings", 0.0))
 
@@ -2243,6 +2416,90 @@ async def evaluate_move(request: RulesEvalRequest):
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
 
 
+_HEX_BOARD_TYPES = (BoardType.HEX8, BoardType.HEXAGONAL)
+
+
+def _choice_board_is_hex(
+    game_state: GameState | None,
+    positions: list[Position],
+) -> bool:
+    """Hex board when the state says so, else when any position has a z."""
+    if game_state is not None:
+        return game_state.board.type in _HEX_BOARD_TYPES
+    return any(getattr(p, "z", None) is not None for p in positions)
+
+
+def _choice_board_centre(
+    game_state: GameState | None,
+    positions: list[Position],
+) -> tuple[float, float, float]:
+    """Geometric centre of the board, in the board's own coordinates.
+
+    Hex boards use cube coordinates centred on (0, 0, 0). Square boards run
+    0..size-1, so the centre is ((size-1)/2, (size-1)/2). Without a game
+    state the square size is inferred from the coordinates (any coordinate
+    above 7 means square19, else square8).
+    """
+    if _choice_board_is_hex(game_state, positions):
+        return (0.0, 0.0, 0.0)
+    if game_state is not None and game_state.board.size:
+        size = int(game_state.board.size)
+    else:
+        biggest = max((max(p.x, p.y) for p in positions), default=0)
+        size = 19 if biggest > 7 else 8
+    half = (size - 1) / 2.0
+    return (half, half, 0.0)
+
+
+def _choice_distance(
+    a: Position,
+    b: Position | tuple[float, float, float],
+    is_hex: bool,
+) -> float:
+    """Board distance: hex cube distance on hex boards, Manhattan on square.
+
+    The hex distance is max(|dx|, |dy|, |dz|), i.e. half of
+    |dx| + |dy| + |dz|; using the plain sum doubled every hex distance.
+    """
+    if isinstance(b, tuple):
+        bx, by, bz = b
+    else:
+        bx, by = float(b.x), float(b.y)
+        bz = float(b.z) if b.z is not None else (-bx - by if is_hex else 0.0)
+    ax, ay = float(a.x), float(a.y)
+    az = float(a.z) if a.z is not None else (-ax - ay if is_hex else 0.0)
+    if is_hex:
+        return max(abs(ax - bx), abs(ay - by), abs(az - bz))
+    return abs(ax - bx) + abs(ay - by)
+
+
+def _line_reward_prefers_elimination(
+    game_state: GameState | None,
+    player_number: int,
+) -> bool:
+    """Option 1 eliminates one of the player's rings, credited to the player
+    toward ring victory. Take it when that elimination wins the game or the
+    player already leads in eliminated rings; otherwise keep the rings
+    (Option 2). Without a game state there is nothing to judge by."""
+    if game_state is None:
+        return False
+    me = next(
+        (p for p in game_state.players if p.player_number == player_number),
+        None,
+    )
+    if me is None:
+        return False
+    threshold = getattr(game_state, "victory_threshold", None)
+    if threshold and me.eliminated_rings + 1 >= threshold:
+        return True
+    others = [
+        p.eliminated_rings
+        for p in game_state.players
+        if p.player_number != player_number
+    ]
+    return bool(others) and me.eliminated_rings > max(others)
+
+
 @app.post(
     "/ai/choice/line_reward_option",
     response_model=LineRewardChoiceResponse,
@@ -2250,12 +2507,13 @@ async def evaluate_move(request: RulesEvalRequest):
 async def choose_line_reward_option(request: LineRewardChoiceRequest):
     """Select a line reward option for an AI-controlled player.
 
-    For now this mirrors the TypeScript AIInteractionHandler heuristic by
-    preferring Option 2 (minimum collapse, no elimination) when it is
-    available, falling back to the first option. The endpoint is
-    intentionally simple but carries enough metadata (difficulty,
-    ai_type, optional game_state) to be extended later without breaking
-    the contract.
+    Option 1 (collapse all, eliminate one of the player's rings) is chosen
+    when the game state shows that elimination wins the game or the player
+    leads in eliminated rings (see ``_line_reward_prefers_elimination``).
+    Otherwise this keeps the TypeScript AIInteractionHandler heuristic:
+    Option 2 (minimum collapse, no elimination) when available, else the
+    first option. The TS server currently sends no game state, so without
+    one the old behaviour applies.
     """
     try:
         ai_type = request.ai_type or _select_ai_type(request.difficulty)
@@ -2264,6 +2522,13 @@ async def choose_line_reward_option(request: LineRewardChoiceRequest):
             # Default conservatively to Option 2 semantics when no
             # options are provided, mirroring the TypeScript fallback.
             selected = LineRewardChoiceOption.OPTION_2
+        elif (
+            LineRewardChoiceOption.OPTION_1 in request.options
+            and _line_reward_prefers_elimination(
+                request.game_state, request.player_number
+            )
+        ):
+            selected = LineRewardChoiceOption.OPTION_1
         elif LineRewardChoiceOption.OPTION_2 in request.options:
             selected = LineRewardChoiceOption.OPTION_2
         else:
@@ -2382,10 +2647,10 @@ async def choose_region_order_option(request: RegionOrderChoiceRequest):
                     ) != request.player_number:
                         enemy_players.add(p.player_number)
 
-            def _manhattan(a: Position, b: Position) -> int:
-                az = a.z or 0
-                bz = b.z or 0
-                return abs(a.x - b.x) + abs(a.y - b.y) + abs(az - bz)
+            is_hex = _choice_board_is_hex(
+                request.game_state,
+                [o.representative_position for o in request.options],
+            )
 
             def score_region(option: RegionOrderChoiceOption) -> float:
                 # Base: region size.
@@ -2403,7 +2668,9 @@ async def choose_region_order_option(request: RegionOrderChoiceRequest):
                 for stack in board.stacks.values():
                     if stack.controlling_player not in enemy_players:
                         continue
-                    dist = _manhattan(stack.position, centre)
+                    # Hex boards: true cube distance (|dx|+|dy|+|dz| was
+                    # twice it, so the radius covered half the intended area).
+                    dist = _choice_distance(stack.position, centre, is_hex)
                     if dist <= radius:
                         # Closer stacks contribute more; ensure we
                         # never divide by zero.
@@ -2497,8 +2764,10 @@ async def choose_capture_direction_option(
     This mirrors the TypeScript AIInteractionHandler heuristic:
 
     - Prefer options with the highest capturedCapHeight.
-    - Break ties by choosing the landingPosition closest to a rough
-      board centre estimate using Manhattan distance.
+    - Break ties by choosing the landingPosition closest to the board
+      centre (Manhattan distance on square boards, cube distance on hex).
+      The centre used to be the first option's own landing square, so
+      every tie went to option 0.
     """
     try:
         ai_type = request.ai_type or _select_ai_type(request.difficulty)
@@ -2509,36 +2778,27 @@ async def choose_capture_direction_option(
                 detail="capture_direction choice has no options",
             )
 
-        def _estimate_centre(reference: Position) -> Position:
-            # Simple heuristic centre; we do not currently need full board
-            # config here.
-            return Position(
-                x=reference.x,
-                y=reference.y,
-                z=getattr(reference, "z", None),
-            )
+        positions = [o.landing_position for o in request.options]
+        is_hex = _choice_board_is_hex(request.game_state, positions)
+        centre = _choice_board_centre(request.game_state, positions)
 
-        def _manhattan(a: Position, b: Position) -> int:
-            az = getattr(a, "z", 0) or 0
-            bz = getattr(b, "z", 0) or 0
-            return abs(a.x - b.x) + abs(a.y - b.y) + abs(az - bz)
-
-        centre = _estimate_centre(request.options[0].landing_position)
+        def _dist_to_centre(a: Position, b: tuple[float, float, float]) -> float:
+            return _choice_distance(a, b, is_hex)
 
         selected: CaptureDirectionChoiceOption = request.options[0]
         best_cap = selected.captured_cap_height
-        best_dist = _manhattan(selected.landing_position, centre)
+        best_dist = _dist_to_centre(selected.landing_position, centre)
 
         for opt in request.options[1:]:
             cap = opt.captured_cap_height
             if cap > best_cap:
                 selected = opt
                 best_cap = cap
-                best_dist = _manhattan(opt.landing_position, centre)
+                best_dist = _dist_to_centre(opt.landing_position, centre)
                 continue
 
             if cap == best_cap:
-                dist = _manhattan(opt.landing_position, centre)
+                dist = _dist_to_centre(opt.landing_position, centre)
                 if dist < best_dist:
                     selected = opt
                     best_dist = dist
@@ -2785,6 +3045,62 @@ def _resolve_latest_checkpoint(models_dir: "Path", model_id: str) -> dict[str, A
     }
 
 
+# Only the specific tier selected for play runs a short search. Serialize
+# initializations and key the result by artifact identity and search mode.
+_probe_lock = threading.Lock()
+_probe_cache: dict[tuple, tuple[float, bool]] = {}
+
+
+def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
+    from .ai.mcts_tree import _move_key
+    from .training.initial_state import create_initial_state
+
+    mode = os.getenv("RINGRIFT_GUMBEL_TREE_EVAL_MODE", "").strip().lower() or (
+        "nn" if tier.difficulty >= 10 else "hybrid"
+    )
+    key = (tier.board_type, tier.num_players, tier.difficulty, tier.ai_type, tier.model_id,
+           path, digest, tier.heuristic_profile_id, mode)
+    with _probe_lock:
+        previous = _probe_cache.get(key)
+        if previous and time.monotonic() - previous[0] < (600 if previous[1] else 30):
+            return previous[1]
+        passed = False
+        try:
+            nnue = tier.ai_type == AIType.MINIMAX
+            config = AIConfig(
+                difficulty=tier.difficulty, randomness=0, think_time=200, rngSeed=1,
+                heuristic_profile_id=tier.heuristic_profile_id,
+                nn_model_id=tier.model_id if nnue else str(path.resolve()),
+                use_neural_net=True, allow_fresh_weights=False, num_players=tier.num_players,
+                use_gpu_tree=tier.ai_type == AIType.GUMBEL_MCTS,
+                gpu_tree_eval_mode=mode, gumbel_simulation_budget=16,
+            )
+            ai = _create_ai_instance(tier.ai_type, 1, config, board_type=tier.board_type)
+            state = create_initial_state(board_type=tier.board_type, num_players=tier.num_players)
+            with observe_search() as evidence, selection_deadline(config.think_time):
+                move = ai.select_move(state)
+            backend = ai.nnue_evaluator.model if nnue and ai.use_nnue else getattr(ai, "neural_net", None)
+            actual = getattr(backend, "loaded_checkpoint_path", None)
+            passed = bool(
+                not evidence.failure
+                and (evidence.nnue_forward_passes > 0 if nnue else evidence.cnn_forward_passes > 0)
+                and actual
+                and Path(actual).resolve() == path.resolve()
+                and getattr(backend, "loaded_checkpoint_sha256", None) == digest
+                and checkpoint_digest(path) == digest
+                and checksum_matches(path, digest)
+                and move is not None
+                and any(_move_key(m) == _move_key(move) for m in GameEngine.get_valid_moves(state, 1))
+            )
+        except Exception:
+            logger.warning("AI tier probe failed for %s/%sp/D%s", tier.board_type.value,
+                           tier.num_players, tier.difficulty, exc_info=True)
+        if len(_probe_cache) >= 256:
+            _probe_cache.pop(next(iter(_probe_cache)))
+        _probe_cache[key] = time.monotonic(), passed
+        return passed
+
+
 @app.get("/internal/ladder/health")
 async def ladder_health(
     board_type: str | None = None,
@@ -2794,18 +3110,16 @@ async def ladder_health(
     """Report effective ladder tiers and artifact availability.
 
     This endpoint is designed for validating training→promotion→deployment
-    wiring. It does not load models; it only reports configuration + file
-    presence metadata.
+    wiring. Only a request for a specific board, seat count and level
+    runs a short search. Inventory and container probes stay lightweight.
     """
     from pathlib import Path
-
-    from .ai.nnue import get_nnue_model_path
 
     base_tiers = list_ladder_tiers()
 
     requested_board = board_type.strip().lower() if board_type else None
     if requested_board:
-        allowed = {"square8", "square19", "hexagonal"}
+        allowed = {board.value for board in BoardType}
         if requested_board not in allowed:
             raise HTTPException(
                 status_code=400,
@@ -2833,7 +3147,7 @@ async def ladder_health(
     missing_nnue = 0
     missing_nn = 0
 
-    combos = sorted({(t.board_type, t.num_players) for t in base_tiers}, key=lambda x: (x[0].value, x[1]))
+    combos = [(board, count) for board in BoardType for count in (2, 3, 4)]
 
     def _board_matches(tier_board_value: str) -> bool:
         return requested_board is None or tier_board_value.lower() == requested_board
@@ -2844,30 +3158,27 @@ async def ladder_health(
     def _difficulty_matches(level: int) -> bool:
         return difficulty is None or level == difficulty
 
-    # Synthesize D1 entries so callers can validate the full 1–10 ladder surface.
-    if _difficulty_matches(1):
-        profile = _get_difficulty_profile(1)
-        for bt, np in combos:
-            if not (_board_matches(bt.value) and _players_matches(np)):
+    configured = {(t.board_type, t.num_players, t.difficulty) for t in base_tiers}
+    for bt, np in combos:
+        if not (_board_matches(bt.value) and _players_matches(np)):
+            continue
+        for level in range(1, 11):
+            if (bt, np, level) in configured or not _difficulty_matches(level):
                 continue
-            tiers.append(
-                {
-                    "difficulty": 1,
-                    "board_type": bt.value,
-                    "num_players": np,
-                    "ai_type": profile["ai_type"].value,
-                    "use_neural_net": bool(profile.get("use_neural_net", False)),
-                    "randomness": float(profile["randomness"]),
-                    "think_time_ms": int(profile["think_time_ms"]),
-                    "model_id": None,
-                    "heuristic_profile_id": None,
-                    "overridden": False,
-                    "artifacts": {},
-                }
-            )
+            profile = _get_difficulty_profile(level)
+            tiers.append({
+                "difficulty": level, "board_type": bt.value, "num_players": np,
+                "ai_type": profile["ai_type"].value,
+                "availability": "available" if level == 1 else "unconfigured",
+                "use_neural_net": bool(profile.get("use_neural_net", False)),
+                "randomness": float(profile["randomness"]),
+                "think_time_ms": int(profile["think_time_ms"]),
+                "model_id": None, "heuristic_profile_id": None,
+                "overridden": False, "artifacts": {},
+            })
 
     for base in base_tiers:
-        if not _difficulty_matches(base.difficulty):
+        if not 1 <= base.difficulty <= 10 or not _difficulty_matches(base.difficulty):
             continue
         if not (_board_matches(base.board_type.value) and _players_matches(base.num_players)):
             continue
@@ -2893,32 +3204,33 @@ async def ladder_health(
                 "source": "trained" if heuristic_profile_id in _trained_profiles else "built_in",
             }
 
-        if effective.ai_type == AIType.MINIMAX and effective.use_neural_net:
-            nnue_model_id = effective.model_id
-            nnue_path = get_nnue_model_path(
-                board_type=effective.board_type,
-                num_players=effective.num_players,
-                model_id=nnue_model_id,
-            )
-            nnue_stat = _safe_file_stat(nnue_path)
-            if not nnue_stat.get("exists"):
-                missing_nnue += 1
-            artifacts["nnue"] = {
-                "model_id": nnue_model_id,
-                "file": nnue_stat,
-                "root_present": nnue_dir.exists(),
-            }
-
-        if (
-            effective.ai_type in (AIType.MCTS, AIType.DESCENT, AIType.GUMBEL_MCTS)
-            and effective.use_neural_net
-            and effective.model_id
-        ):
-            resolved = _resolve_latest_checkpoint(models_dir, effective.model_id)
-            chosen = resolved.get("chosen")
-            if not chosen or not chosen.get("exists"):
-                missing_nn += 1
-            artifacts["neural_net"] = resolved
+        availability = "available"
+        if heuristic_profile_id and not available:
+            availability = "missing_profile"
+        if effective.use_neural_net:
+            path = serving_path(models_dir, effective)
+            digest = await asyncio.to_thread(checkpoint_digest, path) if path else None
+            artifact_stat = _safe_file_stat(path) if path else None
+            if effective.ai_type == AIType.MINIMAX:
+                missing_nnue += int(not digest)
+                artifacts["nnue"] = {"model_id": effective.model_id,
+                                     "file": artifact_stat, "root_present": nnue_dir.exists()}
+            else:
+                missing_nn += int(not digest)
+                artifacts["neural_net"] = {"model_id": effective.model_id,
+                                           "chosen": artifact_stat, "match_count": int(bool(digest))}
+            # A file alone does not prove successful loading or strength.
+            availability = "unverified" if digest else "missing_checkpoint"
+            if digest in QUARANTINED:
+                availability = "quarantined"
+            elif digest and not await asyncio.to_thread(checksum_matches, path, digest):
+                availability = "checksum_mismatch"
+            elif digest and requested_board and num_players and difficulty:
+                loaded = await asyncio.to_thread(verify_checkpoint, path, digest, effective)
+                availability = "available" if loaded else "load_failed"
+            if heuristic_profile_id and not available:
+                availability = "missing_profile"
+            artifacts["sha256"] = digest
 
         tiers.append(
             {
@@ -2931,6 +3243,7 @@ async def ladder_health(
                 "think_time_ms": int(effective.think_time_ms),
                 "model_id": effective.model_id,
                 "heuristic_profile_id": effective.heuristic_profile_id,
+                "availability": availability,
                 "overridden": overridden,
                 "artifacts": artifacts,
             }
@@ -3071,6 +3384,30 @@ def _get_difficulty_profile(difficulty: int) -> DifficultyProfile:
         effective = difficulty
 
     return _CANONICAL_DIFFICULTY_PROFILES[effective]
+
+
+def _generic_profile_use_neural_net(
+    profile: DifficultyProfile,
+    ai_type: AIType,
+    num_players: int | None,
+) -> bool:
+    """Neural flag for a request with no board-specific ladder tier.
+
+    The generic profiles are the square8 2-player ladder. Their level 4
+    runs minimax with NNUE; with 3-4 players that would load the 3-4p
+    NNUE, which lost to the hand-written evaluation on square8 (15 Dec
+    2026: 30% of 3p games vs fair 33%, 14% of 4p vs fair 25%). So minimax
+    for 3-4 players uses the hand-written evaluation here.
+    """
+    use_nn = bool(profile.get("use_neural_net", False))
+    if use_nn and ai_type == AIType.MINIMAX and (num_players or 0) >= 3:
+        logger.info(
+            "No ladder tier for this %s-player request; minimax uses the "
+            "hand-written evaluation instead of the 3-4p NNUE",
+            num_players,
+        )
+        return False
+    return use_nn
 
 
 def _select_ai_type(difficulty: int) -> AIType:

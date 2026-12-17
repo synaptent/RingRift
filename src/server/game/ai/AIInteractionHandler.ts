@@ -118,7 +118,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
     // player and the AI is running in `service` mode. Any errors
     // (including missing config or service failures) are swallowed
     // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber);
+    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
     const mode = config?.mode ?? 'service';
 
     if (mode === 'service') {
@@ -134,7 +134,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.playerNumber,
           null,
           choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined
+          tokenSource ? { token: tokenSource.token } : undefined,
+          choice.gameId
         );
 
         if (choice.options.includes(selected)) {
@@ -207,7 +208,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
     // player and the AI is running in `service` mode. Any errors
     // (including missing config or service failures) are swallowed
     // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber);
+    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
     const mode = config?.mode ?? 'service';
 
     if (mode === 'service') {
@@ -215,7 +216,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         const selected = await globalAIEngine.getLineRewardChoice(
           choice.playerNumber,
           null,
-          choice.options
+          choice.options,
+          choice.gameId
         );
 
         // Defensive: ensure the returned option is one of the original
@@ -296,7 +298,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
     // player and the AI is running in `service` mode. Any errors
     // (including missing config or service failures) are swallowed
     // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber);
+    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
     const mode = config?.mode ?? 'service';
 
     if (mode === 'service') {
@@ -312,7 +314,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.playerNumber,
           null,
           choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined
+          tokenSource ? { token: tokenSource.token } : undefined,
+          choice.gameId
         );
 
         // Defensive: ensure the returned option is one of the original
@@ -400,7 +403,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
     // player and the AI is running in `service` mode. Any errors
     // (including missing config or service failures) are swallowed
     // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber);
+    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
     const mode = config?.mode ?? 'service';
 
     if (mode === 'service') {
@@ -416,7 +419,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.playerNumber,
           null,
           choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined
+          tokenSource ? { token: tokenSource.token } : undefined,
+          choice.gameId
         );
 
         // Defensive: ensure the returned option is one of the original
@@ -511,7 +515,7 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
     // player and the AI is running in `service` mode. Any errors
     // (including missing config or service failures) are swallowed
     // and we fall back to the local heuristic below.
-    const config = globalAIEngine.getAIConfig(choice.playerNumber);
+    const config = globalAIEngine.getAIConfig(choice.playerNumber, choice.gameId);
     const mode = config?.mode ?? 'service';
 
     if (mode === 'service') {
@@ -527,7 +531,8 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.playerNumber,
           null,
           choice.options,
-          tokenSource ? { token: tokenSource.token } : undefined
+          tokenSource ? { token: tokenSource.token } : undefined,
+          choice.gameId
         );
 
         if (choice.options.includes(selected)) {

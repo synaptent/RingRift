@@ -1,26 +1,3233 @@
 {
   "version": "v2",
-  "generated": "2025-12-01T08:02:22.549Z",
-  "count": 7,
+  "generated": "2026-12-16T07:46:00.000Z",
+  "count": 24,
   "categories": ["territory_processing", "edge_case"],
   "vectors": [
     {
-      "id": "forced_elimination.monotone_chain.step1.square8",
+      "id": "forced_elimination.rotation.skip_eliminated.square8",
       "version": "v2",
-      "category": "territory_processing",
-      "description": "Monotone forced-elimination chain, step 1 (square8)",
+      "category": "edge_case",
+      "description": "P2 has no rings anywhere. Skip the seat at rotation. Record place_ring.",
       "tags": [
-        "territory_processing",
+        "edge_case",
         "orchestrator",
-        "parity",
-        "monotone_chain",
-        "forced_elimination"
+        "rotation",
+        "sequence:forced_elimination.rotation.skip_eliminated.square8"
       ],
       "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.541Z",
+      "createdAt": "2026-12-16T06:15:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-forced-elim-monotone-square8",
+          "gameId": "forced_elimination.rotation.skip_eliminated.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 18,
+              "3": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 18,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "ring_placement",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 24,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 18,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.rotation.skip_eliminated.square8",
+          "type": "place_ring",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "placementCount": 1,
+          "placedOnStack": false,
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "movement",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.anm_guard.hexagonal",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Only the trapped stack can pay forced elimination.",
+      "tags": ["forced_elimination", "anm"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.anm_guard.hexagonal",
+          "board": {
+            "type": "hexagonal",
+            "size": 25,
+            "stacks": {
+              "0,0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rings": [1, 1],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              },
+              "0,3,-3": {
+                "position": {
+                  "x": 0,
+                  "y": 3,
+                  "z": -3
+                },
+                "rings": [2, 1],
+                "stackHeight": 2,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {
+              "-1,0,1": 2,
+              "-1,1,0": 2,
+              "0,-1,1": 2,
+              "0,1,-1": 2,
+              "1,-1,0": 2,
+              "1,0,-1": 2
+            },
+            "eliminatedRings": {
+              "1": 93,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 95,
+              "eliminatedRings": 93,
+              "territorySpaces": 6,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "forced_elimination",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 96,
+          "territoryVictoryThreshold": 235,
+          "totalRingsInPlay": 192,
+          "totalRingsEliminated": 93,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.anm_guard.hexagonal",
+          "type": "forced_elimination",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 2
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "capHeight": 2,
+            "totalHeight": 2
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 0,
+          "collapsedCount": 6,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 2,
+          "player2RingsInHand": 95,
+          "player2EliminatedRings": 93
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 1 has an eight-ring stack, no landing and no reserves. Record no_placement_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [1, 1, 1, 1, 1, 1, 1, 1],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 1
+              },
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 10,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "ring_placement",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 40,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+          "type": "no_placement_action",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "movement",
+          "gameStatus": "active",
+          "stackCount": 4,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 10,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 1 has an eight-ring stack, no landing and no reserves. Record no_movement_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [1, 1, 1, 1, 1, 1, 1, 1],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 1
+              },
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 10,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "movement",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 40,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+          "type": "no_movement_action",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "gameStatus": "active",
+          "stackCount": 4,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 10,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 1 has an eight-ring stack, no landing and no reserves. Record no_line_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [1, 1, 1, 1, 1, 1, 1, 1],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 1
+              },
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 10,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 3,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 40,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_line_action",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 3
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "forced_elimination",
+          "gameStatus": "active",
+          "stackCount": 4,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 10,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step1.square8",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 1 has an eight-ring stack, no landing and no reserves. Record forced_elimination.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [1, 1, 1, 1, 1, 1, 1, 1],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 1
+              },
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 10,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "forced_elimination",
+          "turnNumber": 4,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 40,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.step1.square8",
+          "type": "forced_elimination",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 8
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "capHeight": 8,
+            "totalHeight": 8
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 4
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 3,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 8,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 2 has an eight-ring stack, no landing and no reserves. Record no_placement_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "turnNumber": 5,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 48,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+          "type": "no_placement_action",
+          "player": 2,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 5
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "movement",
+          "gameStatus": "active",
+          "stackCount": 3,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 2 has an eight-ring stack, no landing and no reserves. Record no_movement_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 2,
+          "currentPhase": "movement",
+          "turnNumber": 6,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 48,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+          "type": "no_movement_action",
+          "player": 2,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 6
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "line_processing",
+          "gameStatus": "active",
+          "stackCount": 3,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 2 has an eight-ring stack, no landing and no reserves. Record no_line_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 2,
+          "currentPhase": "line_processing",
+          "turnNumber": 7,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 6
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 48,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_line_action",
+          "player": 2,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 7
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "forced_elimination",
+          "gameStatus": "active",
+          "stackCount": 3,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 10
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.step2.square8",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 2 has an eight-ring stack, no landing and no reserves. Record forced_elimination.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,0": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "rings": [2, 2, 2, 2, 2, 2, 2, 2],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 2
+              },
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 10,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 2,
+          "currentPhase": "forced_elimination",
+          "turnNumber": 8,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 6
+            },
+            {
+              "type": "no_line_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 7
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 48,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.step2.square8",
+          "type": "forced_elimination",
+          "player": 2,
+          "to": {
+            "x": 7,
+            "y": 0
+          },
+          "eliminatedRings": [
+            {
+              "player": 2,
+              "count": 8
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 7,
+              "y": 0
+            },
+            "capHeight": 8,
+            "totalHeight": 8
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 8
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 3,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 8,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 18
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.final.square8.no_placement_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 3 has an eight-ring stack, no landing and no reserves. Record no_placement_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 18,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 3,
+          "currentPhase": "ring_placement",
+          "turnNumber": 9,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 6
+            },
+            {
+              "type": "no_line_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 7
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8",
+              "type": "forced_elimination",
+              "player": 2,
+              "to": {
+                "x": 7,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 2,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 8
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 56,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.final.square8.no_placement_action",
+          "type": "no_placement_action",
+          "player": 3,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 9
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 3,
+          "currentPhase": "movement",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 18
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.final.square8.no_movement_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 3 has an eight-ring stack, no landing and no reserves. Record no_movement_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 18,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 3,
+          "currentPhase": "movement",
+          "turnNumber": 10,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 6
+            },
+            {
+              "type": "no_line_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 7
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8",
+              "type": "forced_elimination",
+              "player": 2,
+              "to": {
+                "x": 7,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 2,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 8
+            },
+            {
+              "id": "forced_elimination.monotone_chain.final.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 3,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 9
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 56,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.final.square8.no_movement_action",
+          "type": "no_movement_action",
+          "player": 3,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 10
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 3,
+          "currentPhase": "line_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 18
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.final.square8.no_line_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 3 has an eight-ring stack, no landing and no reserves. Record no_line_action.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 18,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 3,
+          "currentPhase": "line_processing",
+          "turnNumber": 11,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 6
+            },
+            {
+              "type": "no_line_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 7
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8",
+              "type": "forced_elimination",
+              "player": 2,
+              "to": {
+                "x": 7,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 2,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 8
+            },
+            {
+              "id": "forced_elimination.monotone_chain.final.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 3,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 9
+            },
+            {
+              "id": "forced_elimination.monotone_chain.final.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 3,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 10
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 56,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_line_action",
+          "player": 3,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "id": "forced_elimination.monotone_chain.final.square8.no_line_action",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 11
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 3,
+          "currentPhase": "forced_elimination",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 18
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.monotone_chain.final.square8",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "Seat 3 has an eight-ring stack, no landing and no reserves. Record forced_elimination.",
+      "tags": ["forced_elimination", "blocked_rotation", "orchestrator"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.monotone_chain",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "0,7": {
+                "position": {
+                  "x": 0,
+                  "y": 7
+                },
+                "rings": [3, 3, 3, 3, 3, 3, 3, 3],
+                "stackHeight": 8,
+                "capHeight": 8,
+                "controllingPlayer": 3
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [4],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 4
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 18,
+              "2": 18,
+              "3": 10,
+              "4": 10
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 18,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 0,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 4,
+              "ringsInHand": 7,
+              "eliminatedRings": 10,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 3,
+          "currentPhase": "forced_elimination",
+          "turnNumber": 12,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 2
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step1.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step1.square8",
+              "type": "forced_elimination",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 1,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 5
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 6
+            },
+            {
+              "type": "no_line_action",
+              "player": 2,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.step2.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 7
+            },
+            {
+              "id": "forced_elimination.monotone_chain.step2.square8",
+              "type": "forced_elimination",
+              "player": 2,
+              "to": {
+                "x": 7,
+                "y": 0
+              },
+              "eliminatedRings": [
+                {
+                  "player": 2,
+                  "count": 8
+                }
+              ],
+              "eliminationFromStack": {
+                "position": {
+                  "x": 7,
+                  "y": 0
+                },
+                "capHeight": 8,
+                "totalHeight": 8
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 8
+            },
+            {
+              "id": "forced_elimination.monotone_chain.final.square8.no_placement_action",
+              "type": "no_placement_action",
+              "player": 3,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 9
+            },
+            {
+              "id": "forced_elimination.monotone_chain.final.square8.no_movement_action",
+              "type": "no_movement_action",
+              "player": 3,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 10
+            },
+            {
+              "type": "no_line_action",
+              "player": 3,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.monotone_chain.final.square8.no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 11
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 30,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 72,
+          "totalRingsEliminated": 56,
+          "territoryVictoryMinimum": 17,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.monotone_chain.final.square8",
+          "type": "forced_elimination",
+          "player": 3,
+          "to": {
+            "x": 0,
+            "y": 7
+          },
+          "eliminatedRings": [
+            {
+              "player": 3,
+              "count": 8
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 0,
+              "y": 7
+            },
+            "capHeight": 8,
+            "totalHeight": 8
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 12
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 4,
+          "currentPhase": "game_over",
+          "gameStatus": "completed",
+          "stackCount": 1,
+          "markerCount": 0,
+          "collapsedCount": 0,
+          "sInvariantDelta": 8,
+          "player1RingsInHand": 0,
+          "player1EliminatedRings": 18,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 18,
+          "victoryWinner": 4
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.territory_explicit.square8",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "Process an isolated corner with an outside cap of height 3.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:forced_elimination.territory_explicit.square8",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.territory_explicit.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [1, 1, 1],
+                "stackHeight": 3,
+                "capHeight": 3,
+                "controllingPlayer": 1
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {
+              "6,7": {
+                "position": {
+                  "x": 6,
+                  "y": 7
+                },
+                "player": 2,
+                "type": "regular"
+              },
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "player": 2,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 15,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.territory_explicit.square8",
+          "type": "choose_territory_option",
+          "player": 1,
+          "to": {
+            "x": 7,
+            "y": 7
+          },
+          "disconnectedRegions": [
+            {
+              "spaces": [
+                {
+                  "x": 7,
+                  "y": 7
+                }
+              ],
+              "controllingPlayer": 2,
+              "isDisconnected": true
+            }
+          ],
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 3,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 15,
+          "player1EliminatedRings": 1,
+          "player2RingsInHand": 16,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.territory_explicit.square8.payment",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "Pay the whole outside cap before victory or rotation.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:forced_elimination.territory_explicit.square8",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.territory_explicit.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [1, 1, 1],
+                "stackHeight": 3,
+                "capHeight": 3,
+                "controllingPlayer": 1
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {
+              "7,7": 1,
+              "7,6": 1,
+              "6,7": 1
+            },
+            "eliminatedRings": {
+              "1": 1,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 15,
+              "eliminatedRings": 1,
+              "territorySpaces": 3,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.territory_explicit.square8",
+              "type": "choose_territory_option",
+              "player": 1,
+              "to": {
+                "x": 7,
+                "y": 7
+              },
+              "disconnectedRegions": [
+                {
+                  "spaces": [
+                    {
+                      "x": 7,
+                      "y": 7
+                    }
+                  ],
+                  "controllingPlayer": 2,
+                  "isDisconnected": true
+                }
+              ],
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 1,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "forced_elimination.territory_explicit.square8.payment",
+          "type": "eliminate_rings_from_stack",
+          "player": 1,
+          "to": {
+            "x": 1,
+            "y": 1
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 3
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 1,
+              "y": 1
+            },
+            "capHeight": 3,
+            "totalHeight": 3
+          },
+          "eliminationContext": "territory",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 0,
+          "collapsedCount": 3,
+          "sInvariantDelta": 3,
+          "player1RingsInHand": 15,
+          "player1EliminatedRings": 4,
+          "player2RingsInHand": 16,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.territory_no_host_fe.square8",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "No controlled stack outside the region. Rings in hand cannot pay its cost.",
+      "tags": ["territory", "orchestrator", "no_stack"],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.territory_no_host_fe.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {
+              "6,7": {
+                "position": {
+                  "x": 6,
+                  "y": 7
+                },
+                "player": 2,
+                "type": "regular"
+              },
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "player": 2,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_territory_action",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "id": "forced_elimination.territory_no_host_fe.square8",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 2,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 18,
+          "player1EliminatedRings": 0,
+          "player2RingsInHand": 16,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.rotation.skip_eliminated.square8.2_move_stack",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "P2 has no rings anywhere. Skip the seat at rotation. Record move_stack.",
+      "tags": [
+        "edge_case",
+        "orchestrator",
+        "rotation",
+        "sequence:forced_elimination.rotation.skip_eliminated.square8"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.rotation.skip_eliminated.square8",
           "board": {
             "type": "square8",
             "size": 8,
@@ -34,295 +3241,467 @@
                 "stackHeight": 1,
                 "capHeight": 1,
                 "controllingPlayer": 1
-              },
-              "2,0": {
-                "position": {
-                  "x": 2,
-                  "y": 0
-                },
-                "rings": [1, 1],
-                "stackHeight": 2,
-                "capHeight": 2,
-                "controllingPlayer": 1
-              },
-              "4,0": {
-                "position": {
-                  "x": 4,
-                  "y": 0
-                },
-                "rings": [1, 1, 1],
-                "stackHeight": 3,
-                "capHeight": 3,
-                "controllingPlayer": 1
               }
             },
             "markers": {},
             "collapsedSpaces": {},
             "eliminatedRings": {
-              "1": 0
+              "1": 0,
+              "2": 18,
+              "3": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
+              "ringsInHand": 17,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
               "ringsInHand": 0,
               "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 18,
+              "eliminatedRings": 9,
               "territorySpaces": 0,
               "isActive": true
             }
           ],
           "currentPlayer": 1,
-          "currentPhase": "territory_processing",
-          "turnNumber": 1,
-          "moveHistory": [],
+          "currentPhase": "movement",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.rotation.skip_eliminated.square8",
+              "type": "place_ring",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "placementCount": 1,
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
           "gameStatus": "active",
-          "victoryThreshold": 10,
+          "victoryThreshold": 24,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 18,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3,
+          "mustMoveFromStackKey": "0,0"
         },
         "move": {
-          "id": "forced-elim-0,0-1",
-          "type": "eliminate_rings_from_stack",
+          "id": "forced_elimination.rotation.skip_eliminated.square8.2_move_stack",
+          "type": "move_stack",
+          "player": 1,
+          "from": {
+            "x": 0,
+            "y": 0
+          },
+          "to": {
+            "x": 1,
+            "y": 0
+          },
+          "moveNumber": 2,
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 1,
+          "collapsedCount": 0,
+          "sInvariantDelta": 1,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.rotation.skip_eliminated.square8.3_no_line_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "P2 has no rings anywhere. Skip the seat at rotation. Record no_line_action.",
+      "tags": [
+        "edge_case",
+        "orchestrator",
+        "rotation",
+        "sequence:forced_elimination.rotation.skip_eliminated.square8"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.rotation.skip_eliminated.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "1,0": {
+                "position": {
+                  "x": 1,
+                  "y": 0
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 18,
+              "3": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 17,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 18,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 3,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.rotation.skip_eliminated.square8",
+              "type": "place_ring",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "placementCount": 1,
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.rotation.skip_eliminated.square8.2_move_stack",
+              "type": "move_stack",
+              "player": 1,
+              "from": {
+                "x": 0,
+                "y": 0
+              },
+              "to": {
+                "x": 1,
+                "y": 0
+              },
+              "moveNumber": 2,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 24,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 18,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_line_action",
           "player": 1,
           "to": {
             "x": 0,
             "y": 0
           },
-          "timestamp": "1970-01-01T00:00:00.000Z",
-          "thinkTime": 0,
-          "moveNumber": 1
-        }
-      },
-      "expectedOutput": {
-        "status": "complete",
-        "assertions": {
-          "stackCount": 2,
-          "markerCount": 0,
-          "collapsedCount": 0,
-          "sInvariantDelta": 1,
-          "player1RingsInHand": 0,
-          "player1EliminatedRings": 1
-        }
-      }
-    },
-    {
-      "id": "forced_elimination.monotone_chain.step2.square8",
-      "version": "v2",
-      "category": "territory_processing",
-      "description": "Monotone forced-elimination chain, step 2 (square8)",
-      "tags": [
-        "territory_processing",
-        "orchestrator",
-        "parity",
-        "monotone_chain",
-        "forced_elimination"
-      ],
-      "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.541Z",
-      "input": {
-        "state": {
-          "gameId": "contract-forced-elim-monotone-square8",
-          "board": {
-            "type": "square8",
-            "size": 8,
-            "stacks": {
-              "2,0": {
-                "position": {
-                  "x": 2,
-                  "y": 0
-                },
-                "rings": [1, 1],
-                "stackHeight": 2,
-                "capHeight": 2,
-                "controllingPlayer": 1
-              },
-              "4,0": {
-                "position": {
-                  "x": 4,
-                  "y": 0
-                },
-                "rings": [1, 1, 1],
-                "stackHeight": 3,
-                "capHeight": 3,
-                "controllingPlayer": 1
-              }
-            },
-            "markers": {},
-            "collapsedSpaces": {},
-            "eliminatedRings": {
-              "1": 1
-            },
-            "formedLines": []
-          },
-          "players": [
-            {
-              "playerNumber": 1,
-              "ringsInHand": 0,
-              "eliminatedRings": 1,
-              "territorySpaces": 0,
-              "isActive": true
-            }
-          ],
-          "currentPlayer": 1,
-          "currentPhase": "ring_placement",
-          "turnNumber": 1,
-          "moveHistory": [],
-          "gameStatus": "active",
-          "victoryThreshold": 10,
-          "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 1
-        },
-        "move": {
-          "id": "forced-elim-2,0-2",
-          "type": "eliminate_rings_from_stack",
-          "player": 1,
-          "to": {
-            "x": 2,
-            "y": 0
-          },
-          "timestamp": "1970-01-01T00:00:00.000Z",
-          "thinkTime": 0,
-          "moveNumber": 2
-        }
-      },
-      "expectedOutput": {
-        "status": "complete",
-        "assertions": {
-          "stackCount": 1,
-          "markerCount": 0,
-          "collapsedCount": 0,
-          "sInvariantDelta": 2,
-          "player1RingsInHand": 0,
-          "player1EliminatedRings": 3
-        }
-      }
-    },
-    {
-      "id": "forced_elimination.monotone_chain.final.square8",
-      "version": "v2",
-      "category": "territory_processing",
-      "description": "Monotone forced-elimination chain, final step (square8)",
-      "tags": [
-        "territory_processing",
-        "orchestrator",
-        "parity",
-        "monotone_chain",
-        "forced_elimination"
-      ],
-      "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.541Z",
-      "input": {
-        "state": {
-          "gameId": "contract-forced-elim-monotone-square8",
-          "board": {
-            "type": "square8",
-            "size": 8,
-            "stacks": {
-              "4,0": {
-                "position": {
-                  "x": 4,
-                  "y": 0
-                },
-                "rings": [1, 1, 1],
-                "stackHeight": 3,
-                "capHeight": 3,
-                "controllingPlayer": 1
-              }
-            },
-            "markers": {},
-            "collapsedSpaces": {},
-            "eliminatedRings": {
-              "1": 3
-            },
-            "formedLines": []
-          },
-          "players": [
-            {
-              "playerNumber": 1,
-              "ringsInHand": 0,
-              "eliminatedRings": 3,
-              "territorySpaces": 0,
-              "isActive": true
-            }
-          ],
-          "currentPlayer": 1,
-          "currentPhase": "ring_placement",
-          "turnNumber": 1,
-          "moveHistory": [],
-          "gameStatus": "active",
-          "victoryThreshold": 10,
-          "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 3
-        },
-        "move": {
-          "id": "forced-elim-4,0-3",
-          "type": "eliminate_rings_from_stack",
-          "player": 1,
-          "to": {
-            "x": 4,
-            "y": 0
-          },
+          "id": "forced_elimination.rotation.skip_eliminated.square8.3_no_line_action",
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
           "moveNumber": 3
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
-          "stackCount": 0,
-          "markerCount": 0,
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 1,
           "collapsedCount": 0,
-          "sInvariantDelta": 3,
-          "player1RingsInHand": 0,
-          "player1EliminatedRings": 6,
-          "victoryWinner": null
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
         }
       }
     },
     {
-      "id": "forced_elimination.rotation.skip_eliminated.square8",
+      "id": "forced_elimination.rotation.skip_eliminated.square8.4_no_territory_action",
       "version": "v2",
       "category": "edge_case",
-      "description": "Turn rotation skips fully-eliminated player (square8)",
+      "description": "P2 has no rings anywhere. Skip the seat at rotation. Record no_territory_action.",
       "tags": [
         "edge_case",
         "orchestrator",
-        "parity",
-        "rotation_skip",
-        "forced_elimination",
-        "rotation"
+        "rotation",
+        "sequence:forced_elimination.rotation.skip_eliminated.square8"
       ],
       "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.543Z",
+      "createdAt": "2026-12-16T06:15:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-forced-elim-rotation-square8",
+          "gameId": "forced_elimination.rotation.skip_eliminated.square8",
           "board": {
             "type": "square8",
             "size": 8,
-            "stacks": {},
-            "markers": {},
+            "stacks": {
+              "1,0": {
+                "position": {
+                  "x": 1,
+                  "y": 0
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
             "collapsedSpaces": {},
             "eliminatedRings": {
               "1": 0,
-              "2": 18
+              "2": 18,
+              "3": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
-              "eliminatedRings": 0,
+              "ringsInHand": 17,
+              "eliminatedRings": 9,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 0,
               "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 18,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 4,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.rotation.skip_eliminated.square8",
+              "type": "place_ring",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "placementCount": 1,
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.rotation.skip_eliminated.square8.2_move_stack",
+              "type": "move_stack",
+              "player": 1,
+              "from": {
+                "x": 0,
+                "y": 0
+              },
+              "to": {
+                "x": 1,
+                "y": 0
+              },
+              "moveNumber": 2,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.rotation.skip_eliminated.square8.3_no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 24,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 18,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_territory_action",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "id": "forced_elimination.rotation.skip_eliminated.square8.4_no_territory_action",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 4
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 3,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 1,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.rotation.retain_buried.square8",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "A buried ring keeps P2 in rotation. Record place_ring.",
+      "tags": [
+        "edge_case",
+        "orchestrator",
+        "rotation",
+        "sequence:forced_elimination.rotation.retain_buried.square8"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.rotation.retain_buried.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "rings": [3, 2],
+                "stackHeight": 2,
+                "capHeight": 1,
+                "controllingPlayer": 3
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 17,
+              "3": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 17,
+              "eliminatedRings": 8,
               "territorySpaces": 0,
               "isActive": true
             }
@@ -332,179 +3711,23 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 18,
+          "victoryThreshold": 24,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 18
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 17,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "rotation-skip-test-place",
+          "id": "forced_elimination.rotation.retain_buried.square8",
           "type": "place_ring",
-          "player": 1,
-          "to": {
-            "x": 3,
-            "y": 3
-          },
-          "timestamp": "1970-01-01T00:00:00.000Z",
-          "thinkTime": 0,
-          "moveNumber": 1
-        }
-      },
-      "expectedOutput": {
-        "status": "complete",
-        "assertions": {
-          "stackCount": 1,
-          "markerCount": 0,
-          "collapsedCount": 0,
-          "sInvariantDelta": 0,
-          "player1RingsInHand": 17,
-          "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
-          "player2EliminatedRings": 0
-        }
-      }
-    },
-    {
-      "id": "forced_elimination.territory_explicit.square8",
-      "version": "v2",
-      "category": "territory_processing",
-      "description": "Territory-explicit forced elimination (square8)",
-      "tags": ["territory_processing", "orchestrator", "parity", "forced_elimination", "territory"],
-      "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.544Z",
-      "input": {
-        "state": {
-          "gameId": "contract-forced-elim-territory-explicit-square8",
-          "board": {
-            "type": "square8",
-            "size": 8,
-            "stacks": {
-              "2,2": {
-                "position": {
-                  "x": 2,
-                  "y": 2
-                },
-                "rings": [1, 1, 1],
-                "stackHeight": 3,
-                "capHeight": 3,
-                "controllingPlayer": 1
-              }
-            },
-            "markers": {},
-            "collapsedSpaces": {},
-            "eliminatedRings": {
-              "1": 0,
-              "2": 15
-            },
-            "formedLines": []
-          },
-          "players": [
-            {
-              "playerNumber": 1,
-              "ringsInHand": 18,
-              "eliminatedRings": 0,
-              "territorySpaces": 0,
-              "isActive": true
-            },
-            {
-              "playerNumber": 2,
-              "ringsInHand": 18,
-              "eliminatedRings": 0,
-              "territorySpaces": 0,
-              "isActive": true
-            }
-          ],
-          "currentPlayer": 1,
-          "currentPhase": "territory_processing",
-          "turnNumber": 1,
-          "moveHistory": [],
-          "gameStatus": "active",
-          "victoryThreshold": 18,
-          "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 15
-        },
-        "move": {
-          "id": "territory-explicit-elim",
-          "type": "eliminate_rings_from_stack",
-          "player": 1,
-          "to": {
-            "x": 2,
-            "y": 2
-          },
-          "timestamp": "1970-01-01T00:00:00.000Z",
-          "thinkTime": 0,
-          "moveNumber": 1
-        }
-      },
-      "expectedOutput": {
-        "status": "complete",
-        "assertions": {
-          "stackCount": 0,
-          "markerCount": 0,
-          "collapsedCount": 0,
-          "sInvariantDelta": 3,
-          "player1RingsInHand": 18,
-          "player1EliminatedRings": 3,
-          "player2RingsInHand": 18,
-          "player2EliminatedRings": 0
-        }
-      }
-    },
-    {
-      "id": "forced_elimination.territory_no_host_fe.square8",
-      "version": "v2",
-      "category": "territory_processing",
-      "description": "Territory processing with elimination from hand (square8)",
-      "tags": ["territory_processing", "orchestrator", "parity", "forced_elimination", "territory"],
-      "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.545Z",
-      "input": {
-        "state": {
-          "gameId": "contract-forced-elim-no-host-fe-square8",
-          "board": {
-            "type": "square8",
-            "size": 8,
-            "stacks": {},
-            "markers": {},
-            "collapsedSpaces": {},
-            "eliminatedRings": {
-              "1": 0,
-              "2": 0
-            },
-            "formedLines": []
-          },
-          "players": [
-            {
-              "playerNumber": 1,
-              "ringsInHand": 18,
-              "eliminatedRings": 0,
-              "territorySpaces": 0,
-              "isActive": true
-            },
-            {
-              "playerNumber": 2,
-              "ringsInHand": 18,
-              "eliminatedRings": 0,
-              "territorySpaces": 0,
-              "isActive": true
-            }
-          ],
-          "currentPlayer": 1,
-          "currentPhase": "territory_processing",
-          "turnNumber": 1,
-          "moveHistory": [],
-          "gameStatus": "active",
-          "victoryThreshold": 18,
-          "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 0
-        },
-        "move": {
-          "id": "territory-no-host-fe",
-          "type": "choose_territory_option",
           "player": 1,
           "to": {
             "x": 0,
             "y": 0
           },
+          "placementCount": 1,
+          "placedOnStack": false,
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
           "moveNumber": 1
@@ -513,37 +3736,54 @@
       "expectedOutput": {
         "status": "complete",
         "assertions": {
-          "stackCount": 0,
+          "currentPlayer": 1,
+          "currentPhase": "movement",
+          "gameStatus": "active",
+          "stackCount": 2,
           "markerCount": 0,
           "collapsedCount": 0,
           "sInvariantDelta": 0,
-          "player1RingsInHand": 18,
-          "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
           "player2EliminatedRings": 0
         }
       }
     },
     {
-      "id": "forced_elimination.anm_guard.hexagonal",
+      "id": "forced_elimination.rotation.retain_buried.square8.2_move_stack",
       "version": "v2",
       "category": "edge_case",
-      "description": "ANM guard with blocked stack on hexagonal board",
-      "tags": ["edge_case", "orchestrator", "parity", "anm", "forced_elimination"],
+      "description": "A buried ring keeps P2 in rotation. Record move_stack.",
+      "tags": [
+        "edge_case",
+        "orchestrator",
+        "rotation",
+        "sequence:forced_elimination.rotation.retain_buried.square8"
+      ],
       "source": "generated",
-      "createdAt": "2025-12-01T08:02:22.549Z",
+      "createdAt": "2026-12-16T06:15:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-anm-guard-hexagonal",
+          "gameId": "forced_elimination.rotation.retain_buried.square8",
           "board": {
-            "type": "hexagonal",
-            "size": 11,
+            "type": "square8",
+            "size": 8,
             "stacks": {
-              "0,0,0": {
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "rings": [3, 2],
+                "stackHeight": 2,
+                "capHeight": 1,
+                "controllingPlayer": 3
+              },
+              "0,0": {
                 "position": {
                   "x": 0,
-                  "y": 0,
-                  "z": 0
+                  "y": 0
                 },
                 "rings": [1],
                 "stackHeight": 1,
@@ -552,60 +3792,421 @@
               }
             },
             "markers": {},
-            "collapsedSpaces": {
-              "1,0,-1": 1,
-              "-1,0,1": 1,
-              "0,1,-1": 1,
-              "0,-1,1": 1,
-              "1,-1,0": 1,
-              "-1,1,0": 1
-            },
+            "collapsedSpaces": {},
             "eliminatedRings": {
-              "1": 0
+              "1": 0,
+              "2": 17,
+              "3": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 36,
+              "ringsInHand": 17,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
               "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 17,
+              "eliminatedRings": 8,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "movement",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.rotation.retain_buried.square8",
+              "type": "place_ring",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "placementCount": 1,
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 24,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 17,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3,
+          "mustMoveFromStackKey": "0,0"
+        },
+        "move": {
+          "id": "forced_elimination.rotation.retain_buried.square8.2_move_stack",
+          "type": "move_stack",
+          "player": 1,
+          "from": {
+            "x": 0,
+            "y": 0
+          },
+          "to": {
+            "x": 1,
+            "y": 0
+          },
+          "moveNumber": 2,
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 1,
+          "collapsedCount": 0,
+          "sInvariantDelta": 1,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.rotation.retain_buried.square8.3_no_line_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "A buried ring keeps P2 in rotation. Record no_line_action.",
+      "tags": [
+        "edge_case",
+        "orchestrator",
+        "rotation",
+        "sequence:forced_elimination.rotation.retain_buried.square8"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.rotation.retain_buried.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "rings": [3, 2],
+                "stackHeight": 2,
+                "capHeight": 1,
+                "controllingPlayer": 3
+              },
+              "1,0": {
+                "position": {
+                  "x": 1,
+                  "y": 0
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 17,
+              "3": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 17,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 17,
+              "eliminatedRings": 8,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 3,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.rotation.retain_buried.square8",
+              "type": "place_ring",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "placementCount": 1,
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.rotation.retain_buried.square8.2_move_stack",
+              "type": "move_stack",
+              "player": 1,
+              "from": {
+                "x": 0,
+                "y": 0
+              },
+              "to": {
+                "x": 1,
+                "y": 0
+              },
+              "moveNumber": 2,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 24,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 17,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "type": "no_line_action",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 0
+          },
+          "id": "forced_elimination.rotation.retain_buried.square8.3_no_line_action",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 3
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 1,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "forced_elimination.rotation.retain_buried.square8.4_no_territory_action",
+      "version": "v2",
+      "category": "edge_case",
+      "description": "A buried ring keeps P2 in rotation. Record no_territory_action.",
+      "tags": [
+        "edge_case",
+        "orchestrator",
+        "rotation",
+        "sequence:forced_elimination.rotation.retain_buried.square8"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "forced_elimination.rotation.retain_buried.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "rings": [3, 2],
+                "stackHeight": 2,
+                "capHeight": 1,
+                "controllingPlayer": 3
+              },
+              "1,0": {
+                "position": {
+                  "x": 1,
+                  "y": 0
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 17,
+              "3": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 17,
+              "eliminatedRings": 9,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 0,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 3,
+              "ringsInHand": 17,
+              "eliminatedRings": 8,
               "territorySpaces": 0,
               "isActive": true
             }
           ],
           "currentPlayer": 1,
           "currentPhase": "territory_processing",
-          "turnNumber": 1,
-          "moveHistory": [],
+          "turnNumber": 4,
+          "moveHistory": [
+            {
+              "id": "forced_elimination.rotation.retain_buried.square8",
+              "type": "place_ring",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "placementCount": 1,
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            },
+            {
+              "id": "forced_elimination.rotation.retain_buried.square8.2_move_stack",
+              "type": "move_stack",
+              "player": 1,
+              "from": {
+                "x": 0,
+                "y": 0
+              },
+              "to": {
+                "x": 1,
+                "y": 0
+              },
+              "moveNumber": 2,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "forced_elimination.rotation.retain_buried.square8.3_no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            }
+          ],
           "gameStatus": "active",
-          "victoryThreshold": 18,
-          "territoryVictoryThreshold": 235,
-          "totalRingsEliminated": 0
+          "victoryThreshold": 24,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 54,
+          "totalRingsEliminated": 17,
+          "territoryVictoryMinimum": 22,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "anm-guard-elim",
-          "type": "eliminate_rings_from_stack",
+          "type": "no_territory_action",
           "player": 1,
           "to": {
             "x": 0,
-            "y": 0,
-            "z": 0
+            "y": 0
           },
+          "id": "forced_elimination.rotation.retain_buried.square8.4_no_territory_action",
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
-          "moveNumber": 1
+          "moveNumber": 4
         }
       },
       "expectedOutput": {
         "status": "complete",
         "assertions": {
-          "stackCount": 0,
-          "markerCount": 0,
-          "collapsedCount": 6,
-          "sInvariantDelta": 1,
-          "player1RingsInHand": 36,
-          "player1EliminatedRings": 1
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 1,
+          "collapsedCount": 0,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 9,
+          "player2RingsInHand": 0,
+          "player2EliminatedRings": 0
         }
       }
     }

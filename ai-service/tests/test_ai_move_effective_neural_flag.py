@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 import sys
 from datetime import datetime
 from typing import Any
@@ -11,6 +12,8 @@ from fastapi.testclient import TestClient
 sys.path.append(os.path.join(os.path.dirname(__file__), "../"))
 
 import app.main as main_mod
+from app.ai.inference_evidence import record_nnue_forward
+from app.ai.serving_checkpoint import checkpoint_digest
 from app.config.ladder_config import LadderTierConfig
 from app.models import (
     BoardState,
@@ -76,8 +79,16 @@ def _make_square8_2p_state() -> GameState:
     )
 
 
+@pytest.fixture
+def artifact(monkeypatch, tmp_path):
+    path = tmp_path / "test-only.pth"
+    path.write_bytes(b"test-only checkpoint")
+    monkeypatch.setattr(main_mod, "serving_path", lambda *args: path)
+    return SimpleNamespace(loaded_checkpoint_path=path, loaded_checkpoint_sha256=checkpoint_digest(path))
+
+
 @pytest.mark.timeout(30)
-def test_ai_move_use_neural_net_reflects_effective_mcts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ai_move_use_neural_net_reflects_effective_mcts(monkeypatch: pytest.MonkeyPatch, artifact) -> None:
     client = TestClient(main_mod.app)
 
     ladder_cfg = LadderTierConfig(
@@ -101,7 +112,7 @@ def test_ai_move_use_neural_net_reflects_effective_mcts(monkeypatch: pytest.Monk
             self.neural_net = neural_net
 
         def select_move(self, _game_state: GameState):
-            return None
+            return main_mod.GameEngine.get_valid_moves(_game_state, 1)[0]
 
         def evaluate_position(self, _game_state: GameState) -> float:
             return 0.0
@@ -129,11 +140,24 @@ def test_ai_move_use_neural_net_reflects_effective_mcts(monkeypatch: pytest.Monk
     )
     response = client.post("/ai/move", json=payload)
     assert response.status_code == 200, response.text
+    # A flag or an attached object alone is not verified neural evidence.
+    assert response.json()["use_neural_net"] is False
+    assert response.json()["model_id"] is None
+    assert response.json()["fallback_reason"] == "requested_neural_net_unavailable"
+
+    monkeypatch.setattr(
+        main_mod,
+        "_create_ai_instance",
+        lambda _ai_type, _player_number, _config, board_type=None: DummyAI(neural_net=artifact),
+    )
+    response = client.post("/ai/move", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["model_sha256"] == artifact.loaded_checkpoint_sha256
     assert response.json().get("use_neural_net") is True
 
 
 @pytest.mark.timeout(30)
-def test_ai_move_use_neural_net_reflects_effective_minimax_nnue(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ai_move_use_neural_net_reflects_effective_minimax_nnue(monkeypatch: pytest.MonkeyPatch, artifact) -> None:
     client = TestClient(main_mod.app)
 
     ladder_cfg = LadderTierConfig(
@@ -153,11 +177,14 @@ def test_ai_move_use_neural_net_reflects_effective_minimax_nnue(monkeypatch: pyt
     monkeypatch.setattr(main_mod, "_should_cache_ai", lambda *_args, **_kwargs: False)
 
     class DummyAI:
-        def __init__(self, use_nnue: bool):
+        def __init__(self, use_nnue: bool, model=None):
             self.use_nnue = use_nnue
+            self.nnue_evaluator = SimpleNamespace(model=model)
 
         def select_move(self, _game_state: GameState):
-            return None
+            if self.use_nnue and self.nnue_evaluator.model:
+                record_nnue_forward()
+            return main_mod.GameEngine.get_valid_moves(_game_state, 1)[0]
 
         def evaluate_position(self, _game_state: GameState) -> float:
             return 0.0
@@ -185,4 +212,17 @@ def test_ai_move_use_neural_net_reflects_effective_minimax_nnue(monkeypatch: pyt
     )
     response = client.post("/ai/move", json=payload)
     assert response.status_code == 200, response.text
+    # A flag or an attached object alone is not verified neural evidence.
+    assert response.json()["use_neural_net"] is False
+    assert response.json()["model_id"] is None
+    assert response.json()["fallback_reason"] == "requested_neural_net_unavailable"
+
+    monkeypatch.setattr(
+        main_mod,
+        "_create_ai_instance",
+        lambda _ai_type, _player_number, _config, board_type=None: DummyAI(use_nnue=True, model=artifact),
+    )
+    response = client.post("/ai/move", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["model_sha256"] == artifact.loaded_checkpoint_sha256
     assert response.json().get("use_neural_net") is True

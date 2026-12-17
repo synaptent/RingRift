@@ -94,7 +94,7 @@ describe('RulesMatrix → GameEngine chain-capture scenarios (Section 10.3; FAQ 
     }
 
     gameState.currentPlayer = 1;
-    gameState.currentPhase = 'capture';
+    gameState.currentPhase = 'movement';
 
     return gameState;
   }
@@ -276,24 +276,6 @@ describe('RulesMatrix → GameEngine chain-capture scenarios (Section 10.3; FAQ 
         // leads to no further legal captures, even if alternative captures
         // would allow the chain to continue.
         const finalStack = stacks.get('3,5');
-        // DEBUG: capture outcome snapshot for server engine divergence
-
-        const engineAny = engine as any;
-        const currentState = engineAny.gameState as GameState;
-        const lastMove = currentState.moveHistory[currentState.moveHistory.length - 1];
-        console.log('chain-ending-choice snapshot', {
-          phase: currentState.currentPhase,
-          currentPlayer: currentState.currentPlayer,
-          lastMove,
-          finalStack,
-          stackKeys: Array.from(stacks.keys()),
-          stackHeights: Array.from(stacks.values()).map((s) => ({
-            pos: `${s.position.x},${s.position.y}`,
-            height: s.stackHeight,
-            controller: s.controllingPlayer,
-            rings: s.rings,
-          })),
-        });
         expect(finalStack).toBeDefined();
         expect(finalStack!.stackHeight).toBe(2);
         expect(finalStack!.controllingPlayer).toBe(1);

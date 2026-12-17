@@ -17,9 +17,7 @@ import { type ReactElement, useId } from 'react';
 
 import { ALL_PERSONAS, PERSONA_COPY, type PersonaId } from '../config/aiQuickPlay';
 
-interface ViteEnvGlobal {
-  __VITE_ENV__?: Record<string, string | undefined>;
-}
+import { getClientEnv } from '../utils/clientEnv';
 
 export interface AIPersonaPickerProps {
   /** Currently-selected persona, or undefined for "use ladder default". */
@@ -45,7 +43,7 @@ export interface AIPersonaPickerProps {
  * on for a selected persona to actually affect gameplay.
  */
 export function personasFeatureEnabled(): boolean {
-  const raw = (globalThis as unknown as ViteEnvGlobal).__VITE_ENV__?.VITE_RINGRIFT_PERSONAS_ENABLED;
+  const raw = getClientEnv().VITE_RINGRIFT_PERSONAS_ENABLED;
   if (typeof raw !== 'string') return false;
   return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
 }

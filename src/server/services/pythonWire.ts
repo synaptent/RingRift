@@ -1,3 +1,4 @@
+import { reverseStackOrder } from '../../shared/engine/contracts/ringOrder';
 import type { BoardState, GameState } from '../../shared/types/game';
 
 function mapToRecord<V>(
@@ -22,7 +23,7 @@ function mapToRecord<V>(
 function toPythonWireBoardState(board: BoardState): Record<string, unknown> {
   return {
     ...board,
-    stacks: mapToRecord(board.stacks),
+    stacks: reverseStackOrder(mapToRecord(board.stacks)),
     markers: mapToRecord(board.markers),
     collapsedSpaces: mapToRecord(board.collapsedSpaces),
     territories: mapToRecord(board.territories),

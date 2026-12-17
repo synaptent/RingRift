@@ -11,6 +11,7 @@
  */
 
 import type { GameState, Move } from '../../types/game';
+import { computeProgressSnapshot } from '../core';
 import { serializeGameState, computeStateDiff, SerializedGameState } from './serialization';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -76,6 +77,12 @@ export interface TestVectorAssertions {
   player2RingsInHand?: number;
   player2EliminatedRings?: number;
   player2TerritorySpaces?: number;
+  player3RingsInHand?: number;
+  player3EliminatedRings?: number;
+  player3TerritorySpaces?: number;
+  player4RingsInHand?: number;
+  player4EliminatedRings?: number;
+  player4TerritorySpaces?: number;
 
   // Invariants
   sInvariantDelta?: number;
@@ -226,7 +233,8 @@ export function createTestVectorsFromTrace(
  */
 export function validateAgainstAssertions(
   resultState: GameState,
-  assertions: TestVectorAssertions
+  assertions: TestVectorAssertions,
+  before?: GameState
 ): { valid: boolean; failures: string[] } {
   const failures: string[] = [];
 
@@ -279,65 +287,36 @@ export function validateAgainstAssertions(
     );
   }
 
-  // Player state validations
-  if (
-    assertions.player1RingsInHand !== undefined &&
-    resultState.players[0] &&
-    resultState.players[0].ringsInHand !== assertions.player1RingsInHand
-  ) {
-    failures.push(
-      `player1RingsInHand: expected ${assertions.player1RingsInHand}, got ${resultState.players[0].ringsInHand}`
-    );
+  // Counters belong to a seat, even if the identities have swapped.
+  for (const seat of [1, 2, 3, 4] as const) {
+    const player = resultState.players.find((p) => p.playerNumber === seat);
+    const fields = [
+      ['RingsInHand', player?.ringsInHand],
+      ['EliminatedRings', player?.eliminatedRings],
+      ['TerritorySpaces', player?.territorySpaces],
+    ] as const;
+    for (const [suffix, actual] of fields) {
+      const field = `player${seat}${suffix}` as const;
+      const expected = assertions[field];
+      if (expected !== undefined && actual !== expected) {
+        failures.push(`${field}: expected ${expected}, got ${actual ?? 'missing seat'}`);
+      }
+    }
   }
 
-  if (
-    assertions.player1EliminatedRings !== undefined &&
-    resultState.players[0] &&
-    resultState.players[0].eliminatedRings !== assertions.player1EliminatedRings
-  ) {
-    failures.push(
-      `player1EliminatedRings: expected ${assertions.player1EliminatedRings}, got ${resultState.players[0].eliminatedRings}`
-    );
-  }
-
-  if (
-    assertions.player1TerritorySpaces !== undefined &&
-    resultState.players[0] &&
-    resultState.players[0].territorySpaces !== assertions.player1TerritorySpaces
-  ) {
-    failures.push(
-      `player1TerritorySpaces: expected ${assertions.player1TerritorySpaces}, got ${resultState.players[0].territorySpaces}`
-    );
-  }
-
-  if (
-    assertions.player2RingsInHand !== undefined &&
-    resultState.players[1] &&
-    resultState.players[1].ringsInHand !== assertions.player2RingsInHand
-  ) {
-    failures.push(
-      `player2RingsInHand: expected ${assertions.player2RingsInHand}, got ${resultState.players[1].ringsInHand}`
-    );
-  }
-
-  if (
-    assertions.player2EliminatedRings !== undefined &&
-    resultState.players[1] &&
-    resultState.players[1].eliminatedRings !== assertions.player2EliminatedRings
-  ) {
-    failures.push(
-      `player2EliminatedRings: expected ${assertions.player2EliminatedRings}, got ${resultState.players[1].eliminatedRings}`
-    );
-  }
-
-  if (
-    assertions.player2TerritorySpaces !== undefined &&
-    resultState.players[1] &&
-    resultState.players[1].territorySpaces !== assertions.player2TerritorySpaces
-  ) {
-    failures.push(
-      `player2TerritorySpaces: expected ${assertions.player2TerritorySpaces}, got ${resultState.players[1].territorySpaces}`
-    );
+  if (assertions.sInvariantDelta !== undefined || assertions.sInvariantValue !== undefined) {
+    const value = computeProgressSnapshot(resultState).S;
+    if (assertions.sInvariantValue !== undefined && assertions.sInvariantValue !== value) {
+      failures.push(`sInvariantValue: expected ${assertions.sInvariantValue}, got ${value}`);
+    }
+    if (assertions.sInvariantDelta !== undefined) {
+      if (!before) failures.push('sInvariantDelta requires the input state');
+      else {
+        const delta = value - computeProgressSnapshot(before).S;
+        if (delta !== assertions.sInvariantDelta)
+          failures.push(`sInvariantDelta: expected ${assertions.sInvariantDelta}, got ${delta}`);
+      }
+    }
   }
 
   if (assertions.victoryWinner !== undefined) {

@@ -20,6 +20,12 @@ jest.mock('../../../src/server/services/MetricsService', () => ({
 let mockRuleEngineValidMoves: Move[] = [];
 
 // Mock RuleEngine so we can control the valid move set seen by AIEngine.
+// AIEngine takes its legal-move list from the shared orchestrator.
+jest.mock('../../../src/shared/engine/orchestration/turnOrchestrator', () => ({
+  ...jest.requireActual('../../../src/shared/engine/orchestration/turnOrchestrator'),
+  getValidMoves: () => mockRuleEngineValidMoves,
+}));
+
 jest.mock('../../../src/server/game/RuleEngine', () => {
   return {
     RuleEngine: jest.fn().mockImplementation(() => ({

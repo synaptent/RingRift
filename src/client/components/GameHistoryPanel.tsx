@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -218,6 +218,19 @@ export function GameHistoryPanel({
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
 
+  const replayRequest = useRef(0);
+  useEffect(() => {
+    setHistory(null);
+    setReplayOpen(false);
+    setReplayLoading(false);
+    setReplayError(null);
+    setReplayRecord(null);
+    setReplayMoves([]);
+    return () => {
+      replayRequest.current += 1;
+    };
+  }, [gameId, reloadVersion]);
+
   // Fetch history when panel is expanded or gameId changes
   useEffect(() => {
     if (collapsed || !gameId) return;
@@ -271,7 +284,11 @@ export function GameHistoryPanel({
 
       console.error('Failed to reconstruct replay state from backend history', err);
       setReplayGameState(null);
-      setReplayError('Failed to reconstruct game state for replay.');
+      setReplayError(
+        err instanceof Error && err.message.startsWith('Cannot replay move')
+          ? err.message
+          : 'Failed to reconstruct game state for replay.'
+      );
     }
   }, [replayRecord, replayOpen, currentMoveIndex, isViewingHistory]);
 
@@ -292,11 +309,13 @@ export function GameHistoryPanel({
       return;
     }
 
+    const request = ++replayRequest.current;
     setReplayLoading(true);
     setReplayError(null);
 
     try {
       const details = await gameApi.getGameDetails(gameId);
+      if (request !== replayRequest.current) return;
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
       setReplayRecord(record);
       setReplayMoves(movesForDisplay);
@@ -304,12 +323,14 @@ export function GameHistoryPanel({
       setIsViewingHistory(false);
       setReplayOpen(true);
     } catch (err) {
+      if (request !== replayRequest.current) return;
+      setReplayOpen(true);
       const message =
         err instanceof Error ? err.message : 'Failed to load replay metadata for this game';
       setReplayError(message);
       onError?.(err instanceof Error ? err : new Error(message));
     } finally {
-      setReplayLoading(false);
+      if (request === replayRequest.current) setReplayLoading(false);
     }
   };
 
@@ -427,8 +448,9 @@ export function GameHistoryPanel({
 
                       {replayGameState && (
                         <div className="flex flex-col md:flex-row gap-3">
-                          <div className="flex-1 min-w-0 border-t border-slate-800 pt-3 md:border-t-0 md:border-r md:pr-3">
+                          <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip border-t border-slate-800 pt-3 md:border-t-0 md:border-r md:pr-3">
                             <BoardView
+                              fitParent
                               boardType={replayGameState.boardType}
                               board={replayGameState.board}
                               showCoordinateLabels={replayGameState.boardType === 'square8'}

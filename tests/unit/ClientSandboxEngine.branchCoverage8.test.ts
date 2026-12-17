@@ -147,9 +147,11 @@ describe('ClientSandboxEngine Branch Coverage 8', () => {
       (engine as any)._initialStateSnapshot = null;
       (engine as any)._stateSnapshots = [];
 
-      // Add a fake history entry so moveIndex 0 is treated as requesting initial state
+      // Add a fake recorded move so moveIndex 0 is treated as requesting the
+      // initial state (playback counts the move list, as the panel does)
       const state = engine.getGameState();
       state.history = [{ action: { type: 'place_ring' }, stateHash: 'abc' } as any];
+      state.moveHistory = [{ type: 'place_ring', player: 1 } as any];
       (engine as any).gameState = state;
 
       const result = engine.getStateAtMoveIndex(0);

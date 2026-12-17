@@ -31,6 +31,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.ai.serving_checkpoint import checkpoint_digest, QUARANTINED
 from app.ai.heuristic_ai import HeuristicAI
 from app.ai.random_ai import RandomAI
 from app.models import AIConfig, BoardType, GameStatus
@@ -233,6 +234,37 @@ def _make_ai(
     raise ValueError(f"unsupported participant kind: {participant.kind}")
 
 
+def _seat_seed(seed_base: int, game_index: int, players: int) -> int:
+    return (seed_base + (game_index // players) * 7919) & 0xFFFFFFFF
+
+
+def _matched_action(selected, legal):
+    """Compare actions, ignoring only transport metadata. Never replace a move at random."""
+    def key(move):
+        return move.model_dump(exclude={"id", "timestamp", "move_number", "think_time", "phase"},
+                               exclude_none=True)
+    if selected is not None:
+        payload = key(selected)
+        for candidate in legal:
+            if candidate is selected or key(candidate) == payload:
+                return candidate
+    raise ValueError("No matching legal action from gauntlet participant")
+
+
+def _block_interval(scores: list[float], players: int, seed: int) -> tuple[float, float]:
+    """Resample whole seat rotations. One seed cannot support a strength claim."""
+    if not scores or len(scores) % players:
+        raise ValueError("Expected complete seat rotations")
+    blocks = [sum(scores[i:i + players]) / players for i in range(0, len(scores), players)]
+    if len(blocks) < 2:
+        return 0.0, 1.0
+    rng = random.Random(seed)
+    estimates = sorted(sum(rng.choices(blocks, k=len(blocks))) / len(blocks) for _ in range(2000))
+    # Retain uncertainty even when every block has the same outcome.
+    low, high = _wilson_interval(sum(blocks), len(blocks))
+    return min(low, estimates[49]), max(high, estimates[1950])
+
+
 def _play_pair_game(
     env,
     ai_cache: dict[tuple[str, int], Any],
@@ -245,7 +277,7 @@ def _play_pair_game(
 ) -> tuple[int | None, int]:
     num_players = env.num_players if hasattr(env, "num_players") else loop.NUM_PLAYERS
     a_player = (game_index % num_players) + 1
-    gseed = (seed_base + game_index * 7919) & 0xFFFFFFFF
+    gseed = _seat_seed(seed_base, game_index, num_players)
 
     ais = {}
     for player in range(1, num_players + 1):
@@ -266,7 +298,6 @@ def _play_pair_game(
 
     state = env.reset(seed=gseed)
     move_count = 0
-    fallback_rng = random.Random((gseed ^ 0xA53A_9E11) & 0xFFFFFFFF)
     while state.game_status == GameStatus.ACTIVE and move_count < loop.MAX_MOVES:
         current_player = state.current_player
         ai = ais.get(current_player)
@@ -276,17 +307,22 @@ def _play_pair_game(
         legal = env.legal_moves()
         if not legal:
             break
-        selected = ai.select_move(state)
-        if selected is None:
-            break
-        if selected not in legal:
-            selected = legal[fallback_rng.randrange(len(legal))]
-        state, _, done, _ = env.step(selected)
+        selected = _matched_action(ai.select_move(state), legal)
+        participant = a if current_player == a_player else b
+        if participant.kind == "model":
+            actual = getattr(getattr(ai, "neural_net", None), "loaded_checkpoint_path", None)
+            if not actual or Path(actual).resolve() != Path(participant.path).resolve():
+                raise RuntimeError(f"Unexpected model or fallback for {participant.name}")
+        state, _, done, info = env.step(selected)
         move_count += 1
         if done:
+            if info.get("victory_reason") == "max_moves" or info.get("terminated_by_repetition"):
+                raise RuntimeError("Gauntlet game was truncated")
             break
 
-    winner = state.winner if state.game_status == GameStatus.COMPLETED else None
+    if state.game_status != GameStatus.COMPLETED:
+        raise RuntimeError("Gauntlet game failed to reach a terminal state")
+    winner = state.winner
     return winner, a_player
 
 
@@ -304,6 +340,10 @@ def run_pair(
     draws = 0
     seat_outcomes: dict[str, dict[str, int]] = {}
     env = loop._make_env()
+    players = getattr(env, "num_players", loop.NUM_PLAYERS)
+    if games <= 0 or games % players:
+        raise ValueError("Expected complete seat rotations")
+    scores = []
     ai_cache: dict[tuple[str, int], Any] = {}
 
     for game_index in range(games):
@@ -316,6 +356,7 @@ def run_pair(
             budget=budget,
             seed_base=seed_base,
         )
+        scores.append(0.5 if winner is None else float(winner == a_player))
         seat_key = str(a_player)
         seat_outcomes.setdefault(seat_key, {"a_wins": 0, "b_wins": 0, "draws": 0})
         if winner is None:
@@ -342,7 +383,11 @@ def run_pair(
 
     score = _score_from_counts(a_wins, b_wins, draws)
     ci_low, ci_high = _wilson_interval(a_wins + 0.5 * draws, games)
+    lower, upper = _block_interval(scores, players, seed_base)
     return {
+        "seat_rotations": games // players,
+        "score_rotation_95": [lower, upper],
+        "clears_two_player_screen": players == 2 and games >= 400 and lower > 0.5,
         "a": a.name,
         "b": b.name,
         "games_played": games,
@@ -353,8 +398,8 @@ def run_pair(
         "score_wilson_95": [ci_low, ci_high],
         "elo_diff_a_minus_b": _elo_diff_from_score(score),
         "elo_diff_a_minus_b_ci_95": [
-            _elo_diff_from_score(ci_low),
-            _elo_diff_from_score(ci_high),
+            _elo_diff_from_score(lower),
+            _elo_diff_from_score(upper),
         ],
         "seat_outcomes": seat_outcomes,
         "elapsed_s": time.time() - start,
@@ -495,8 +540,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.games <= 0:
         raise SystemExit("--games must be positive")
-    if args.num_players < 2:
-        raise SystemExit("--num-players must be at least 2")
+    if args.num_players not in (2, 3, 4) or args.games % args.num_players:
+        raise SystemExit("Use 2-4 players and complete seat rotations")
 
     participants = _validate_participants([*args.model, *args.baseline])
     pairs = _build_pairs(participants, args.pair)
@@ -510,10 +555,19 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     payload: dict[str, Any] = _load_existing_results(args.output) if args.resume else {}
+    identities = {}
+    for entry in participants.values():
+        if entry.kind == "model" and entry.path:
+            digest = checkpoint_digest(Path(entry.path))
+            if not args.dry_run and (not digest or digest in QUARANTINED):
+                raise SystemExit(f"Missing or quarantined model for {entry.name}")
+            identities[entry.name] = digest
+    previous = dict(payload)
     completed = dict(payload.get("pair_results_by_key", {}))
     payload.update(
         {
-            "schema_version": 1,
+            "schema_version": 2,
+            "checkpoint_sha256": identities,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "purpose": (
                 "Fixed-checkpoint anchor gauntlet for calibrating RingRift "
@@ -539,6 +593,10 @@ def main(argv: list[str] | None = None) -> int:
         }
     )
 
+    if previous and any(previous.get(k) != payload[k] for k in (
+        "schema_version", "config", "participants", "pairs", "checkpoint_sha256", "fixed_ratings"
+    )):
+        raise SystemExit("Cannot resume with a different participant, checkpoint or comparison design")
     if args.dry_run:
         _write_output(args.output, payload)
         logger.info("Wrote dry-run gauntlet plan to %s", args.output)

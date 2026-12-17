@@ -34,7 +34,10 @@ import {
   hasValidMoves,
 } from '../../../shared/engine/orchestration/turnOrchestrator';
 import { validateMoveWithFSM } from '../../../shared/engine/fsm/FSMAdapter';
-import { normalizeLegacyMove } from '../../../shared/engine/legacy/legacyMoveTypes';
+import {
+  assertNoLegacyMoveType,
+  normalizeLegacyMove,
+} from '../../../shared/engine/legacy/legacyMoveTypes';
 import { flagEnabled } from '../../../shared/utils/envFlags';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -91,6 +94,8 @@ export interface TurnEngineAdapterDeps {
    *   the recording.
    */
   replayMode?: boolean;
+  /** Canonical validation must not coerce phases or accept legacy moves. */
+  strictReplay?: boolean;
 }
 
 /**
@@ -137,8 +142,7 @@ export class TurnEngineAdapter {
   async processMove(move: Move): Promise<AdapterMoveResult> {
     const { stateAccessor, decisionHandler, eventEmitter, debugHook, replayMode } = this.deps;
     const beforeState = stateAccessor.getGameState();
-    // Always normalize legacy move types at entry point (RR-CANON-R075)
-    // This ensures aggregates only see canonical types regardless of source
+    if (this.deps.strictReplay) assertNoLegacyMoveType(move, 'strict replay');
     const moveToApply = normalizeLegacyMove(move);
 
     // Debug checkpoint before processing
@@ -205,9 +209,13 @@ export class TurnEngineAdapter {
 
         const playerInfo = stateAccessor.getPlayerInfo(decision.player);
 
-        // For AI players, auto-select first option
+        // Meaningful AI choices are separate GameSession turns below.
+        // Only a forced single move may be applied without the selected AI.
         if (playerInfo?.type === 'ai') {
-          return this.autoSelectForAI(decision);
+          if (decision.options.length !== 1) {
+            throw new Error(`Expected one forced option for ${decision.type}`);
+          }
+          return decision.options[0];
         }
 
         // For human players, delegate to handler
@@ -226,11 +234,15 @@ export class TurnEngineAdapter {
       const processTurnOptions = replayMode
         ? {
             breakOnDecisionRequired: true,
-            replayCompatibility: true,
+            replayCompatibility: !this.deps.strictReplay,
             skipSingleTerritoryAutoProcess: true,
             skipAutoLineProcessing: true,
           }
-        : {};
+        : {
+            deferDecision: (decision: PendingDecision) =>
+              decision.options.length > 1 &&
+              stateAccessor.getPlayerInfo(decision.player)?.type === 'ai',
+          };
       const result = await processTurnAsync(
         beforeState,
         moveToApply,
@@ -371,37 +383,6 @@ export class TurnEngineAdapter {
   }
 
   /**
-   * Auto-select a decision option for AI players.
-   *
-   * For elimination_target decisions with no options (rare edge case where
-   * orchestrator signals elimination but no eligible stacks exist), we return
-   * a no-op elimination move to avoid crashing the game. This mirrors the
-   * defensive handling in GameEngine.DecisionHandler.
-   */
-  private autoSelectForAI(decision: PendingDecision): Move {
-    if (decision.options.length === 0) {
-      // Defensive handling for elimination_target with no options
-      // (mirrors GameEngine.DecisionHandler behavior)
-      if (decision.type === 'elimination_target') {
-        const noopMove: Move = {
-          id: `noop-eliminate-${Date.now()}`,
-          type: 'eliminate_rings_from_stack',
-          player: decision.player,
-          // Use sentinel coordinate; elimination handler treats this as no-op
-          to: { x: 0, y: 0 },
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber: 0,
-        };
-        return noopMove;
-      }
-      throw new Error(`No options available for AI decision: ${decision.type}`);
-    }
-    // Simple strategy: pick first option
-    return decision.options[0];
-  }
-
-  /**
    * Convert orchestrator VictoryState to backend GameResult format.
    */
   private convertVictoryToGameResult(victory: VictoryState): GameResult | undefined {
@@ -426,6 +407,7 @@ export class TurnEngineAdapter {
       last_player_standing: 'last_player_standing',
       stalemate_resolution: 'draw',
       resignation: 'resignation',
+      timeout: 'timeout',
     };
 
     // GameResult.winner must be a number (not undefined)

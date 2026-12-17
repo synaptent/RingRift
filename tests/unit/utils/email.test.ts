@@ -1,229 +1,91 @@
-/**
- * Email Utility Unit Tests
- *
- * Tests for the mock email service including:
- * - sendEmail function
- * - sendVerificationEmail function
- * - sendPasswordResetEmail function
- * - HTML truncation branch in logging
- */
-
+/** @jest-environment-options {"customExportConditions":["node","node-addons"]} */
 import {
   sendEmail,
   sendVerificationEmail,
   sendPasswordResetEmail,
 } from '../../../src/server/utils/email';
 import { logger } from '../../../src/server/utils/logger';
+import { config } from '../../../src/server/config';
+import { SESClient } from '@aws-sdk/client-ses';
 
 jest.mock('../../../src/server/utils/logger', () => ({
-  logger: {
-    info: jest.fn(),
-    debug: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-  },
+  logger: { info: jest.fn(), error: jest.fn() },
 }));
-
 jest.mock('../../../src/server/config', () => ({
   config: {
-    server: {
-      publicClientUrl: 'http://localhost:3000',
-    },
-    email: {
-      provider: 'mock',
-      from: 'test@ringrift.ai',
-      ses: null,
-    },
     isTest: true,
+    isProduction: false,
+    server: { publicClientUrl: 'http://localhost:3000' },
+    email: { provider: 'mock', from: 'noreply@example.test' },
   },
 }));
+const email = 'reader@example.test';
+const token = 'secret-token+?&';
+const plain = { to: email, subject: 'Private subject', text: 'Private text' };
 
-describe('sendEmail', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.useFakeTimers();
-  });
-
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('should log email content and return true', async () => {
-    const options = {
-      to: 'test@example.com',
-      subject: 'Test Subject',
-      text: 'Test body text',
-    };
-
-    const resultPromise = sendEmail(options);
-
-    // Fast-forward the 100ms delay
-    jest.advanceTimersByTime(100);
-
-    const result = await resultPromise;
-
-    expect(result).toBe(true);
-    expect(logger.info).toHaveBeenCalledWith('MOCK EMAIL SENT', {
-      to: 'test@example.com',
-      subject: 'Test Subject',
-      text: 'Test body text',
-      html: undefined,
-    });
-  });
-
-  it('should include truncated HTML in log when HTML is provided', async () => {
-    const shortHtml = '<p>Short HTML</p>';
-    const options = {
-      to: 'test@example.com',
-      subject: 'Test Subject',
-      text: 'Test body text',
-      html: shortHtml,
-    };
-
-    const resultPromise = sendEmail(options);
-    jest.advanceTimersByTime(100);
-    await resultPromise;
-
-    expect(logger.info).toHaveBeenCalledWith('MOCK EMAIL SENT', {
-      to: 'test@example.com',
-      subject: 'Test Subject',
-      text: 'Test body text',
-      html: '<p>Short HTML</p>...',
-    });
-  });
-
-  it('should truncate long HTML content to 100 characters', async () => {
-    const longHtml = 'a'.repeat(150);
-    const options = {
-      to: 'test@example.com',
-      subject: 'Test Subject',
-      text: 'Test body text',
-      html: longHtml,
-    };
-
-    const resultPromise = sendEmail(options);
-    jest.advanceTimersByTime(100);
-    await resultPromise;
-
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    const loggedHtml = logCall[1].html;
-
-    // Should be truncated to first 100 chars + '...'
-    expect(loggedHtml).toBe('a'.repeat(100) + '...');
-    expect(loggedHtml.length).toBe(103);
-  });
-
-  it('should handle undefined html option (no html branch)', async () => {
-    const options = {
-      to: 'recipient@test.com',
-      subject: 'No HTML',
-      text: 'Plain text only',
-    };
-
-    const resultPromise = sendEmail(options);
-    jest.advanceTimersByTime(100);
-    await resultPromise;
-
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    expect(logCall[1].html).toBeUndefined();
-  });
+beforeEach(() => {
+  jest.clearAllMocks();
+  Object.assign(config, { isProduction: false });
+  Object.assign(config.email, { provider: 'mock', ses: undefined });
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+  const logs = JSON.stringify([
+    (logger.info as jest.Mock).mock.calls,
+    (logger.error as jest.Mock).mock.calls,
+  ]);
+  for (const privateValue of [email, 'secret-token', plain.text, plain.subject, 'Private HTML'])
+    expect(logs).not.toContain(privateValue);
 });
 
-describe('sendVerificationEmail', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.useFakeTimers();
+it.each([undefined, 'Private HTML', 'Private HTML'.repeat(30)])(
+  'simulates delivery without logging bodies %#',
+  async (html) => {
+    expect(await sendEmail({ ...plain, ...(html && { html }) })).toBe(true);
+    expect(logger.info).toHaveBeenCalledWith('Simulated email delivery', { hasHtml: !!html });
+  }
+);
+it.each(['mock', 'smtp', 'ses', 'unknown'])(
+  'reports unavailable production delivery for %s',
+  async (provider) => {
+    Object.assign(config, { isProduction: true });
+    Object.assign(config.email, { provider });
+    expect(await sendPasswordResetEmail(email, token)).toBe(false);
+    expect(logger.error).toHaveBeenCalled();
+  }
+);
+it.each([
+  [sendVerificationEmail, 'verify-email', 'Verify your RingRift account'],
+  [sendPasswordResetEmail, 'reset-password', 'Reset your RingRift password'],
+] as const)('builds and encodes links only in the SES message %#', async (send, route, subject) => {
+  Object.assign(config.email, {
+    provider: 'ses',
+    ses: { region: 'us-east-1', accessKeyId: 'test', secretAccessKey: 'test' },
   });
-
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('should send verification email with correct link', async () => {
-    const email = 'newuser@example.com';
-    const token = 'verification-token-123';
-
-    const resultPromise = sendVerificationEmail(email, token);
-    jest.advanceTimersByTime(100);
-    const result = await resultPromise;
-
-    expect(result).toBe(true);
-    expect(logger.info).toHaveBeenCalledTimes(2); // sendEmail called + MOCK EMAIL SENT
-
-    // Second call is the MOCK EMAIL SENT log
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    expect(logCall[0]).toBe('MOCK EMAIL SENT');
-    expect(logCall[1].to).toBe('newuser@example.com');
-    expect(logCall[1].subject).toBe('Verify your RingRift account');
-    expect(logCall[1].text).toContain(
-      'http://localhost:3000/verify-email?token=verification-token-123'
-    );
-  });
-
-  it('should include HTML content with verification link', async () => {
-    const email = 'user@test.com';
-    const token = 'abc123';
-
-    const resultPromise = sendVerificationEmail(email, token);
-    jest.advanceTimersByTime(100);
-    await resultPromise;
-
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    // HTML should be truncated but should contain the link mention
-    expect(logCall[1].html).toBeDefined();
-  });
+  const transport = jest
+    .spyOn(SESClient.prototype, 'send')
+    .mockImplementation(jest.fn().mockResolvedValue({ MessageId: '1' }));
+  expect(await send(email, token)).toBe(true);
+  const request = transport.mock.calls[0][0].input as {
+    Destination: { ToAddresses: string[] };
+    Message: {
+      Subject: { Data: string };
+      Body: { Html: { Data: string }; Text: { Data: string } };
+    };
+  };
+  expect(request.Destination.ToAddresses).toEqual([email]);
+  expect(request.Message.Subject.Data).toBe(subject);
+  const url = 'http://localhost:3000/' + route + '?token=' + encodeURIComponent(token);
+  expect(request.Message.Body.Html.Data).toContain(url);
+  expect(request.Message.Body.Text.Data).toContain(url);
 });
-
-describe('sendPasswordResetEmail', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.useFakeTimers();
+it('contains transport failures without exposing error text', async () => {
+  Object.assign(config.email, {
+    provider: 'ses',
+    ses: { region: 'us-east-1', accessKeyId: 'test', secretAccessKey: 'test' },
   });
-
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('should send password reset email with correct link', async () => {
-    const email = 'forgotpw@example.com';
-    const token = 'reset-token-456';
-
-    const resultPromise = sendPasswordResetEmail(email, token);
-    jest.advanceTimersByTime(100);
-    const result = await resultPromise;
-
-    expect(result).toBe(true);
-    expect(logger.info).toHaveBeenCalledTimes(2); // sendEmail called + MOCK EMAIL SENT
-
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    expect(logCall[0]).toBe('MOCK EMAIL SENT');
-    expect(logCall[1].to).toBe('forgotpw@example.com');
-    expect(logCall[1].subject).toBe('Reset your RingRift password');
-    expect(logCall[1].text).toContain('http://localhost:3000/reset-password?token=reset-token-456');
-  });
-
-  it('should include HTML content with reset link', async () => {
-    const email = 'user@test.com';
-    const token = 'xyz789';
-
-    const resultPromise = sendPasswordResetEmail(email, token);
-    jest.advanceTimersByTime(100);
-    await resultPromise;
-
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    expect(logCall[1].html).toBeDefined();
-  });
-
-  it('should mention expiration in the text body', async () => {
-    const email = 'user@test.com';
-    const token = 'expiring-token';
-
-    const resultPromise = sendPasswordResetEmail(email, token);
-    jest.advanceTimersByTime(100);
-    await resultPromise;
-
-    const logCall = (logger.info as jest.Mock).mock.calls[1];
-    // The text body should indicate the reset was requested
-    expect(logCall[1].text).toContain('password reset');
-  });
+  jest
+    .spyOn(SESClient.prototype, 'send')
+    .mockImplementation(jest.fn().mockRejectedValue(new Error(email + token)));
+  expect(await sendEmail(plain)).toBe(false);
 });

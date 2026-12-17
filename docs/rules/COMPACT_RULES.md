@@ -65,7 +65,7 @@ At minimum, your engine must maintain:
 - **BoardState**:
   - `stacks: Map<PosKey, RingStack>`
     - `RingStack = { position: Position; rings: PlayerId[]; stackHeight: number; capHeight: number; controllingPlayer: PlayerId }`
-    - `rings` ordered bottom→top; `controllingPlayer = rings[top]`.
+    - `rings` are top first in TypeScript and shared replay JSON, bottom first in Python and raw AI service payloads. Reverse once at the boundary. The top ring determines `controllingPlayer`.
   - `markers: Map<PosKey, MarkerInfo>`
     - `MarkerInfo = { player: PlayerId; position: Position; type: 'regular' }`
   - `collapsedSpaces: Map<PosKey, PlayerId>`
@@ -435,7 +435,8 @@ After all line processing is complete:
    - For every cell in `R`, set `collapsedSpaces[pos] = P` and clear stacks/markers from these cells.
 
 2. **Collapse border markers of the single border color:**
-   - For all markers of the border color `B` that lie on the border and participate in the disconnection (i.e., contiguous along the border path), collapse them as well to `P`’s color.
+   - For all markers of the border color `B` that lie on the border and participate in the disconnection, collapse them as well to `P`’s color.
+   - Concretely, these are the markers on cells territory-adjacent to `R` (Von Neumann on square boards, hex adjacency on hex boards), i.e. the border of `R` as defined in §6.1. Markers that touch the border only diagonally (e.g. the corners of a square marker ring), markers further along a marker chain, and markers of any other colour are not collapsed (RR-CANON-R145).
 
 3. **Eliminate rings inside `R`:**
    - All rings from stacks originally inside the region are removed and counted as eliminated, contributing to `P`'s elimination total (they are attributed to `P` as the causing player).
@@ -541,6 +542,8 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
 ---
 
 ## 8. AI/Engine Notes (Implementation-Oriented)
+
+> In the private explicit-v2 replay study, include the empty territory step before forced elimination and check §7.3 after each completed turn. Preserve the protocol and turn evidence in snapshots. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
 - Treat the rules as a pure **state-transition system**:
   - State: `GameState`.

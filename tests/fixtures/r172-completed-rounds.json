@@ -1,0 +1,37 @@
+[
+  {
+    "name": "cycle opens on a blocked seat",
+    "turns": [[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,1,3,1]],
+    "winner": 1
+  },
+  {
+    "name": "a forced payment removes seat two from rotation before its next turn",
+    "turns": [[1,7,1,1,7,1],[2,7,1,0,5,1],[3,5,1,0,5,1],[1,5,1,1,5,1],[3,5,1,0,5,1],[1,5,1,1,5,1],[3,5,1,0,5,1]],
+    "winner": 1
+  },
+  {
+    "name": "buried material still obliges the third seat to take a turn",
+    "turns": [[1,7,1,1,7,1],[2,7,1,0,7,1],[1,7,1,1,7,1],[2,7,1,0,7,1],[1,7,1,1,7,1],[2,7,1,0,7,1]],
+    "winner": null
+  },
+  {
+    "name": "recovery and forced elimination do not count as the candidate taking an action",
+    "turns": [[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,0,3,1],[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,3,1]],
+    "winner": null
+  },
+  {
+    "name": "a blocked opponent regains a real action at the last boundary",
+    "turns": [[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,1,3,3]],
+    "winner": null
+  },
+  {
+    "name": "temporary recovery of mobility before the next turn restarts the count",
+    "turns": [[1,7,4,0,7,4],[2,7,4,0,7,4],[3,7,4,1,7,4],[1,7,4,0,7,5],[2,7,5,0,7,4],[3,7,4,1,7,4],[1,7,4,0,7,4],[2,7,4,0,7,4],[3,7,4,1,7,4]],
+    "winner": null
+  },
+  {
+    "name": "last player has not yet completed the obligatory payment",
+    "turns": [[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,3,1],[1,3,1,1,3,1],[2,3,1,0,-1,-1]],
+    "winner": null
+  }
+]

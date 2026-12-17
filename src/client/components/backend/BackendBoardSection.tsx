@@ -27,7 +27,14 @@ export interface BackendBoardSectionProps {
   /** Position key of cell currently shaking (invalid move feedback) */
   shakingCellKey: string | null;
   /** Pending ring placement for click-to-increment UI */
-  pendingRingPlacement?: { positionKey: string; count: number; playerNumber: number } | null;
+  pendingRingPlacement?: {
+    positionKey: string;
+    count: number;
+    playerNumber: number;
+    onConfirm: () => void;
+    onCancel: () => void;
+  } | null;
+  turnStatus?: React.ReactNode;
   /** Whether to show movement grid overlay */
   showMovementGrid?: boolean;
   /** Whether to show coordinate labels (A-H, 1-8 for square boards) */
@@ -102,6 +109,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
   chainCapturePath,
   shakingCellKey,
   pendingRingPlacement,
+  turnStatus,
   showMovementGrid = false,
   showCoordinateLabels = false,
   squareRankFromBottom = false,
@@ -124,9 +132,9 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
   onShowBoardControls,
 }) => {
   return (
-    <section className="flex-shrink-0">
-      {/* Grid layout: board determines column width, panels constrained to match */}
-      <div className="grid gap-2" style={{ gridTemplateColumns: 'min-content' }}>
+    <section className="min-w-0 flex-1">
+      {/* Size the board to the free column after the sidebar, including on mobile. */}
+      <div className="grid grid-cols-1 gap-2">
         {/* Board header with title, phase, and help */}
         <div className="p-2 sm:p-2.5 rounded-xl border border-slate-700 bg-slate-900/70 shadow-lg overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
@@ -150,11 +158,16 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
               </button>
             </div>
           </div>
+          {turnStatus}
         </div>
 
         {/* Board view - extra vertical padding for sq8 boards */}
-        <div style={boardType === 'square8' ? { paddingTop: 10, paddingBottom: 10 } : undefined}>
+        <div
+          className="min-w-0 flex justify-center overflow-clip"
+          style={boardType === 'square8' ? { paddingTop: 10, paddingBottom: 10 } : undefined}
+        >
           <BoardView
+            fitParent
             boardType={boardType}
             board={board}
             viewModel={viewModel}
@@ -177,10 +190,41 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
             showTerritoryRegionOverlays={showTerritoryRegionOverlays}
             decisionHighlights={decisionHighlights}
             onShowKeyboardHelp={onShowBoardControls}
+            onClearSelection={pendingRingPlacement?.onCancel}
             scaleAdjustment={boardType === 'square8' ? 0.8 : 1.0}
           />
         </div>
 
+        {pendingRingPlacement && (
+          <div
+            className="space-y-2 rounded-xl border border-emerald-700 bg-slate-900 p-3 text-sm text-slate-100"
+            data-testid="placement-preview"
+          >
+            <p aria-live="polite" className="text-xs">
+              {pendingRingPlacement.count === 1
+                ? '1 ring selected.'
+                : pendingRingPlacement.count + ' rings selected.'}{' '}
+              Choose a landing to place and move, or select the stack again to change the count.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="min-h-11 rounded-lg bg-emerald-300 px-3 font-semibold text-slate-950 hover:bg-emerald-200"
+                onClick={pendingRingPlacement.onConfirm}
+              >
+                Place {pendingRingPlacement.count}{' '}
+                {pendingRingPlacement.count === 1 ? 'ring' : 'rings'}
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-slate-500 px-3 hover:bg-slate-800"
+                onClick={pendingRingPlacement.onCancel}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {/* Board info panel with status chips and player chips */}
         <section className="p-3 rounded-2xl border border-slate-700 bg-slate-900/70 shadow-lg flex flex-col gap-2 text-xs text-slate-200 overflow-x-auto">
           {/* Status chips row */}
@@ -231,7 +275,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
               return (
                 <span
                   key={player.playerNumber}
-                  className={`px-3 py-1 rounded-full border transition ${
+                  className={`min-w-0 break-words px-3 py-1 rounded-full border transition ${
                     isCurrent ? 'border-white text-white bg-white/15 font-medium' : typeStyle
                   }`}
                 >

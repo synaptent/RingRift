@@ -345,13 +345,13 @@ class RingCapAndLPSTests(unittest.TestCase):
             GameEngine._has_real_action_for_player = original
 
 
-def test_lps_victory_can_be_awarded_at_turn_start_even_if_ring_placement_is_anm() -> None:
+def test_lps_victory_can_be_awarded_before_forced_no_placement_action() -> None:
     """LPS victory is evaluated at turn start even when placement is a forced no-op.
 
     Canonically, players always enter `ring_placement` first (RR-CANON-R073).
     When a player has no placements (e.g., ringsInHand == 0) but does have a
     real action available in later interactive phases (movement/capture),
-    `globalActions.isANMState` may be true at the boundary.
+    the turn starts with a forced no_placement_action.
 
     The TS engine still evaluates LPS at the start of that interactive turn;
     Python must mirror that behaviour for parity.
@@ -360,7 +360,7 @@ def test_lps_victory_can_be_awarded_at_turn_start_even_if_ring_placement_is_anm(
     board = BoardState(type=BoardType.SQUARE8, size=8)
 
     # Provide P1 a real action (movement/capture) while leaving ring placement
-    # forbidden (ringsInHand == 0), yielding an ANM ring_placement boundary.
+    # forbidden (ringsInHand == 0), requiring a no_placement_action.
     pos_a = Position(x=3, y=3)
     board.stacks[pos_a.to_key()] = RingStack(
         position=pos_a,
@@ -451,7 +451,10 @@ def test_lps_victory_can_be_awarded_at_turn_start_even_if_ring_placement_is_anm(
         lpsConsecutiveExclusivePlayer=1,
     )
 
-    assert ga.is_anm_state(state)
+    # With no rings in hand the player records no_placement_action and then
+    # moves, so the position is not ANM (TS RR-FIX-2026-01-10, R202); LPS must
+    # still be evaluated at turn start.
+    assert not ga.is_anm_state(state)
 
     GameEngine._maybe_apply_lps_victory_at_turn_start(state)  # type: ignore[attr-defined]
 

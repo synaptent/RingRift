@@ -42,7 +42,7 @@ import {
 } from '../core';
 import { enumerateSimpleMoveTargetsFromStack as enumerateSimpleMoveTargetsFromStackCore } from '../movementLogic';
 
-import { isValidPosition } from '../validators/utils';
+import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -221,6 +221,8 @@ export function validateMovement(
 
   // 3. Position Validity
   if (
+    !hasBoardCoordinates(action.from, state.board.type) ||
+    !hasBoardCoordinates(action.to, state.board.type) ||
     !isValidPosition(action.from, state.board.type, state.board.size) ||
     !isValidPosition(action.to, state.board.type, state.board.size)
   ) {
@@ -228,6 +230,9 @@ export function validateMovement(
   }
 
   const fromKey = positionToString(action.from);
+  if (state.mustMoveFromStackKey && fromKey !== state.mustMoveFromStackKey) {
+    return { valid: false, reason: 'Must move the stack just placed', code: 'INVALID_MOVE' };
+  }
   const toKey = positionToString(action.to);
 
   // 4. Stack Ownership

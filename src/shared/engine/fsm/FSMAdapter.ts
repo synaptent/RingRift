@@ -16,7 +16,6 @@ import type {
   Move,
   GameState,
   LineInfo,
-  Territory,
   Position,
   MoveType,
   GamePhase,
@@ -44,9 +43,14 @@ import {
 } from './TurnStateMachine';
 import { getValidMoves, validateMove } from '../orchestration/turnOrchestrator';
 import { findLinesForPlayer } from '../lineDetection';
-import { findDisconnectedRegions } from '../territoryDetection';
-import { enumerateChainCaptureSegments } from '../aggregates/CaptureAggregate';
-import { hasAnyGlobalMovementOrCapture, playerHasAnyRings } from '../globalActions';
+import { enumerateChainCaptureSegments, validateCaptureMove } from '../aggregates/CaptureAggregate';
+import { matchesLineDecision } from '../aggregates/LineAggregate';
+import { matchesTerritoryDecision } from '../aggregates/TerritoryAggregate';
+import {
+  hasAnyGlobalMovementOrCapture,
+  isLegalForcedElimination,
+  playerHasAnyRings,
+} from '../globalActions';
 import { isEligibleForRecovery } from '../playerStateHelpers';
 import { VALID_MOVES_BY_PHASE, isMoveValidInPhase } from '../phaseValidation';
 import { isLegacyMoveValidInPhase } from '../legacy/legacyPhaseValidation';
@@ -859,17 +863,19 @@ function deriveLineProcessingState(
 function deriveTerritoryProcessingState(
   state: GameState,
   player: number,
-  moveHint?: Move
+  moveHint?: Move,
+  validMoves: readonly Move[] = getValidMoves(state)
 ): TerritoryProcessingState {
-  // Find disconnected territories
-  const regions: Territory[] = findDisconnectedRegions(state.board);
-  const playerRegions = regions.filter((r: Territory) => r.controllingPlayer === player);
-
-  const disconnectedRegions: DisconnectedRegion[] = playerRegions.map((region: Territory) => ({
-    positions: region.spaces,
-    controllingPlayer: region.controllingPlayer,
-    eliminationsRequired: region.isDisconnected ? 1 : 0, // Simplified
-  }));
+  // R143 considers the claimant's outside payment, independent of
+  // the color of any border markers. Reuse the host's filtered regions.
+  const disconnectedRegions: DisconnectedRegion[] = validMoves
+    .filter((m) => m.type === 'choose_territory_option' && m.player === player)
+    .flatMap((m) => m.disconnectedRegions ?? [])
+    .map((region) => ({
+      positions: region.spaces,
+      controllingPlayer: player,
+      eliminationsRequired: 1,
+    }));
 
   // If the move being validated is a choose_territory_option but disconnectedRegions is empty,
   // add a placeholder region. This handles state timing issues during replay/shadow validation
@@ -895,7 +901,6 @@ function deriveTerritoryProcessingState(
   }
 
   // Check for pending eliminations
-  const validMoves = getValidMoves(state);
   const elimMoves = validMoves.filter((m) => m.type === 'eliminate_rings_from_stack');
 
   let eliminationsPending = elimMoves.map((m) => ({
@@ -1329,7 +1334,24 @@ export function validateMoveWithFSM(
 
   // Derive FSM state and context from game state
   // Pass move as hint to help state derivation include relevant context
-  const fsmState = deriveStateFromGame(gameState, moveForValidation);
+  // Validate against the unmodified choice list. Event projection can
+  // add legacy hints and maps both a skip and a no-op to one FSM event.
+  const territoryOptions =
+    !replayCompatibility && gameState.currentPhase === 'territory_processing'
+      ? getValidMoves(gameState)
+      : undefined;
+  const fsmState = territoryOptions
+    ? deriveTerritoryProcessingState(
+        gameState,
+        gameState.currentPlayer,
+        moveForValidation,
+        territoryOptions
+      )
+    : deriveStateFromGame(
+        gameState,
+        // A forced no-op must not supply its own proof that no move exists.
+        !replayCompatibility && move.type === 'no_movement_action' ? undefined : moveForValidation
+      );
   const gameContext = deriveGameContext(gameState);
 
   // Convert move to FSM event (do this early for debug context)
@@ -1438,6 +1460,87 @@ export function validateMoveWithFSM(
         errorCode: 'INVALID_EVENT',
         reason: `Move type '${move.type}' is not valid for phase '${phaseForMoveCheck}'`,
         validEventTypes: getExpectedEventTypes(fsmState),
+      });
+    }
+  }
+
+  if (
+    !replayCompatibility &&
+    move.type === 'forced_elimination' &&
+    !isLegalForcedElimination(gameState, move)
+  ) {
+    return makeResult({
+      valid: false,
+      currentPhase: fsmState.phase,
+      errorCode: 'INVALID_EVENT',
+      reason: 'Invalid forced elimination target or payment',
+    });
+  }
+
+  if (
+    !replayCompatibility &&
+    gameState.currentPhase === 'line_processing' &&
+    isCanonicalMoveForOriginalPhase &&
+    !matchesLineDecision(gameState, move, getValidMoves(gameState))
+  ) {
+    return makeResult({
+      valid: false,
+      currentPhase: fsmState.phase,
+      errorCode: 'INVALID_EVENT',
+      reason: 'Invalid line decision or mandatory payment: ' + move.type,
+    });
+  }
+
+  if (
+    territoryOptions &&
+    isCanonicalMoveForOriginalPhase &&
+    !matchesTerritoryDecision(gameState, move, territoryOptions)
+  ) {
+    return makeResult({
+      valid: false,
+      currentPhase: fsmState.phase,
+      errorCode: 'INVALID_EVENT',
+      reason: 'Invalid territory decision or mandatory payment: ' + move.type,
+    });
+  }
+
+  // The FSM event carries only the target. Check the complete segment
+  // against the board before accepting it, even when the move hint
+  // supplied a pending target during state derivation (R101, R103).
+  if (
+    !replayCompatibility &&
+    (move.type === 'move_stack' ||
+      move.type === 'place_ring' ||
+      move.type === 'skip_placement' ||
+      move.type === 'swap_sides')
+  ) {
+    const checked = validateMove(gameState, move);
+    if (!checked.valid) {
+      return makeResult({
+        valid: false,
+        currentPhase: fsmState.phase,
+        errorCode: 'INVALID_EVENT',
+        reason:
+          (move.type === 'swap_sides'
+            ? 'Invalid swap_sides: '
+            : move.type === 'move_stack'
+              ? 'Invalid movement: '
+              : 'Invalid placement: ') + (checked.reason ?? move.type),
+      });
+    }
+  }
+
+  if (
+    !replayCompatibility &&
+    (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment')
+  ) {
+    const checked = validateCaptureMove(gameState, move);
+    if (!checked.valid) {
+      return makeResult({
+        valid: false,
+        currentPhase: fsmState.phase,
+        errorCode: 'INVALID_EVENT',
+        reason: 'Invalid capture segment: ' + (checked.reason ?? 'illegal capture'),
       });
     }
   }

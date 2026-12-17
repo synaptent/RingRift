@@ -25,7 +25,9 @@ jest.mock('../../src/server/database/connection', () => ({
 
 jest.mock('../../src/server/services/GamePersistenceService', () => ({
   GamePersistenceService: {
-    saveMove: jest.fn(),
+    deserializeMove: jest.requireActual('../../src/server/services/GamePersistenceService')
+      .GamePersistenceService.deserializeMove,
+    commitTurn: jest.fn(),
     finishGame: jest.fn().mockResolvedValue({}),
   },
 }));
@@ -39,6 +41,7 @@ jest.mock('../../src/server/services/PythonRulesClient', () => ({
 
 jest.mock('../../src/server/game/ai/AIEngine', () => ({
   globalAIEngine: {
+    clearGame: jest.fn(),
     createAI: jest.fn(),
     createAIFromProfile: jest.fn(),
     getAIConfig: jest.fn(),
@@ -144,8 +147,8 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: JSON.stringify({ to: { x: 0, y: 0 } }),
           moveNumber: 1,
         },
@@ -153,6 +156,11 @@ describe('GameSession Branch Coverage - Replay Move', () => {
     });
 
     await expect(session.initialize()).resolves.not.toThrow();
+    expect(session.getGameState().moveHistory[0]).toMatchObject({
+      id: 'move-1',
+      player: 1,
+      type: 'place_ring',
+    });
   });
 
   it('parses position from object with to field', async () => {
@@ -173,8 +181,8 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { to: { x: 1, y: 1 } },
           moveNumber: 1,
         },
@@ -202,8 +210,8 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { x: 2, y: 2 },
           moveNumber: 1,
         },
@@ -213,7 +221,7 @@ describe('GameSession Branch Coverage - Replay Move', () => {
     await expect(session.initialize()).resolves.not.toThrow();
   });
 
-  it('handles JSON string with from and to fields', async () => {
+  it('rejects a movement before placement in a JSON string with from and to fields', async () => {
     const io = createMockIo();
     const session = new GameSession('test-game-id', io, {} as never, new Map());
 
@@ -231,18 +239,18 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'marker_movement',
+          playerId: 'player-1',
+          moveType: 'move_stack',
           position: JSON.stringify({ from: { x: 0, y: 0 }, to: { x: 1, y: 1 } }),
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 
-  it('handles object with from and to fields', async () => {
+  it('rejects a movement before placement in an object with from and to fields', async () => {
     const io = createMockIo();
     const session = new GameSession('test-game-id', io, {} as never, new Map());
 
@@ -260,15 +268,15 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'marker_movement',
+          playerId: 'player-1',
+          moveType: 'move_stack',
           position: { from: { x: 0, y: 0 }, to: { x: 1, y: 1 } },
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 
   it('handles invalid JSON string in position gracefully', async () => {
@@ -289,15 +297,15 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: 'invalid json {',
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 
   it('handles null position gracefully', async () => {
@@ -318,15 +326,15 @@ describe('GameSession Branch Coverage - Replay Move', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: null,
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 });
 
@@ -353,8 +361,8 @@ describe('GameSession Branch Coverage - position format variations', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { to: { x: 3, y: 4 } },
           moveNumber: 1,
         },
@@ -364,34 +372,52 @@ describe('GameSession Branch Coverage - position format variations', () => {
     await expect(session.initialize()).resolves.not.toThrow();
   });
 
-  it('handles deeply nested position structure', async () => {
-    const io = createMockIo();
-    const session = new GameSession('test-game-id', io, {} as never, new Map());
+  it.each([
+    { boardType: 'square8', to: { x: 1, y: 1 }, valid: true },
+    { boardType: 'hex8', to: { x: 1, y: 1, z: -2 }, valid: true },
+    { boardType: 'square8', to: { x: 1, y: 1, z: 0 }, valid: false },
+    { boardType: 'hex8', to: { x: 1, y: 1, z: 0 }, valid: false },
+  ])(
+    'checks nested coordinates on $boardType with destination $to',
+    async ({ boardType, to, valid }) => {
+      const io = createMockIo();
+      const session = new GameSession('test-game-id', io, {} as never, new Map());
 
-    mockGameFindUnique.mockResolvedValue({
-      id: 'test-game-id',
-      boardType: 'square8',
-      status: 'active',
-      maxPlayers: 2,
-      isRated: true,
-      player1: { id: 'player-1', username: 'P1' },
-      player2: { id: 'player-2', username: 'P2' },
-      timeControl: JSON.stringify({ type: 'rapid', initialTime: 600000, increment: 0 }),
-      gameState: null,
-      rngSeed: null,
-      moves: [
-        {
-          id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
-          position: JSON.stringify({ from: { x: 0, y: 0, z: 0 }, to: { x: 1, y: 1, z: 0 } }),
-          moveNumber: 1,
-        },
-      ],
-    });
+      mockGameFindUnique.mockResolvedValue({
+        id: 'test-game-id',
+        boardType,
+        status: 'active',
+        maxPlayers: 2,
+        isRated: true,
+        player1: { id: 'player-1', username: 'P1' },
+        player2: { id: 'player-2', username: 'P2' },
+        timeControl: JSON.stringify({ type: 'rapid', initialTime: 600000, increment: 0 }),
+        gameState: null,
+        rngSeed: null,
+        moves: [
+          {
+            id: 'move-1',
+            playerId: 'player-1',
+            moveType: 'place_ring',
+            position: JSON.stringify(valid ? { to } : { from: { x: 0, y: 0, z: 0 }, to }),
+            moveNumber: 1,
+          },
+        ],
+      });
 
-    await expect(session.initialize()).resolves.not.toThrow();
-  });
+      try {
+        if (valid) {
+          await expect(session.initialize()).resolves.not.toThrow();
+        } else {
+          await expect(session.initialize()).rejects.toThrow(
+            boardType === 'hex8' ? /Position off board/ : /Invalid placement coordinates/
+          );
+        }
+      } finally {
+        session.terminate();
+      }
+    }
+  );
 });
 
 describe('GameSession Branch Coverage - multiple moves in history', () => {
@@ -399,7 +425,7 @@ describe('GameSession Branch Coverage - multiple moves in history', () => {
     jest.clearAllMocks();
   });
 
-  it('replays multiple moves from history', async () => {
+  it('rejects a history that jumps directly between placements', async () => {
     const io = createMockIo();
     const session = new GameSession('test-game-id', io, {} as never, new Map());
 
@@ -417,29 +443,29 @@ describe('GameSession Branch Coverage - multiple moves in history', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { x: 0, y: 0 },
           moveNumber: 1,
         },
         {
           id: 'move-2',
-          playerId: '2',
-          moveType: 'ring_placement',
+          playerId: 'player-2',
+          moveType: 'place_ring',
           position: { x: 1, y: 1 },
           moveNumber: 2,
         },
         {
           id: 'move-3',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { x: 2, y: 2 },
           moveNumber: 3,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 });
 
@@ -448,13 +474,16 @@ describe('GameSession Branch Coverage - position with z coordinate', () => {
     jest.clearAllMocks();
   });
 
-  it('handles position with z coordinate in replay', async () => {
+  it.each([
+    { boardType: 'hex8', valid: true },
+    { boardType: 'square8', valid: false },
+  ])('checks raw cube coordinates on $boardType', async ({ boardType, valid }) => {
     const io = createMockIo();
     const session = new GameSession('test-game-id', io, {} as never, new Map());
 
     mockGameFindUnique.mockResolvedValue({
       id: 'test-game-id',
-      boardType: 'square8',
+      boardType,
       status: 'active',
       maxPlayers: 2,
       isRated: true,
@@ -466,15 +495,23 @@ describe('GameSession Branch Coverage - position with z coordinate', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { x: 0, y: 0, z: 0 },
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    try {
+      if (valid) {
+        await expect(session.initialize()).resolves.not.toThrow();
+      } else {
+        await expect(session.initialize()).rejects.toThrow(/Invalid placement coordinates/);
+      }
+    } finally {
+      session.terminate();
+    }
   });
 });
 
@@ -501,8 +538,8 @@ describe('GameSession Branch Coverage - move replay with choice metadata', () =>
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: JSON.stringify({ to: { x: 0, y: 0 }, choiceIndex: 0 }),
           moveNumber: 1,
         },
@@ -536,15 +573,15 @@ describe('GameSession Branch Coverage - undefined position fields', () => {
       moves: [
         {
           id: 'move-1',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: JSON.stringify({ to: { y: 0 } }),
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 });
 
@@ -553,7 +590,7 @@ describe('GameSession Branch Coverage - move replay error handling', () => {
     jest.clearAllMocks();
   });
 
-  it('continues after move replay failure', async () => {
+  it('refuses to initialize after move replay failure', async () => {
     const io = createMockIo();
     const session = new GameSession('test-game-id', io, {} as never, new Map());
 
@@ -571,15 +608,15 @@ describe('GameSession Branch Coverage - move replay error handling', () => {
       moves: [
         {
           id: 'invalid-move',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: { x: 999, y: 999 },
           moveNumber: 1,
         },
       ],
     });
 
-    await expect(session.initialize()).resolves.not.toThrow();
+    await expect(session.initialize()).rejects.toThrow();
   });
 });
 
@@ -606,8 +643,8 @@ describe('GameSession Branch Coverage - replay move with choiceIndex', () => {
       moves: [
         {
           id: 'move-with-choice',
-          playerId: '1',
-          moveType: 'ring_placement',
+          playerId: 'player-1',
+          moveType: 'place_ring',
           position: JSON.stringify({ to: { x: 0, y: 0 }, choiceIndex: 2 }),
           moveNumber: 1,
         },

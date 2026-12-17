@@ -271,6 +271,9 @@ export interface RingPlacementPrompt {
  * Each click on the same cell increments the count before submitting.
  */
 export interface PendingRingPlacement {
+  gameId: string;
+  playerNumber: number;
+  historyLength: number;
   position: Position;
   positionKey: string;
   currentCount: number;
@@ -298,6 +301,8 @@ export interface UseBackendBoardHandlersDeps {
   setValidTargets: (targets: Position[]) => void;
   /** Function to submit a move to the backend */
   submitMove: (move: PartialMove) => void;
+  /** Function to submit an authoritative move from validMoves by id */
+  submitMoveById: (moveId: string) => void;
   /** Whether the current user is a player (not spectator) */
   isPlayer: boolean;
   /** Whether the WebSocket connection is active */
@@ -306,8 +311,8 @@ export interface UseBackendBoardHandlersDeps {
   isMyTurn: boolean;
   /** Function to trigger invalid move feedback */
   triggerInvalidMove: (pos: Position, reason: InvalidMoveReason) => void;
-  /** Function to request a recovery choice from the user (for overlength recovery lines) */
-  requestRecoveryChoice?: () => Promise<'option1' | 'option2' | null>;
+  /** Ask which segment to collapse or which stack should pay. */
+  requestRecoveryChoice?: (moves: Move[]) => Promise<Move | null>;
   /** Pending player choice from server (for territory region selection, etc.) */
   pendingChoice?: PlayerChoice | null;
   /** Function to respond to a player choice */
@@ -380,6 +385,7 @@ export function useBackendBoardHandlers(
     setSelected,
     setValidTargets,
     submitMove,
+    submitMoveById,
     isPlayer,
     isConnectionActive,
     isMyTurn,
@@ -424,12 +430,25 @@ export function useBackendBoardHandlers(
     onRespondToChoiceRef.current = onRespondToChoice;
   }, [pendingChoice, onRespondToChoice]);
 
-  // Effect to clear pending ring placement when phase changes away from ring_placement
-  useEffect(() => {
-    if (gameState?.currentPhase !== 'ring_placement' && pendingRingPlacement) {
+  // A reload or another tab can return directly to placement on a later
+  // turn. Never apply a preview built from a different set of choices.
+  useLayoutEffect(() => {
+    if (!pendingRingPlacement) return;
+    if (
+      !isPlayer ||
+      !isConnectionActive ||
+      !isMyTurn ||
+      !gameState ||
+      gameState.gameStatus !== 'active' ||
+      gameState.currentPhase !== 'ring_placement' ||
+      gameState.id !== pendingRingPlacement.gameId ||
+      gameState.currentPlayer !== pendingRingPlacement.playerNumber ||
+      gameState.moveHistory.length !== pendingRingPlacement.historyLength
+    ) {
       setPendingRingPlacement(null);
+      setSelected(undefined);
     }
-  }, [gameState?.currentPhase, pendingRingPlacement]);
+  }, [gameState, isPlayer, isConnectionActive, isMyTurn, pendingRingPlacement, setSelected]);
 
   // Effect to auto-select capture source when entering capture or chain_capture phase
   // Mirrors sandbox's direct landing click pattern - user only needs to click the target
@@ -503,7 +522,10 @@ export function useBackendBoardHandlers(
   const clearPendingRingPlacement = useCallback(() => {
     setPendingRingPlacement(null);
     setSelected(undefined);
-  }, [setSelected]);
+    setValidTargets(
+      (validMoves ?? []).filter((move) => move.type === 'place_ring').map((move) => move.to)
+    );
+  }, [setSelected, setValidTargets, validMoves]);
 
   // Close the ring placement prompt
   const closeRingPlacementPrompt = useCallback(() => {
@@ -736,7 +758,7 @@ export function useBackendBoardHandlers(
         }
 
         // Click-to-accumulate ring placement:
-        // - First click on empty cell: enter pending state with count=1
+        // - First click on empty cell: start with the smallest legal count
         // - Additional clicks on same cell: increment count (up to max)
         // - Click on valid landing position: submit placement + movement chain
         // - Click elsewhere: show error or start new pending at that position
@@ -748,10 +770,9 @@ export function useBackendBoardHandlers(
 
         // Case 1: Clicking on same position as pending placement - increment count
         if (pendingRingPlacement && pendingRingPlacement.positionKey === posKey) {
+          const counts = pendingRingPlacement.placeMovesAtPos.map((m) => m.placementCount ?? 1);
           const newCount =
-            pendingRingPlacement.currentCount >= pendingRingPlacement.maxCount
-              ? 1 // Wrap around to 1 at max
-              : pendingRingPlacement.currentCount + 1;
+            counts[(counts.indexOf(pendingRingPlacement.currentCount) + 1) % counts.length];
           setPendingRingPlacement({
             ...pendingRingPlacement,
             currentCount: newCount,
@@ -770,9 +791,9 @@ export function useBackendBoardHandlers(
 
         // Case 2: There's a pending placement at different position - check if this click is a valid landing
         if (pendingRingPlacement) {
-          // Use any placement move for the position (server moves don't include placementCount,
-          // they just indicate valid positions - we supply our own count)
-          const pendingPlaceMove = pendingRingPlacement.placeMovesAtPos[0];
+          const pendingPlaceMove = pendingRingPlacement.placeMovesAtPos.find(
+            (m) => (m.placementCount ?? 1) === pendingRingPlacement.currentCount
+          );
 
           if (pendingPlaceMove) {
             // After placement, we'd need to move from pendingRingPlacement.position
@@ -805,46 +826,19 @@ export function useBackendBoardHandlers(
             }
           }
 
-          // Not a valid landing - check if we can start new placement here instead
-          if (!hasStack && placeMovesAtPos.length > 0) {
-            // Start new pending at this position, abandoning previous
-            // Server moves don't include placementCount, compute maxCount from game rules:
-            // Empty cell: min(3, ringsInHand)
-            const currentPlayer = gameState.players.find(
-              (p) => p.playerNumber === gameState.currentPlayer
-            );
-            const ringsInHand = currentPlayer?.ringsInHand ?? 0;
-            const maxCount = Math.min(3, ringsInHand);
-            setPendingRingPlacement({
-              position: pos,
-              positionKey: posKey,
-              currentCount: 1,
-              maxCount,
-              placeMovesAtPos,
+          // An empty legal cell starts a new choice below.
+          if (hasStack || !placeMovesAtPos.length) {
+            const reason = analyzeInvalid(gameState, pos, {
+              isPlayer,
+              isMyTurn,
+              isConnected: isConnectionActive,
+              selectedPosition: pendingRingPlacement.position,
+              validMoves: validMoves ?? undefined,
+              mustMoveFrom,
             });
-            setSelected(pos);
-            // Show valid landings for this new position (movement + capture)
-            const newLandings = computeValidLandingsWithCaptures(
-              board,
-              pos,
-              gameState.currentPlayer,
-              1 // Initial placement of 1 ring
-            );
-            setValidTargets(newLandings);
+            triggerInvalidMove(pos, reason);
             return;
           }
-
-          // Invalid click location - show error and keep pending
-          const reason = analyzeInvalid(gameState, pos, {
-            isPlayer,
-            isMyTurn,
-            isConnected: isConnectionActive,
-            selectedPosition: pendingRingPlacement.position,
-            validMoves: validMoves ?? undefined,
-            mustMoveFrom,
-          });
-          triggerInvalidMove(pos, reason);
-          return;
         }
 
         // Case 3: No pending - start new pending placement on empty cell
@@ -862,21 +856,15 @@ export function useBackendBoardHandlers(
             return;
           }
 
-          // Server moves don't include placementCount, compute maxCount from game rules:
-          // Empty cell: min(3, ringsInHand)
-          const currentPlayer = gameState.players.find(
-            (p) => p.playerNumber === gameState.currentPlayer
-          );
-          const ringsInHand = currentPlayer?.ringsInHand ?? 0;
-          const maxCount = Math.min(3, ringsInHand);
-
-          // If only 1 ring can be placed, submit immediately (no accumulation possible)
-          if (maxCount <= 1) {
+          const counts = placeMovesAtPos.map((m) => m.placementCount ?? 1);
+          const maxCount = Math.max(...counts);
+          const currentCount = counts[0];
+          if (counts.length === 1) {
             const chosen = placeMovesAtPos[0];
             submitMove({
               type: 'place_ring',
               to: chosen.to,
-              placementCount: 1,
+              placementCount: currentCount,
               placedOnStack: chosen.placedOnStack,
             } as PartialMove);
             setSelected(undefined);
@@ -886,15 +874,23 @@ export function useBackendBoardHandlers(
 
           // Start pending state for click-to-accumulate
           setPendingRingPlacement({
+            gameId: gameState.id,
+            playerNumber: gameState.currentPlayer,
+            historyLength: gameState.moveHistory.length,
             position: pos,
             positionKey: posKey,
-            currentCount: 1,
+            currentCount,
             maxCount,
             placeMovesAtPos,
           });
           setSelected(pos);
-          // Show valid landings from this position (movement + capture, with 1 ring initially)
-          const landings = computeValidLandingsWithCaptures(board, pos, gameState.currentPlayer, 1);
+          // Show only landings for the selected stack height.
+          const landings = computeValidLandingsWithCaptures(
+            board,
+            pos,
+            gameState.currentPlayer,
+            currentCount
+          );
           setValidTargets(landings);
           return;
         }
@@ -1058,6 +1054,44 @@ export function useBackendBoardHandlers(
         return;
       }
 
+      // Territory choices are already canonical moves supplied by the backend.
+      // Match the clicked cell against the move's region payload and submit that
+      // exact move rather than re-deriving any territory rules in the adapter.
+      if (gameState.currentPhase === 'territory_processing') {
+        const territoryMoves = Array.isArray(validMoves)
+          ? validMoves.filter((m) => m.type === 'choose_territory_option')
+          : [];
+        const territoryMove = territoryMoves.find((move) => {
+          const regionSpaces = move.disconnectedRegions?.[0]?.spaces ?? [];
+          return (
+            regionSpaces.some((space) => positionsEqual(space, pos)) ||
+            (move.to != null && positionsEqual(move.to, pos))
+          );
+        });
+
+        if (territoryMove) {
+          submitMoveById(territoryMove.id);
+          setSelected(undefined);
+          setValidTargets([]);
+          return;
+        }
+
+        // While a region decision is pending, clicks outside its canonical
+        // region are invalid and must not fall through to elimination handling.
+        if (territoryMoves.length > 0) {
+          const reason = analyzeInvalid(gameState, pos, {
+            isPlayer,
+            isMyTurn,
+            isConnected: isConnectionActive,
+            selectedPosition: selected,
+            validMoves: validMoves ?? undefined,
+            mustMoveFrom,
+          });
+          triggerInvalidMove(pos, reason);
+          return;
+        }
+      }
+
       // Elimination phases: clicking valid elimination targets submits the elimination
       if (
         gameState.currentPhase === 'forced_elimination' ||
@@ -1075,14 +1109,7 @@ export function useBackendBoardHandlers(
 
         if (elimMoves.length > 0) {
           const elimMove = elimMoves[0];
-          submitMove({
-            type: elimMove.type,
-            player: elimMove.player,
-            to: elimMove.to,
-            eliminationContext: elimMove.eliminationContext,
-            eliminatedRings: elimMove.eliminatedRings,
-            eliminationFromStack: elimMove.eliminationFromStack,
-          } as PartialMove);
+          submitMoveById(elimMove.id);
           setSelected(undefined);
           setValidTargets([]);
           return;
@@ -1101,6 +1128,19 @@ export function useBackendBoardHandlers(
         return;
       }
 
+      // Recovery originates at a marker. Each destination may have several
+      // different legal payments, but only one cell should be highlighted.
+      const fromHere = (validMoves ?? []).filter(
+        (m) =>
+          m.from &&
+          positionsEqual(m.from, pos) &&
+          (board.stacks.has(posKey) || m.type === 'recovery_slide')
+      );
+      const selectSource = () => {
+        setSelected(pos);
+        setValidTargets([...new Map(fromHere.map((m) => [positionToString(m.to), m.to])).values()]);
+      };
+
       // Movement/capture phases: select source, then target.
       if (!selected) {
         // When there are no valid moves at all, keep the previous behaviour and
@@ -1111,17 +1151,8 @@ export function useBackendBoardHandlers(
           return;
         }
 
-        const hasStack = !!board.stacks.get(posKey);
-        const hasMovesFromHere = validMoves.some(
-          (m) => m.from && positionsEqual(m.from as Position, pos)
-        );
-
-        if (hasStack && hasMovesFromHere) {
-          setSelected(pos);
-          const targets = validMoves
-            .filter((m) => m.from && positionsEqual(m.from as Position, pos))
-            .map((m) => m.to);
-          setValidTargets(targets);
+        if (fromHere.length) {
+          selectSource();
         } else {
           const reason = analyzeInvalid(gameState, pos, {
             isPlayer,
@@ -1155,47 +1186,14 @@ export function useBackendBoardHandlers(
         );
 
         if (recoveryMoves.length > 0) {
-          // Check if we have multiple recovery options (option1 vs option2)
-          const option1Move = recoveryMoves.find((m) => m.recoveryOption === 1);
-          const option2Move = recoveryMoves.find((m) => m.recoveryOption === 2);
-
-          if (option1Move && option2Move && requestRecoveryChoice) {
-            // Multiple options - request choice from user
-            void requestRecoveryChoice().then((choice) => {
-              if (choice === 'option1') {
-                submitMove({
-                  type: option1Move.type,
-                  from: option1Move.from,
-                  to: option1Move.to,
-                  recoveryOption: option1Move.recoveryOption,
-                } as PartialMove);
-              } else if (choice === 'option2') {
-                submitMove({
-                  type: option2Move.type,
-                  from: option2Move.from,
-                  to: option2Move.to,
-                  recoveryOption: option2Move.recoveryOption,
-                } as PartialMove);
-              }
-              // If null (cancelled), do nothing - keep selection
-              if (choice !== null) {
-                setSelected(undefined);
-                setValidTargets([]);
-              }
-            });
-            return;
-          }
-
-          // Single option or no requestRecoveryChoice - submit directly
-          const selectedMove = recoveryMoves[0];
-          submitMove({
-            type: selectedMove.type,
-            from: selectedMove.from,
-            to: selectedMove.to,
-            recoveryOption: selectedMove.recoveryOption,
-          } as PartialMove);
-          setSelected(undefined);
-          setValidTargets([]);
+          const submit = (move: Move | null) => {
+            if (!move) return;
+            submitMove(move);
+            setSelected(undefined);
+            setValidTargets([]);
+          };
+          if (recoveryMoves.length === 1) submit(recoveryMoves[0]);
+          else if (requestRecoveryChoice) void requestRecoveryChoice(recoveryMoves).then(submit);
           return;
         }
       }
@@ -1224,21 +1222,8 @@ export function useBackendBoardHandlers(
 
       // Otherwise, treat either as a new (valid) selection or as an invalid
       // landing/selection and surface feedback.
-      const hasStack = !!board.stacks.get(posKey);
-      const hasMovesFromHere =
-        Array.isArray(validMoves) &&
-        validMoves.some((m) => m.from && positionsEqual(m.from as Position, pos));
-
-      if (hasStack && hasMovesFromHere) {
-        setSelected(pos);
-        if (Array.isArray(validMoves) && validMoves.length > 0) {
-          const targets = validMoves
-            .filter((m) => m.from && positionsEqual(m.from as Position, pos))
-            .map((m) => m.to);
-          setValidTargets(targets);
-        } else {
-          setValidTargets([]);
-        }
+      if (fromHere.length) {
+        selectSource();
       } else {
         const reason = analyzeInvalid(gameState, pos, {
           isPlayer,
@@ -1259,6 +1244,7 @@ export function useBackendBoardHandlers(
       setSelected,
       setValidTargets,
       submitMove,
+      submitMoveById,
       isPlayer,
       isConnectionActive,
       isMyTurn,
@@ -1318,20 +1304,9 @@ export function useBackendBoardHandlers(
         return;
       }
 
-      // Compute max count based on game rules (same logic as click handler)
-      const currentPlayer = gameState.players.find(
-        (p) => p.playerNumber === gameState.currentPlayer
-      );
-      const ringsInHand = currentPlayer?.ringsInHand ?? 0;
-      const maxCount = hasStack ? 1 : Math.min(3, ringsInHand);
-
-      // Default double-click places 2 rings (or max available)
-      const placementCount = Math.min(2, maxCount);
-
-      const chosen = placeMovesAtPos[0];
-      if (!chosen) {
-        return;
-      }
+      // Prefer two rings only if that placement is actually playable.
+      const chosen = placeMovesAtPos.find((m) => m.placementCount === 2) ?? placeMovesAtPos[0];
+      const placementCount = chosen.placementCount ?? 1;
 
       submitMove({
         type: 'place_ring',
@@ -1388,7 +1363,7 @@ export function useBackendBoardHandlers(
       const counts = placeMovesAtPos.map((m) => m.placementCount ?? 1);
       const maxCount = Math.max(...counts);
 
-      if (maxCount <= 1) {
+      if (counts.length === 1) {
         const chosen =
           placeMovesAtPos.find((m) => (m.placementCount ?? 1) === 1) || placeMovesAtPos[0];
         if (!chosen) return;

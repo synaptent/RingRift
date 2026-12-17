@@ -19,7 +19,8 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useRef, useCallback } from 'react';
+import { useRecoveryChoice } from './useRecoveryChoice';
+import { useState, useCallback } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
@@ -43,7 +44,7 @@ export interface TerritoryRegionPromptState {
   clickedPosition: Position;
 }
 
-export interface UseSandboxDecisionHandlersReturn {
+export interface UseSandboxDecisionHandlersReturn extends ReturnType<typeof useRecoveryChoice> {
   /** Territory region disambiguation prompt state */
   territoryRegionPrompt: TerritoryRegionPromptState | null;
   /** Close the territory region prompt */
@@ -55,12 +56,6 @@ export interface UseSandboxDecisionHandlersReturn {
     representativePosition: Position;
     moveId: string;
   }) => void;
-  /** Recovery choice prompt open state */
-  recoveryChoicePromptOpen: boolean;
-  /** Resolve a recovery choice (option1, option2, or null to cancel) */
-  resolveRecoveryChoice: (choice: 'option1' | 'option2' | null) => void;
-  /** Request a recovery choice from the user */
-  requestRecoveryChoice: () => Promise<'option1' | 'option2' | null>;
   /** Handle a cell click that might be a decision selection, returns true if handled */
   handleDecisionClick: (pos: Position) => boolean;
 }
@@ -75,6 +70,7 @@ export function useSandboxDecisionHandlers({
 }: UseSandboxDecisionHandlersOptions): UseSandboxDecisionHandlersReturn {
   const {
     sandboxEngine,
+    sandboxStateVersion,
     sandboxPendingChoice,
     setSandboxPendingChoice,
     sandboxCaptureChoice,
@@ -83,28 +79,9 @@ export function useSandboxDecisionHandlers({
     setSandboxStateVersion,
   } = useSandbox();
 
-  const [recoveryChoicePromptOpen, setRecoveryChoicePromptOpen] = useState(false);
-  const recoveryChoiceResolverRef = useRef<((choice: 'option1' | 'option2' | null) => void) | null>(
-    null
-  );
-
+  const recovery = useRecoveryChoice(sandboxEngine, sandboxStateVersion);
   const [territoryRegionPrompt, setTerritoryRegionPrompt] =
     useState<TerritoryRegionPromptState | null>(null);
-
-  const requestRecoveryChoice = useCallback(
-    () =>
-      new Promise<'option1' | 'option2' | null>((resolve) => {
-        recoveryChoiceResolverRef.current = resolve;
-        setRecoveryChoicePromptOpen(true);
-      }),
-    []
-  );
-
-  const resolveRecoveryChoice = useCallback((choice: 'option1' | 'option2' | null) => {
-    recoveryChoiceResolverRef.current?.(choice);
-    recoveryChoiceResolverRef.current = null;
-    setRecoveryChoicePromptOpen(false);
-  }, []);
 
   const closeTerritoryRegionPrompt = useCallback(() => {
     setTerritoryRegionPrompt(null);
@@ -400,9 +377,7 @@ export function useSandboxDecisionHandlers({
     territoryRegionPrompt,
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
-    recoveryChoicePromptOpen,
-    resolveRecoveryChoice,
-    requestRecoveryChoice,
+    ...recovery,
     handleDecisionClick,
   };
 }

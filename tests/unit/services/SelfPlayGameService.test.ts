@@ -3,15 +3,11 @@ import * as fs from 'fs';
 import Database from 'better-sqlite3';
 import { tmpdir } from 'os';
 
-// Import types and helpers from the service module
-// Note: Some helpers are not exported, so we test the public API
+import { selfPlayFixture } from '../../utils/selfPlayDetail';
+import { verifiedSelfPlayRecord } from '../../../src/server/services/verifiedSelfPlayRecord';
 import {
   SelfPlayGameService,
   getSelfPlayGameService,
-  SelfPlayGameSummary,
-  SelfPlayGameDetail,
-  SelfPlayPlayer,
-  GameListOptions,
 } from '../../../src/server/services/SelfPlayGameService';
 
 describe('SelfPlayGameService', () => {
@@ -88,56 +84,110 @@ describe('SelfPlayGameService', () => {
     const completedAt = new Date(Date.now() + 60000).toISOString();
 
     // Game 1: Completed with winner
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO games (game_id, board_type, num_players, winner, total_moves, total_turns, created_at, completed_at, source, termination_reason, duration_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-001', 'square8', 2, 1, 50, 25, now, completedAt, 'selfplay', 'ring_elimination', 60000);
+    `
+    ).run(
+      'game-001',
+      'square8',
+      2,
+      1,
+      50,
+      25,
+      now,
+      completedAt,
+      'selfplay',
+      'ring_elimination',
+      60000
+    );
 
     // Game 2: Completed draw
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO games (game_id, board_type, num_players, winner, total_moves, total_turns, created_at, completed_at, source, termination_reason, duration_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-002', 'hexagonal', 3, null, 100, 50, now, completedAt, 'cmaes', 'timeout', 120000);
+    `
+    ).run('game-002', 'hexagonal', 3, null, 100, 50, now, completedAt, 'cmaes', 'timeout', 120000);
 
     // Game 3: In progress (no completed_at)
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO games (game_id, board_type, num_players, winner, total_moves, total_turns, created_at, completed_at, source, termination_reason, duration_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-003', 'square8', 2, null, 10, 5, now, null, 'selfplay', null, null);
+    `
+    ).run('game-003', 'square8', 2, null, 10, 5, now, null, 'selfplay', null, null);
 
     // Insert initial state for game-001
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO game_initial_state (game_id, initial_state_json, compressed)
       VALUES (?, ?, ?)
-    `).run('game-001', JSON.stringify({ boardType: 'square8', players: [{ playerNumber: 1 }, { playerNumber: 2 }] }), 0);
+    `
+    ).run(
+      'game-001',
+      JSON.stringify({ boardType: 'square8', players: [{ playerNumber: 1 }, { playerNumber: 2 }] }),
+      0
+    );
 
     // Insert moves for game-001
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json, think_time_ms, engine_eval)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-001', 1, 1, 1, 'placement', 'PLACE_RING', JSON.stringify({ type: 'PLACE_RING', position: 'a1' }), 100, 0.5);
+    `
+    ).run(
+      'game-001',
+      1,
+      1,
+      1,
+      'placement',
+      'PLACE_RING',
+      JSON.stringify({ type: 'PLACE_RING', position: 'a1' }),
+      100,
+      0.5
+    );
 
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json, think_time_ms, engine_eval)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-001', 2, 1, 2, 'placement', 'PLACE_RING', JSON.stringify({ type: 'PLACE_RING', position: 'b2' }), 150, -0.2);
+    `
+    ).run(
+      'game-001',
+      2,
+      1,
+      2,
+      'placement',
+      'PLACE_RING',
+      JSON.stringify({ type: 'PLACE_RING', position: 'b2' }),
+      150,
+      -0.2
+    );
 
     // Insert players for game-001
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO game_players (game_id, player_number, player_type, ai_type, ai_difficulty, ai_profile_id, final_eliminated_rings, final_territory_spaces)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-001', 1, 'ai', 'mcts', 5, null, 3, 10);
+    `
+    ).run('game-001', 1, 'ai', 'mcts', 5, null, 3, 10);
 
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO game_players (game_id, player_number, player_type, ai_type, ai_difficulty, ai_profile_id, final_eliminated_rings, final_territory_spaces)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('game-001', 2, 'ai', 'mcts', 5, null, 5, 8);
+    `
+    ).run('game-001', 2, 'ai', 'mcts', 5, null, 5, 8);
 
     // Insert a snapshot for game-001
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO game_state_snapshots (game_id, move_number, state_json, compressed)
       VALUES (?, ?, ?, ?)
-    `).run('game-001', 25, JSON.stringify({ moveNumber: 25, phase: 'movement' }), 0);
+    `
+    ).run('game-001', 25, JSON.stringify({ moveNumber: 25, phase: 'movement' }), 0);
 
     db.close();
   });
@@ -276,26 +326,13 @@ describe('SelfPlayGameService', () => {
   });
 
   describe('getStateAtMove', () => {
-    it('returns snapshot when available', () => {
-      const state = service.getStateAtMove(testDbPath, 'game-001', 25);
-
-      expect(state).not.toBeNull();
-      expect((state as any).moveNumber).toBe(25);
+    it('rejects an exact stale snapshot or an earlier snapshot with missing moves', () => {
+      expect(service.getStateAtMove(testDbPath, 'game-001', 25)).toBeNull();
+      expect(service.getStateAtMove(testDbPath, 'game-001', 30)).toBeNull();
     });
 
-    it('returns closest earlier snapshot', () => {
-      // Request move 30, but only snapshot at 25 exists
-      const state = service.getStateAtMove(testDbPath, 'game-001', 30);
-
-      expect(state).not.toBeNull();
-      expect((state as any).moveNumber).toBe(25);
-    });
-
-    it('returns initial state for move 0', () => {
-      const state = service.getStateAtMove(testDbPath, 'game-001', 0);
-
-      expect(state).not.toBeNull();
-      expect((state as any).boardType).toBe('square8');
+    it('rejects an incomplete initial state even when move zero is requested', () => {
+      expect(service.getStateAtMove(testDbPath, 'game-001', 0)).toBeNull();
     });
 
     it('returns null for move without snapshot or initial state', () => {
@@ -353,70 +390,61 @@ describe('SelfPlayGameService', () => {
   });
 });
 
-describe('SelfPlayGameService helper functions', () => {
-  // Since mapSelfPlayTerminationToOutcome and buildFinalScoreFromSelfPlayPlayers
-  // are not exported, we test their behavior indirectly through integration tests
-  // or document expected behavior for future extraction
+describe('strict self-play import and fixture curation', () => {
+  const { detail, final } = selfPlayFixture();
+  it.each([null, 'unknown', 'last_player_standing', 'max_moves_reached', 'timeout'])(
+    'refuses an unsupported or inconsistent reason %s',
+    (terminationReason) => {
+      expect(() => verifiedSelfPlayRecord({ ...detail, terminationReason }, final)).toThrow(
+        'termination reason'
+      );
+    }
+  );
 
-  describe('termination reason to outcome mapping (via behavior)', () => {
-    // These document the expected mapping behavior
-    // ring_elimination -> ring_elimination
-    // territory/territory_control -> territory_control
-    // last_player_standing -> last_player_standing
-    // timeout/max_turns_reached/max_moves_reached -> timeout
-    // resignation -> resignation
-    // abandonment -> abandonment
-    // draw/stalemate -> draw
-    // unknown with winner -> last_player_standing
-    // unknown without winner -> draw
-
-    it('documents expected termination reason mappings', () => {
-      const mappings = [
-        { reason: 'ring_elimination', outcome: 'ring_elimination' },
-        { reason: 'territory', outcome: 'territory_control' },
-        { reason: 'territory_control', outcome: 'territory_control' },
-        { reason: 'last_player_standing', outcome: 'last_player_standing' },
-        { reason: 'timeout', outcome: 'timeout' },
-        { reason: 'max_turns_reached', outcome: 'timeout' },
-        { reason: 'max_moves_reached', outcome: 'timeout' },
-        { reason: 'resignation', outcome: 'resignation' },
-        { reason: 'abandonment', outcome: 'abandonment' },
-        { reason: 'draw', outcome: 'draw' },
-        { reason: 'stalemate', outcome: 'draw' },
-      ];
-
-      // This test documents expected behavior
-      expect(mappings.length).toBeGreaterThan(0);
-    });
+  it('rejects invalid source scores and mismatched winners', () => {
+    const players = detail.players.map((p) => ({ ...p, finalEliminatedRings: 99 }));
+    expect(() => verifiedSelfPlayRecord({ ...detail, players }, final)).toThrow('score');
+    expect(() => verifiedSelfPlayRecord({ ...detail, winner: 2 }, final)).toThrow(
+      'terminal result'
+    );
+    expect(() => verifiedSelfPlayRecord({ ...detail, players: [] }, final)).toThrow('player list');
   });
-
-  describe('final score building (via behavior)', () => {
-    it('documents expected FinalScore structure', () => {
-      const players: SelfPlayPlayer[] = [
-        {
-          playerNumber: 1,
-          playerType: 'ai',
-          aiType: 'mcts',
-          aiDifficulty: 5,
-          aiProfileId: null,
-          finalEliminatedRings: 3,
-          finalTerritorySpaces: 10,
-        },
-        {
-          playerNumber: 2,
-          playerType: 'ai',
-          aiType: 'mcts',
-          aiDifficulty: 5,
-          aiProfileId: null,
-          finalEliminatedRings: 5,
-          finalTerritorySpaces: 8,
-        },
-      ];
-
-      // Document expected FinalScore structure
-      // { ringsEliminated: { 1: 3, 2: 5 }, territorySpaces: { 1: 10, 2: 8 }, ringsRemaining: { 1: 0, 2: 0 } }
-      expect(players[0].finalEliminatedRings).toBe(3);
-      expect(players[1].finalEliminatedRings).toBe(5);
-    });
+  it('derives missing scores from the replay and preserves nonzero remaining rings', () => {
+    const players = detail.players.map((p) => ({
+      ...p,
+      finalEliminatedRings: null,
+      finalTerritorySpaces: null,
+    }));
+    const record = verifiedSelfPlayRecord({ ...detail, players }, final);
+    expect(record.finalScore.ringsRemaining).toEqual({ 1: 0, 2: 4 });
+    expect(record.finalScore.ringsEliminated).toEqual({ 1: 20, 2: 12 });
+    expect(record.metadata.eligibleForTraining).toBe(false);
+    expect(record.moves[0].placementCount).toBe(1);
+    expect(record.rngSeed).toBe(2000);
+  });
+  it('rejects mismatched board, player count and record length even with a valid prefix', () => {
+    const service = new SelfPlayGameService();
+    const get = jest.spyOn(service, 'getGame');
+    for (const mismatched of [
+      { boardType: 'square8' },
+      { numPlayers: 3 },
+      { totalMoves: detail.totalMoves - 1 },
+    ]) {
+      get.mockReturnValue({ ...detail, ...mismatched });
+      expect(service.getStateAtMove('test', detail.gameId, detail.totalMoves)).toBeNull();
+    }
+  });
+  it.each([2, 3, 4])('round trips a real %ip trajectory through the self-play reader', (n) => {
+    const { detail } = selfPlayFixture(n);
+    const service = new SelfPlayGameService();
+    jest.spyOn(service, 'getGame').mockReturnValue(detail);
+    const state = service.getStateAtMove('test', detail.gameId, detail.totalMoves);
+    expect(state?.gameStatus).toBe('completed');
+    if (detail.terminationReason === 'territory_control') detail.terminationReason = 'territory';
+    const record = verifiedSelfPlayRecord(detail, state);
+    expect(record.winner).toBe(detail.winner);
+    if (n === 4) expect(record.outcome).toBe('territory_control');
+    detail.moves[0].move = { ...(detail.moves[0].move as object), moveNumber: 2 };
+    expect(service.getStateAtMove('test', detail.gameId, 1)).toBeNull();
   });
 });

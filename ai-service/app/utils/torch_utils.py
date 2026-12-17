@@ -700,6 +700,16 @@ def save_checkpoint_safe(
 # =============================================================================
 
 
+def force_cpu_inference() -> bool:
+    """Match the CPU override used by the neural checkpoint loader."""
+    return os.getenv("RINGRIFT_FORCE_CPU", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def cuda_tree_enabled() -> bool:
+    """The tensor search supports CUDA or CPU, including on MPS hosts."""
+    return HAS_TORCH and not force_cpu_inference() and torch.cuda.is_available()
+
+
 def get_device(
     prefer_gpu: bool = True,
     device_id: int | None = None,
@@ -747,7 +757,7 @@ def get_device(
     if local_rank >= 0 and torch.cuda.is_available():
         return torch.device(f"cuda:{local_rank}")
 
-    if prefer_gpu:
+    if prefer_gpu and not force_cpu_inference():
         if torch.cuda.is_available():
             cuda_id = device_id if device_id is not None else 0
             device = torch.device(f"cuda:{cuda_id}")

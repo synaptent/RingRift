@@ -1,3 +1,5 @@
+import { getClientEnv } from './clientEnv';
+
 /**
  * Minimal, env-gated client-side error reporting utilities.
  *
@@ -23,16 +25,7 @@ interface ClientErrorPayload extends NormalizedError {
   type: string;
 }
 
-/** Vite injects client env vars via a synthetic __VITE_ENV__ object on globalThis. */
-interface ViteEnvWindow {
-  __VITE_ENV__?: Record<string, string | undefined>;
-  MODE?: string;
-}
-
-// Vite exposes env variables on import.meta.env
-// Access via globalThis to avoid Jest parse errors with import.meta syntax
-const viteGlobal = globalThis as unknown as ViteEnvWindow;
-const env: Record<string, string | undefined> = viteGlobal.__VITE_ENV__ ?? {};
+const env = getClientEnv();
 
 const ERROR_REPORTING_ENABLED: boolean = env.VITE_ERROR_REPORTING_ENABLED === 'true';
 const ERROR_REPORTING_ENDPOINT: string =

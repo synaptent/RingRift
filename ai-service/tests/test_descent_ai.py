@@ -103,11 +103,13 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         )
 
     @pytest.mark.timeout(TEST_TIMEOUT_SECONDS)
-    def test_use_incremental_search_defaults_to_true(self) -> None:
-        """Verify use_incremental_search defaults to True."""
+    def test_use_incremental_search_defaults_to_false(self) -> None:
+        """Unset -> real-rules search (make/unmake lost equal-time matches)."""
         config = AIConfig(difficulty=5)
         ai = DescentAI(player_number=1, config=config)
-        self.assertTrue(ai.use_incremental_search)
+        self.assertFalse(ai.use_incremental_search)
+        config.use_incremental_search = True
+        self.assertTrue(DescentAI(player_number=1, config=config).use_incremental_search)
 
     @pytest.mark.timeout(TEST_TIMEOUT_SECONDS)
     def test_use_incremental_search_can_be_disabled(self) -> None:
@@ -130,7 +132,8 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         with patch.object(
             ai,
             "get_valid_moves",
-            return_value=[mock_move],
+            # Two moves: a lone legal move is returned without searching.
+            return_value=[mock_move, mock_move],
         ), patch.object(
             ai,
             "_select_move_incremental",
@@ -159,7 +162,8 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         with patch.object(
             ai,
             "get_valid_moves",
-            return_value=[mock_move],
+            # Two moves: a lone legal move is returned without searching.
+            return_value=[mock_move, mock_move],
         ), patch.object(
             ai,
             "_select_move_incremental",
@@ -214,7 +218,8 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         with patch.object(
             ai,
             "get_valid_moves",
-            return_value=[mock_move],
+            # Two moves: a lone legal move is returned without searching.
+            return_value=[mock_move, mock_move],
         ), patch(
             "app.ai.descent_ai.MutableGameState.from_immutable",
             return_value=mock_mutable,
@@ -262,7 +267,8 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         with patch.object(
             ai,
             "get_valid_moves",
-            return_value=[mock_move],
+            # Two moves: a lone legal move is returned without searching.
+            return_value=[mock_move, mock_move],
         ), patch.object(
             ai,
             "_get_state_key",
@@ -308,7 +314,8 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         with patch.object(
             ai,
             "get_valid_moves",
-            return_value=[mock_move],
+            # Two moves: a lone legal move is returned without searching.
+            return_value=[mock_move, mock_move],
         ), patch.object(
             ai.rules_engine,
             "apply_move",
@@ -358,7 +365,7 @@ class TestDescentAIIncrementalSearch(unittest.TestCase):
         )
 
         with patch.object(
-            ai, "get_valid_moves", return_value=[mock_move]
+            ai, "get_valid_moves", return_value=[mock_move, mock_move]
         ), patch(
             "app.ai.descent_ai.MutableGameState.from_immutable",
             side_effect=mock_from_immutable,

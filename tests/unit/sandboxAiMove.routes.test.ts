@@ -1,3 +1,5 @@
+import * as http from 'node:http';
+import { once } from 'node:events';
 import express from 'express';
 import request from 'supertest';
 
@@ -58,6 +60,9 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
     const mockGetAIMove = jest.fn(
       async (_state: GameState, playerNumber: number, difficulty: number) => {
         const move: Move = {
+          id: 'test-skip',
+          timestamp: new Date(0),
+          thinkTime: 12,
           type: 'skip_placement',
           player: playerNumber,
           to: { x: 0, y: 0 },
@@ -73,6 +78,7 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
           heuristic_profile_id: 'heuristic_sq8_2p_v1',
           use_neural_net: true,
           nn_model_id: 'ringrift_best_sq8_2p',
+          model_sha256: 'c'.repeat(64),
           nn_checkpoint: 'ckpt_123',
           nn_model_path: 'models/canonical_square8_2p.pth',
           nn_model_version: 'v2.0.0',
@@ -110,10 +116,96 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
       nnCheckpoint: 'ckpt_123',
       nnueCheckpoint: null,
       modelVersion: 'v2.0.0',
+      modelSha256: 'c'.repeat(64),
       modelPath: 'models/canonical_square8_2p.pth',
       aiTier: 10,
       latencyMs: expect.any(Number),
       fallbackUsed: false,
     });
+  });
+  it('reports a service-side engine downgrade and names no model', async () => {
+    const app = createTestApp();
+    const serialized = serializeGameState(createMinimalActiveState('hex8', 2));
+
+    (getAIServiceClient as unknown as jest.Mock).mockReturnValue({
+      getAIMove: jest.fn(async (_s: GameState, playerNumber: number, difficulty: number) => ({
+        move: { type: 'skip_placement', player: playerNumber, to: { x: 0, y: 0 }, moveNumber: 1 },
+        evaluation: 0,
+        thinking_time_ms: 5,
+        ai_type: 'gumbel_mcts',
+        difficulty,
+        use_neural_net: false,
+        nn_model_id: 'canonical_hex8_2p',
+        fallback_reason: 'requested_neural_net_unavailable',
+      })),
+    });
+
+    const res = await request(app)
+      .post('/api/games/sandbox/ai/move')
+      .send({ state: serialized, difficulty: 8, playerNumber: 2 })
+      .expect(200);
+
+    expect(res.body).toMatchObject({
+      useNeuralNet: false,
+      nnModelId: null,
+      modelSha256: null,
+      modelPath: null,
+      fallbackUsed: true,
+      fallbackReason: 'requested_neural_net_unavailable',
+    });
+  });
+
+  it('cancels the pending AI selection when the sandbox client disconnects', async () => {
+    const app = createTestApp();
+    const server = http.createServer(app);
+    let release: () => void = () => {};
+    let started: (signal: AbortSignal | undefined) => void = () => {};
+    const inFlight = new Promise<AbortSignal | undefined>((resolve) => {
+      started = resolve;
+    });
+    const selection = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    (getAIServiceClient as unknown as jest.Mock).mockReturnValue({
+      getAIMove: async (...args: unknown[]) => {
+        const options = args[5] as { signal?: AbortSignal } | undefined;
+        started(options?.signal);
+        await selection;
+        throw new Error('client is gone');
+      },
+    });
+    const responseClosed = new Promise<void>((resolve) => {
+      server.once('request', (_incoming, response) => response.once('close', resolve));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test server port');
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: address.port,
+      method: 'POST',
+      path: '/api/games/sandbox/ai/move',
+      headers: { 'content-type': 'application/json' },
+      agent: false,
+    });
+    req.on('error', () => {}); // Expected socket hang-up after destroy.
+    try {
+      req.end(
+        JSON.stringify({
+          state: serializeGameState(createMinimalActiveState('hex8', 2)),
+          difficulty: 10,
+        })
+      );
+      const signal = await inFlight;
+      expect(signal?.aborted).toBe(false);
+      req.destroy();
+      await responseClosed;
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      release();
+      req.destroy();
+      if (server.listening) server.close();
+    }
   });
 });

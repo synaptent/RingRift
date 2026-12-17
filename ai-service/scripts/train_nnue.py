@@ -63,13 +63,12 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 
 from app.ai.nnue import (
-    CURRENT_NNUE_FEATURE_VERSION,
-    FEATURE_DIMS,
     MultiPlayerNNUE,
     RingRiftNNUE,
     clear_nnue_cache,
     get_feature_dim,
     get_nnue_model_path,
+    nnue_checkpoint_metadata,
 )
 from app.models import BoardType
 from app.training.distributed import (
@@ -4929,14 +4928,12 @@ def train_nnue(
 
                 checkpoint = {
                     "model_state_dict": model_state,
-                    "board_type": board_type.value,
                     "hidden_dim": hidden_dim,
                     "num_hidden_layers": num_hidden_layers,
                     "epoch": epoch + 1,
                     "val_loss": val_loss,
                     "architecture_version": arch_version,
-                    "feature_version": CURRENT_NNUE_FEATURE_VERSION,
-                    "input_dim": FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8]),
+                    **nnue_checkpoint_metadata(board_type, num_players),
                 }
 
                 # Save EMA weights if available (often better for inference)
@@ -4955,14 +4952,12 @@ def train_nnue(
                     ema_path = save_path.replace('.pt', '_ema.pt').replace('.pth', '_ema.pth')
                     ema_checkpoint = {
                         "model_state_dict": model_ema.get_shadow_model_state(),
-                        "board_type": board_type.value,
                         "hidden_dim": hidden_dim,
                         "num_hidden_layers": num_hidden_layers,
                         "epoch": epoch + 1,
                         "val_loss": val_loss,
                         "architecture_version": arch_version,
-                        "feature_version": CURRENT_NNUE_FEATURE_VERSION,
-                        "input_dim": FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8]),
+                        **nnue_checkpoint_metadata(board_type, num_players),
                         "is_ema": True,
                     }
                     torch.save(ema_checkpoint, ema_path)
@@ -5004,14 +4999,12 @@ def train_nnue(
 
             checkpoint = {
                 "model_state_dict": quantized_model.state_dict(),
-                "board_type": board_type.value,
                 "hidden_dim": hidden_dim,
                 "num_hidden_layers": num_hidden_layers,
                 "epoch": epoch + 1,
                 "val_loss": best_val_loss,
                 "architecture_version": raw_model.ARCHITECTURE_VERSION if hasattr(raw_model, 'ARCHITECTURE_VERSION') else "v1.0.0",
-                "feature_version": CURRENT_NNUE_FEATURE_VERSION,
-                "input_dim": FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8]),
+                **nnue_checkpoint_metadata(board_type, num_players),
                 "quantized": True,
                 "qat_trained": True,
             }
@@ -5109,8 +5102,7 @@ def train_nnue(
             "hidden_dim": hidden_dim,
             "num_hidden_layers": num_hidden_layers,
             "prune_stats": prune_stats,
-            "feature_version": CURRENT_NNUE_FEATURE_VERSION,
-            "input_dim": FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8]),
+            **nnue_checkpoint_metadata(board_type, num_players),
         }, pruned_path)
         logger.info(f"Pruned model saved to {pruned_path}")
         report["pruned_model_path"] = pruned_path

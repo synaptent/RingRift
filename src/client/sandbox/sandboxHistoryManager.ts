@@ -18,7 +18,7 @@
 import type { BoardState, GameState, Move } from '../../shared/types/game';
 import { createHistoryEntry } from '../../shared/engine';
 import { createInitialGameState } from '../../shared/engine/initialState';
-import { applyMoveForReplay } from '../../shared/engine/orchestration/turnOrchestrator';
+import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BOARD_CONFIGS } from '../../shared/engine';
 
 /**
@@ -144,8 +144,12 @@ export function appendHistoryEntry(
  * @param hooks - Interface for accessing/updating state
  * @param before - GameState before the move was applied
  */
-export function recordHistorySnapshotsOnly(hooks: HistoryManagerHooks, before: GameState): void {
-  const afterSnapshot = cloneGameState(hooks.getGameState());
+export function recordHistorySnapshotsOnly(
+  hooks: HistoryManagerHooks,
+  before: GameState,
+  after: GameState = hooks.getGameState()
+): void {
+  const afterSnapshot = cloneGameState(after);
 
   const snapshots = hooks.getStateSnapshots();
   if (snapshots.length === 0) {
@@ -175,8 +179,10 @@ export function getStateAtMoveIndex(
   moveIndex: number
 ): GameState | null {
   const currentState = hooks.getGameState();
-  const history = currentState.history;
-  const totalMoves = history.length;
+  // Count the move list, as the playback panel does. The history entries
+  // restart empty when a saved game is loaded, so counting them made every
+  // index past the moves made since loading return the current position.
+  const totalMoves = currentState.moveHistory.length;
 
   // If at or beyond total moves, return current state
   if (moveIndex >= totalMoves) {
@@ -224,7 +230,8 @@ export function getStateAtMoveIndex(
  */
 export function rebuildSnapshotsFromMoveHistory(
   hooks: HistoryManagerHooks,
-  finalState: GameState
+  finalState: GameState,
+  startState?: GameState | null
 ): void {
   const moveHistory = finalState.moveHistory;
 
@@ -243,7 +250,9 @@ export function rebuildSnapshotsFromMoveHistory(
       // Reset player state to initial values
       finalState.players.map((p) => ({
         ...p,
-        ringsInHand: BOARD_CONFIGS[finalState.boardType].ringsPerPlayer,
+        ringsInHand:
+          finalState.rulesOptions?.ringsPerPlayer ??
+          BOARD_CONFIGS[finalState.boardType].ringsPerPlayer,
         eliminatedRings: 0,
         territorySpaces: 0,
       })),
@@ -253,11 +262,16 @@ export function rebuildSnapshotsFromMoveHistory(
       finalState.rulesOptions
     );
 
-    // Mark the game as active (createInitialGameState sets it to 'waiting')
-    let currentState: GameState = {
-      ...initialState,
-      gameStatus: 'active',
-    };
+    // Mark the game as active (createInitialGameState sets it to 'waiting').
+    // A known start position with no moves of its own (a scenario's recorded
+    // start, or the game's existing initial snapshot) is replayed from as is.
+    let currentState: GameState =
+      startState && startState.moveHistory.length === 0
+        ? cloneGameState(startState)
+        : {
+            ...initialState,
+            gameStatus: 'active',
+          };
 
     // Store the initial state snapshot (state before any moves)
     hooks.setInitialStateSnapshot(cloneGameState(currentState));
@@ -266,14 +280,17 @@ export function rebuildSnapshotsFromMoveHistory(
     const newSnapshots: GameState[] = [];
     for (const move of moveHistory) {
       try {
-        const result = applyMoveForReplay(currentState, move);
-        currentState = result.nextState;
-
-        // Add the move to the replayed state's history
-        currentState = {
-          ...currentState,
-          moveHistory: [...currentState.moveHistory, move],
-        };
+        // Rebuild phase transitions as well as board mutations. The lower
+        // level applyMoveForReplay omits decisions and turn bookkeeping.
+        const before = currentState.moveHistory.length;
+        const { nextState } = processTurn(currentState, move, {
+          skipAutoLineProcessing: true,
+          skipSingleTerritoryAutoProcess: true,
+        });
+        currentState =
+          nextState.moveHistory.length > before
+            ? nextState
+            : { ...nextState, moveHistory: [...currentState.moveHistory, move] };
 
         // Capture snapshot after this move
         newSnapshots.push(cloneGameState(currentState));

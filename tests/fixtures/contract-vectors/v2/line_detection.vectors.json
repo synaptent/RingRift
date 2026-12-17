@@ -124,7 +124,8 @@
                   "x": 4,
                   "y": 4
                 },
-                "player": 1
+                "player": 1,
+                "type": "regular"
               }
             },
             "collapsedSpaces": {},

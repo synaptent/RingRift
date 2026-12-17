@@ -68,9 +68,8 @@ describe('Territory core processing parity (GameEngine vs Sandbox)', () => {
    *     (2,2), (2,3), (3,2), (3,3)
    *   all containing stacks for Player 2.
    * - Border markers: a "ring" of Player 1 markers around that block,
-   *   including diagonals, so border detection must:
-   *     - seed via von_neumann territory adjacency,
-   *     - expand via Moore adjacency across connected markers.
+   *   including diagonals. Both engines must collapse only the von_neumann
+   *   border (the four diagonal corners stay markers, RR-CANON-R145).
    */
   function buildFixtureA(): TerritoryCoreFixture {
     const boardType: BoardType = 'square8';
@@ -126,7 +125,7 @@ describe('Territory core processing parity (GameEngine vs Sandbox)', () => {
    *
    * This stresses border detection in the presence of board edges and
    * ensures that neither engine accidentally steps "through" the edge
-   * while flooding the border marker set.
+   * while enumerating the border marker set.
    */
   function buildFixtureB(): TerritoryCoreFixture {
     const boardType: BoardType = 'square8';

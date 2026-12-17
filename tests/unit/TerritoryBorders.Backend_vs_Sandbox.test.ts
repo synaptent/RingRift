@@ -41,7 +41,7 @@ describe('TerritoryBorders.Backend_vs_Sandbox - border helper parity', () => {
       addMarker(board, pos(x, y), borderPlayer);
     }
 
-    const shared = getSharedBorderMarkers(board, regionSpaces, { mode: 'rust_aligned' });
+    const shared = getSharedBorderMarkers(board, regionSpaces);
     const backendManager = new BoardManager(boardType);
     const backend = backendManager.getBorderMarkerPositions(regionSpaces, board);
     const sandbox = sandboxTerritory.getBorderMarkerPositionsForRegion(board, regionSpaces);
@@ -70,7 +70,7 @@ describe('TerritoryBorders.Backend_vs_Sandbox - border helper parity', () => {
       addMarker(board, p, borderPlayer);
     }
 
-    const shared = getSharedBorderMarkers(board, regionSpaces, { mode: 'rust_aligned' });
+    const shared = getSharedBorderMarkers(board, regionSpaces);
     const backendManager = new BoardManager(boardType);
     const backend = backendManager.getBorderMarkerPositions(regionSpaces, board);
     const sandbox = sandboxTerritory.getBorderMarkerPositionsForRegion(board, regionSpaces);

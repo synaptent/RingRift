@@ -1,3 +1,4 @@
+import { AILevelAvailability } from './AILevelAvailability';
 import React, { useState } from 'react';
 import { BoardType } from '../../shared/types/game';
 import {
@@ -36,7 +37,7 @@ function DifficultyCard({
       onClick={onClick}
       disabled={disabled}
       className={`
-        p-4 rounded-xl border-2 ${colors.border} ${colors.bg}
+        min-w-0 break-words p-2 sm:p-4 rounded-xl border-2 ${colors.border} ${colors.bg}
         transition-all duration-200 text-left
         hover:scale-[1.02] hover:shadow-lg
         focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900
@@ -46,7 +47,6 @@ function DifficultyCard({
       <div className={`font-semibold ${colors.text}`}>{option.displayName}</div>
       <div className="text-xs text-slate-400 mt-1">D{option.difficulty}</div>
       <div className="text-xs text-slate-300 mt-2">{option.description}</div>
-      <div className="text-[10px] text-slate-500 mt-1">Training estimate, not human Elo</div>
     </button>
   );
 }
@@ -64,15 +64,15 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
   );
 
   return (
-    <div className="bg-slate-800/70 rounded-xl p-6 border border-emerald-500/30 shadow-lg">
-      <div className="flex items-center justify-between mb-4">
+    <div className="bg-slate-800/70 rounded-xl p-3 sm:p-6 border border-emerald-500/30 shadow-lg">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="text-xl font-semibold text-white flex items-center gap-2">
           Play vs AI
           <span className="text-xs px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-500/30">
-            Instant
+            Unrated
           </span>
         </h2>
-        <p className="text-xs text-slate-400">Choose difficulty and start immediately</p>
+        <p className="text-xs text-slate-400">Choose a level to check availability.</p>
       </div>
 
       {/* Board selector - card grid */}
@@ -84,6 +84,8 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
               key={opt.value}
               type="button"
               onClick={() => setSelectedBoard(opt.value)}
+              disabled={isLoading}
+              aria-pressed={selectedBoard === opt.value}
               className={`p-3 text-left rounded-xl border transition ${
                 selectedBoard === opt.value
                   ? 'border-emerald-400 bg-emerald-900/20 text-white'
@@ -100,12 +102,14 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
       {/* Player count selector - pill buttons */}
       <div className="mb-6">
         <p className="text-xs uppercase tracking-wide text-slate-400 mb-2">Players</p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {[2, 3, 4].map((count) => (
             <button
               key={count}
               type="button"
               onClick={() => setSelectedPlayers(count)}
+              disabled={isLoading}
+              aria-pressed={selectedPlayers === count}
               className={`px-4 py-2 rounded-full border transition text-sm ${
                 selectedPlayers === count
                   ? 'border-emerald-400 text-emerald-200 bg-emerald-900/30'
@@ -122,7 +126,7 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
       <div className="mb-2">
         <p className="text-xs uppercase tracking-wide text-slate-400 mb-2">Difficulty</p>
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3">
         {sortedOptions.map((option) => (
           <DifficultyCard
             key={option.id}
@@ -133,10 +137,9 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
         ))}
       </div>
 
-      {/* Helper text */}
+      <AILevelAvailability board={selectedBoard} players={selectedPlayers} />
       <p className="mt-4 text-xs text-slate-500 text-center">
-        AI games are unrated. Difficulty tiers are model-training estimates, not calibrated human
-        Elo.
+        AI games are unrated. Actual strength varies by board and player count.
       </p>
     </div>
   );

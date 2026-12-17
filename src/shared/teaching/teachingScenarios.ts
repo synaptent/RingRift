@@ -185,7 +185,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: true,
     showInTutorialCarousel: true,
     learningObjectiveShort:
-      'Distinguish real actions (placements, movements, captures) from forced elimination and automatic processing – only real actions count for LPS.',
+      'Distinguish real actions (placements, movements, captures) from forced elimination and line/territory decisions – only real actions count for LPS.',
     difficultyTag: 'intro',
   },
   {
@@ -304,7 +304,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: true,
     showInTutorialCarousel: false,
     learningObjectiveShort:
-      'Perform a short chain capture and choose among multiple continuation directions – you pick the path, but cannot stop early.',
+      'Perform a short chain capture and choose among multiple continuation directions – you pick the path, and the chain ends when no capture remains.',
     difficultyTag: 'intermediate',
   },
   {
@@ -345,7 +345,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: true,
     showInTutorialCarousel: true,
     learningObjectiveShort:
-      'Understand when lines form: 5+ same-colored markers aligned orthogonally (6+ on hex). Lines are processed BEFORE territories.',
+      'Understand when lines form: 4 of your markers in an unbroken straight row on 8×8 with 2 players (3 with 3–4 players). Lines are processed BEFORE territories.',
     difficultyTag: 'intro',
   },
   {

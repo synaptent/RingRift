@@ -42,7 +42,15 @@ function createMockEngine(
   return {
     getGameState: jest.fn(() => overrides.gameState ?? defaultState),
     getValidMoves: jest.fn(() => overrides.validMoves ?? defaultValidMoves),
+    getLegalPlacementCounts: jest.fn((position: Position) => {
+      const state = overrides.gameState ?? defaultState;
+      const held =
+        state.players.find((p) => p.playerNumber === state.currentPlayer)?.ringsInHand ?? 0;
+      const occupied = state.board.stacks.has(`${position.x},${position.y}`);
+      return (occupied ? [1] : [1, 2, 3]).filter((n) => n <= held);
+    }),
     getValidLandingPositionsForCurrentPlayer: jest.fn(() => overrides.validLandingPositions ?? []),
+    applyCanonicalMove: jest.fn().mockResolvedValue(undefined),
     handleHumanCellClick: jest.fn().mockResolvedValue(undefined),
     clearSelection: jest.fn(),
     tryPlaceRings: jest.fn().mockResolvedValue(true),
@@ -94,6 +102,7 @@ function TestHarness({ engine, contextOverrides }: HarnessProps) {
     ringPlacementCountPrompt,
     closeRingPlacementCountPrompt,
     confirmRingPlacementCountPrompt,
+    recoveryChoices,
     recoveryChoicePromptOpen,
     resolveRecoveryChoice,
   } = useSandboxInteractions({
@@ -139,7 +148,7 @@ function TestHarness({ engine, contextOverrides }: HarnessProps) {
       </button>
       <button
         data-testid="resolve-recovery-option2"
-        onClick={() => resolveRecoveryChoice('option2')}
+        onClick={() => resolveRecoveryChoice(recoveryChoices[1])}
       >
         Resolve Recovery Option 2
       </button>
@@ -586,6 +595,36 @@ describe('useSandboxInteractions', () => {
         expect(mockEngine.clearSelection).toHaveBeenCalled();
       });
 
+      it('submits the chosen payment when several recoveries have the same destination', async () => {
+        const validMoves = ['0,1', '2,3'].map((key, i) => ({
+          type: 'recovery_slide',
+          id: String(i),
+          player: 1,
+          from: pos(0, 0),
+          to: pos(1, 1),
+          extractionStacks: [key],
+          recoveryMode: 'fallback',
+        }));
+        mockEngine = createMockEngine({ validMoves });
+        (SandboxContextModule.useSandbox as jest.Mock).mockReturnValue(
+          createMockSandboxContext(mockEngine)
+        );
+        render(<TestHarness />);
+        await act(async () => {
+          screen.getByTestId('set-selected-0-0').click();
+        });
+        await act(async () => {
+          screen.getByTestId('click-1-1').click();
+        });
+        expect(mockEngine.applyCanonicalMove).not.toHaveBeenCalled();
+        expect(screen.getByTestId('recovery-choice-open')).toHaveTextContent('open');
+        await act(async () => {
+          screen.getByTestId('resolve-recovery-option2').click();
+        });
+        expect(mockEngine.applyCanonicalMove).toHaveBeenCalledTimes(1);
+        expect(mockEngine.applyCanonicalMove).toHaveBeenCalledWith(validMoves[1]);
+      });
+
       it('should execute move when clicking on valid target', async () => {
         mockEngine = createMockEngine();
         mockContext = createMockSandboxContext(mockEngine);
@@ -750,7 +789,7 @@ describe('useSandboxInteractions', () => {
       expect(mockEngine.tryPlaceRings).toHaveBeenCalledWith(pos(0, 0), 2);
     });
 
-    it('should fall back to 1-ring placement if 2-ring fails', async () => {
+    it('should not retry a rejected placement with a different count', async () => {
       const placementState = createTestGameState({
         currentPhase: 'ring_placement',
         currentPlayer: 1,
@@ -761,8 +800,7 @@ describe('useSandboxInteractions', () => {
         gameState: placementState,
         validLandingPositions: [pos(1, 1)],
       });
-      // First call (2 rings) fails, second call (1 ring) succeeds
-      mockEngine.tryPlaceRings.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      mockEngine.tryPlaceRings.mockResolvedValueOnce(false);
       mockContext = createMockSandboxContext(mockEngine);
       (SandboxContextModule.useSandbox as jest.Mock).mockReturnValue(mockContext);
 
@@ -773,9 +811,9 @@ describe('useSandboxInteractions', () => {
         await Promise.resolve();
       });
 
-      expect(mockEngine.tryPlaceRings).toHaveBeenCalledTimes(2);
+      expect(mockEngine.tryPlaceRings).toHaveBeenCalledTimes(1);
       expect(mockEngine.tryPlaceRings).toHaveBeenNthCalledWith(1, pos(0, 0), 2);
-      expect(mockEngine.tryPlaceRings).toHaveBeenNthCalledWith(2, pos(0, 0), 1);
+      expect(mockEngine.getValidLandingPositionsForCurrentPlayer).not.toHaveBeenCalled();
     });
   });
 
@@ -845,7 +883,7 @@ describe('useSandboxInteractions', () => {
       });
 
       expect(mockEngine.tryPlaceRings).not.toHaveBeenCalled();
-      expect(screen.getByTestId('ring-placement-prompt').textContent).toBe('0,0:5:empty');
+      expect(screen.getByTestId('ring-placement-prompt').textContent).toBe('0,0:3:empty');
 
       await act(async () => {
         screen.getByTestId('confirm-placement-2').click();
@@ -915,7 +953,7 @@ describe('useSandboxInteractions', () => {
         screen.getByTestId('contextmenu-0-0').click();
       });
 
-      expect(screen.getByTestId('ring-placement-prompt').textContent).toBe('0,0:5:empty');
+      expect(screen.getByTestId('ring-placement-prompt').textContent).toBe('0,0:3:empty');
     });
   });
 
@@ -1405,7 +1443,7 @@ describe('useSandboxInteractions', () => {
       expect(mockEngine.maybeRunAITurn).not.toHaveBeenCalled();
     });
 
-    it('should constrain the placement prompt to rings in hand', async () => {
+    it('should cap the prompt at three when more rings are in hand', async () => {
       const placementState = createTestGameState({
         currentPhase: 'ring_placement',
         currentPlayer: 1,
@@ -1436,7 +1474,7 @@ describe('useSandboxInteractions', () => {
       });
 
       expect(mockEngine.tryPlaceRings).not.toHaveBeenCalled();
-      expect(screen.getByTestId('ring-placement-prompt').textContent).toBe('0,0:5:empty');
+      expect(screen.getByTestId('ring-placement-prompt').textContent).toBe('0,0:3:empty');
     });
 
     it('should handle double-click success on occupied cell', async () => {

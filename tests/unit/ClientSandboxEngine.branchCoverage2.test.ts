@@ -225,9 +225,9 @@ describe('ClientSandboxEngine Branch Coverage 2', () => {
       engine.initFromSerializedState(serialized, ['human', 'human'], new MockInteractionHandler());
 
       const state = engine.getGameState();
-      // Completed games should have phase normalized to ring_placement
+      // Completed games must remain terminal (RR-CANON-R075).
       expect(state.gameStatus).toBe('completed');
-      expect(state.currentPhase).toBe('ring_placement');
+      expect(state.currentPhase).toBe('game_over');
     });
 
     it('clears stale chainCapturePosition in active games', () => {

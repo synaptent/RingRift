@@ -18,6 +18,7 @@ RUN npm ci && npm cache clean --force
 
 # Copy source code
 COPY src/ ./src/
+COPY scripts/check-bundle-secrets.ts ./scripts/check-bundle-secrets.ts
 COPY tests/fixtures/contract-vectors/v2 ./tests/fixtures/contract-vectors/v2
 
 # Generate Prisma client before build (required for TypeScript compilation)
@@ -41,6 +42,7 @@ COPY --from=builder --chown=ringrift:nodejs /app/dist ./dist
 COPY --from=builder --chown=ringrift:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=ringrift:nodejs /app/package*.json ./
 COPY --from=builder --chown=ringrift:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=ringrift:nodejs /app/prisma.config.ts ./prisma.config.ts
 
 # Create necessary directories
 RUN mkdir -p uploads logs && \

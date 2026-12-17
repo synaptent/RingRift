@@ -61,13 +61,20 @@ export function mapPendingDecisionToPlayerChoice(
 
   switch (decisionType) {
     case 'elimination_target': {
+      // Forced elimination (a blocked player with stacks) arrives as
+      // 'forced_elimination' moves. Keeping only 'eliminate_rings_from_stack'
+      // gave the UI a choice with zero options and soft-locked the game.
       const eliminationMoves = options.filter(
-        (opt: Move) => opt.type === 'eliminate_rings_from_stack' && opt.to
+        (opt: Move) =>
+          (opt.type === 'eliminate_rings_from_stack' || opt.type === 'forced_elimination') && opt.to
       );
 
       // Derive eliminationContext from first move (all moves in a decision share same context)
       const firstMove = eliminationMoves[0];
-      const eliminationContext = firstMove?.eliminationContext || 'territory';
+      const isForced =
+        firstMove?.type === 'forced_elimination' ||
+        decision.context?.extra?.reason === 'forced_elimination';
+      const eliminationContext = isForced ? 'forced' : firstMove?.eliminationContext || 'territory';
 
       // Generate context-specific prompt
       let eliminationPrompt: string;

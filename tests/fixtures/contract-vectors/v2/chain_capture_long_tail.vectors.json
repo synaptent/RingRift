@@ -1,6 +1,6 @@
 {
   "version": "v2",
-  "generated": "2025-12-10T11:21:21.538Z",
+  "generated": "2026-12-16T07:46:00.000Z",
   "count": 9,
   "categories": ["chain_capture"],
   "vectors": [
@@ -16,7 +16,7 @@
         "sequence:chain_capture.depth3.linear.square8"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.533Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-square8",
@@ -71,19 +71,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 15,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 15,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -96,7 +97,10 @@
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
         },
         "move": {
           "id": "chain-depth3-square8-seg1",
@@ -129,9 +133,9 @@
           "markerCount": 1,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 15,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 15,
           "player2EliminatedRings": 0
         }
       }
@@ -148,7 +152,7 @@
         "sequence:chain_capture.depth3.linear.square8"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.533Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-square8",
@@ -202,19 +206,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 15,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 15,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -227,7 +232,10 @@
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
           "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3,
           "chainCapturePosition": {
             "x": 7,
             "y": 3
@@ -264,9 +272,9 @@
           "markerCount": 2,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 15,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 15,
           "player2EliminatedRings": 0
         }
       }
@@ -283,7 +291,7 @@
         "sequence:chain_capture.depth3.linear.square8"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.534Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-square8",
@@ -335,19 +343,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 15,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 15,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -360,7 +369,10 @@
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
           "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3,
           "chainCapturePosition": {
             "x": 7,
             "y": 7
@@ -379,7 +391,7 @@
             "y": 7
           },
           "to": {
-            "x": 3,
+            "x": 2,
             "y": 7
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
@@ -397,9 +409,9 @@
           "markerCount": 3,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 15,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 15,
           "player2EliminatedRings": 0
         }
       }
@@ -416,7 +428,7 @@
         "sequence:chain_capture.depth3.linear.square19"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.535Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-square19",
@@ -471,19 +483,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 69,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 69,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -494,9 +507,12 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 49,
+          "victoryThreshold": 72,
           "territoryVictoryThreshold": 181,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 144,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 181,
+          "lpsRoundsRequired": 3
         },
         "move": {
           "id": "chain-depth3-square19-seg1",
@@ -529,9 +545,9 @@
           "markerCount": 1,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 69,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 69,
           "player2EliminatedRings": 0
         }
       }
@@ -548,7 +564,7 @@
         "sequence:chain_capture.depth3.linear.square19"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.535Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-square19",
@@ -602,19 +618,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 69,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 69,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -625,9 +642,12 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 49,
+          "victoryThreshold": 72,
           "territoryVictoryThreshold": 181,
+          "totalRingsInPlay": 144,
           "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 181,
+          "lpsRoundsRequired": 3,
           "chainCapturePosition": {
             "x": 7,
             "y": 3
@@ -664,9 +684,9 @@
           "markerCount": 2,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 69,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 69,
           "player2EliminatedRings": 0
         }
       }
@@ -683,7 +703,7 @@
         "sequence:chain_capture.depth3.linear.square19"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.536Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-square19",
@@ -735,19 +755,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 69,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 69,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -758,9 +779,12 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 49,
+          "victoryThreshold": 72,
           "territoryVictoryThreshold": 181,
+          "totalRingsInPlay": 144,
           "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 181,
+          "lpsRoundsRequired": 3,
           "chainCapturePosition": {
             "x": 7,
             "y": 7
@@ -779,7 +803,7 @@
             "y": 7
           },
           "to": {
-            "x": 3,
+            "x": 2,
             "y": 7
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
@@ -797,9 +821,9 @@
           "markerCount": 3,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 69,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 69,
           "player2EliminatedRings": 0
         }
       }
@@ -816,13 +840,13 @@
         "sequence:chain_capture.depth3.linear.hexagonal"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.536Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-hexagonal",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
               "0,0,0": {
                 "position": {
@@ -846,22 +870,22 @@
                 "capHeight": 1,
                 "controllingPlayer": 2
               },
-              "3,0,-3": {
+              "4,0,-4": {
                 "position": {
-                  "x": 3,
+                  "x": 4,
                   "y": 0,
-                  "z": -3
+                  "z": -4
                 },
                 "rings": [2],
                 "stackHeight": 1,
                 "capHeight": 1,
                 "controllingPlayer": 2
               },
-              "5,0,-5": {
+              "8,0,-8": {
                 "position": {
-                  "x": 5,
+                  "x": 8,
                   "y": 0,
-                  "z": -5
+                  "z": -8
                 },
                 "rings": [2],
                 "stackHeight": 1,
@@ -875,19 +899,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 93,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 93,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -898,9 +923,12 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 73,
+          "victoryThreshold": 96,
           "territoryVictoryThreshold": 235,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 192,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3
         },
         "move": {
           "id": "chain-depth3-hex-seg1",
@@ -917,9 +945,9 @@
             "z": -1
           },
           "to": {
-            "x": 2,
+            "x": 3,
             "y": 0,
-            "z": -2
+            "z": -3
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
@@ -930,15 +958,15 @@
         "status": "awaiting_decision",
         "assertions": {
           "currentPlayer": 1,
-          "currentPhase": "line_processing",
+          "currentPhase": "chain_capture",
           "gameStatus": "active",
           "stackCount": 3,
           "markerCount": 1,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 93,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 93,
           "player2EliminatedRings": 0
         }
       }
@@ -955,41 +983,41 @@
         "sequence:chain_capture.depth3.linear.hexagonal"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.537Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-hexagonal",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
+              "4,0,-4": {
+                "position": {
+                  "x": 4,
+                  "y": 0,
+                  "z": -4
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "8,0,-8": {
+                "position": {
+                  "x": 8,
+                  "y": 0,
+                  "z": -8
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
               "3,0,-3": {
                 "position": {
                   "x": 3,
                   "y": 0,
                   "z": -3
-                },
-                "rings": [2],
-                "stackHeight": 1,
-                "capHeight": 1,
-                "controllingPlayer": 2
-              },
-              "5,0,-5": {
-                "position": {
-                  "x": 5,
-                  "y": 0,
-                  "z": -5
-                },
-                "rings": [2],
-                "stackHeight": 1,
-                "capHeight": 1,
-                "controllingPlayer": 2
-              },
-              "2,0,-2": {
-                "position": {
-                  "x": 2,
-                  "y": 0,
-                  "z": -2
                 },
                 "rings": [1, 1, 1, 2],
                 "stackHeight": 4,
@@ -1013,51 +1041,60 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 93,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 93,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             }
           ],
           "currentPlayer": 1,
-          "currentPhase": "line_processing",
+          "currentPhase": "chain_capture",
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 73,
+          "victoryThreshold": 96,
           "territoryVictoryThreshold": 235,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 192,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3,
+          "chainCapturePosition": {
+            "x": 3,
+            "y": 0,
+            "z": -3
+          }
         },
         "move": {
           "id": "chain-depth3-hex-seg2",
           "type": "continue_capture_segment",
           "player": 1,
           "from": {
-            "x": 2,
-            "y": 0,
-            "z": -2
-          },
-          "captureTarget": {
             "x": 3,
             "y": 0,
             "z": -3
           },
-          "to": {
+          "captureTarget": {
             "x": 4,
             "y": 0,
             "z": -4
+          },
+          "to": {
+            "x": 7,
+            "y": 0,
+            "z": -7
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
@@ -1074,9 +1111,9 @@
           "markerCount": 2,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 93,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 93,
           "player2EliminatedRings": 0
         }
       }
@@ -1093,30 +1130,30 @@
         "sequence:chain_capture.depth3.linear.hexagonal"
       ],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.538Z",
+      "createdAt": "2026-12-16T05:39:50.000Z",
       "input": {
         "state": {
           "gameId": "contract-chain-depth3-hexagonal",
           "board": {
             "type": "hexagonal",
-            "size": 13,
+            "size": 25,
             "stacks": {
-              "5,0,-5": {
+              "8,0,-8": {
                 "position": {
-                  "x": 5,
+                  "x": 8,
                   "y": 0,
-                  "z": -5
+                  "z": -8
                 },
                 "rings": [2],
                 "stackHeight": 1,
                 "capHeight": 1,
                 "controllingPlayer": 2
               },
-              "4,0,-4": {
+              "7,0,-7": {
                 "position": {
-                  "x": 4,
+                  "x": 7,
                   "y": 0,
-                  "z": -4
+                  "z": -7
                 },
                 "rings": [1, 1, 1, 2, 2],
                 "stackHeight": 5,
@@ -1134,11 +1171,11 @@
                 "player": 1,
                 "type": "regular"
               },
-              "2,0,-2": {
+              "3,0,-3": {
                 "position": {
-                  "x": 2,
+                  "x": 3,
                   "y": 0,
-                  "z": -2
+                  "z": -3
                 },
                 "player": 1,
                 "type": "regular"
@@ -1149,19 +1186,20 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 18,
+              "ringsInHand": 93,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 18,
+              "ringsInHand": 93,
               "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
@@ -1172,13 +1210,16 @@
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
-          "victoryThreshold": 73,
+          "victoryThreshold": 96,
           "territoryVictoryThreshold": 235,
+          "totalRingsInPlay": 192,
           "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 235,
+          "lpsRoundsRequired": 3,
           "chainCapturePosition": {
-            "x": 4,
+            "x": 7,
             "y": 0,
-            "z": -4
+            "z": -7
           }
         },
         "move": {
@@ -1186,19 +1227,19 @@
           "type": "continue_capture_segment",
           "player": 1,
           "from": {
-            "x": 4,
+            "x": 7,
             "y": 0,
-            "z": -4
+            "z": -7
           },
           "captureTarget": {
-            "x": 5,
+            "x": 8,
             "y": 0,
-            "z": -5
+            "z": -8
           },
           "to": {
-            "x": 6,
+            "x": 12,
             "y": 0,
-            "z": -6
+            "z": -12
           },
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
@@ -1215,9 +1256,9 @@
           "markerCount": 3,
           "collapsedCount": 0,
           "sInvariantDelta": 1,
-          "player1RingsInHand": 18,
+          "player1RingsInHand": 93,
           "player1EliminatedRings": 0,
-          "player2RingsInHand": 18,
+          "player2RingsInHand": 93,
           "player2EliminatedRings": 0
         }
       }

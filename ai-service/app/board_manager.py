@@ -270,10 +270,8 @@ class BoardManager:
            of the active players on the board (at least one active player is
            not represented inside the region).
 
-        The returned Territory objects have controlling_player=0, matching the
-        TS implementation; the moving player decides how to process them.
-        The `player_number` argument is kept for API compatibility but is not
-        used in the discovery algorithm.
+        Eligibility is independent of the marker color. The move generator
+        attributes unclaimed regions to the moving player before recording.
         """
         # Use fast path with pre-computed geometry when enabled
         if USE_FAST_TERRITORY:
@@ -326,7 +324,20 @@ class BoardManager:
             )
         )
 
-        return regions
+        # RR-CANON-R144: an island behind collapsed cells can be found
+        # for several unrelated marker colors. Offer the same cells once.
+        if len(regions) < 2:
+            return regions
+        distinct: dict[frozenset[str], Territory] = {}
+        for region in regions:
+            key = frozenset(p.to_key() for p in region.spaces)
+            # Keep the first enumeration order, with collapsed-only
+            # attribution taking precedence over unrelated markers.
+            if key in distinct:
+                distinct[key].controlling_player = region.controlling_player
+            else:
+                distinct[key] = region
+        return list(distinct.values())
 
     @staticmethod
     def _generate_all_positions_for_board(board: BoardState) -> list[Position]:
@@ -466,18 +477,16 @@ class BoardManager:
                 board,
             )
 
-            # Only keep the region if exactly one player is represented inside;
-            # ambiguous/neutral regions are non-canonical and should be dropped.
-            if (len(represented_players) < len(active_players)
-                    and len(represented_players) == 1):
-                sole_player = next(iter(represented_players))
+            # R142 includes empty islands and any proper subset of active
+            # colors. The move generator supplies the actor for unowned cells.
+            if represented_players < active_players:
                 disconnected_regions.append(
                     Territory(
-                        **{
-                            "spaces": region,
-                            "controllingPlayer": sole_player,
-                            "isDisconnected": True,
-                        }
+                        spaces=region,
+                        controllingPlayer=(
+                            next(iter(represented_players)) if len(represented_players) == 1 else 0
+                        ),
+                        isDisconnected=True,
                     )
                 )
 
@@ -655,20 +664,24 @@ class BoardManager:
         board: BoardState,
     ) -> list[Position]:
         """
-        Get border marker positions for a disconnected region.
+        Get the border markers that collapse when a disconnected region is
+        processed (RR-CANON-R145 step 2).
 
-        Mirrors the TS BoardManager.getBorderMarkerPositions:
+        Mirrors TS ``getBorderMarkerPositionsForRegion`` in
+        src/shared/engine/territoryBorders.ts: only markers adjacent to the
+        region under the board's territory adjacency (Von Neumann on square
+        boards, hex adjacency on hex8 and hexagonal). Regions are maximal
+        components of cells that are neither collapsed nor border-colour (B)
+        markers, so every such marker is a B marker on the region's border.
+        Markers that only touch the border diagonally, markers further along
+        a chain, and markers of other colours are not collapsed.
 
-        - Seed border markers as any markers adjacent to the region using
-          territory adjacency (Von Neumann / hex).
-        - Flood-fill across connected markers using Moore adjacency (for
-          square boards) to capture the entire connected marker ring,
-          including diagonal corners.
+        (Before Dec 2026 this flood-filled from these seeds across every
+        Moore-adjacent marker of any colour on square and hex8 boards.)
         """
         region_keys = {p.to_key() for p in spaces}
 
-        # Step 1: territory-adjacent marker seeds.
-        seed_map: dict[str, Position] = {}
+        border_markers: dict[str, Position] = {}
         for space in spaces:
             neighbors = BoardManager._get_territory_neighbors(
                 space,
@@ -676,68 +689,10 @@ class BoardManager:
             )
             for neighbor in neighbors:
                 n_key = neighbor.to_key()
-                if n_key in region_keys:
+                if n_key in region_keys or n_key in border_markers:
                     continue
-                marker = BoardManager.get_marker(neighbor, board)
-                if marker is not None and n_key not in seed_map:
-                    seed_map[n_key] = neighbor
-
-        # No adjacent markers → no marker border.
-        if not seed_map:
-            return []
-
-        # Step 2: BFS through markers to capture the full border ring.
-        border_markers: dict[str, Position] = dict(seed_map)
-        queue: list[Position] = list(seed_map.values())
-        visited: set = set(seed_map.keys())
-
-        while queue:
-            current = queue.pop(0)
-
-            # For square boards and hex8, expand using 2D Moore adjacency (8 directions).
-            # TS's getMooreNeighbors returns empty ONLY for 'hexagonal', NOT 'hex8'.
-            # For hex8, TS uses SQUARE_MOORE_DIRECTIONS (2D directions: x,y without z)
-            # then validates with isValidPositionOnBoard which computes z=-x-y.
-            # RR-PARITY-FIX-2025-01-13: hex8 must use 2D Moore like TS does.
-            if board.type == BoardType.HEXAGONAL:
-                neighbors: list[Position] = []
-            else:
-                neighbors = []
-                # Use 2D Moore directions like TS's SQUARE_MOORE_DIRECTIONS
-                moore_2d_directions = [
-                    (1, 0), (1, 1), (0, 1), (-1, 1),
-                    (-1, 0), (-1, -1), (0, -1), (1, -1),
-                ]
-                for dx, dy in moore_2d_directions:
-                    # For hex8, compute z = -x-y to match TS isValidPositionOnBoard
-                    if board.type == BoardType.HEX8:
-                        nx, ny = current.x + dx, current.y + dy
-                        neighbors.append(Position(x=nx, y=ny, z=-nx - ny))
-                    else:
-                        neighbors.append(Position(
-                            x=current.x + dx,
-                            y=current.y + dy,
-                            z=None,
-                        ))
-
-            for neighbor in neighbors:
-                n_key = neighbor.to_key()
-                if n_key in visited:
-                    continue
-                if n_key in region_keys:
-                    continue
-                if not BoardManager.is_valid_position(
-                    neighbor,
-                    board.type,
-                    board.size,
-                ):
-                    continue
-
-                marker = BoardManager.get_marker(neighbor, board)
-                if marker is not None:
-                    visited.add(n_key)
+                if BoardManager.get_marker(neighbor, board) is not None:
                     border_markers[n_key] = neighbor
-                    queue.append(neighbor)
 
         return list(border_markers.values())
 

@@ -1,7 +1,7 @@
 {
   "version": "v2",
-  "generated": "2025-12-01T10:55:00.000Z",
-  "count": 2,
+  "generated": "2026-12-16T07:46:00.000Z",
+  "count": 3,
   "categories": ["territory_processing", "victory"],
   "description": "Test vectors for near-victory territory scenarios - Player 1 is one territory region away from winning",
   "vectors": [
@@ -9,7 +9,7 @@
       "id": "near_victory_territory.process.single_region",
       "version": "v2",
       "category": "victory",
-      "description": "Player 1 with 32 territory spaces processes a single-cell region (0,0) to reach 33+ and trigger victory. The cell (0,0) is enclosed by P1 collapsed spaces on East/South and board edges on North/West.",
+      "description": "Player 1 with 32 territory spaces processes a single-cell region (0,0) to reach 33+ and trigger victory. The cell (0,0) is enclosed by P1 collapsed spaces on East/South and board edges on North/West. The territory threshold is reached, but the game ends only after the mandatory self-elimination that completes the turn (RR-CANON-R170/R171; matches the TS orchestrator).",
       "tags": ["territory", "victory", "territory_control", "near_victory"],
       "source": "manual",
       "createdAt": "2025-12-01T10:55:00.000Z",
@@ -23,14 +23,20 @@
             "size": 8,
             "stacks": {
               "7,7": {
-                "position": { "x": 7, "y": 7 },
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
                 "rings": [1, 1],
                 "stackHeight": 2,
                 "capHeight": 2,
                 "controllingPlayer": 1
               },
               "6,7": {
-                "position": { "x": 6, "y": 7 },
+                "position": {
+                  "x": 6,
+                  "y": 7
+                },
                 "rings": [2],
                 "stackHeight": 1,
                 "capHeight": 1,
@@ -74,12 +80,20 @@
             },
             "territories": {
               "pending_victory_region": {
-                "spaces": [{ "x": 0, "y": 0 }],
+                "spaces": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
                 "controllingPlayer": 1,
                 "isDisconnected": true
               }
             },
-            "eliminatedRings": { "1": 0, "2": 0 },
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
             "formedLines": []
           },
           "players": [
@@ -115,10 +129,18 @@
           "id": "process-victory-region",
           "type": "choose_territory_option",
           "player": 1,
-          "to": { "x": 0, "y": 0 },
+          "to": {
+            "x": 0,
+            "y": 0
+          },
           "disconnectedRegions": [
             {
-              "spaces": [{ "x": 0, "y": 0 }],
+              "spaces": [
+                {
+                  "x": 0,
+                  "y": 0
+                }
+              ],
               "controllingPlayer": 1,
               "isDisconnected": true
             }
@@ -129,13 +151,13 @@
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
-          "gameStatus": "completed",
+          "gameStatus": "active",
           "player1TerritorySpaces": 33,
-          "victoryReason": "territory_control",
-          "victoryWinner": 1,
-          "sInvariantDelta": 1
+          "sInvariantDelta": 1,
+          "currentPhase": "territory_processing",
+          "currentPlayer": 1
         }
       }
     },
@@ -143,140 +165,392 @@
       "id": "near_victory_territory.process.multi_cell_region",
       "version": "v2",
       "category": "victory",
-      "description": "Player 1 with 31 territory spaces processes a 2-cell region (with border markers) to push past 33 and trigger victory",
-      "tags": ["territory", "victory", "territory_control", "near_victory"],
-      "source": "manual",
-      "createdAt": "2025-12-01T10:55:00.000Z",
+      "description": "Two enclosed cells and three border markers carry P1 from 31 to 36. Payment is still due.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:near_victory_territory.process.multi_cell_region",
+        "near_victory",
+        "territory_control"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
       "input": {
         "state": {
-          "gameId": "near-victory-territory-002",
-          "gameType": "standard",
-          "boardType": "square8",
+          "gameId": "near_victory_territory.process.multi_cell_region",
           "board": {
             "type": "square8",
             "size": 8,
             "stacks": {
-              "7,7": {
-                "position": { "x": 7, "y": 7 },
-                "rings": [1, 1, 1],
-                "stackHeight": 3,
-                "capHeight": 3,
+              "3,1": {
+                "position": {
+                  "x": 3,
+                  "y": 1
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
                 "controllingPlayer": 1
               },
-              "5,5": {
-                "position": { "x": 5, "y": 5 },
-                "rings": [2, 2],
-                "stackHeight": 2,
-                "capHeight": 2,
+              "6,1": {
+                "position": {
+                  "x": 6,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
                 "controllingPlayer": 2
+              },
+              "7,2": {
+                "position": {
+                  "x": 7,
+                  "y": 2
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
               }
             },
             "markers": {
-              "4,3": { "player": 1, "position": { "x": 4, "y": 3 }, "type": "regular" },
-              "5,3": { "player": 1, "position": { "x": 5, "y": 3 }, "type": "regular" }
-            },
-            "collapsedSpaces": {
-              "0,0": 1,
-              "0,1": 1,
-              "0,2": 1,
-              "0,3": 1,
-              "0,4": 1,
-              "0,5": 1,
-              "0,6": 1,
-              "0,7": 1,
-              "1,0": 1,
-              "1,1": 1,
-              "1,2": 1,
-              "1,3": 1,
-              "1,4": 1,
-              "1,5": 1,
-              "1,6": 1,
-              "1,7": 1,
-              "2,0": 1,
-              "2,1": 1,
-              "2,2": 1,
-              "2,3": 1,
-              "2,4": 1,
-              "2,5": 1,
-              "2,6": 1,
-              "2,7": 1,
-              "3,0": 1,
-              "3,1": 1,
-              "3,2": 1,
-              "3,3": 1,
-              "3,4": 1,
-              "3,5": 1,
-              "3,6": 1
-            },
-            "territories": {
-              "pending_victory_region": {
-                "spaces": [
-                  { "x": 4, "y": 4 },
-                  { "x": 4, "y": 5 }
-                ],
-                "controllingPlayer": 1,
-                "isDisconnected": false
+              "2,0": {
+                "position": {
+                  "x": 2,
+                  "y": 0
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "0,1": {
+                "position": {
+                  "x": 0,
+                  "y": 1
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "player": 1,
+                "type": "regular"
               }
             },
-            "eliminatedRings": { "1": 2, "2": 4 },
-            "formedLines": []
+            "collapsedSpaces": {
+              "1,4": 1,
+              "2,4": 1,
+              "3,4": 1,
+              "4,4": 1,
+              "5,4": 1,
+              "6,4": 1,
+              "7,4": 1,
+              "0,5": 1,
+              "1,5": 1,
+              "2,5": 1,
+              "3,5": 1,
+              "4,5": 1,
+              "5,5": 1,
+              "6,5": 1,
+              "7,5": 1,
+              "0,6": 1,
+              "1,6": 1,
+              "2,6": 1,
+              "3,6": 1,
+              "4,6": 1,
+              "5,6": 1,
+              "6,6": 1,
+              "7,6": 1,
+              "0,7": 1,
+              "1,7": 1,
+              "2,7": 1,
+              "3,7": 1,
+              "4,7": 1,
+              "5,7": 1,
+              "6,7": 1,
+              "7,7": 1
+            },
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
               "playerNumber": 1,
-              "ringsInHand": 8,
-              "eliminatedRings": 2,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
               "territorySpaces": 31,
               "isActive": true
             },
             {
               "playerNumber": 2,
-              "ringsInHand": 8,
-              "eliminatedRings": 4,
+              "ringsInHand": 17,
+              "eliminatedRings": 0,
               "territorySpaces": 0,
               "isActive": true
             }
           ],
           "currentPlayer": 1,
           "currentPhase": "territory_processing",
-          "turnNumber": 25,
+          "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 6,
-          "pendingTerritoryDecision": {
-            "territories": ["pending_victory_region"],
-            "currentIndex": 0
-          }
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "process-victory-region-multi",
+          "id": "near_victory_territory.process.multi_cell_region",
           "type": "choose_territory_option",
           "player": 1,
-          "to": { "x": 4, "y": 4 },
+          "to": {
+            "x": 0,
+            "y": 0
+          },
           "disconnectedRegions": [
             {
               "spaces": [
-                { "x": 4, "y": 4 },
-                { "x": 4, "y": 5 }
+                {
+                  "x": 0,
+                  "y": 0
+                },
+                {
+                  "x": 1,
+                  "y": 0
+                }
               ],
               "controllingPlayer": 1,
-              "isDisconnected": false
+              "isDisconnected": true
             }
           ],
-          "timestamp": "2025-12-01T10:55:00.000Z",
+          "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
-          "moveNumber": 25
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 3,
+          "markerCount": 0,
+          "collapsedCount": 36,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 16,
+          "player1EliminatedRings": 0,
+          "player2RingsInHand": 17,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "near_victory_territory.process.multi_cell_region.payment",
+      "version": "v2",
+      "category": "victory",
+      "description": "P1 wins by territory only after paying for the claim.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:near_victory_territory.process.multi_cell_region",
+        "near_victory",
+        "territory_control"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "near_victory_territory.process.multi_cell_region",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "3,1": {
+                "position": {
+                  "x": 3,
+                  "y": 1
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              },
+              "6,1": {
+                "position": {
+                  "x": 6,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "7,2": {
+                "position": {
+                  "x": 7,
+                  "y": 2
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {
+              "1,4": 1,
+              "2,4": 1,
+              "3,4": 1,
+              "4,4": 1,
+              "5,4": 1,
+              "6,4": 1,
+              "7,4": 1,
+              "0,5": 1,
+              "1,5": 1,
+              "2,5": 1,
+              "3,5": 1,
+              "4,5": 1,
+              "5,5": 1,
+              "6,5": 1,
+              "7,5": 1,
+              "0,6": 1,
+              "1,6": 1,
+              "2,6": 1,
+              "3,6": 1,
+              "4,6": 1,
+              "5,6": 1,
+              "6,6": 1,
+              "7,6": 1,
+              "0,7": 1,
+              "1,7": 1,
+              "2,7": 1,
+              "3,7": 1,
+              "4,7": 1,
+              "5,7": 1,
+              "6,7": 1,
+              "7,7": 1,
+              "0,0": 1,
+              "1,0": 1,
+              "2,0": 1,
+              "0,1": 1,
+              "1,1": 1
+            },
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
+              "territorySpaces": 36,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 17,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "near_victory_territory.process.multi_cell_region",
+              "type": "choose_territory_option",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "disconnectedRegions": [
+                {
+                  "spaces": [
+                    {
+                      "x": 0,
+                      "y": 0
+                    },
+                    {
+                      "x": 1,
+                      "y": 0
+                    }
+                  ],
+                  "controllingPlayer": 1,
+                  "isDisconnected": true
+                }
+              ],
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "near_victory_territory.process.multi_cell_region.payment",
+          "type": "eliminate_rings_from_stack",
+          "player": 1,
+          "to": {
+            "x": 3,
+            "y": 1
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 1
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 3,
+              "y": 1
+            },
+            "capHeight": 1,
+            "totalHeight": 1
+          },
+          "eliminationContext": "territory",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
         }
       },
       "expectedOutput": {
         "status": "complete",
         "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "game_over",
           "gameStatus": "completed",
-          "victoryReason": "territory_control",
-          "victoryWinner": 1,
-          "sInvariantDelta": 2
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 36,
+          "sInvariantDelta": 1,
+          "player1RingsInHand": 16,
+          "player1EliminatedRings": 1,
+          "player2RingsInHand": 17,
+          "player2EliminatedRings": 0,
+          "victoryWinner": 1
         }
       }
     }

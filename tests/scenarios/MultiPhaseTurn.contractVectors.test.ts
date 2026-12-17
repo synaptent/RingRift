@@ -7,6 +7,7 @@ import {
   type ContractTestVector,
 } from '../../src/shared/engine/contracts';
 import { deserializeGameState } from '../../src/shared/engine/contracts/serialization';
+import { computeProgressSnapshot } from '../../src/shared/engine/core';
 import { processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import type { GameState, Move, Position } from '../../src/shared/types/game';
 
@@ -52,7 +53,7 @@ function makeBookkeepingMove(decisionType: string, player: number): Move | null 
     case 'no_territory_action_required':
       return { ...base, type: 'no_territory_action' } as Move;
     case 'no_movement_action_required':
-      return { ...base, type: 'skip_capture' } as Move;
+      return { ...base, type: 'no_movement_action' } as Move;
     case 'no_placement_action_required':
       return { ...base, type: 'no_placement_action' } as Move;
     default:
@@ -79,10 +80,16 @@ function pickDecisionMove(
   switch (decision.type) {
     case 'chain_capture': {
       if (hint?.availableChainTarget) {
-        const targeted = options.find((opt: any) =>
-          positionsEqual(opt.to, hint.availableChainTarget)
+        const landing = phaseHints.find(
+          (h) => h.phaseAfter === 'line_processing'
+        )?.expectedLandingPosition;
+        const targeted = options.find(
+          (opt) =>
+            positionsEqual(opt.captureTarget, hint.availableChainTarget) &&
+            (!landing || positionsEqual(opt.to, landing))
         );
-        if (targeted) return targeted;
+        if (!targeted) throw new Error('No continuation matches the recorded target and landing');
+        return targeted;
       }
       break;
     }
@@ -148,7 +155,8 @@ function driveInitialMoveVector(vector: ContractTestVector) {
 
   let result = processTurn(state, initialMove, { turnSequenceRealMoves });
   phases.push(...result.metadata.phasesTraversed);
-  let currentState = result.nextState;
+  let currentState = { ...result.nextState, moveHistory: [...state.moveHistory, initialMove] };
+  const progress = [computeProgressSnapshot(state).S, computeProgressSnapshot(currentState).S];
   // Track the initial move if it's a real action (not bookkeeping)
   if (!isBookkeepingMoveType(initialMove.type)) {
     turnSequenceRealMoves.push(initialMove);
@@ -159,14 +167,15 @@ function driveInitialMoveVector(vector: ContractTestVector) {
     const chosen = pickDecisionMove(result.pendingDecision, currentState, phaseHints);
     result = processTurn(currentState, chosen, { turnSequenceRealMoves });
     phases.push(...result.metadata.phasesTraversed);
-    currentState = result.nextState;
+    currentState = { ...result.nextState, moveHistory: [...currentState.moveHistory, chosen] };
+    progress.push(computeProgressSnapshot(currentState).S);
     // Track chosen move if it's a real action
     if (!isBookkeepingMoveType(chosen.type)) {
       turnSequenceRealMoves.push(chosen);
     }
   }
 
-  return { result, phases, decisionTypes };
+  return { result: { ...result, nextState: currentState }, phases, decisionTypes, progress };
 }
 
 function isBookkeepingMoveType(type: string): boolean {
@@ -179,40 +188,38 @@ function isBookkeepingMoveType(type: string): boolean {
   );
 }
 
-function resolvePendingDecisions(
-  initialResult: ReturnType<typeof processTurn>,
-  phaseHints: PhaseTransitionHint[] = []
-) {
-  let result = initialResult;
-  let currentState = result.nextState;
-  const phases: string[] = [...result.metadata.phasesTraversed];
-
-  while (result.status === 'awaiting_decision' && result.pendingDecision) {
-    const chosen = pickDecisionMove(result.pendingDecision, currentState, phaseHints);
-    result = processTurn(currentState, chosen);
-    phases.push(...result.metadata.phasesTraversed);
-    currentState = result.nextState;
-  }
-
-  return { result, phases };
-}
-
 describe('Multi-phase turn contract vectors (line → territory across boards)', () => {
   const vectors = loadMultiPhaseVectors();
 
-  it('executes initial-move multi-phase sequences through chain → line → territory for all boards', () => {
+  it('executes the capture sequence that lands on an own marker', () => {
     // Filter vectors with initialMove AND without skip flag
     const initialMoveVectors = vectors.filter((v: any) => v.input?.initialMove && !v.skip);
     expect(initialMoveVectors.length).toBeGreaterThan(0);
 
     for (const vector of initialMoveVectors) {
-      const { result, phases, decisionTypes } = driveInitialMoveVector(vector);
+      const { result, phases, progress } = driveInitialMoveVector(vector);
+      if (vector.id === 'multi_phase.placement_capture_line') {
+        expect(progress).toEqual([3, 4, 5, 5, 5]);
+        expect([...result.nextState.board.markers.keys()].sort()).toEqual([
+          '0,3',
+          '2,3',
+          '5,3',
+          '6,3',
+        ]);
+        expect(result.nextState.moveHistory.slice(-4).map((m) => m.type)).toEqual([
+          'overtaking_capture',
+          'continue_capture_segment',
+          'no_line_action',
+          'no_territory_action',
+        ]);
+      }
 
       expect(result.status).toBe('complete');
 
       const validation = validateAgainstAssertions(
         result.nextState,
-        vector.expectedOutput.assertions
+        vector.expectedOutput.assertions,
+        deserializeGameState(vector.input.state)
       );
       if (!validation.valid) {
         throw new Error(`Vector ${vector.id} failed assertions: ${validation.failures.join('; ')}`);
@@ -249,25 +256,34 @@ describe('Multi-phase turn contract vectors (line → territory across boards)',
       sequencesById.set(seqId, arr);
     }
 
-    // Skip test if all multi-region sequences have skip flags
-    if (sequencesById.size === 0) {
-      // No runnable sequences - all are marked skip (validated elsewhere)
-      return;
-    }
-
+    expect(sequencesById.size).toBe(4);
+    const boards = new Set<string>();
     for (const [seqId, seqVectors] of sequencesById.entries()) {
       const ordered = seqVectors.sort((a, b) => a.id.localeCompare(b.id));
 
+      expect(ordered.map((v) => v.input.move.type)).toEqual([
+        'process_line',
+        'eliminate_rings_from_stack',
+        'no_line_action',
+        'choose_territory_option',
+        'eliminate_rings_from_stack',
+        'choose_territory_option',
+        'eliminate_rings_from_stack',
+      ]);
       ordered.forEach((vector, idx) => {
-        const startState = deserializeGameState((vector.input as any).state);
-        const move = convertVectorMove((vector.input as any).move);
-        const initialResult = processTurn(startState, move);
-        const { result } = resolvePendingDecisions(initialResult);
+        const startState = deserializeGameState(vector.input.state);
+        boards.add(startState.boardType);
+        const move = convertVectorMove(vector.input.move);
+        const result = processTurn(startState, move);
+        expect(result.nextState.currentPlayer).toBe(idx === 6 ? 2 : 1);
+        expect(result.nextState.players[0].eliminatedRings).toBe([0, 1, 1, 2, 4, 5, 6][idx]);
+        expect(!!result.nextState.pendingLineRewardElimination).toBe(idx === 0);
         expect(result.status).toBe(vector.expectedOutput.status);
 
         const validation = validateAgainstAssertions(
           result.nextState,
-          vector.expectedOutput.assertions
+          vector.expectedOutput.assertions,
+          startState
         );
         if (!validation.valid) {
           throw new Error(
@@ -278,5 +294,6 @@ describe('Multi-phase turn contract vectors (line → territory across boards)',
         }
       });
     }
+    expect([...boards].sort()).toEqual(['hex8', 'hexagonal', 'square19', 'square8']);
   });
 });

@@ -110,7 +110,6 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
   router.use('/auth', authRoutes);
   router.use('/selfplay', selfplayRoutes); // Read-only access to recorded self-play games
   router.use('/internal', internalRoutes);
-  router.use('/training-export', trainingExportRoutes); // Export human vs AI games for training
   router.use('/telemetry', rulesUxTelemetryRoutes);
   router.use('/telemetry', difficultyCalibrationTelemetryRoutes);
   router.use('/games', sandboxHelperRoutes);
@@ -119,6 +118,7 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
   router.use('/games', authenticate, gameRoutes);
   router.use('/users', authenticate, userRoutes);
   router.use('/admin', authenticate, adminRoutes);
+  router.use('/training-export', trainingExportRoutes); // Router enforces administrator review access
 
   /**
    * @openapi

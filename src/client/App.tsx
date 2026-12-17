@@ -1,3 +1,4 @@
+import { authDestination } from './utils/authDestination';
 import { Suspense, lazy, useEffect, useRef } from 'react';
 import { Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
@@ -18,6 +19,7 @@ const BackendGameHost = lazy(() =>
 const SandboxGameHost = lazy(() =>
   import('./pages/SandboxGameHost').then((m) => ({ default: m.SandboxGameHost }))
 );
+const ChainPuzzlePage = lazy(() => import('./pages/ChainPuzzlePage'));
 const HelpPage = lazy(() => import('./pages/HelpPage'));
 const JoinByInvitePage = lazy(() => import('./pages/JoinByInvitePage'));
 const GameHistoryPage = lazy(() => import('./pages/GameHistoryPage'));
@@ -106,6 +108,9 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
+  // One redirect owner. If both the form and this guard navigate on login,
+  // a later redirect to Home can discard an invitation during lazy loading.
+  const destination = authDestination(useLocation().state);
   const { user, isLoading } = useAuth();
 
   if (isLoading) {
@@ -138,8 +143,14 @@ function App() {
               </Route>
 
               {/* Public routes */}
-              <Route path="/login" element={!user ? <LoginPage /> : <Navigate to="/" />} />
-              <Route path="/register" element={!user ? <RegisterPage /> : <Navigate to="/" />} />
+              <Route
+                path="/login"
+                element={!user ? <LoginPage /> : <Navigate replace to={destination} />}
+              />
+              <Route
+                path="/register"
+                element={!user ? <RegisterPage /> : <Navigate replace to={destination} />}
+              />
               <Route
                 path="/forgot-password"
                 element={!user ? <ForgotPasswordPage /> : <Navigate to="/" />}
@@ -150,6 +161,7 @@ function App() {
               />
               {/* Public sandbox route (no auth required) */}
               <Route path="/sandbox" element={<SandboxGameHost />} />
+              <Route path="/puzzles" element={<ChainPuzzlePage />} />
               <Route path="/help" element={<HelpPage />} />
               <Route path="/help/:topic" element={<HelpPage />} />
               {/* Public invite link - resolves code and joins game */}

@@ -47,6 +47,7 @@ jest.mock('../../src/server/services/PythonRulesClient', () => ({
 
 jest.mock('../../src/server/game/ai/AIEngine', () => ({
   globalAIEngine: {
+    clearGame: jest.fn(),
     createAI: jest.fn(),
     createAIFromProfile: jest.fn(),
     getAIConfig: jest.fn(),

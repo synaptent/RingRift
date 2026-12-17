@@ -5,6 +5,9 @@ import { telemetryRateLimiter } from '../middleware/rateLimiter';
 import { getMetricsService } from '../services/MetricsService';
 import {
   isDifficultyCalibrationEventType,
+  isCalibrationBoard,
+  isCalibrationLevel,
+  isCalibrationPlayerCount,
   type DifficultyCalibrationEventPayload,
 } from '../../shared/telemetry/difficultyCalibrationEvents';
 
@@ -39,7 +42,7 @@ function coerceDifficultyCalibrationEventPayload(raw: unknown): DifficultyCalibr
     );
   }
 
-  if (typeof boardType !== 'string' || boardType.trim().length === 0) {
+  if (!isCalibrationBoard(boardType)) {
     throw createError(
       'Invalid board type for difficulty calibration telemetry',
       400,
@@ -47,12 +50,7 @@ function coerceDifficultyCalibrationEventPayload(raw: unknown): DifficultyCalibr
     );
   }
 
-  if (
-    typeof numPlayers !== 'number' ||
-    !Number.isFinite(numPlayers) ||
-    numPlayers < 1 ||
-    numPlayers > 4
-  ) {
+  if (!isCalibrationPlayerCount(numPlayers)) {
     throw createError(
       'Invalid numPlayers for difficulty calibration telemetry (expected 1-4)',
       400,
@@ -60,12 +58,7 @@ function coerceDifficultyCalibrationEventPayload(raw: unknown): DifficultyCalibr
     );
   }
 
-  if (
-    typeof difficulty !== 'number' ||
-    !Number.isFinite(difficulty) ||
-    difficulty < 1 ||
-    difficulty > 10
-  ) {
+  if (!isCalibrationLevel(difficulty)) {
     throw createError(
       'Invalid difficulty for difficulty calibration telemetry (expected 1-10)',
       400,
@@ -83,9 +76,7 @@ function coerceDifficultyCalibrationEventPayload(raw: unknown): DifficultyCalibr
 
   const payload: DifficultyCalibrationEventPayload = {
     type,
-    // DifficultyCalibrationEventPayload expects BoardType but we accept any string at runtime
-    // and rely on MetricsService to normalise label values.
-    boardType: boardType as unknown as DifficultyCalibrationEventPayload['boardType'],
+    boardType,
     numPlayers,
     difficulty,
     isCalibrationOptIn,

@@ -54,12 +54,7 @@ import { serializeGameState } from '../src/shared/engine/contracts/serialization
 import { validateMoveWithFSM, computeFSMOrchestration } from '../src/shared/engine/fsm/FSMAdapter';
 import { getValidMoves } from '../src/shared/engine/orchestration/turnOrchestrator';
 import { isANMState } from '../src/shared/engine/globalActions';
-import {
-  hasAnyPlacementForPlayer,
-  hasAnyMovementForPlayer,
-  hasAnyCaptureForPlayer,
-} from '../src/shared/engine/turnDelegateHelpers';
-import type { PerTurnState } from '../src/shared/engine/turnLogic';
+import { buildActionDelegates } from '../src/shared/replay/replayVictory';
 import { connectDatabase, disconnectDatabase } from '../src/server/database/connection';
 import type { PrismaClient } from '@prisma/client';
 import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
@@ -233,6 +228,10 @@ export function parseArgs(argv: string[]): CliArgs | null {
     tags,
     dryRun,
   };
+}
+
+function emitReplayLine(line: string) {
+  process.stdout.write(line + '\n');
 }
 
 /**
@@ -815,6 +814,7 @@ function summarizeState(label: string, state: GameState): Record<string, unknown
     currentPlayer: state.currentPlayer,
     currentPhase: state.currentPhase,
     gameStatus: state.gameStatus,
+    winner: state.winner ?? null,
     moveHistoryLength: state.moveHistory.length,
     // Per-state ANM classification for the active player. This mirrors the
     // Python is_anm_state() helper and is consumed by the TS↔Python replay
@@ -890,7 +890,9 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
   }
 
   // Create CanonicalReplayEngine - coercion-free replay via TurnEngineAdapter
+  const strictReplay = process.env.RINGRIFT_STRICT_REPLAY === '1';
   const engine = new CanonicalReplayEngine({
+    strictReplay,
     gameId,
     boardType: detail.boardType as BoardType,
     numPlayers: detail.numPlayers,
@@ -902,11 +904,13 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
   );
 
   // Replay-only compatibility pass for legacy overlength process_line moves.
-  const recordedMoves: Move[] = rewriteLegacyProcessLineMoves(
-    normalizedMoves,
-    detail.boardType as BoardType,
-    detail.numPlayers
-  );
+  const recordedMoves: Move[] = strictReplay
+    ? normalizedMoves
+    : rewriteLegacyProcessLineMoves(
+        normalizedMoves,
+        detail.boardType as BoardType,
+        detail.numPlayers
+      );
 
   // eslint-disable-next-line no-console
   console.log(
@@ -929,21 +933,6 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
   // This must be kept in sync across move applications to detect when one
   // player has been the exclusive real-action holder for 3 consecutive rounds.
   const lpsState = createLpsTrackingState();
-
-  // Helper to build action availability delegates for hasAnyRealAction
-  const buildActionDelegates = (state: GameState) => {
-    const turnForPlayer = (pn: number): PerTurnState => ({
-      hasPlacedThisTurn: pn === state.currentPlayer && Boolean(state.mustMoveFromStackKey),
-      mustMoveFromStackKey:
-        pn === state.currentPlayer ? (state.mustMoveFromStackKey ?? undefined) : undefined,
-    });
-
-    return {
-      hasPlacement: (pn: number) => hasAnyPlacementForPlayer(state, pn),
-      hasMovement: (pn: number) => hasAnyMovementForPlayer(state, pn, turnForPlayer(pn)),
-      hasCapture: (pn: number) => hasAnyCaptureForPlayer(state, pn, turnForPlayer(pn)),
-    };
-  };
 
   /**
    * Unified victory evaluation combining base victory conditions with LPS tracking.
@@ -1012,7 +1001,11 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
     // NO PHASE SKIPPING - both TS and Python now always start in ring_placement.
     // This skip logic is retained for backwards compatibility with old game databases
     // that were recorded before the no-phase-skipping fix (2025-12).
-    if (move.type === 'no_placement_action' && currentState.currentPhase === 'movement') {
+    if (
+      !strictReplay &&
+      move.type === 'no_placement_action' &&
+      currentState.currentPhase === 'movement'
+    ) {
       // eslint-disable-next-line no-console
       console.log(
         JSON.stringify({
@@ -1031,6 +1024,7 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
     // IMPORTANT: Only skip if the move is for the SAME player as current state.
     // If the move is for a different player, we need to apply it to trigger turn rotation.
     if (
+      !strictReplay &&
       move.type === 'no_line_action' &&
       move.player === currentState.currentPlayer &&
       currentState.currentPhase !== 'line_processing'
@@ -1054,6 +1048,7 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
     // IMPORTANT: Only skip if the move is for the SAME player as current state.
     // If the move is for a different player, we need to apply it to trigger turn rotation.
     if (
+      !strictReplay &&
       move.type === 'no_movement_action' &&
       move.player === currentState.currentPlayer &&
       currentState.currentPhase !== 'movement' &&
@@ -1104,7 +1099,9 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
       );
       break;
     }
-    const bridgeMoves = synthesizeBookkeepingMoves(currentState, move, applied + 1);
+    const bridgeMoves = strictReplay
+      ? []
+      : synthesizeBookkeepingMoves(currentState, move, applied + 1);
 
     // Apply any synthesized bookkeeping moves first
     for (const bridgeMove of bridgeMoves) {
@@ -1266,7 +1263,7 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
     // Check if the just-applied move was a line processing move that requires elimination
     // and the next recorded move is NOT an elimination move with line context.
     const nextRecordedMove = recordedMoves[i + 1];
-    if (shouldSynthesizeLineElimination(move, stateTyped, nextRecordedMove)) {
+    if (!strictReplay && shouldSynthesizeLineElimination(move, stateTyped, nextRecordedMove)) {
       const elimMove = synthesizeLineEliminationMove(stateTyped, move.player, applied + 1);
       if (elimMove) {
         synthesizedCount += 1;
@@ -1304,34 +1301,8 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
       }
     }
 
-    // Check for immediate victory conditions (ring elimination, territory, Early LPS)
-    // This must happen after every move to match Python's apply_move behavior.
-    // Python's GameEngine.apply_move calls _check_victory after EVERY move and
-    // terminates the game immediately when conditions are met.
-    const verdict = evaluateVictory(stateTyped);
-    const earlyVictoryDetected =
-      verdict.isGameOver && verdict.winner !== undefined && stateTyped.gameStatus !== 'completed';
-
-    if (earlyVictoryDetected) {
-      console.log(
-        JSON.stringify({
-          kind: 'ts-replay-early-victory',
-          k: applied,
-          winner: verdict.winner,
-          reason: verdict.reason,
-        })
-      );
-      // Update the engine state to match Python's behavior - terminate immediately
-      // We need to cast to mutable and set the fields directly since ClientSandboxEngine
-      // doesn't expose a direct way to end the game.
-      const mutableState = stateTyped as any;
-      mutableState.gameStatus = 'completed';
-      mutableState.winner = verdict.winner;
-      mutableState.currentPhase = 'game_over';
-      // Python's _check_victory sets current_player to winner for TS parity
-      mutableState.currentPlayer = verdict.winner;
-    }
-
+    // R170–173 are evaluated by the engine after all required processing.
+    // Do not terminate the replay early on a mid-turn elimination threshold.
     // Update LPS tracking for R172 only at the START of an interactive turn.
     // We detect turn starts by a rotation to a new currentPlayer in an
     // interactive phase (ring_placement / movement / capture / chain_capture).
@@ -1384,7 +1355,7 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
       if (lpsResult.isVictory && lpsResult.winner !== undefined) {
         // LPS victory detected - update the engine state to reflect game over
         // This keeps parity with Python's LPS detection
-        console.log(
+        emitReplayLine(
           JSON.stringify({
             kind: 'ts-replay-lps-victory',
             k: applied,
@@ -1459,21 +1430,6 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
     }
     // eslint-disable-next-line no-console
     console.log(JSON.stringify(stepPayload));
-
-    // If early victory was detected, return immediately after emitting the step
-    // This ensures the ts-replay-step is recorded before we exit the loop
-    if (earlyVictoryDetected) {
-      console.log(
-        JSON.stringify({
-          kind: 'ts-replay-game-ended',
-          appliedMoves: applied,
-          remainingRecordedMoves: recordedMoves.length - applied,
-          summary: summarizeState('game_ended', engine.getState() as GameState),
-        })
-      );
-
-      return;
-    }
   }
 
   // Emit db-move-complete for the final recorded move (no bridges needed since there's no next move).
@@ -1513,13 +1469,20 @@ async function runReplayMode(args: ReplayCliArgs): Promise<void> {
   // 1. evaluateVictory() - Ring elimination, territory control, bare-board stalemate
   // 2. evaluateLpsVictory() - Round-based Last-Player-Standing (R172)
   let finalState = engine.getState() as GameState;
-  const terminalVerdict = evaluateVictoryWithLps(finalState, lpsState);
-  const finalWinner: number | undefined = terminalVerdict.winner;
+  const terminalVerdict =
+    finalState.currentPhase === 'ring_placement'
+      ? evaluateVictoryWithLps(finalState, lpsState)
+      : {
+          isGameOver: finalState.gameStatus === 'completed',
+          winner: finalState.winner,
+          isLpsVictory: false,
+        };
+  const finalWinner: number | undefined = finalState.winner ?? terminalVerdict.winner;
   const finalIsGameOver = terminalVerdict.isGameOver;
 
   // Log LPS victory if that's how the game ended
   if (terminalVerdict.isLpsVictory && terminalVerdict.winner !== undefined) {
-    console.log(
+    emitReplayLine(
       JSON.stringify({
         kind: 'ts-replay-lps-victory-final',
         winner: terminalVerdict.winner,

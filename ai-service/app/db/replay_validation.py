@@ -2,11 +2,64 @@
 
 from __future__ import annotations
 
+import sqlite3
+import zlib
+from contextlib import closing, contextmanager
+from pathlib import Path
+
 from app.models import GameState, Move
+
+
+def closed_snapshot_path(path: Path) -> Path:
+    """Reject uncheckpointed writes. The caller must supply a quiescent copy."""
+    path = path.resolve(strict=True)
+    for suffix in ("-wal", "-journal"):
+        journal = Path(str(path) + suffix)
+        if journal.exists() and journal.stat().st_size:
+            raise ValueError("Replay inspection requires a closed database without pending writes")
+    return path
+
+
+class ReplayIntegrityError(ValueError):
+    """A saved position cannot be proved from its stored action prefix."""
+
+
+def apply_recorded_action(state: GameState, move: Move, number: int) -> GameState:
+    """Validate the live actor and phase before legacy trace coercion runs."""
+    from app.game_engine import GameEngine
+    from app.rules.history_contract import validate_canonical_move
+
+    phase = state.current_phase.value
+    if move.move_number != number or move.player != state.current_player:
+        raise ReplayIntegrityError(f"Wrong action number or player at move {number}")
+    if (move.phase is not None and move.phase != phase) or not validate_canonical_move(
+        phase, move.type.value
+    ).ok:
+        raise ReplayIntegrityError(f"Wrong phase or action at move {number}")
+    # Trace mode leaves mandatory decisions explicit. Supplying the actual
+    # phase keeps the old missing-phase heuristic from inventing a transition.
+    checked = move if move.phase else move.model_copy(update={"phase": phase})
+    try:
+        return GameEngine.apply_move(state, checked, trace_mode=True)
+    except (ValueError, RuntimeError, KeyError, IndexError, TypeError, AssertionError) as exc:
+        raise ReplayIntegrityError(f"Illegal action at move {number}") from exc
 
 
 class ReplayValidationMixin:
     """Replay reconstruction and legacy phase-injection helpers."""
+
+    @contextmanager
+    def _snapshot_conn(self):
+        uri = self._db_path.as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only=ON")
+            yield conn
+
+    def _cache_table_columns(self, conn: sqlite3.Connection) -> None:
+        # table_info returns no rows for absent tables, including legacy schemas.
+        self._schema_columns = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
+        self._game_moves_columns = {row[1] for row in conn.execute("PRAGMA table_info(game_moves)")}
 
     def get_state_at_move(
         self,
@@ -20,17 +73,57 @@ class ReplayValidationMixin:
 
         from app.game_engine import GameEngine
 
-        state = self.get_initial_state(game_id)
-        if state is None:
-            return None
-        if move_number < 0:
+        if auto_inject:
+            state = self.get_initial_state(game_id)
+            if state is None or move_number < 0:
+                return state
+            for move in self.get_moves(game_id, start=0, end=move_number + 1):
+                state = self._auto_inject_before_move(state, move)
+                state = GameEngine.apply_move(state, move, trace_mode=True)
             return state
 
-        moves = self.get_moves(game_id, start=0, end=move_number + 1)
-        for move in moves:
-            if auto_inject:
-                state = self._auto_inject_before_move(state, move)
-            state = GameEngine.apply_move(state, move, trace_mode=True)
+        metadata = self.get_game_metadata(game_id)
+        if metadata is None:
+            return None
+        try:
+            state = self.get_initial_state(game_id, allow_default=False)
+        except (ValueError, TypeError, OSError, EOFError, zlib.error) as exc:
+            raise ReplayIntegrityError("Unreadable initial state") from exc
+        if (
+            state is None
+            or state.board.type.value != metadata["board_type"]
+            or len(state.players) != metadata["num_players"]
+        ):
+            raise ReplayIntegrityError("Missing or mismatched initial state")
+        if move_number < 0:
+            return state
+        if not self._has_move_json_column:
+            raise ReplayIntegrityError("Missing canonical action data at move 1")
+
+        # The SQL cursor is zero-based. The payload and user-visible action
+        # numbers are one-based. Stop at the first gap even for partial reads.
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT move_number, player, phase, move_type, move_json FROM game_moves "
+                "WHERE game_id=? AND move_number BETWEEN 0 AND ? ORDER BY move_number",
+                (game_id, move_number),
+            ).fetchall()
+        for index in range(move_number + 1):
+            number = index + 1
+            if index >= len(rows) or rows[index]["move_number"] != index:
+                raise ReplayIntegrityError(f"Missing move {number}")
+            row = rows[index]
+            try:
+                move = Move.model_validate_json(row["move_json"])
+            except (ValueError, TypeError) as exc:
+                raise ReplayIntegrityError(f"Unreadable move {number}") from exc
+            if (
+                move.player != row["player"]
+                or move.type.value != row["move_type"]
+                or state.current_phase.value != row["phase"]
+            ):
+                raise ReplayIntegrityError(f"Contradictory metadata at move {number}")
+            state = apply_recorded_action(state, move, number)
         return state
 
     def get_state_at_move_legacy(

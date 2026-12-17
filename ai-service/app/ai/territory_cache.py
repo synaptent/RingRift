@@ -9,7 +9,7 @@ This module provides faster region detection by:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -132,50 +132,9 @@ class RegionCache:
     """
     Cached territory region data with invalidation tracking.
     """
-    # Version tracking for cache invalidation
-    marker_hash: int = 0
-    collapsed_hash: int = 0
-    stack_hash: int = 0
-
-    # Cached regions by border color
-    # Key: border_color (0 = no marker border), Value: list of region position sets
-    regions_by_border: dict[int, list[set[str]]] = field(default_factory=dict)
-
-    # Active players when cache was computed
-    active_players: set[int] = field(default_factory=set)
-
-    def is_valid(
-        self,
-        markers: dict[str, any],
-        collapsed: dict[str, any],
-        stacks: dict[str, any],
-        active_players: set[int],
-    ) -> bool:
-        """Check if cache is still valid."""
-        # Simple hash comparison for invalidation
-        marker_hash = hash(frozenset(markers.keys()))
-        collapsed_hash = hash(frozenset(collapsed.keys()))
-        stack_hash = hash(frozenset(stacks.keys()))
-
-        return (
-            self.marker_hash == marker_hash and
-            self.collapsed_hash == collapsed_hash and
-            self.stack_hash == stack_hash and
-            self.active_players == active_players
-        )
-
-    def update_hashes(
-        self,
-        markers: dict[str, any],
-        collapsed: dict[str, any],
-        stacks: dict[str, any],
-        active_players: set[int],
-    ):
-        """Update cache hashes."""
-        self.marker_hash = hash(frozenset(markers.keys()))
-        self.collapsed_hash = hash(frozenset(collapsed.keys()))
-        self.stack_hash = hash(frozenset(stacks.keys()))
-        self.active_players = active_players.copy()
+    # Keep immutable cell indices. The actor may change the returned Territory.
+    key: tuple | None = None
+    regions: tuple[tuple[frozenset[int], int], ...] = ()
 
 
 def _normalize_key_for_hex(key: str, board_type: str) -> str:
@@ -240,15 +199,20 @@ def find_disconnected_regions_fast(
     # (they check if region colors are a strict subset of active colors)
     active_players = active_colors  # Renamed for clarity - these ARE the active colors
 
-    # Check cache validity
-    if cache is not None and cache.is_valid(
-        board.markers, board.collapsed_spaces, board.stacks, active_players
-    ):
-        # Use cached results
-        return _build_territories_from_cache(cache, geo, board, active_players)
+    if cache is not None:
+        # Only the top ring of each stack affects RegionColors. All owners
+        # (including buried rings) affect ActiveColors. Never key by cells alone.
+        cache_key = (
+            board_type_str, board.size, frozenset(active_colors),
+            frozenset((k, m.player) for k, m in board.markers.items()),
+            frozenset(board.collapsed_spaces),
+            frozenset((k, s.controlling_player) for k, s in board.stacks.items()),
+        )
+        if cache_key == cache.key:
+            return [_create_territory(geo, cells, owner) for cells, owner in cache.regions]
 
-    # Compute fresh
-    regions: list[Territory] = []
+    # Distinct sets of cells, preserving first discovery order (R144).
+    regions: dict[frozenset[int], int] = {}
 
     # Get marker colors
     marker_colors = set()
@@ -283,22 +247,22 @@ def find_disconnected_regions_fast(
             geo, marker_at, collapsed, stack_at, border_color, active_players
         )
         for region_positions in new_regions:
-            regions.append(_create_territory(geo, region_positions))
+            regions[frozenset(region_positions)] = border_color
 
     # Find regions without marker borders
     new_regions = _find_regions_without_marker_border_fast(
         geo, marker_at, collapsed, stack_at, active_players
     )
     for region_positions in new_regions:
-        regions.append(_create_territory(geo, region_positions))
+        # A collapsed-only component may have been seen for an unrelated
+        # marker color too. Preserve its place but replace that attribution.
+        represented = {stack_at[idx] for idx in region_positions if idx in stack_at}
+        regions[frozenset(region_positions)] = next(iter(represented)) if len(represented) == 1 else 0
 
-    # Update cache if provided
     if cache is not None:
-        cache.update_hashes(board.markers, board.collapsed_spaces, board.stacks, active_players)
-        cache.regions_by_border.clear()
-        # Store positions for cache reconstruction (not full territories)
-
-    return regions
+        cache.regions = tuple(regions.items())
+        cache.key = cache_key
+    return [_create_territory(geo, cells, owner) for cells, owner in regions.items()]
 
 
 def _find_regions_with_border_color_fast(
@@ -374,15 +338,19 @@ def _find_regions_without_marker_border_fast(
     active_players: set[int],
 ) -> list[set[int]]:
     """
-    Find regions bordered only by collapsed spaces and edges.
+    Find regions bounded only by collapsed spaces and edges.
+
+    Mirrors TS findRegionsWithoutMarkerBorder and the slow path
+    (BoardManager._find_regions_without_marker_border): the flood stops only
+    at collapsed spaces, so markers inside are part of the region. A
+    component built that way is always bounded by collapsed spaces and edges.
+    This used to treat markers as walls, so a collapsed-bounded region that
+    contained markers was never found (TS and the slow path found it).
     """
     regions = []
     visited = np.zeros(geo.num_positions, dtype=np.bool_)
-
-    # Mark collapsed and marker positions as visited
-    for idx in range(geo.num_positions):
-        if idx in collapsed or idx in marker_at:
-            visited[idx] = True
+    for idx in collapsed:
+        visited[idx] = True
 
     for start_idx in range(geo.num_positions):
         if visited[start_idx]:
@@ -391,81 +359,28 @@ def _find_regions_without_marker_border_fast(
         region = set()
         queue = [start_idx]
         visited[start_idx] = True
-        has_marker_border = False
-
         while queue:
             idx = queue.pop()
             region.add(idx)
-
             for n in range(geo.num_neighbors[idx]):
                 neighbor_idx = geo.neighbors[idx, n]
-                if neighbor_idx < 0:
+                if neighbor_idx < 0 or visited[neighbor_idx]:
                     continue
-
-                if visited[neighbor_idx]:
-                    # Check if this neighbor is a marker (indicates marker border)
-                    if neighbor_idx in marker_at:
-                        has_marker_border = True
-                    continue
-
-                if neighbor_idx in collapsed:
-                    visited[neighbor_idx] = True
-                    continue
-
-                if neighbor_idx in marker_at:
-                    visited[neighbor_idx] = True
-                    has_marker_border = True
-                    continue
-
                 visited[neighbor_idx] = True
                 queue.append(neighbor_idx)
 
-        # Only include if no marker border and disconnected
-        if not has_marker_border and region:
-            players_in_region = set()
-            for idx in region:
-                if idx in stack_at:
-                    players_in_region.add(stack_at[idx])
-
-            # Match TS semantics (territoryDetection.ts lines 156-167):
-            # For regions without marker borders, we only include the region if
-            # EXACTLY ONE player is represented inside. Empty regions (0 players)
-            # or ambiguous regions (2+ players) are non-canonical and must be
-            # dropped. This differs from marker-bordered regions which attribute
-            # control to the border color player.
-            if len(players_in_region) == 1 and players_in_region < active_players:
-                # Additional check: region must be bordered only by collapsed
-                # spaces or edges, mirroring TS isRegionBorderedByCollapsedOnly.
-                is_valid = True
-                for idx in region:
-                    for n in range(geo.num_neighbors[idx]):
-                        neighbor_idx = geo.neighbors[idx, n]
-                        if neighbor_idx < 0:
-                            # Outside canonical grid (edge) is an acceptable border.
-                            continue
-                        if neighbor_idx in region:
-                            # Interior neighbor is fine.
-                            continue
-                        if neighbor_idx in collapsed:
-                            # Collapsed space is an acceptable border.
-                            continue
-                        # Any non-collapsed neighbor outside the region
-                        # (empty, stack, or marker) breaks the collapsed-only
-                        # border requirement.
-                        is_valid = False
-                        break
-                    if not is_valid:
-                        break
-
-                if is_valid:
-                    regions.append(region)
+        players_in_region = {stack_at[idx] for idx in region if idx in stack_at}
+        # R142 applies to empty and multicolor islands, too.
+        if players_in_region < active_players:
+            regions.append(region)
 
     return regions
 
 
 def _create_territory(
     geo: BoardGeometryCache,
-    region_indices: set[int],
+    region_indices: frozenset[int],
+    owner: int,
 ) -> Territory:
     """Create a Territory object from region indices."""
     from ..models import Position, Territory
@@ -481,18 +396,6 @@ def _create_territory(
 
     return Territory(
         spaces=positions,
-        controllingPlayer=0,  # Caller decides
+        controllingPlayer=owner,  # Generator supplies the actor for unowned regions.
         isDisconnected=True,
     )
-
-
-def _build_territories_from_cache(
-    cache: RegionCache,
-    geo: BoardGeometryCache,
-    board: BoardState,
-    active_players: set[int],
-) -> list[Territory]:
-    """Reconstruct Territory objects from cached data."""
-    # For now, just recompute (cache stores validation data)
-    # Full implementation would store region positions
-    return []

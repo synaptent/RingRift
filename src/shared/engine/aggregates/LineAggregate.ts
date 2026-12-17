@@ -385,6 +385,61 @@ function canonicalLineKey(line: LineInfo): string {
 }
 
 /**
+ * R121–123. Use the choices from the board before FSM hints. A hint
+ * can identify a line for legacy playback but cannot create one or
+ * change its price. Line direction and traversal order are immaterial.
+ */
+export function matchesLineDecision(
+  state: GameState,
+  move: Move,
+  options: readonly Move[]
+): boolean {
+  if (move.player !== state.currentPlayer || state.currentPhase !== 'line_processing') return false;
+  if (state.pendingLineRewardElimination) {
+    if (
+      move.type !== 'eliminate_rings_from_stack' ||
+      move.eliminationContext !== 'line' ||
+      !move.to
+    )
+      return false;
+    const receipt = move.eliminatedRings;
+    if (
+      receipt != null &&
+      (receipt.length !== 1 || receipt[0]?.player !== move.player || receipt[0].count !== 1)
+    )
+      return false;
+    return options.some(
+      (m) => m.type === move.type && positionToString(m.to) === positionToString(move.to)
+    );
+  }
+  if (move.type === 'no_line_action') return options.length === 0;
+  if (move.type !== 'process_line' && move.type !== 'choose_line_option') return false;
+  const line = move.formedLines?.[0];
+  if (
+    !line ||
+    move.formedLines?.length !== 1 ||
+    line.player !== move.player ||
+    !Array.isArray(line.positions) ||
+    line.length !== line.positions.length
+  )
+    return false;
+  // A process_line always collapses the entire line. A choose_line_option
+  // without cells used to mean different defaults in the two engines.
+  const cells =
+    move.collapsedMarkers ?? (move.type === 'process_line' ? line.positions : undefined);
+  if (!Array.isArray(cells) || !cells.length) return false;
+  const key = canonicalLineKey(line);
+  const selection = cells.map(positionToString).sort().join('|');
+  if (move.type === 'process_line' && selection !== key) return false;
+  return options.some((option) => {
+    const candidate = option.formedLines?.[0];
+    if (!candidate || canonicalLineKey(candidate) !== key) return false;
+    const collapse = option.collapsedMarkers ?? candidate.positions;
+    return selection === collapse.map(positionToString).sort().join('|');
+  });
+}
+
+/**
  * Compute the next canonical moveNumber for decision moves.
  */
 function computeNextMoveNumber(state: GameState): number {
@@ -616,6 +671,15 @@ export function findAllLines(board: BoardState): DetectedLine[] {
   const processedLines = new Set<string>();
   const config = BOARD_CONFIGS[board.type];
   const isHex = board.type === 'hexagonal' || board.type === 'hex8';
+  // Detect down to the shortest length any player count uses on this board
+  // (RR-CANON-R120: square8 and hex8 3-4p lines are 3 long). Callers filter
+  // by getEffectiveLineLengthThreshold for the actual player count. Using the
+  // base hex8 length (4) here hid every 3-long line in hex8 3-4p games.
+  const minDetectLength = Math.min(
+    config.lineLength,
+    getEffectiveLineLengthThreshold(board.type, 3),
+    getEffectiveLineLengthThreshold(board.type, 4)
+  );
 
   // Iterate through all MARKERS (not stacks!)
   for (const [posStr, marker] of board.markers) {
@@ -638,7 +702,7 @@ export function findAllLines(board: BoardState): DetectedLine[] {
     for (const direction of directions) {
       const line = findLineInDirection(position, direction, marker.player, board);
 
-      if (line.length >= config.lineLength) {
+      if (line.length >= minDetectLength) {
         // Create a unique key for this line (sorted positions to avoid duplicates)
         const lineKey = line
           .map((p) => positionToString(p))
@@ -944,7 +1008,20 @@ export function enumerateChooseLineRewardMoves(
     return [];
   }
 
-  const line = playerLines[lineIndex];
+  return enumerateChooseLineOptionsForLine(state, player, playerLines[lineIndex], lineIndex);
+}
+
+/**
+ * The choose_line_option moves for one detected line (see
+ * enumerateChooseLineRewardMoves). Takes the line itself, so callers that
+ * detected lines freshly need not rely on the board's cached lines.
+ */
+export function enumerateChooseLineOptionsForLine(
+  state: GameState,
+  player: number,
+  line: LineInfo,
+  lineIndex: number
+): Move[] {
   const boardType = state.board.type as BoardType;
   const requiredLength = getEffectiveLineLengthThreshold(
     boardType,
@@ -1246,16 +1323,11 @@ export function applyProcessLineDecision(
     };
   }
 
-  // Overlength lines (longer than the effective threshold) require a
-  // choose_line_option decision per RR-CANON-R122. Treating process_line
-  // on an overlength line as a no-op avoids silently defaulting to either
-  // option (collapse-all vs min-collapse).
-  if (line.length > requiredLength) {
-    return {
-      nextState: state,
-      pendingLineRewardElimination: false,
-    };
-  }
+  // Overlength lines are offered only as choose_line_option moves
+  // (RR-CANON-R122). A process_line on one comes from older records (and
+  // older Python AIs), where it meant collapse-all with the elimination
+  // reward; apply it that way. It used to be a no-op, which left the game
+  // stuck in line_processing.
 
   const { nextState } = collapseLinePositions(state, line.positions, move.player);
 

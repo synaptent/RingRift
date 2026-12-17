@@ -353,7 +353,7 @@ describe('ClientSandboxEngine Branch Coverage 4', () => {
 
       const newState = engine.getGameState();
       expect(newState.gameStatus).toBe('completed');
-      expect(newState.currentPhase).toBe('ring_placement');
+      expect(newState.currentPhase).toBe('game_over');
       expect((newState as any).mustMoveFromStackKey).toBeUndefined();
     });
 
@@ -537,7 +537,7 @@ describe('ClientSandboxEngine Branch Coverage 4', () => {
       expect(state.currentPhase).toBe('movement');
     });
 
-    it('handles no_movement_action move type', async () => {
+    it('rejects a no-movement claim after a legal central placement', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -557,9 +557,9 @@ describe('ClientSandboxEngine Branch Coverage 4', () => {
         moveNumber: 2,
       };
 
-      await engine.applyCanonicalMove(move);
-      const state = engine.getGameState();
-      expect(state).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMove(move)).rejects.toThrow('Cannot skip movement');
+      expect(engine.getGameState()).toEqual(before);
     });
 
     it('handles skip_capture move type', async () => {

@@ -10,7 +10,8 @@ import type {
   PlayerChoiceResponseFor,
 } from '../../src/shared/types/game';
 import { createSquareTwoRegionTerritoryScenario } from '../helpers/squareTerritoryScenario';
-import * as TerritoryAggregate from '../../src/shared/engine/aggregates/TerritoryAggregate';
+import { surroundRegions } from '../helpers/territoryChoices';
+import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 
 describe('ClientSandboxEngine – territory processing skip flow (orchestrator)', () => {
   /**
@@ -70,41 +71,7 @@ describe('ClientSandboxEngine – territory processing skip flow (orchestrator)'
       numPlayers: state.players.length,
       playerKinds: state.players.map(() => 'human'),
     };
-
-    // Prepare synthetic territory decision moves for the shared orchestrator.
-    // We stub the aggregate enumerators so that getValidMoves(...) surfaces
-    // one or more choose_territory_option moves for the current player and
-    // no explicit elimination options, ensuring skip_territory_processing is
-    // also present in the canonical Move surface.
-    const baseMoveNumber = state.moveHistory.length + 1;
-    const regionMoveA: Move = {
-      id: 'process-region-a',
-      type: 'choose_territory_option',
-      player: currentPlayer,
-      to: regionA.spaces[0],
-      disconnectedRegions: [regionA],
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: baseMoveNumber,
-    } as Move;
-    const regionMoveB: Move = {
-      id: 'process-region-b',
-      type: 'choose_territory_option',
-      player: currentPlayer,
-      to: regionB.spaces[0],
-      disconnectedRegions: [regionB],
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: baseMoveNumber,
-    } as Move;
-
-    jest
-      .spyOn(TerritoryAggregate, 'enumerateProcessTerritoryRegionMoves')
-      .mockImplementation(() => [regionMoveA, regionMoveB]);
-
-    jest
-      .spyOn(TerritoryAggregate, 'enumerateTerritoryEliminationMoves')
-      .mockImplementation(() => []);
+    surroundRegions(state, regionA, regionB);
 
     const engine = new ClientSandboxEngine({
       config,
@@ -179,45 +146,21 @@ describe('ClientSandboxEngine – territory processing skip flow (orchestrator)'
       playerKinds: baseState.players.map(() => 'human'),
     };
 
-    const baseMoveNumber = baseState.moveHistory.length + 1;
-    const regionMoveA: Move = {
-      id: 'process-region-a',
-      type: 'choose_territory_option',
-      player: currentPlayer,
-      to: regionA.spaces[0],
-      disconnectedRegions: [regionA],
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: baseMoveNumber,
-    } as Move;
-    const regionMoveB: Move = {
-      id: 'process-region-b',
-      type: 'choose_territory_option',
-      player: currentPlayer,
-      to: regionB.spaces[0],
-      disconnectedRegions: [regionB],
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: baseMoveNumber + 1,
-    } as Move;
-
-    // 1) Apply one region-processing move using the shared TerritoryAggregate
-    // helper on a fresh copy of the fixture state to obtain a realistic
-    // post-region board.
-    const helperState: GameState = baseState as GameState;
-    const helperOutcome = TerritoryAggregate.applyProcessTerritoryRegionDecision(
-      helperState,
-      regionMoveA
-    );
-    const postRegionState: GameState = {
-      ...helperOutcome.nextState,
-      currentPhase: 'territory_processing',
-    };
-
-    // In real hosts, the applied choose_territory_option move would be appended
-    // to moveHistory before the player can issue a follow-up skip. Mirror that
-    // so skip_territory_processing is treated as a normal turn-ending skip.
-    postRegionState.moveHistory = [...(postRegionState.moveHistory ?? []), regionMoveA];
+    surroundRegions(baseState, regionA, regionB);
+    const regionMoveA = getValidMoves(baseState).find(
+      (m) =>
+        m.type === 'choose_territory_option' &&
+        m.disconnectedRegions?.[0]?.spaces.some(
+          (p) => p.x === regionA.spaces[0].x && p.y === regionA.spaces[0].y
+        )
+    )!;
+    const pending = processTurn(baseState, regionMoveA).nextState;
+    pending.moveHistory = [...baseState.moveHistory, regionMoveA];
+    const payments = getValidMoves(pending);
+    expect(payments.length).toBeGreaterThan(0);
+    expect(payments.every((m) => m.type === 'eliminate_rings_from_stack')).toBe(true);
+    const postRegionState = processTurn(pending, payments[0]).nextState;
+    postRegionState.moveHistory = [...pending.moveHistory, payments[0]];
 
     for (const pos of regionA.spaces) {
       const key = `${pos.x},${pos.y}`;
@@ -230,17 +173,6 @@ describe('ClientSandboxEngine – territory processing skip flow (orchestrator)'
     const afterRegionTerritorySpaces =
       postRegionState.players.find((p) => p.playerNumber === currentPlayer)?.territorySpaces ?? 0;
     expect(afterRegionTerritorySpaces).toBeGreaterThanOrEqual(beforeTerritorySpaces);
-
-    // 2) Seed a sandbox engine with this post-region state and stub
-    // territory enumerators so that getValidMoves surfaces both another
-    // choose_territory_option and a skip_territory_processing move.
-    jest
-      .spyOn(TerritoryAggregate, 'enumerateProcessTerritoryRegionMoves')
-      .mockImplementation(() => [regionMoveB]);
-
-    jest
-      .spyOn(TerritoryAggregate, 'enumerateTerritoryEliminationMoves')
-      .mockImplementation(() => []);
 
     const engine = new ClientSandboxEngine({
       config,

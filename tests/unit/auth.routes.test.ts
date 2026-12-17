@@ -663,6 +663,52 @@ describe('Auth HTTP routes', () => {
       expect(prismaStub.refreshToken.create).toHaveBeenCalled();
     });
 
+    // The web client sends the refresh token only as the httpOnly cookie.
+    it('refreshes from the refresh-token cookie alone', async () => {
+      const hash = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+      mockDb.users.push({
+        id: 'user-1',
+        email: 'user1@example.com',
+        username: 'user1',
+        passwordHash: 'hashed:Secret123',
+        role: 'USER',
+        isActive: true,
+        emailVerified: true,
+        createdAt: new Date(),
+        tokenVersion: 0,
+      });
+      mockDb.refreshTokens.push({
+        id: 'rt-1',
+        token: hash('COOKIE_REFRESH'),
+        userId: 'user-1',
+        familyId: 'family-1',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 1000 * 60 * 60),
+        user: {
+          id: 'user-1',
+          email: 'user1@example.com',
+          username: 'user1',
+          role: 'USER',
+          isActive: true,
+        },
+      });
+      mockedAuth.verifyRefreshToken.mockReturnValue({
+        userId: 'user-1',
+        email: 'user1@example.com',
+        tokenVersion: 0,
+      } as any);
+
+      const res = await request(createTestApp())
+        .post('/api/auth/refresh')
+        .set('Cookie', 'theme=dark; refreshToken=COOKIE_REFRESH')
+        .type('json')
+        .send({})
+        .expect(200);
+
+      expect(res.body.data.accessToken).toBe('ACCESS_TOKEN');
+      expect(mockedAuth.verifyRefreshToken).toHaveBeenCalledWith('COOKIE_REFRESH');
+    });
+
     // Reuse of a revoked token should trigger family revocation (security feature).
     it('detects refresh token reuse and revokes entire token family', async () => {
       const hash = (token: string) => crypto.createHash('sha256').update(token).digest('hex');

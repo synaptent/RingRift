@@ -552,7 +552,8 @@ export type VictoryReason =
   | 'territory_control'
   | 'last_player_standing'
   | 'stalemate_resolution'
-  | 'resignation';
+  | 'resignation'
+  | 'timeout';
 
 /**
  * Score breakdown for a player.

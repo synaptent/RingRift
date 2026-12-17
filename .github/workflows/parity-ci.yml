@@ -39,7 +39,17 @@ on:
       - 'src/client/sandbox/**'
       - 'scripts/selfplay-db-ts-replay.ts'
       # Python engine paths
-      - 'ai-service/app/game_engine.py'
+      - 'ai-service/app/game_engine/**'
+      - 'ai-service/app/_game_engine_legacy.py'
+      - 'ai-service/app/board_manager.py'
+      - 'ai-service/app/db/replay_*.py'
+      - 'ai-service/app/db/validation.py'
+      - 'ai-service/tests/parity/**'
+      - 'ai-service/tests/test_ring_order_fingerprint.py'
+      - 'tests/fixtures/rules-parity/**'
+      - 'tests/scripts/generate_current_turn_reference.ts'
+      - 'src/shared/types/game.ts'
+      - 'src/shared/replay/**'
       - 'ai-service/app/rules/**'
       - 'ai-service/app/db/game_replay.py'
       - 'ai-service/app/models/core.py'
@@ -77,8 +87,18 @@ jobs:
           python-version: '3.11'
           extra-index-url: ''
 
+      - name: Check full turn transitions and ordered state fingerprints
+        working-directory: ai-service
+        env:
+          PYTHONPATH: '.'
+          RINGRIFT_FORCE_CPU: '1'
+        run: |
+          python -m pytest -q tests/parity/test_full_turn_phase_sequence_parity.py tests/parity/test_hash_parity.py tests/test_ring_order_fingerprint.py
+          cd ..
+          node --import tsx tests/scripts/generate_current_turn_reference.ts --check
+
       # Generate canonical DB on-the-fly (gitignored, not stored in repo)
-      # This ensures fresh games are tested and avoids stale DB issues
+      # Rotate seeds across runs, repeat on retry and retain synthetic games for diagnosis.
       - name: Generate canonical 2P games
         working-directory: ai-service
         env:
@@ -90,10 +110,11 @@ jobs:
             --board-type square8 \
             --num-players 2 \
             --num-games 3 \
+            --seed "$((GITHUB_RUN_ID % 100000000 * 10 + 2))" \
             --record-db data/games/canonical_square8.db \
             --log-jsonl /tmp/canonical_2p.jsonl \
             --engine-mode mixed \
-            --difficulty-band light
+            --difficulty-band portable
 
       # Run the replay parity check on canonical_square8.db
       - name: Run TS↔Python replay parity check
@@ -101,7 +122,7 @@ jobs:
         env:
           PYTHONPATH: '.'
           # Use server tsconfig for ts-node
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --db data/games/canonical_square8.db \
@@ -114,7 +135,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-ci-summary
-          path: ai-service/results/parity_ci_summary.json
+          path: |
+            ai-service/results/parity_ci_summary.json
+            ai-service/data/games/canonical_square8.db
           retention-days: 14
           if-no-files-found: ignore
 
@@ -152,16 +175,17 @@ jobs:
             --board-type square8 \
             --num-players 3 \
             --num-games 3 \
+            --seed "$((GITHUB_RUN_ID % 100000000 * 10 + 3))" \
             --record-db data/games/canonical_square8_3p.db \
             --log-jsonl /tmp/canonical_3p.jsonl \
             --engine-mode mixed \
-            --difficulty-band light
+            --difficulty-band portable
 
       - name: Run TS↔Python replay parity check (3-player)
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --db data/games/canonical_square8_3p.db \
@@ -173,7 +197,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-ci-3p-summary
-          path: ai-service/results/parity_ci_3p_summary.json
+          path: |
+            ai-service/results/parity_ci_3p_summary.json
+            ai-service/data/games/canonical_square8_3p.db
           retention-days: 14
           if-no-files-found: ignore
 
@@ -211,16 +237,17 @@ jobs:
             --board-type square8 \
             --num-players 4 \
             --num-games 3 \
+            --seed "$((GITHUB_RUN_ID % 100000000 * 10 + 4))" \
             --record-db data/games/canonical_square8_4p.db \
             --log-jsonl /tmp/canonical_4p.jsonl \
             --engine-mode mixed \
-            --difficulty-band light
+            --difficulty-band portable
 
       - name: Run TS↔Python replay parity check (4-player)
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --db data/games/canonical_square8_4p.db \
@@ -232,7 +259,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity-ci-4p-summary
-          path: ai-service/results/parity_ci_4p_summary.json
+          path: |
+            ai-service/results/parity_ci_4p_summary.json
+            ai-service/data/games/canonical_square8_4p.db
           retention-days: 14
           if-no-files-found: ignore
 
@@ -267,7 +296,7 @@ jobs:
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
-          TS_NODE_PROJECT: '../tsconfig.server.json'
+          TS_NODE_PROJECT: '${{ github.workspace }}/tsconfig.server.json'
         run: |
           python scripts/check_ts_python_replay_parity.py \
             --limit-games-per-db 5 \

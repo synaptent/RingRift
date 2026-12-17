@@ -1,0 +1,41 @@
+{
+  "expected_pairs": 1,
+  "attempted_legs": 2,
+  "complete": true,
+  "work_by_arm": {
+    "candidate": {
+      "decisions": 41,
+      "search_ms": 166588.5345399147,
+      "simulations": 46851,
+      "nodes_expanded": 46834,
+      "inference_calls": 5889,
+      "inference_positions": 46731,
+      "paths_with_opponent_turn": 482,
+      "low_mass_decisions": 0
+    },
+    "incumbent": {
+      "decisions": 46,
+      "search_ms": 174234.44007872604,
+      "simulations": 44564,
+      "nodes_expanded": 43470,
+      "inference_calls": 0,
+      "inference_positions": 0,
+      "paths_with_opponent_turn": 32,
+      "low_mass_decisions": 0
+    }
+  },
+  "valid_pairs": 1,
+  "excluded_pairs": [],
+  "by_initial_candidate_seat": {
+    "1": {
+      "incumbent": 1
+    },
+    "2": {
+      "incumbent": 1
+    }
+  },
+  "score": 0,
+  "paired_bootstrap_95": null,
+  "replay": "Python only",
+  "promotion": false
+}

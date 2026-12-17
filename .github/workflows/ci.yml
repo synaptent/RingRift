@@ -31,8 +31,8 @@ name: RingRift CI/CD
 # - python-rules-parity:
 #     - Run pytest on parity tests marked as rules-parity
 #       (ai-service/tests/parity/* using TS-generated fixtures).
-#     - Depends on TS fixture generation step that calls a small Node
-#       script under tests/scripts/generate_rules_parity_fixtures.ts.
+#     - Verifies the live turn reference against frozen v1/v2 inputs via
+#       tests/scripts/generate_current_turn_reference.ts.
 #
 # When implementing this split, prefer:
 # - rules-level jobs (ts-rules-engine, python-rules-parity) as the
@@ -111,13 +111,14 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
 
-      - name: Comment coverage on PR
+      # Read-only pull request tokens cannot create or delete comments.
+      - name: Preserve pull request coverage
         if: github.event_name == 'pull_request'
-        uses: romeovs/lcov-reporter-action@v0.3.1
+        uses: actions/upload-artifact@v7
         with:
-          lcov-file: ./coverage/lcov.info
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          delete-old-comments: true
+          name: jest-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
 
   ts-rules-engine:
     name: TS Rules Engine (rules-level)
@@ -437,6 +438,12 @@ jobs:
           docker run --rm ringrift-ai-service:test \
             python -c "import sys, torch, torchvision; print('PYTHON', sys.version); print('TORCH', torch.__version__); print('TORCHVISION', torchvision.__version__)"
 
+      - name: Check the production AI contract and opening moves
+        run: |
+          docker run --rm -e RINGRIFT_FORCE_CPU=1 -e OMP_NUM_THREADS=1 -e PYTHONPATH=/app \
+            -v "$PWD/ai-service/scripts/check_playable_ladder.py:/tmp/check_playable_ladder.py:ro" \
+            ringrift-ai-service:test python /tmp/check_playable_ladder.py
+
   orchestrator-parity:
     name: Orchestrator Parity (TS orchestrator + Python contracts)
     runs-on: ubuntu-latest
@@ -487,8 +494,9 @@ jobs:
           node-version: '20'
           run-prisma-generate: 'true'
 
-      - name: Generate TS→Python rules parity fixtures
-        run: npx ts-node tests/scripts/generate_rules_parity_fixtures.ts
+      # The legacy generator overwrites hashed inputs and renames historical moves.
+      - name: Verify TS turn reference against frozen parity inputs
+        run: node --import tsx tests/scripts/generate_current_turn_reference.ts --check
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -523,6 +531,15 @@ jobs:
           python -m ruff check app/p2p app/distributed/gossip_sync.py app/distributed/unified_data_sync.py --select F401 --quiet
           python scripts/check_layer_violations.py
           python scripts/check_daemon_reference_integrity.py
+
+      - name: Verify published puzzle solutions and training split
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+          RINGRIFT_FORCE_CPU: '1'
+        run: |
+          python scripts/mine_chain_capture_puzzles.py --validate ../src/shared/puzzles/hex8_2p_chain_capture.json
+          python -m pytest tests/unit/scripts/test_anchor_gauntlet.py tests/unit/training/test_val_split_by_game.py
 
       - name: Run bounded Python core suite
         working-directory: ai-service
@@ -625,6 +642,7 @@ jobs:
         with:
           python-version: '3.11'
 
+      # Generate fresh histories without depending on private neural checkpoints.
       - name: Run canonical selfplay parity gate (2-player)
         working-directory: ai-service
         run: |
@@ -633,7 +651,7 @@ jobs:
             --board-type square8 \
             --num-games 5 \
             --num-players 2 \
-            --difficulty-band light \
+            --difficulty-band portable \
             --db results/canonical_parity_gate_2p.db \
             --summary results/canonical_parity_gate_2p.json \
             --seed 42
@@ -645,7 +663,7 @@ jobs:
             --board-type square8 \
             --num-games 5 \
             --num-players 3 \
-            --difficulty-band light \
+            --difficulty-band portable \
             --db results/canonical_parity_gate_3p.db \
             --summary results/canonical_parity_gate_3p.json \
             --seed 42
@@ -657,7 +675,7 @@ jobs:
             --board-type square8 \
             --num-games 5 \
             --num-players 4 \
-            --difficulty-band light \
+            --difficulty-band portable \
             --db results/canonical_parity_gate_4p.db \
             --summary results/canonical_parity_gate_4p.json \
             --seed 42
@@ -672,7 +690,7 @@ jobs:
               echo "ERROR: Missing summary file $summary"
               exit 1
             fi
-            passed=$(python -c "import json; print(json.load(open('$summary'))['passed_canonical_parity_gate'])")
+            passed=$(python -c "import json; s=json.load(open('$summary')); print(s['passed_canonical_parity_gate'] and s['parity_summary']['total_games_checked'] == s['num_games'] == 5)")
             if [ "$passed" != "True" ]; then
               echo "ERROR: Canonical parity gate FAILED for ${config}"
               cat "$summary"
@@ -710,12 +728,16 @@ jobs:
       - name: Install pip-audit
         run: python -m pip install 'pip-audit>=2.7.0,<3.0.0'
 
+      - name: Test Python dependency audit policy
+        working-directory: ai-service
+        run: PYTHONPATH=. python -m pytest tests/contracts/test_python_dependency_audit.py -q
+
       - name: Run pip-audit against ai-service requirements
         working-directory: ai-service
         run: |
           # Canonical invocation for local runs:
-          #   cd ai-service && pip-audit -r requirements.txt --progress-spinner off
-          pip-audit -r requirements.txt --progress-spinner off
+          #   cd ai-service && python scripts/check_python_dependency_audit.py
+          python scripts/check_python_dependency_audit.py
 
       - name: Install CycloneDX SBOM generator
         run: python -m pip install cyclonedx-bom
@@ -803,7 +825,8 @@ jobs:
 
   e2e-tests:
     name: Playwright E2E Tests
-    runs-on: ubuntu-latest
+    # The locked Chromium build has no Ubuntu 26.04 distribution.
+    runs-on: ubuntu-24.04
     needs: [lint-and-typecheck, build]
     # CI Safety: E2E tests with full infrastructure
     timeout-minutes: 30
@@ -814,11 +837,20 @@ jobs:
       # E2E traffic exercises the orchestrator adapter path with TS authoritative.
       RINGRIFT_RULES_MODE: ts
       ORCHESTRATOR_ADAPTER_ENABLED: 'true'
-      ORCHESTRATOR_ROLLOUT_PERCENTAGE:
-        100
-        # Database and Redis URLs for E2E tests
+      ORCHESTRATOR_ROLLOUT_PERCENTAGE: 100
+      # The functional Chromium gate excludes the dedicated latency SLO
+      # contract below. One worker consistently exhausts the
+      # 30-minute job timeout on main, while Playwright still keeps tests
+      # sequential within each file when using this bounded file-level pool.
+      PLAYWRIGHT_WORKERS: 4
+      # Database and Redis URLs for E2E tests
       DATABASE_URL: postgresql://ringrift:ringrift@localhost:5432/ringrift_test
       REDIS_URL: redis://localhost:6379
+      # The functional browser suite creates many isolated users from one loopback
+      # address. Rate-limit behavior is covered by dedicated mocked 429 scenarios,
+      # so allow only this job's local traffic through the supported test bypass.
+      RATE_LIMIT_BYPASS_ENABLED: 'true'
+      RATE_LIMIT_BYPASS_IPS: 127.0.0.1
       JWT_SECRET: e2e-test-jwt-secret
       NODE_ENV: test
 
@@ -860,6 +892,11 @@ jobs:
       - name: Run database migrations
         run: npx prisma migrate deploy
 
+      - name: Setup Python AI toolchain
+        uses: ./.github/actions/setup-python-ai
+        with:
+          python-version: '3.11'
+
       - name: Install Playwright browsers
         # For CI stability and speed, we default to Chromium only.
         # Multi-browser testing (Firefox, WebKit) is available locally:
@@ -871,8 +908,35 @@ jobs:
       - name: Run Playwright E2E tests
         # Runs only Chromium in CI by default
         # For multi-browser CI (e.g., on releases), use: npm run test:e2e:all
-        # Playwright config has retries: 2 in CI for flaky test resilience
-        run: npm run test:e2e:chromium
+        # Playwright config has retries: 2 in CI for functional-test resilience.
+        # Stop after 10 confirmed failures so the required gate reports
+        # actionable evidence instead of exhausting its 30-minute timeout.
+        #
+        # The latency contract is intentionally excluded from the four-worker
+        # functional pool, then run three times with one worker and no retries.
+        # This keeps the p95/p99 thresholds unchanged while preventing unrelated
+        # browser-suite contention from being mistaken for WebSocket path
+        # latency, and prevents a retry from hiding an SLO breach.
+        env:
+          AI_SERVICE_URL: http://127.0.0.1:8001
+          RINGRIFT_INFERENCE_ONLY: '1'
+          RINGRIFT_ORCHESTRATION: '0'
+          RINGRIFT_FORCE_CPU: '1'
+          OMP_NUM_THREADS: '1'
+        run: |
+          # Serve real model-free opponents without starting background training jobs.
+          (cd ai-service && exec python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off) > "$RUNNER_TEMP/ai-e2e.log" 2>&1 &
+          ai_pid=$!
+          trap 'kill "$ai_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
+            "$AI_SERVICE_URL/internal/ladder/health?board_type=square8&num_players=2&difficulty=2" > /dev/null || {
+            tail -50 "$RUNNER_TEMP/ai-e2e.log"
+            exit 1
+          }
+          # Collect the full visual suite on layout changes. A single failing
+          # assertion still fails this job. Keep the cap for systemic outages.
+          npm run test:e2e:chromium -- --grep-invert "websocket move latency stays within SLOs" --max-failures=25
+          npm run test:e2e:chromium -- tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
@@ -884,12 +948,13 @@ jobs:
 
       - name: Upload E2E test artifacts on failure
         uses: actions/upload-artifact@v4
-        if: failure()
+        if: ${{ failure() || cancelled() }}
         with:
           name: e2e-test-results
           path: |
             test-results/
             playwright-report/
+            diagnostics-output/
           retention-days: 7
 
   load-tests-validation:
@@ -904,12 +969,9 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install k6
-        run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update
-          sudo apt-get install k6
+        uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
+        with:
+          k6-version: '2.4.0'
 
       - name: Validate k6 script syntax
         working-directory: tests/load

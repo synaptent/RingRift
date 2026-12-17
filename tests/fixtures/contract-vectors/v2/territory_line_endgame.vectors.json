@@ -1,25 +1,17 @@
 {
   "version": "v2",
-  "generated": "2025-12-10T11:21:21.541Z",
-  "count": 3,
+  "generated": "2026-12-16T07:46:00.000Z",
+  "count": 8,
   "categories": ["line_processing", "territory_processing"],
   "vectors": [
     {
       "id": "territory_line.overlong_line.step1.square8",
       "version": "v2",
       "category": "line_processing",
-      "description": "Overlong line processing step 1 (square8)",
-      "tags": [
-        "line_processing",
-        "orchestrator",
-        "parity",
-        "overlong_line",
-        "territory",
-        "line",
-        "overlong"
-      ],
+      "description": "Collapse all six without a controlled stack",
+      "tags": ["overlong_line", "line", "territory"],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.539Z",
+      "createdAt": "2026-12-16T07:13:00.000Z",
       "input": {
         "state": {
           "gameId": "contract-territory-line-overlong-square8",
@@ -34,7 +26,7 @@
                   "y": 3
                 },
                 "player": 1,
-                "type": "normal"
+                "type": "regular"
               },
               "1,3": {
                 "position": {
@@ -42,7 +34,7 @@
                   "y": 3
                 },
                 "player": 1,
-                "type": "normal"
+                "type": "regular"
               },
               "2,3": {
                 "position": {
@@ -50,7 +42,7 @@
                   "y": 3
                 },
                 "player": 1,
-                "type": "normal"
+                "type": "regular"
               },
               "3,3": {
                 "position": {
@@ -58,7 +50,7 @@
                   "y": 3
                 },
                 "player": 1,
-                "type": "normal"
+                "type": "regular"
               },
               "4,3": {
                 "position": {
@@ -66,7 +58,7 @@
                   "y": 3
                 },
                 "player": 1,
-                "type": "normal"
+                "type": "regular"
               },
               "5,3": {
                 "position": {
@@ -74,7 +66,7 @@
                   "y": 3
                 },
                 "player": 1,
-                "type": "normal"
+                "type": "regular"
               }
             },
             "collapsedSpaces": {},
@@ -82,7 +74,8 @@
               "1": 0,
               "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
@@ -107,149 +100,176 @@
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "overlong-line-step1",
-          "type": "process_line",
+          "id": "territory_line.overlong_line.step1.square8",
+          "type": "choose_line_option",
           "player": 1,
           "to": {
             "x": 0,
             "y": 3
           },
-          "lineIndex": 0,
+          "formedLines": [
+            {
+              "positions": [
+                {
+                  "x": 0,
+                  "y": 3
+                },
+                {
+                  "x": 1,
+                  "y": 3
+                },
+                {
+                  "x": 2,
+                  "y": 3
+                },
+                {
+                  "x": 3,
+                  "y": 3
+                },
+                {
+                  "x": 4,
+                  "y": 3
+                },
+                {
+                  "x": 5,
+                  "y": 3
+                }
+              ],
+              "player": 1,
+              "length": 6,
+              "direction": {
+                "x": 1,
+                "y": 0
+              }
+            }
+          ],
+          "collapsedMarkers": [
+            {
+              "x": 0,
+              "y": 3
+            },
+            {
+              "x": 1,
+              "y": 3
+            },
+            {
+              "x": 2,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            },
+            {
+              "x": 5,
+              "y": 3
+            }
+          ],
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
           "moveNumber": 1
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
           "stackCount": 0,
-          "markerCount": 6,
+          "markerCount": 0,
+          "collapsedCount": 6,
+          "sInvariantDelta": 0,
           "player1RingsInHand": 18,
           "player1EliminatedRings": 0,
           "player2RingsInHand": 18,
-          "player2EliminatedRings": 0
+          "player2EliminatedRings": 0,
+          "player1TerritorySpaces": 6
         }
       }
     },
     {
-      "id": "territory_line.single_point_swing.square19",
+      "id": "territory_line.overlong_line.minimum.1.square8",
       "version": "v2",
-      "category": "territory_processing",
-      "description": "Single point territory swing (square19)",
-      "tags": ["territory_processing", "orchestrator", "parity", "territory", "swing", "endgame"],
+      "category": "line_processing",
+      "description": "Collapse four consecutive markers at the selected offset",
+      "tags": ["overlong_line", "line", "territory"],
       "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.541Z",
+      "createdAt": "2026-12-16T07:13:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-territory-line-swing-square19",
-          "board": {
-            "type": "square19",
-            "size": 19,
-            "stacks": {
-              "9,9": {
-                "position": {
-                  "x": 9,
-                  "y": 9
-                },
-                "rings": [2],
-                "stackHeight": 1,
-                "capHeight": 1,
-                "controllingPlayer": 2
-              }
-            },
-            "markers": {},
-            "collapsedSpaces": {},
-            "eliminatedRings": {
-              "1": 8,
-              "2": 8
-            },
-            "formedLines": []
-          },
-          "players": [
-            {
-              "playerNumber": 1,
-              "ringsInHand": 48,
-              "eliminatedRings": 0,
-              "territorySpaces": 0,
-              "isActive": true
-            },
-            {
-              "playerNumber": 2,
-              "ringsInHand": 48,
-              "eliminatedRings": 0,
-              "territorySpaces": 0,
-              "isActive": true
-            }
-          ],
-          "currentPlayer": 2,
-          "currentPhase": "territory_processing",
-          "turnNumber": 1,
-          "moveHistory": [],
-          "gameStatus": "active",
-          "victoryThreshold": 49,
-          "territoryVictoryThreshold": 181,
-          "totalRingsEliminated": 16
-        },
-        "move": {
-          "id": "single-point-swing",
-          "type": "choose_territory_option",
-          "player": 2,
-          "to": {
-            "x": 9,
-            "y": 9
-          },
-          "timestamp": "1970-01-01T00:00:00.000Z",
-          "thinkTime": 0,
-          "moveNumber": 1
-        }
-      },
-      "expectedOutput": {
-        "status": "complete",
-        "assertions": {
-          "stackCount": 1,
-          "markerCount": 0,
-          "collapsedCount": 0,
-          "sInvariantDelta": 0,
-          "player1RingsInHand": 48,
-          "player1EliminatedRings": 0,
-          "player2RingsInHand": 48,
-          "player2EliminatedRings": 0
-        }
-      }
-    },
-    {
-      "id": "territory_line.decision_auto_exit.square8",
-      "version": "v2",
-      "category": "territory_processing",
-      "description": "Decision auto-exit (square8)",
-      "tags": [
-        "territory_processing",
-        "orchestrator",
-        "parity",
-        "territory",
-        "auto_exit",
-        "endgame"
-      ],
-      "source": "generated",
-      "createdAt": "2025-12-10T11:21:21.541Z",
-      "input": {
-        "state": {
-          "gameId": "contract-territory-decision-auto-exit-square8",
+          "gameId": "contract-territory-line-overlong-square8",
           "board": {
             "type": "square8",
             "size": 8,
             "stacks": {},
-            "markers": {},
+            "markers": {
+              "0,3": {
+                "position": {
+                  "x": 0,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "1,3": {
+                "position": {
+                  "x": 1,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "2,3": {
+                "position": {
+                  "x": 2,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "3,3": {
+                "position": {
+                  "x": 3,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "4,3": {
+                "position": {
+                  "x": 4,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "5,3": {
+                "position": {
+                  "x": 5,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
             "collapsedSpaces": {},
             "eliminatedRings": {
-              "1": 15,
-              "2": 15
+              "1": 0,
+              "2": 0
             },
-            "formedLines": []
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
@@ -268,37 +288,1430 @@
             }
           ],
           "currentPlayer": 1,
-          "currentPhase": "territory_processing",
+          "currentPhase": "line_processing",
           "turnNumber": 1,
           "moveHistory": [],
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 30
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
         },
         "move": {
-          "id": "decision-auto-exit",
-          "type": "choose_territory_option",
+          "id": "territory_line.overlong_line.minimum.1.square8",
+          "type": "choose_line_option",
           "player": 1,
           "to": {
             "x": 0,
-            "y": 0
+            "y": 3
           },
+          "formedLines": [
+            {
+              "positions": [
+                {
+                  "x": 0,
+                  "y": 3
+                },
+                {
+                  "x": 1,
+                  "y": 3
+                },
+                {
+                  "x": 2,
+                  "y": 3
+                },
+                {
+                  "x": 3,
+                  "y": 3
+                },
+                {
+                  "x": 4,
+                  "y": 3
+                },
+                {
+                  "x": 5,
+                  "y": 3
+                }
+              ],
+              "player": 1,
+              "length": 6,
+              "direction": {
+                "x": 1,
+                "y": 0
+              }
+            }
+          ],
+          "collapsedMarkers": [
+            {
+              "x": 0,
+              "y": 3
+            },
+            {
+              "x": 1,
+              "y": 3
+            },
+            {
+              "x": 2,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
           "timestamp": "1970-01-01T00:00:00.000Z",
           "thinkTime": 0,
           "moveNumber": 1
         }
       },
       "expectedOutput": {
-        "status": "complete",
+        "status": "awaiting_decision",
         "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
           "stackCount": 0,
-          "markerCount": 0,
-          "collapsedCount": 0,
+          "markerCount": 2,
+          "collapsedCount": 4,
           "sInvariantDelta": 0,
           "player1RingsInHand": 18,
           "player1EliminatedRings": 0,
           "player2RingsInHand": 18,
+          "player2EliminatedRings": 0,
+          "player1TerritorySpaces": 4
+        }
+      }
+    },
+    {
+      "id": "territory_line.overlong_line.minimum.2.square8",
+      "version": "v2",
+      "category": "line_processing",
+      "description": "Collapse four consecutive markers at the selected offset",
+      "tags": ["overlong_line", "line", "territory"],
+      "source": "generated",
+      "createdAt": "2026-12-16T07:13:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "contract-territory-line-overlong-square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {},
+            "markers": {
+              "0,3": {
+                "position": {
+                  "x": 0,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "1,3": {
+                "position": {
+                  "x": 1,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "2,3": {
+                "position": {
+                  "x": 2,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "3,3": {
+                "position": {
+                  "x": 3,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "4,3": {
+                "position": {
+                  "x": 4,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "5,3": {
+                "position": {
+                  "x": 5,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "territory_line.overlong_line.minimum.2.square8",
+          "type": "choose_line_option",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 3
+          },
+          "formedLines": [
+            {
+              "positions": [
+                {
+                  "x": 0,
+                  "y": 3
+                },
+                {
+                  "x": 1,
+                  "y": 3
+                },
+                {
+                  "x": 2,
+                  "y": 3
+                },
+                {
+                  "x": 3,
+                  "y": 3
+                },
+                {
+                  "x": 4,
+                  "y": 3
+                },
+                {
+                  "x": 5,
+                  "y": 3
+                }
+              ],
+              "player": 1,
+              "length": 6,
+              "direction": {
+                "x": 1,
+                "y": 0
+              }
+            }
+          ],
+          "collapsedMarkers": [
+            {
+              "x": 1,
+              "y": 3
+            },
+            {
+              "x": 2,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            }
+          ],
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 0,
+          "markerCount": 2,
+          "collapsedCount": 4,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 18,
+          "player1EliminatedRings": 0,
+          "player2RingsInHand": 18,
+          "player2EliminatedRings": 0,
+          "player1TerritorySpaces": 4
+        }
+      }
+    },
+    {
+      "id": "territory_line.overlong_line.minimum.3.square8",
+      "version": "v2",
+      "category": "line_processing",
+      "description": "Collapse four consecutive markers at the selected offset",
+      "tags": ["overlong_line", "line", "territory"],
+      "source": "generated",
+      "createdAt": "2026-12-16T07:13:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "contract-territory-line-overlong-square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {},
+            "markers": {
+              "0,3": {
+                "position": {
+                  "x": 0,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "1,3": {
+                "position": {
+                  "x": 1,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "2,3": {
+                "position": {
+                  "x": 2,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "3,3": {
+                "position": {
+                  "x": 3,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "4,3": {
+                "position": {
+                  "x": 4,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "5,3": {
+                "position": {
+                  "x": 5,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "territory_line.overlong_line.minimum.3.square8",
+          "type": "choose_line_option",
+          "player": 1,
+          "to": {
+            "x": 0,
+            "y": 3
+          },
+          "formedLines": [
+            {
+              "positions": [
+                {
+                  "x": 0,
+                  "y": 3
+                },
+                {
+                  "x": 1,
+                  "y": 3
+                },
+                {
+                  "x": 2,
+                  "y": 3
+                },
+                {
+                  "x": 3,
+                  "y": 3
+                },
+                {
+                  "x": 4,
+                  "y": 3
+                },
+                {
+                  "x": 5,
+                  "y": 3
+                }
+              ],
+              "player": 1,
+              "length": 6,
+              "direction": {
+                "x": 1,
+                "y": 0
+              }
+            }
+          ],
+          "collapsedMarkers": [
+            {
+              "x": 2,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            },
+            {
+              "x": 5,
+              "y": 3
+            }
+          ],
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 0,
+          "markerCount": 2,
+          "collapsedCount": 4,
+          "sInvariantDelta": 0,
+          "player1RingsInHand": 18,
+          "player1EliminatedRings": 0,
+          "player2RingsInHand": 18,
+          "player2EliminatedRings": 0,
+          "player1TerritorySpaces": 4
+        }
+      }
+    },
+    {
+      "id": "territory_line.single_point_swing.square19",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "The corner takes P1 one point above half the board. Payment remains due.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:territory_line.single_point_swing.square19",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "territory_line.single_point_swing.square19",
+          "board": {
+            "type": "square19",
+            "size": 19,
+            "stacks": {
+              "18,18": {
+                "position": {
+                  "x": 18,
+                  "y": 18
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [1, 1],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {
+              "17,18": {
+                "position": {
+                  "x": 17,
+                  "y": 18
+                },
+                "player": 2,
+                "type": "regular"
+              },
+              "18,17": {
+                "position": {
+                  "x": 18,
+                  "y": 17
+                },
+                "player": 2,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {
+              "0,8": 1,
+              "1,8": 1,
+              "2,8": 1,
+              "3,8": 1,
+              "4,8": 1,
+              "5,8": 1,
+              "6,8": 1,
+              "7,8": 1,
+              "8,8": 1,
+              "9,8": 1,
+              "10,8": 1,
+              "11,8": 1,
+              "12,8": 1,
+              "13,8": 1,
+              "14,8": 1,
+              "15,8": 1,
+              "16,8": 1,
+              "17,8": 1,
+              "18,8": 1,
+              "0,9": 1,
+              "1,9": 1,
+              "2,9": 1,
+              "3,9": 1,
+              "4,9": 1,
+              "5,9": 1,
+              "6,9": 1,
+              "7,9": 1,
+              "8,9": 1,
+              "9,9": 1,
+              "10,9": 1,
+              "11,9": 1,
+              "12,9": 1,
+              "13,9": 1,
+              "14,9": 1,
+              "15,9": 1,
+              "16,9": 1,
+              "17,9": 1,
+              "18,9": 1,
+              "0,10": 1,
+              "1,10": 1,
+              "2,10": 1,
+              "3,10": 1,
+              "4,10": 1,
+              "5,10": 1,
+              "6,10": 1,
+              "7,10": 1,
+              "8,10": 1,
+              "9,10": 1,
+              "10,10": 1,
+              "11,10": 1,
+              "12,10": 1,
+              "13,10": 1,
+              "14,10": 1,
+              "15,10": 1,
+              "16,10": 1,
+              "17,10": 1,
+              "18,10": 1,
+              "0,11": 1,
+              "1,11": 1,
+              "2,11": 1,
+              "3,11": 1,
+              "4,11": 1,
+              "5,11": 1,
+              "6,11": 1,
+              "7,11": 1,
+              "8,11": 1,
+              "9,11": 1,
+              "10,11": 1,
+              "11,11": 1,
+              "12,11": 1,
+              "13,11": 1,
+              "14,11": 1,
+              "15,11": 1,
+              "16,11": 1,
+              "17,11": 1,
+              "18,11": 1,
+              "0,12": 1,
+              "1,12": 1,
+              "2,12": 1,
+              "3,12": 1,
+              "4,12": 1,
+              "5,12": 1,
+              "6,12": 1,
+              "7,12": 1,
+              "8,12": 1,
+              "9,12": 1,
+              "10,12": 1,
+              "11,12": 1,
+              "12,12": 1,
+              "13,12": 1,
+              "14,12": 1,
+              "15,12": 1,
+              "16,12": 1,
+              "17,12": 1,
+              "18,12": 1,
+              "0,13": 1,
+              "1,13": 1,
+              "2,13": 1,
+              "3,13": 1,
+              "4,13": 1,
+              "5,13": 1,
+              "6,13": 1,
+              "7,13": 1,
+              "8,13": 1,
+              "9,13": 1,
+              "10,13": 1,
+              "11,13": 1,
+              "12,13": 1,
+              "13,13": 1,
+              "14,13": 1,
+              "15,13": 1,
+              "16,13": 1,
+              "17,13": 1,
+              "18,13": 1,
+              "0,14": 1,
+              "1,14": 1,
+              "2,14": 1,
+              "3,14": 1,
+              "4,14": 1,
+              "5,14": 1,
+              "6,14": 1,
+              "7,14": 1,
+              "8,14": 1,
+              "9,14": 1,
+              "10,14": 1,
+              "11,14": 1,
+              "12,14": 1,
+              "13,14": 1,
+              "14,14": 1,
+              "15,14": 1,
+              "16,14": 1,
+              "17,14": 1,
+              "18,14": 1,
+              "0,15": 1,
+              "1,15": 1,
+              "2,15": 1,
+              "3,15": 1,
+              "4,15": 1,
+              "5,15": 1,
+              "6,15": 1,
+              "7,15": 1,
+              "8,15": 1,
+              "9,15": 1,
+              "10,15": 1,
+              "11,15": 1,
+              "12,15": 1,
+              "13,15": 1,
+              "14,15": 1,
+              "15,15": 1,
+              "16,15": 1,
+              "17,15": 1,
+              "18,15": 1,
+              "0,16": 1,
+              "1,16": 1,
+              "2,16": 1,
+              "3,16": 1,
+              "4,16": 1,
+              "5,16": 1,
+              "6,16": 1,
+              "7,16": 1,
+              "8,16": 1,
+              "9,16": 1,
+              "10,16": 1,
+              "11,16": 1,
+              "12,16": 1,
+              "13,16": 1,
+              "14,16": 1,
+              "15,16": 1,
+              "16,16": 1,
+              "17,16": 1,
+              "18,16": 1,
+              "0,17": 1,
+              "1,17": 1,
+              "2,17": 1,
+              "3,17": 1,
+              "4,17": 1,
+              "5,17": 1,
+              "6,17": 1
+            },
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 70,
+              "eliminatedRings": 0,
+              "territorySpaces": 178,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 70,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 72,
+          "territoryVictoryThreshold": 181,
+          "totalRingsInPlay": 144,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 181,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "territory_line.single_point_swing.square19",
+          "type": "choose_territory_option",
+          "player": 1,
+          "to": {
+            "x": 18,
+            "y": 18
+          },
+          "disconnectedRegions": [
+            {
+              "spaces": [
+                {
+                  "x": 18,
+                  "y": 18
+                }
+              ],
+              "controllingPlayer": 2,
+              "isDisconnected": true
+            }
+          ],
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 181,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 70,
+          "player1EliminatedRings": 1,
+          "player2RingsInHand": 70,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "territory_line.single_point_swing.square19.payment",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "Pay the whole outside cap before victory or rotation.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:territory_line.single_point_swing.square19",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "territory_line.single_point_swing.square19",
+          "board": {
+            "type": "square19",
+            "size": 19,
+            "stacks": {
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [1, 1],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {
+              "0,8": 1,
+              "1,8": 1,
+              "2,8": 1,
+              "3,8": 1,
+              "4,8": 1,
+              "5,8": 1,
+              "6,8": 1,
+              "7,8": 1,
+              "8,8": 1,
+              "9,8": 1,
+              "10,8": 1,
+              "11,8": 1,
+              "12,8": 1,
+              "13,8": 1,
+              "14,8": 1,
+              "15,8": 1,
+              "16,8": 1,
+              "17,8": 1,
+              "18,8": 1,
+              "0,9": 1,
+              "1,9": 1,
+              "2,9": 1,
+              "3,9": 1,
+              "4,9": 1,
+              "5,9": 1,
+              "6,9": 1,
+              "7,9": 1,
+              "8,9": 1,
+              "9,9": 1,
+              "10,9": 1,
+              "11,9": 1,
+              "12,9": 1,
+              "13,9": 1,
+              "14,9": 1,
+              "15,9": 1,
+              "16,9": 1,
+              "17,9": 1,
+              "18,9": 1,
+              "0,10": 1,
+              "1,10": 1,
+              "2,10": 1,
+              "3,10": 1,
+              "4,10": 1,
+              "5,10": 1,
+              "6,10": 1,
+              "7,10": 1,
+              "8,10": 1,
+              "9,10": 1,
+              "10,10": 1,
+              "11,10": 1,
+              "12,10": 1,
+              "13,10": 1,
+              "14,10": 1,
+              "15,10": 1,
+              "16,10": 1,
+              "17,10": 1,
+              "18,10": 1,
+              "0,11": 1,
+              "1,11": 1,
+              "2,11": 1,
+              "3,11": 1,
+              "4,11": 1,
+              "5,11": 1,
+              "6,11": 1,
+              "7,11": 1,
+              "8,11": 1,
+              "9,11": 1,
+              "10,11": 1,
+              "11,11": 1,
+              "12,11": 1,
+              "13,11": 1,
+              "14,11": 1,
+              "15,11": 1,
+              "16,11": 1,
+              "17,11": 1,
+              "18,11": 1,
+              "0,12": 1,
+              "1,12": 1,
+              "2,12": 1,
+              "3,12": 1,
+              "4,12": 1,
+              "5,12": 1,
+              "6,12": 1,
+              "7,12": 1,
+              "8,12": 1,
+              "9,12": 1,
+              "10,12": 1,
+              "11,12": 1,
+              "12,12": 1,
+              "13,12": 1,
+              "14,12": 1,
+              "15,12": 1,
+              "16,12": 1,
+              "17,12": 1,
+              "18,12": 1,
+              "0,13": 1,
+              "1,13": 1,
+              "2,13": 1,
+              "3,13": 1,
+              "4,13": 1,
+              "5,13": 1,
+              "6,13": 1,
+              "7,13": 1,
+              "8,13": 1,
+              "9,13": 1,
+              "10,13": 1,
+              "11,13": 1,
+              "12,13": 1,
+              "13,13": 1,
+              "14,13": 1,
+              "15,13": 1,
+              "16,13": 1,
+              "17,13": 1,
+              "18,13": 1,
+              "0,14": 1,
+              "1,14": 1,
+              "2,14": 1,
+              "3,14": 1,
+              "4,14": 1,
+              "5,14": 1,
+              "6,14": 1,
+              "7,14": 1,
+              "8,14": 1,
+              "9,14": 1,
+              "10,14": 1,
+              "11,14": 1,
+              "12,14": 1,
+              "13,14": 1,
+              "14,14": 1,
+              "15,14": 1,
+              "16,14": 1,
+              "17,14": 1,
+              "18,14": 1,
+              "0,15": 1,
+              "1,15": 1,
+              "2,15": 1,
+              "3,15": 1,
+              "4,15": 1,
+              "5,15": 1,
+              "6,15": 1,
+              "7,15": 1,
+              "8,15": 1,
+              "9,15": 1,
+              "10,15": 1,
+              "11,15": 1,
+              "12,15": 1,
+              "13,15": 1,
+              "14,15": 1,
+              "15,15": 1,
+              "16,15": 1,
+              "17,15": 1,
+              "18,15": 1,
+              "0,16": 1,
+              "1,16": 1,
+              "2,16": 1,
+              "3,16": 1,
+              "4,16": 1,
+              "5,16": 1,
+              "6,16": 1,
+              "7,16": 1,
+              "8,16": 1,
+              "9,16": 1,
+              "10,16": 1,
+              "11,16": 1,
+              "12,16": 1,
+              "13,16": 1,
+              "14,16": 1,
+              "15,16": 1,
+              "16,16": 1,
+              "17,16": 1,
+              "18,16": 1,
+              "0,17": 1,
+              "1,17": 1,
+              "2,17": 1,
+              "3,17": 1,
+              "4,17": 1,
+              "5,17": 1,
+              "6,17": 1,
+              "18,18": 1,
+              "18,17": 1,
+              "17,18": 1
+            },
+            "eliminatedRings": {
+              "1": 1,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 70,
+              "eliminatedRings": 1,
+              "territorySpaces": 181,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 70,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "territory_line.single_point_swing.square19",
+              "type": "choose_territory_option",
+              "player": 1,
+              "to": {
+                "x": 18,
+                "y": 18
+              },
+              "disconnectedRegions": [
+                {
+                  "spaces": [
+                    {
+                      "x": 18,
+                      "y": 18
+                    }
+                  ],
+                  "controllingPlayer": 2,
+                  "isDisconnected": true
+                }
+              ],
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 72,
+          "territoryVictoryThreshold": 181,
+          "totalRingsInPlay": 144,
+          "totalRingsEliminated": 1,
+          "territoryVictoryMinimum": 181,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "territory_line.single_point_swing.square19.payment",
+          "type": "eliminate_rings_from_stack",
+          "player": 1,
+          "to": {
+            "x": 1,
+            "y": 1
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 2
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 1,
+              "y": 1
+            },
+            "capHeight": 2,
+            "totalHeight": 2
+          },
+          "eliminationContext": "territory",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "game_over",
+          "gameStatus": "completed",
+          "stackCount": 1,
+          "markerCount": 0,
+          "collapsedCount": 181,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 70,
+          "player1EliminatedRings": 3,
+          "player2RingsInHand": 70,
+          "player2EliminatedRings": 0,
+          "victoryWinner": 1
+        }
+      }
+    },
+    {
+      "id": "territory_line.decision_auto_exit.square8",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "Process an isolated corner with an outside cap of height 1.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:territory_line.decision_auto_exit.square8",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "territory_line.decision_auto_exit.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {
+              "6,7": {
+                "position": {
+                  "x": 6,
+                  "y": 7
+                },
+                "player": 2,
+                "type": "regular"
+              },
+              "7,6": {
+                "position": {
+                  "x": 7,
+                  "y": 6
+                },
+                "player": 2,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 17,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "territory_line.decision_auto_exit.square8",
+          "type": "choose_territory_option",
+          "player": 1,
+          "to": {
+            "x": 7,
+            "y": 7
+          },
+          "disconnectedRegions": [
+            {
+              "spaces": [
+                {
+                  "x": 7,
+                  "y": 7
+                }
+              ],
+              "controllingPlayer": 2,
+              "isDisconnected": true
+            }
+          ],
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "awaiting_decision",
+        "assertions": {
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "gameStatus": "active",
+          "stackCount": 2,
+          "markerCount": 0,
+          "collapsedCount": 3,
+          "sInvariantDelta": 2,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 1,
+          "player2RingsInHand": 16,
+          "player2EliminatedRings": 0
+        }
+      }
+    },
+    {
+      "id": "territory_line.decision_auto_exit.square8.payment",
+      "version": "v2",
+      "category": "territory_processing",
+      "description": "Pay the whole outside cap before victory or rotation.",
+      "tags": [
+        "territory",
+        "explicit_payment",
+        "sequence:territory_line.decision_auto_exit.square8",
+        "orchestrator",
+        "corner_pair"
+      ],
+      "source": "generated",
+      "createdAt": "2026-12-16T06:15:00.000Z",
+      "input": {
+        "state": {
+          "gameId": "territory_line.decision_auto_exit.square8",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [1],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 1
+              },
+              "2,1": {
+                "position": {
+                  "x": 2,
+                  "y": 1
+                },
+                "rings": [2],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {
+              "7,7": 1,
+              "7,6": 1,
+              "6,7": 1
+            },
+            "eliminatedRings": {
+              "1": 1,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 17,
+              "eliminatedRings": 1,
+              "territorySpaces": 3,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 16,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 2,
+          "moveHistory": [
+            {
+              "id": "territory_line.decision_auto_exit.square8",
+              "type": "choose_territory_option",
+              "player": 1,
+              "to": {
+                "x": 7,
+                "y": 7
+              },
+              "disconnectedRegions": [
+                {
+                  "spaces": [
+                    {
+                      "x": 7,
+                      "y": 7
+                    }
+                  ],
+                  "controllingPlayer": 2,
+                  "isDisconnected": true
+                }
+              ],
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 1
+            }
+          ],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 1,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3
+        },
+        "move": {
+          "id": "territory_line.decision_auto_exit.square8.payment",
+          "type": "eliminate_rings_from_stack",
+          "player": 1,
+          "to": {
+            "x": 1,
+            "y": 1
+          },
+          "eliminatedRings": [
+            {
+              "player": 1,
+              "count": 1
+            }
+          ],
+          "eliminationFromStack": {
+            "position": {
+              "x": 1,
+              "y": 1
+            },
+            "capHeight": 1,
+            "totalHeight": 1
+          },
+          "eliminationContext": "territory",
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "currentPlayer": 2,
+          "currentPhase": "ring_placement",
+          "gameStatus": "active",
+          "stackCount": 1,
+          "markerCount": 0,
+          "collapsedCount": 3,
+          "sInvariantDelta": 1,
+          "player1RingsInHand": 17,
+          "player1EliminatedRings": 2,
+          "player2RingsInHand": 16,
           "player2EliminatedRings": 0
         }
       }

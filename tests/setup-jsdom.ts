@@ -57,7 +57,7 @@ if (typeof (globalThis as any).MessageChannel === 'undefined') {
 }
 
 // Mock Vite env for client code that relies on import.meta.env. In the real
-// bundle, vite.config.ts defines `globalThis.__VITE_ENV__ = import.meta.env`.
+// bundle, Vite substitutes an explicit allowlist of browser settings.
 // Here we provide a minimal test-friendly subset and also expose it via a
 // synthetic global.importMeta for any code that still references import.meta.
 const viteEnv = {
@@ -65,7 +65,7 @@ const viteEnv = {
   DEV: false,
   PROD: false,
   SSR: false,
-  VITE_API_URL: 'http://localhost:3000',
+  // No API override by default. Split-address builds are tested separately.
   VITE_WS_URL: 'http://localhost:3000',
 };
 

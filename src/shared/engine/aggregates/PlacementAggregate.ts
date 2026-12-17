@@ -32,7 +32,7 @@ import {
 
 import { isEligibleForRecovery } from '../playerStateHelpers';
 
-import { isValidPosition } from '../validators/utils';
+import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -242,7 +242,7 @@ export function validatePlacementOnBoard(
   }
 
   const count = requestedCount;
-  if (count < 1 || count > maxPlacementCount) {
+  if (!Number.isInteger(count) || count < 1 || count > maxPlacementCount) {
     return {
       valid: false,
       reason: isOccupied
@@ -330,7 +330,10 @@ export function validatePlacement(state: GameState, action: PlaceRingAction): Va
     return { valid: false, reason: 'Player not found', code: 'PLAYER_NOT_FOUND' };
   }
 
-  if (action.count <= 0) {
+  if (!hasBoardCoordinates(action.position, state.board.type)) {
+    return { valid: false, reason: 'Invalid placement coordinates', code: 'INVALID_POSITION' };
+  }
+  if (!Number.isInteger(action.count) || action.count <= 0) {
     return { valid: false, reason: 'Must place at least 1 ring', code: 'INVALID_COUNT' };
   }
 
@@ -469,12 +472,26 @@ export function validateSkipPlacement(
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Enumerate all legal placement positions for a player.
- *
- * This function iterates over all valid board positions and returns those
- * where validatePlacementOnBoard reports a valid placement with count=1.
+ * A cell where the player may place, with the smallest legal ring count.
+ * The count is above 1 when only a taller placement is legal there (for
+ * example when only a cap of 2 or 3 can make the capture that keeps the
+ * new stack from being dead).
  */
-export function enumeratePlacementPositions(state: GameState, player: number): Position[] {
+export interface PlacementOption {
+  position: Position;
+  minCount: number;
+  /** A larger count can unlock a capture or prevent a simple move. */
+  counts: number[];
+}
+
+/**
+ * Enumerate every cell where some placement is legal for a player: 1 ring on
+ * an existing stack, 1 to 3 rings on an empty cell (within supply and cap).
+ * Checking only 1 ring missed cells where only 2 or 3 rings are legal, so
+ * hosts offered no placement there and last-player-standing could count a
+ * player as unable to place.
+ */
+export function enumeratePlacementOptions(state: GameState, player: number): PlacementOption[] {
   const playerObj = state.players.find((p) => p.playerNumber === player);
   if (!playerObj) return [];
 
@@ -500,8 +517,21 @@ export function enumeratePlacementPositions(state: GameState, player: number): P
 
   if (maxAvailableGlobal <= 0) return [];
 
-  const legalPositions: Position[] = [];
+  const options: PlacementOption[] = [];
   const size = board.size;
+
+  const consider = (pos: Position): void => {
+    const stack = board.stacks.get(positionToString(pos));
+    const perCellCap = stack && stack.rings.length > 0 ? 1 : 3;
+    const maxCount = Math.min(perCellCap, maxAvailableGlobal);
+    const counts: number[] = [];
+    for (let count = 1; count <= maxCount; count++) {
+      if (validatePlacementOnBoard(board, pos, count, ctx).valid) {
+        counts.push(count);
+      }
+    }
+    if (counts.length) options.push({ position: pos, minCount: counts[0], counts });
+  };
 
   // Different iteration for hexagonal vs square boards
   if (boardType === 'hexagonal' || boardType === 'hex8') {
@@ -511,27 +541,26 @@ export function enumeratePlacementPositions(state: GameState, player: number): P
       const r1 = Math.max(-radius, -q - radius);
       const r2 = Math.min(radius, -q + radius);
       for (let r = r1; r <= r2; r++) {
-        const pos: Position = { x: q, y: r, z: -q - r };
-        const result = validatePlacementOnBoard(board, pos, 1, ctx);
-        if (result.valid) {
-          legalPositions.push(pos);
-        }
+        consider({ x: q, y: r, z: -q - r });
       }
     }
   } else {
     // Square boards use simple x,y grid
     for (let x = 0; x < size; x++) {
       for (let y = 0; y < size; y++) {
-        const pos: Position = { x, y };
-        const result = validatePlacementOnBoard(board, pos, 1, ctx);
-        if (result.valid) {
-          legalPositions.push(pos);
-        }
+        consider({ x, y });
       }
     }
   }
 
-  return legalPositions;
+  return options;
+}
+
+/**
+ * Enumerate all cells where some placement (1-3 rings) is legal for a player.
+ */
+export function enumeratePlacementPositions(state: GameState, player: number): Position[] {
+  return enumeratePlacementOptions(state, player).map((o) => o.position);
 }
 
 /**

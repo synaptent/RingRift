@@ -11,20 +11,16 @@
  *
  * Rules: §5 (Stack Mechanics), §8 (Movement), §9-10 (Captures)
  *
- * NOTE: These tests directly manipulate internal engine state (gameState) and are
- * skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * bypasses internal state access patterns these tests rely on.
+ * These tests seed positions by writing to the engine's internal gameState
+ * before the first move. GameEngine replaces its state object on every move,
+ * so post-move assertions read engine.getGameState().
  */
 
 import { GameEngine } from '../../src/server/game/GameEngine';
 import { Position, Player, TimeControl, GameState, RingStack } from '../../src/shared/types/game';
 import { createTestPlayer } from '../utils/fixtures';
 
-// Skip when orchestrator is enabled - these tests manipulate internal gameState directly
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const describeOrSkip = skipWithOrchestrator ? describe.skip : describe;
-
-describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
+describe('FAQ Q1-Q6: Basic Mechanics', () => {
   const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
   const createBasePlayers = (): Player[] => [
@@ -58,7 +54,7 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
       });
 
       // Verify ring order is preserved
-      const stack = gameState.board.stacks.get('3,3');
+      const stack = engine.getGameState().board.stacks.get('3,3');
       expect(stack!.rings).toEqual([1, 2, 1, 2]);
 
       // Cannot split: The stack moves as a unit
@@ -103,7 +99,8 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         controllingPlayer: 2,
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       const result = await engine.makeMove({
@@ -117,7 +114,7 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
       expect(result.success).toBe(true);
 
       // New stack should have Red ring at BOTTOM
-      const allStacks: RingStack[] = Array.from(gameState.board.stacks.values());
+      const allStacks: RingStack[] = Array.from(engine.getGameState().board.stacks.values());
       const newStack = allStacks.find((s) => s.controllingPlayer === 1);
       expect(newStack).toBeDefined();
       expect(newStack!.rings).toEqual([1, 1, 2]); // Blue, Blue, Red - Red at bottom
@@ -299,7 +296,8 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         controllingPlayer: 2,
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       // Can land on (9,9), (10,10), (11,11), etc. - not forced to first space
@@ -314,7 +312,7 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
       expect(toLanding11.success).toBe(true);
 
       // Stack should be at chosen landing position
-      const finalStack = gameState.board.stacks.get('11,11');
+      const finalStack = engine.getGameState().board.stacks.get('11,11');
       expect(finalStack).toBeDefined();
       expect(finalStack!.stackHeight).toBe(4); // 3 Blue + 1 Red captured
     });
@@ -354,7 +352,8 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         controllingPlayer: 2,
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       const result = await engine.makeMove({
@@ -368,14 +367,14 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
       expect(result.success).toBe(true);
 
       // Original stack at (3,3) should still exist with remaining rings
-      const remainingStack = gameState.board.stacks.get('3,3');
+      const remainingStack = engine.getGameState().board.stacks.get('3,3');
       expect(remainingStack).toBeDefined();
       expect(remainingStack!.stackHeight).toBe(2); // Lost one ring
       expect(remainingStack!.rings).toEqual([2, 1]); // Red, Blue
       expect(remainingStack!.controllingPlayer).toBe(2); // Still Red (new top)
 
       // Capturing stack should have the captured ring appended at the bottom
-      const capturingStack = gameState.board.stacks.get('4,4');
+      const capturingStack = engine.getGameState().board.stacks.get('4,4');
       expect(capturingStack).toBeDefined();
       expect(capturingStack!.stackHeight).toBe(3); // 2 Blue + 1 Red captured
       expect(capturingStack!.rings).toEqual([1, 1, 2]); // Blue, Blue, Red - captured at bottom
@@ -422,10 +421,11 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         controllingPlayer: 2,
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
-      await engine.makeMove({
+      const applied = await engine.makeMove({
         player: 1,
         type: 'overtaking_capture',
         from: { x: 2, y: 2 },
@@ -434,14 +434,15 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         // satisfying the "≥ stackHeight" requirement for height 3.
         to: { x: 5, y: 5 },
       } as any);
+      expect(applied.success).toBe(true);
 
       // Target should still have 2 rings (only one ring captured from the stack)
-      const target = gameState.board.stacks.get('3,3');
+      const target = engine.getGameState().board.stacks.get('3,3');
       expect(target).toBeDefined();
       expect(target!.stackHeight).toBe(2);
 
       // Capturing stack should have gained exactly 1 ring
-      const capturer = gameState.board.stacks.get('5,5');
+      const capturer = engine.getGameState().board.stacks.get('5,5');
       expect(capturer).toBeDefined();
       expect(capturer!.stackHeight).toBe(4); // 3 original + 1 captured
       expect(capturer!.rings).toEqual([1, 1, 1, 2]); // captured Red ring appended at bottom
@@ -488,11 +489,12 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         controllingPlayer: 2,
       });
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       // First capture: from (2,2) over (2,3) to (2,5)
-      await engine.makeMove({
+      const first = await engine.makeMove({
         player: 1,
         type: 'overtaking_capture',
         from: { x: 2, y: 2 },
@@ -503,20 +505,30 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
       // Chain should continue with 180° reversal / cyclic options available.
       // We let GameEngine + CaptureAggregate enumerate the legal
       // follow-ups; some of those may revisit (2,3) and capture from it again.
-      while (gameState.currentPhase === 'chain_capture') {
-        const moves = engine.getValidMoves(1);
-        const chainMoves = moves.filter((m: any) => m.type === 'continue_capture_segment');
-        if (chainMoves.length === 0) break;
+      expect(first.success).toBe(true);
+      expect(engine.getGameState().board.stacks.get('2,3')?.stackHeight).toBe(2);
 
-        await engine.makeMove(chainMoves[0]);
+      // (2,3) is the only target, so every continuation revisits it.
+      expect(engine.getGameState().currentPhase).toBe('chain_capture');
+      let segments = 1;
+      while (engine.getGameState().currentPhase === 'chain_capture') {
+        const chainMoves = engine
+          .getValidMoves(1)
+          .filter((m: any) => m.type === 'continue_capture_segment');
+        expect(chainMoves.length).toBeGreaterThan(0);
+        expect(
+          chainMoves.every((m: any) => m.captureTarget.x === 2 && m.captureTarget.y === 3)
+        ).toBe(true);
+
+        const result = await engine.makeMove(chainMoves[0]);
+        expect(result.success).toBe(true);
+        segments++;
       }
 
-      // Target should have fewer rings (captured multiple times across the chain)
-      const target = gameState.board.stacks.get('2,3');
-      if (target) {
-        // Some rings captured via reversal/cycle
-        expect(target.stackHeight).toBeLessThan(3);
-      }
+      // The same stack was jumped more than once, one ring per segment.
+      expect(segments).toBeGreaterThanOrEqual(2);
+      const targetHeight = engine.getGameState().board.stacks.get('2,3')?.stackHeight ?? 0;
+      expect(targetHeight).toBe(3 - segments);
     });
   });
 
@@ -554,27 +566,32 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
 
       const initialEliminated = gameState.players[0].eliminatedRings;
 
-      gameState.currentPhase = 'capture';
+      gameState.gameStatus = 'active';
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
-      await engine.makeMove({
+      const result = await engine.makeMove({
         player: 1,
         type: 'overtaking_capture',
         from: { x: 3, y: 3 },
         captureTarget: { x: 4, y: 4 },
         to: { x: 5, y: 5 },
       } as any);
+      expect(result.success).toBe(true);
 
       // Eliminated count should NOT increase (overtaking ≠ elimination)
-      expect(gameState.players[0].eliminatedRings).toBe(initialEliminated);
+      const after = engine.getGameState();
+      expect(after.players[0].eliminatedRings).toBe(initialEliminated);
+      expect(after.players[1].eliminatedRings).toBe(0);
 
       // Red ring still in play (at bottom of Blue stack)
-      const stack = gameState.board.stacks.get('5,5');
+      const stack = after.board.stacks.get('5,5');
       expect(stack!.rings).toContain(2); // Red ring present
     });
 
     it('should count eliminated rings toward victory threshold', async () => {
-      // FAQ Q6: Only elimination counts toward victory
+      // FAQ Q6: Only elimination counts toward victory. 2-player square8
+      // threshold is 18 (RR-CANON-R061: equal to the starting ring supply).
 
       const engine = new GameEngine(
         'faq-q6-elim-backend',
@@ -584,15 +601,16 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
         false
       );
       const engineAny: any = engine;
-      const gameState = engineAny.gameState;
+      const gameState: GameState = engineAny.gameState;
+      expect(gameState.victoryThreshold).toBe(18);
 
-      // Blue close to victory via elimination
-      gameState.players[0].eliminatedRings = 17; // Need >18 for 2p
+      // Blue one ring short of victory via elimination
+      gameState.players[0].eliminatedRings = 17;
 
-      // Create an exact-length line (3 markers for square8) that will eliminate a ring
-      // Exact-length lines MUST collapse and eliminate, vs overlength which has Option 2
+      // Exact-length line (4 markers for square8 2-player): it must collapse
+      // and costs one ring, which is an Elimination.
       gameState.board.markers.clear();
-      for (let x = 0; x < 3; x++) {
+      for (let x = 0; x < 4; x++) {
         gameState.board.markers.set(`${x},0`, {
           position: { x, y: 0 },
           player: 1,
@@ -611,16 +629,20 @@ describeOrSkip('FAQ Q1-Q6: Basic Mechanics', () => {
       gameState.currentPhase = 'line_processing';
       gameState.currentPlayer = 1;
 
-      const moves = engine.getValidMoves(1);
-      const lineMoves = moves.filter((m: any) => m.type === 'process_line');
+      const lineMoves = engine.getValidMoves(1).filter((m: any) => m.type === 'process_line');
+      expect(lineMoves).toHaveLength(1);
 
-      await engine.makeMove(lineMoves[0]);
+      const result = await engine.makeMove(lineMoves[0]);
+      expect(result.success).toBe(true);
 
-      // Should eliminate cap (2 rings): 17 + 2 = 19 (>18 threshold)
-      expect(gameState.players[0].eliminatedRings).toBe(19);
+      // One ring eliminated: 17 + 1 = 18, reaching the threshold
+      const after = engine.getGameState();
+      expect(after.players[0].eliminatedRings).toBe(18);
 
-      // Should trigger victory
-      expect(gameState.gameStatus).toBe('completed');
+      // Should trigger victory by ring elimination
+      expect(after.gameStatus).toBe('completed');
+      expect(result.gameResult?.winner).toBe(1);
+      expect(result.gameResult?.reason).toBe('ring_elimination');
     });
   });
 

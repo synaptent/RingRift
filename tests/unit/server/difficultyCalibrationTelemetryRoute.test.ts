@@ -51,6 +51,28 @@ describe('difficultyCalibrationTelemetry route handler', () => {
     expect(send).toHaveBeenCalledWith();
   });
 
+  it.each([
+    { boardType: 'user-entered-label' },
+    { boardType: 'constructor' },
+    { numPlayers: 2.5 },
+    { difficulty: 1.5 },
+  ])('rejects unbounded metric labels %o', (bad) => {
+    const req = {
+      body: {
+        type: 'difficulty_calibration_game_started',
+        boardType: 'hex8',
+        numPlayers: 2,
+        difficulty: 4,
+        isCalibrationOptIn: true,
+        ...bad,
+      },
+    } as Request;
+    const res = { status: jest.fn().mockReturnThis(), send: jest.fn() } as unknown as Response;
+    expect(() => handleDifficultyCalibrationTelemetry(req, res)).toThrow(
+      expect.objectContaining({ statusCode: 400 })
+    );
+    expect(mockRecordDifficultyCalibrationEvent).not.toHaveBeenCalled();
+  });
   it('throws a 400-level error and does not record metrics when payload is invalid', () => {
     const req = {
       body: {

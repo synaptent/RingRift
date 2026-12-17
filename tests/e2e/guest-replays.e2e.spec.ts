@@ -1,0 +1,121 @@
+import { test, expect } from '@playwright/test';
+import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
+import type { GameState } from '../../src/shared/types/game';
+
+test('guest can reopen an offline save without uploading or exposing the sync queue', async ({
+  page,
+}) => {
+  const game = new ClientSandboxEngine({
+    config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+    interactionHandler: {
+      requestChoice: async () => {
+        throw new Error('unexpected choice');
+      },
+    },
+  });
+  const initial = game.getGameState();
+  expect(await game.tryPlaceRings({ x: 1, y: 1 }, 1)).toBe(true);
+  const placed = game.getGameState();
+  expect(placed.moveHistory.length).toBe(1);
+  expect(game.forfeitOnTime(1)).toBe(true);
+  const final = game.getGameState();
+  const data = (s: GameState) => ({
+    ...s,
+    history: [],
+    board: {
+      ...s.board,
+      stacks: [...s.board.stacks],
+      markers: [...s.board.markers],
+      collapsedSpaces: [...s.board.collapsedSpaces],
+      territories: [...s.board.territories],
+    },
+  });
+  const requests: string[] = [];
+  await page.route('**/api/replay/**', (r) => {
+    requests.push(r.request().url());
+    return r.abort();
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'ringrift_onboarding',
+      JSON.stringify({ hasSeenWelcome: true, hasCompletedFirstGame: true, gamesPlayed: 1 })
+    )
+  );
+  await page.goto('/sandbox');
+  await page.evaluate(
+    async ([before, after]) => {
+      const restore = (s: typeof before) => ({
+        ...s,
+        board: {
+          ...s.board,
+          stacks: new Map(s.board.stacks),
+          markers: new Map(s.board.markers),
+          collapsedSpaces: new Map(s.board.collapsedSpaces),
+          territories: new Map(s.board.territories),
+        },
+      });
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open('RingRiftGameStorage', 1);
+        req.onupgradeneeded = () => {
+          const store = req.result.createObjectStore('pendingGames', { keyPath: 'id' });
+          store.createIndex('createdAt', 'createdAt');
+          store.createIndex('synced', 'synced');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('pendingGames', 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+        const store = tx.objectStore('pendingGames');
+        const metadata = {
+          source: 'sandbox',
+          boardType: 'square8',
+          numPlayers: 2,
+          playerTypes: ['human', 'human'],
+          victoryReason: 'timeout',
+          winnerPlayerNumber: 2,
+        };
+        const record = {
+          initialState: restore(before),
+          finalState: restore(after),
+          moves: after.moveHistory,
+          createdAt: '2026-01-01T12:00:00Z',
+          synced: false,
+        };
+        store.add({
+          ...record,
+          id: 'guest',
+          synced: true,
+          metadata: { ...metadata, localOnly: true },
+        });
+        store.add({ ...record, id: 'pending', metadata });
+        store.add({
+          ...record,
+          id: 'damaged',
+          moves: [],
+          metadata: { ...metadata, syncPolicy: 'local_only' },
+          createdAt: '2025-01-01T12:00:00Z',
+        });
+      });
+      db.close();
+    },
+    [data(initial), data(final)]
+  );
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.reload();
+  await page.getByRole('button', { name: 'Saved on this device' }).click({ timeout: 5000 });
+  const saved = page.getByRole('button', { name: /Review square8/i });
+  await expect(saved).toHaveCount(2);
+  await saved.first().click();
+  await expect(page.getByText('Starting position')).toBeVisible();
+  await page.getByRole('button', { name: 'Step forward' }).click();
+  await expect(page.getByText(/Step 1 of 1/)).toBeVisible();
+  await page.getByRole('button', { name: 'Back to saves' }).click();
+  await saved.last().click();
+  await expect(page.getByRole('alert').filter({ hasText: /recorded|incomplete/i })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(saved).toHaveCount(2);
+  expect(requests).toEqual([]);
+});

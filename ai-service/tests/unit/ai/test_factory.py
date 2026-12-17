@@ -758,3 +758,14 @@ class TestDeprecationWarnings:
             "IG-GMO is deprecated",
             lambda: AIFactory.create(AIType.IG_GMO, player_number=1, config=config),
         )
+
+
+def test_tournament_board_type_keeps_hex8_and_square19():
+    from app.ai.factory import _tournament_board_type
+    from app.models import BoardType
+
+    assert _tournament_board_type("hex8") == BoardType.HEX8
+    assert _tournament_board_type("square19") == BoardType.SQUARE19
+    assert _tournament_board_type("square8") == BoardType.SQUARE8
+    assert _tournament_board_type("hexagonal") == BoardType.HEXAGONAL
+    assert _tournament_board_type("full_hex") == BoardType.HEXAGONAL

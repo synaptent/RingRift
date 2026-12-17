@@ -106,3 +106,21 @@ def test_dry_run_writes_plan_without_games(tmp_path) -> None:
     assert "frontier__vs__heuristic" in payload
     assert '"pair_results_by_key": {}' in payload
     assert '"pair_results":' not in payload
+
+
+def test_swapped_seats_share_the_same_seed():
+    assert gauntlet._seat_seed(8, 0, 2) == gauntlet._seat_seed(8, 1, 2)
+    assert gauntlet._seat_seed(8, 0, 2) != gauntlet._seat_seed(8, 2, 2)
+    with pytest.raises(ValueError, match="complete seat rotations"):
+        gauntlet._block_interval([1.0, 0.0, 1.0], 2, 0)
+    assert gauntlet._block_interval([1.0, 1.0], 2, 0) == (0.0, 1.0)
+    assert gauntlet._block_interval([1.0, 0.0]*200, 2, 0)[0] < 0.5
+    assert gauntlet._block_interval([1.0, 1.0]*200, 2, 0)[0] > 0.5
+
+
+def test_legal_choice_ignores_ids_but_never_substitutes_a_random_move():
+    from app.models import Move, MoveType, Position
+    candidate = Move(id="a", type=MoveType.PLACE_RING, player=1, to=Position(x=1,y=2))
+    assert gauntlet._matched_action(candidate.model_copy(update={"id":"other"}), [candidate]) is candidate
+    with pytest.raises(ValueError, match="matching legal action"):
+        gauntlet._matched_action(candidate.model_copy(update={"player":2}), [candidate])

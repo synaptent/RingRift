@@ -18,6 +18,7 @@ import { useGame } from '../contexts/GameContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import type { GameState, GameResult, Player, Move } from '../../shared/types/game';
 import type {
+  AIFallbackMeta,
   DecisionAutoResolvedMeta,
   DecisionPhaseTimeoutWarningPayload,
 } from '../../shared/types/websocket';
@@ -52,6 +53,8 @@ export interface RawGameState {
   victoryState: GameResult | null;
   /** Summary of the most recently auto-resolved decision, if any, on the latest update */
   decisionAutoResolved: DecisionAutoResolvedMeta | null;
+  /** Set while the latest AI move came from a weaker engine than its level promises */
+  aiFallback: AIFallbackMeta | null;
   /**
    * Optional payload for an in-progress decision-phase timeout warning, if the
    * server has indicated that a pending decision is approaching auto-resolution.
@@ -115,6 +118,7 @@ export function useGameState(): RawGameState {
     validMoves,
     victoryState,
     decisionAutoResolved,
+    aiFallback,
     decisionPhaseTimeoutWarning,
     evaluationHistory,
   } = useGame();
@@ -131,6 +135,7 @@ export function useGameState(): RawGameState {
       players,
       currentPlayer,
       decisionAutoResolved,
+      aiFallback,
       decisionPhaseTimeoutWarning,
       evaluationHistory,
     };
@@ -140,6 +145,7 @@ export function useGameState(): RawGameState {
     validMoves,
     victoryState,
     decisionAutoResolved,
+    aiFallback,
     decisionPhaseTimeoutWarning,
     evaluationHistory,
   ]);

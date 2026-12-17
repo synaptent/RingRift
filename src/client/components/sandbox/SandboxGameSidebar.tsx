@@ -292,10 +292,18 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   // Derive AI player info for think time progress
   const currentAiPlayer =
     gameState && gameState.gameStatus === 'active'
-      ? gameState.players.find((p) => p.playerNumber === gameState.currentPlayer && p.type === 'ai')
+      ? gameState.players.find(
+          (p) =>
+            p.playerNumber === gameState.currentPlayer &&
+            p.type === 'ai' &&
+            p.aiProfile?.mode !== 'local_heuristic'
+        )
       : null;
   const aiDifficulty = currentAiPlayer
-    ? (config.aiDifficulties[currentAiPlayer.playerNumber - 1] ?? 5)
+    ? (currentAiPlayer.aiProfile?.difficulty ??
+      currentAiPlayer.aiDifficulty ??
+      config.aiDifficulties[currentAiPlayer.playerNumber - 1] ??
+      5)
     : 5;
   const aiPlayerName = currentAiPlayer
     ? currentAiPlayer.username || `AI Player ${currentAiPlayer.playerNumber}`
@@ -446,8 +454,8 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
             </span>
           </div>
           <p className="text-emerald-100/90">
-            Build taller stacks to move farther, jump stacks to capture, then turn lines and sealed
-            regions into territory.
+            Move each stack at least as far as it is tall, jump over stacks to capture, then turn
+            lines and sealed regions into territory.
           </p>
           {phaseHint && (
             <p className="rounded-xl border border-emerald-700/50 bg-slate-950/40 px-3 py-2 text-emerald-100/90">

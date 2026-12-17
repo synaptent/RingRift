@@ -1,3 +1,5 @@
+import { servedModel } from './servedModel';
+import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 /**
  * Client for communicating with the Python AI Service
  * Makes HTTP requests to the FastAPI microservice for AI move and choice selection.
@@ -7,7 +9,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 import { config } from '../config';
-import type { CancellationToken } from '../../shared/utils/cancellation';
+import { throwIfAborted, type CancellationToken } from '../../shared/utils/cancellation';
 import { getMetricsService, type AIChoiceOutcome } from './MetricsService';
 import {
   GameState,
@@ -82,7 +84,7 @@ export class CircuitBreaker {
     return this.state === 'open';
   }
 
-  async execute<T>(fn: () => Promise<T>): Promise<T> {
+  async execute<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (this.state === 'open') {
       const now = Date.now();
       if (now - this.lastFailureTime > this.timeout) {
@@ -106,7 +108,15 @@ export class CircuitBreaker {
       this.reset();
       return result;
     } catch (error) {
-      this.recordFailure();
+      // A rejected client request says nothing about service health.
+      const rejected = (error as { aiErrorType?: string } | null)?.aiErrorType === 'client_error';
+      if (!signal?.aborted && !rejected) {
+        this.recordFailure();
+      } else if (wasTrial && this.state === 'half_open') {
+        // Canceled probes tell us nothing about health. Keep the original
+        // cooldown so the next request can try again, one probe at a time.
+        this.transitionTo('open');
+      }
       throw error;
     } finally {
       if (wasTrial) {
@@ -244,7 +254,7 @@ export interface MoveRequest {
 
 export interface MoveResponse {
   move: Move | null;
-  evaluation: number;
+  evaluation: number | null;
   thinking_time_ms: number;
   ai_type: string;
   difficulty: number;
@@ -255,6 +265,7 @@ export interface MoveResponse {
   nn_model_path?: string | null;
   nnue_checkpoint?: string;
   model_id?: string | null;
+  model_sha256?: string | null;
   model_path?: string | null;
   model_version?: string | null;
   eval_mode?: string | null;
@@ -270,6 +281,8 @@ export interface MoveResponse {
   ai_tier?: number | null;
   latency_ms?: number | null;
   fallback_used?: boolean | null;
+  /** Why the requested neural engine did not serve this move (null when it did). */
+  fallback_reason?: string | null;
 }
 
 export interface EvaluationRequest {
@@ -412,12 +425,15 @@ export interface OnlineLearningResponse {
 export interface AIServiceRequestOptions {
   /** Optional cooperative cancellation token for this request. */
   token?: CancellationToken;
+  /** Per-turn move cancellation, independent of session lifetime. */
+  signal?: AbortSignal;
 }
 
 interface AIMoveTrafficSnapshot {
   totalRequests: number;
   successfulResponses: number;
   erroredResponses: number;
+  canceledRequests: number;
   lastRequestAt?: string;
   lastSuccessAt?: string;
   lastErrorAt?: string;
@@ -445,6 +461,7 @@ export class AIServiceClient {
     totalRequests: 0,
     successfulResponses: 0,
     erroredResponses: 0,
+    canceledRequests: 0,
   };
 
   private static incrementConcurrency(): boolean {
@@ -478,6 +495,7 @@ export class AIServiceClient {
       totalRequests: 0,
       successfulResponses: 0,
       erroredResponses: 0,
+      canceledRequests: 0,
     };
   }
 
@@ -558,6 +576,7 @@ export class AIServiceClient {
     this.client.interceptors.response.use(
       (response) => response,
       (error) => {
+        if (error?.code === 'ERR_CANCELED') throw error;
         // Enhanced error logging with categorization
         const errorType = this.categorizeError(error);
         // Attach categorized error type so downstream callers (e.g. AIEngine)
@@ -589,6 +608,9 @@ export class AIServiceClient {
     if (err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED') return 'timeout';
     if (err.response?.status === 500) return 'server_error';
     if (err.response?.status === 503) return 'service_unavailable';
+    // Overload and request timeouts are the service's state, not the caller's.
+    if (err.response?.status === 429) return 'overloaded';
+    if (err.response?.status === 408) return 'timeout';
     if (err.response?.status && err.response.status >= 400 && err.response.status < 500)
       return 'client_error';
     return 'unknown';
@@ -617,6 +639,7 @@ export class AIServiceClient {
 
     // Cooperative pre-flight cancellation: if a token is provided and is
     // already canceled, avoid touching the circuit breaker or HTTP layer.
+    throwIfAborted(options?.signal);
     options?.token?.throwIfCanceled('before dispatching AIServiceClient.getAIMove');
     AIServiceClient.recordMoveRequest();
 
@@ -672,7 +695,17 @@ export class AIServiceClient {
             phase: gameState.currentPhase,
           });
 
-          const response = await this.client.post<MoveResponse>('/ai/move', request);
+          const signal = options?.signal;
+          const response =
+            difficulty >= 7 || signal
+              ? await this.client.post<MoveResponse>('/ai/move', request, {
+                  ...(signal && { signal }),
+                  ...(difficulty >= 7 && {
+                    timeout: aiMoveTimeoutMs(difficulty, config.aiService.requestTimeoutMs),
+                  }),
+                })
+              : await this.client.post<MoveResponse>('/ai/move', request);
+          throwIfAborted(signal);
           const duration = performance.now() - startTime;
           const durationSeconds = duration / 1000;
 
@@ -691,18 +724,7 @@ export class AIServiceClient {
             evaluation: response.data.evaluation,
             latencyMs: Math.round(duration),
             heuristicProfileId: response.data.heuristic_profile_id,
-            useNeuralNet: response.data.use_neural_net,
-            nnModelId: response.data.nn_model_id,
-            nnCheckpoint: response.data.nn_checkpoint,
-            modelVersion: response.data.nn_model_version ?? response.data.model_version,
-            modelPath:
-              response.data.nn_model_path ??
-              response.data.model_path ??
-              response.data.nn_checkpoint ??
-              response.data.nnue_checkpoint ??
-              response.data.model_id,
-            nnueCheckpoint: response.data.nnue_checkpoint,
-            modelId: response.data.model_id,
+            ...servedModel(response.data),
             evalMode: response.data.eval_mode,
             simulationBudget: response.data.simulation_budget,
             device: response.data.device,
@@ -712,6 +734,10 @@ export class AIServiceClient {
 
           return response.data;
         } catch (error) {
+          if (options?.signal?.aborted) {
+            AIServiceClient.moveTraffic.canceledRequests++;
+            throwIfAborted(options.signal);
+          }
           const duration = performance.now() - startTime;
           const durationSeconds = duration / 1000;
 
@@ -785,7 +811,7 @@ export class AIServiceClient {
 
           throw structuredError;
         }
-      });
+      }, options?.signal);
     } finally {
       AIServiceClient.decrementConcurrency();
     }

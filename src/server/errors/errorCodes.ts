@@ -131,6 +131,9 @@ export const ErrorCodes = {
   GAME_ALREADY_JOINED: 'GAME_ALREADY_JOINED',
   /** Game is full, no more players can join */
   GAME_FULL: 'GAME_FULL',
+  GAME_SEATS_CHANGED: 'GAME_SEATS_CHANGED',
+  GAME_NOT_ACTIVE: 'GAME_NOT_ACTIVE',
+  INVITE_REQUIRED: 'INVITE_REQUIRED',
   /** Access denied to game */
   GAME_ACCESS_DENIED: 'GAME_ACCESS_DENIED',
   /** Invalid move attempt */
@@ -219,6 +222,9 @@ export const ErrorCodeToStatus: Record<ErrorCode, number> = {
   [ErrorCodes.GAME_NOT_JOINABLE]: 400,
   [ErrorCodes.GAME_ALREADY_JOINED]: 400,
   [ErrorCodes.GAME_FULL]: 400,
+  [ErrorCodes.GAME_SEATS_CHANGED]: 409,
+  [ErrorCodes.GAME_NOT_ACTIVE]: 409,
+  [ErrorCodes.INVITE_REQUIRED]: 403,
   [ErrorCodes.GAME_ACCESS_DENIED]: 403,
   [ErrorCodes.GAME_INVALID_MOVE]: 400,
   [ErrorCodes.GAME_NOT_YOUR_TURN]: 400,
@@ -296,6 +302,9 @@ export const ErrorCodeMessages: Record<ErrorCode, string> = {
   [ErrorCodes.GAME_NOT_JOINABLE]: 'Game is not accepting players',
   [ErrorCodes.GAME_ALREADY_JOINED]: 'Already joined this game',
   [ErrorCodes.GAME_FULL]: 'Game is full',
+  [ErrorCodes.GAME_SEATS_CHANGED]: 'The seats changed. Refresh the game and try again.',
+  [ErrorCodes.GAME_NOT_ACTIVE]: 'Game is not active. Refresh to check its status.',
+  [ErrorCodes.INVITE_REQUIRED]: 'Use the invitation link to join this private game.',
   [ErrorCodes.GAME_ACCESS_DENIED]: 'Access denied',
   [ErrorCodes.GAME_INVALID_MOVE]: 'Invalid move',
   [ErrorCodes.GAME_NOT_YOUR_TURN]: 'Not your turn',

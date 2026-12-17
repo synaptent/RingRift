@@ -173,3 +173,40 @@ class TestIsProtectedSystemdProcess:
             unit = loop._is_protected_systemd_process(12345)
         assert unit is not None
         assert unit.startswith("ringrift-training")
+
+def test_startup_reaches_http_without_reaping_host_processes():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from scripts.p2p.mixins.runtime_lifecycle_mixin import RuntimeLifecycleMixin
+
+    class ReachedHTTP(Exception):
+        pass
+
+    service = Mock()
+    service._run_http_setup = AsyncMock(side_effect=ReachedHTTP)
+    with pytest.raises(ReachedHTTP):
+        asyncio.run(RuntimeLifecycleMixin.run(service))
+
+    service._reap_orphan_processes.assert_not_called()
+
+
+def test_default_periodic_scan_leaves_untracked_worker_alive():
+    import asyncio
+    import subprocess
+
+    loop = OrphanProcessDetectionLoop()
+    replies = {
+        "pgrep": subprocess.CompletedProcess([], 0, "1234", ""),
+        "ps": subprocess.CompletedProcess([], 0, "3600", ""),
+    }
+    with (
+        patch("shutil.which", return_value="/usr/bin/tool"),
+        patch("subprocess.run", side_effect=lambda args, **kw: replies[args[0]]),
+        patch.object(loop, "_is_protected_systemd_process", return_value=None),
+        patch("os.kill") as send_signal,
+    ):
+        asyncio.run(loop._run_once())
+
+    assert loop.get_stats()["orphans_detected"] > 0
+    send_signal.assert_not_called()

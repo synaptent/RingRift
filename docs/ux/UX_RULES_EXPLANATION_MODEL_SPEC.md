@@ -197,6 +197,19 @@ Set `primaryConceptId` when a specific high‑risk concept is the primary driver
 
 ---
 
+### 4.4 Territory wins and bare boards
+
+Use the ownership of collapsed cells for the final scores and any territory
+tiebreak values. A saved player summary can predate the last claim.
+
+For RR-CANON-R062 and R171, use the engine's player-count minimum and strict
+lead over all opponents combined. A four-player square8 result of 18, 6, 6, 5
+is a territory win even on a bare board. A result of 17, 6, 6, 5 ties the
+combined opposition. If the board is also terminal by RR-CANON-R173, the
+territory lead can then decide a structural stalemate. Show the tiebreak
+steps only in that case. A claim that reaches the minimum still requires its
+recorded elimination payment before the victory is announced.
+
 ## 5. Examples
 
 ### 5.1 Ring‑elimination (no weird state)

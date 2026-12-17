@@ -316,7 +316,7 @@ describe('ClientSandboxEngine Branch Coverage 5', () => {
       expect(state).toBeDefined();
     });
 
-    it('handles capture phase transition with chain continuation check', async () => {
+    it('rejects a capture without a preceding landing', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -352,9 +352,11 @@ describe('ClientSandboxEngine Branch Coverage 5', () => {
         moveNumber: 1,
       };
 
-      await engine.applyCanonicalMoveForReplay(move, null);
-
-      expect(engine.getGameState()).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(move, null)).rejects.toThrow(
+        'Missing prior capture or movement landing'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
 
     it('handles traceMode lookahead skip', async () => {
@@ -449,7 +451,7 @@ describe('ClientSandboxEngine Branch Coverage 5', () => {
       expect(engine.getGameState()).toBeDefined();
     });
 
-    it('handles continue_capture_segment phase transition', async () => {
+    it('rejects a chain landing shorter than the stack height', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -486,9 +488,11 @@ describe('ClientSandboxEngine Branch Coverage 5', () => {
         moveNumber: 1,
       };
 
-      await engine.applyCanonicalMoveForReplay(move, null);
-
-      expect(engine.getGameState()).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(move, null)).rejects.toThrow(
+        'Invalid capture move according to core rules'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
   });
 

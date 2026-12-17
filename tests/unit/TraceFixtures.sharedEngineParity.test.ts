@@ -2,73 +2,27 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import { GameEngine } from '../../src/shared/engine/GameEngine';
-import { computeProgressSnapshot, hashGameState } from '../../src/shared/engine/core';
+import {
+  computeProgressSnapshot,
+  legacyFingerprintGameState as hashGameState,
+} from '../../src/shared/engine/core';
 import { moveToGameAction } from '../../src/shared/engine/moveActionAdapter';
 import type { Move, GameState as SharedGameState, BoardType } from '../../src/shared/types/game';
 
-// Helper to hydrate JSON-deserialized state back into Maps/Sets
-function hydrateGameState(state: any): SharedGameState {
-  const hydrated = { ...state };
+import {
+  hydrateGameState,
+  currentReference,
+  currentTurnReference,
+} from '../scripts/generate_current_turn_reference';
 
-  if (hydrated.board) {
-    hydrated.board = { ...hydrated.board };
-
-    // Hydrate stacks
-    if (Array.isArray(hydrated.board.stacks)) {
-      hydrated.board.stacks = new Map(hydrated.board.stacks);
-    } else if (typeof hydrated.board.stacks === 'object' && hydrated.board.stacks !== null) {
-      hydrated.board.stacks = new Map(Object.entries(hydrated.board.stacks));
-    }
-
-    // Hydrate markers
-    if (Array.isArray(hydrated.board.markers)) {
-      hydrated.board.markers = new Map(hydrated.board.markers);
-    } else if (typeof hydrated.board.markers === 'object' && hydrated.board.markers !== null) {
-      hydrated.board.markers = new Map(Object.entries(hydrated.board.markers));
-    }
-
-    // Hydrate collapsedSpaces
-    // Note: In some versions this might be a Set or a Map.
-    // The codebase seems to use Map<string, boolean> or Set<string>.
-    // initialState.ts uses new Map().
-    if (Array.isArray(hydrated.board.collapsedSpaces)) {
-      // If it's an array of strings, it might be a Set serialization or Map entries
-      if (
-        hydrated.board.collapsedSpaces.length > 0 &&
-        typeof hydrated.board.collapsedSpaces[0] === 'string'
-      ) {
-        // Assume it's a list of keys for a Set, but we need a Map based on initialState.ts
-        // Actually, let's check if it's [[key, val]] or [key, key]
-        hydrated.board.collapsedSpaces = new Map(
-          hydrated.board.collapsedSpaces.map((k: string) => [k, true])
-        );
-      } else {
-        hydrated.board.collapsedSpaces = new Map(hydrated.board.collapsedSpaces);
-      }
-    } else if (
-      typeof hydrated.board.collapsedSpaces === 'object' &&
-      hydrated.board.collapsedSpaces !== null
-    ) {
-      hydrated.board.collapsedSpaces = new Map(Object.entries(hydrated.board.collapsedSpaces));
-    }
-
-    // Hydrate territories
-    if (Array.isArray(hydrated.board.territories)) {
-      hydrated.board.territories = new Map(hydrated.board.territories);
-    } else if (
-      typeof hydrated.board.territories === 'object' &&
-      hydrated.board.territories !== null
-    ) {
-      hydrated.board.territories = new Map(Object.entries(hydrated.board.territories));
-    }
-  }
-
-  // Hydrate dates if needed
-  if (typeof hydrated.createdAt === 'string') hydrated.createdAt = new Date(hydrated.createdAt);
-  if (typeof hydrated.lastMoveAt === 'string') hydrated.lastMoveAt = new Date(hydrated.lastMoveAt);
-
-  return hydrated as SharedGameState;
-}
+it('binds every historical input to the current orchestrator decision and score', () => {
+  const fresh = currentTurnReference();
+  expect(Object.keys(fresh.historical).length).toBeGreaterThanOrEqual(38);
+  expect(
+    Object.values(fresh.contracts).flatMap((f) => Object.keys(f.actions)).length
+  ).toBeGreaterThanOrEqual(159);
+  expect(fresh).toEqual(JSON.parse(readFileSync(currentReference, 'utf8')));
+});
 
 interface TraceStepExpected {
   tsValid?: boolean;
@@ -139,7 +93,8 @@ describe('Trace fixtures shared-engine self-consistency', () => {
       expect(boardType).toBeDefined();
 
       const hydratedState = hydrateGameState(initialState);
-      const engine = new GameEngine(hydratedState);
+      const { winner, ...initial } = hydratedState;
+      const engine = new GameEngine(winner === undefined ? initial : { ...initial, winner });
 
       for (const [index, step] of fixture.steps.entries()) {
         // Check if this step expects an invalid move (tsValid: false)

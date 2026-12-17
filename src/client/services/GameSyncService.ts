@@ -52,6 +52,7 @@ class GameSyncServiceImpl {
    * Start the sync service.
    */
   start(): void {
+    if (this.syncIntervalId !== null) return;
     // Initial pending count check
     this.updatePendingCount();
 
@@ -170,6 +171,18 @@ class GameSyncServiceImpl {
       }
     }
 
+    // Multiple online, manual and timer triggers can race the same IndexedDB read.
+    this.isSyncing = true;
+    try {
+      await this.syncPendingGames(replayService);
+    } finally {
+      this.isSyncing = false;
+    }
+  }
+
+  private async syncPendingGames(
+    replayService: ReturnType<typeof getReplayService>
+  ): Promise<void> {
     // Get pending games
     let pendingGames: LocalGameRecord[];
     try {
@@ -184,7 +197,6 @@ class GameSyncServiceImpl {
       return;
     }
 
-    this.isSyncing = true;
     this.updateState({ status: 'syncing', lastSyncAttempt: new Date() });
 
     let syncedCount = 0;
@@ -192,22 +204,25 @@ class GameSyncServiceImpl {
 
     for (const game of pendingGames) {
       try {
-        // Convert LocalGameRecord to StoreGameRequest for ReplayService
+        // Older sandboxes all used a shared placeholder. The IndexedDB key is
+        // stable across retries and unique per recording. Leave the original intact.
+        const recordedId = game.metadata.gameId || game.finalState.id;
+        const legacy = !recordedId || recordedId === 'sandbox-local';
+        const gameId = legacy ? game.id : recordedId;
         const result = await replayService.storeGame({
-          gameId: game.metadata.gameId ?? game.finalState.id ?? game.id,
-          initialState: game.initialState,
-          finalState: game.finalState,
+          gameId,
+          initialState: legacy ? { ...game.initialState, id: gameId } : game.initialState,
+          finalState: legacy ? { ...game.finalState, id: gameId } : game.finalState,
           moves: game.moves as Record<string, unknown>[],
           metadata: {
             ...game.metadata,
-            gameId: game.metadata.gameId ?? game.finalState.id ?? game.id,
+            gameId,
           },
         });
 
-        if (result.success) {
-          // Mark as synced and optionally delete
-          await markGameSynced(game.id);
-          await deleteGame(game.id); // Delete after successful sync
+        if (result.success && (await markGameSynced(game.id))) {
+          // If deletion fails, periodic cleanup can retry with the durable receipt.
+          await deleteGame(game.id);
           syncedCount++;
         } else {
           failedCount++;
@@ -217,8 +232,6 @@ class GameSyncServiceImpl {
         failedCount++;
       }
     }
-
-    this.isSyncing = false;
 
     // Update state based on results
     const newPendingCount = await getPendingCount().catch(() => pendingGames.length - syncedCount);

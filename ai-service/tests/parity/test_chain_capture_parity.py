@@ -505,10 +505,25 @@ class TestChainCaptureParity:
         # Apply capture that lands on own marker
         state_after = GameEngine.apply_move(state, capture_move)
 
-        # Should trigger victory (3 eliminated rings)
+        # The threshold is reached (3 eliminated rings), but victory is
+        # evaluated only once the turn is complete (RR-CANON-R170; matches
+        # the TS orchestrator): the rest of P1's turn is still played.
         assert state_after.board.eliminated_rings.get("1", 0) >= 3
-        assert state_after.game_status == GameStatus.COMPLETED
-        assert state_after.winner == 1
+        assert state_after.game_status == GameStatus.ACTIVE
+        assert state_after.current_player == 1
+
+        s = state_after
+        for _ in range(20):
+            if s.game_status != GameStatus.ACTIVE or s.current_player != 1:
+                break
+            legal = GameEngine.get_valid_moves(s, 1)
+            move = legal[0] if legal else GameEngine.synthesize_bookkeeping_move(
+                GameEngine.get_phase_requirement(s, 1), s
+            )
+            s = GameEngine.apply_move(s, move)
+
+        assert s.game_status == GameStatus.COMPLETED
+        assert s.winner == 1
 
     def test_chain_no_valid_targets_parity(self) -> None:
         """Chain with no valid targets: single capture terminates.

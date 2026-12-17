@@ -1,196 +1,102 @@
-/**
- * Training Export Routes (January 2026)
- *
- * HTTP endpoints for exporting human vs AI games for neural network training.
- * Games played against AI on ringrift.ai (Sandbox and Lobby) are valuable
- * training data - especially human wins which reveal AI weaknesses.
- *
- * Usage:
- *   GET /api/training-export/human-games?since=2026-01-01T00:00:00Z&limit=500
- *
- * Response: JSONL stream with game records
- * Headers: X-Total-Count, X-Latest-Timestamp
- */
-
-import { Router, Request, Response } from 'express';
-import { BoardType } from '@prisma/client';
+/** Legacy URL retained for administrator review. Human games are evaluation
+ * holdouts under ai-service/TRAINING_DATA_REGISTRY.md. */
+import { Router } from 'express';
+import { pipeline } from 'node:stream/promises';
+import { z } from 'zod';
+import { authenticate, authorize } from '../middleware/auth';
 import { GameRecordRepository, GameRecordFilter } from '../services/GameRecordRepository';
 import { httpLogger } from '../utils/logger';
 
 const router = Router();
 const repo = new GameRecordRepository();
+router.use(authenticate, authorize(['admin']), (_req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Training-Eligible', 'false');
+  next();
+});
+
+const since = z.iso
+  .datetime({ offset: true })
+  .transform((value) => new Date(value))
+  .optional();
+const filters = z
+  .object({
+    since,
+    boardType: z
+      .string()
+      .toLowerCase()
+      .pipe(z.enum(['square8', 'square19', 'hex8', 'hexagonal']))
+      .optional(),
+    limit: z
+      .string()
+      .regex(/^[1-9][0-9]*$/)
+      .transform(Number)
+      .pipe(z.number().int().max(1000))
+      .default(500),
+    numPlayers: z.enum(['2', '3', '4']).transform(Number).optional(),
+  })
+  .strict();
 
 /**
  * @openapi
  * /training-export/human-games:
  *   get:
- *     summary: Export human vs AI games for training
- *     description: |
- *       Exports completed games where a human played against AI as JSONL.
- *       This data is used to train neural networks - human wins are
- *       particularly valuable as they reveal AI weaknesses.
- *
- *       The response is a JSONL stream (application/x-ndjson) where each
- *       line is a complete game record in JSON format.
+ *     summary: Review spectator-visible human versus AI games
+ *     description: Admin only. Player names and ratings are removed. All rows are excluded from training.
+ *     security:
+ *       - bearerAuth: []
  *     parameters:
  *       - in: query
  *         name: since
- *         schema:
- *           type: string
- *           format: date-time
- *         description: Only include games ended after this timestamp (ISO 8601)
+ *         schema: {type: string, format: date-time}
  *       - in: query
  *         name: limit
- *         schema:
- *           type: integer
- *           default: 500
- *           maximum: 1000
- *         description: Maximum number of games to return
+ *         schema: {type: integer, minimum: 1, default: 500, maximum: 1000}
  *       - in: query
  *         name: boardType
- *         schema:
- *           type: string
- *           enum: [SQUARE8, SQUARE19, HEX8, HEXAGONAL]
- *         description: Filter by board type
+ *         schema: {type: string, enum: [square8, square19, hex8, hexagonal]}
  *       - in: query
  *         name: numPlayers
- *         schema:
- *           type: integer
- *           enum: [2, 3, 4]
- *         description: Filter by number of players
+ *         schema: {type: integer, enum: [2, 3, 4]}
  *     responses:
  *       200:
- *         description: JSONL stream of game records
+ *         description: One held-out game per line
  *         headers:
  *           X-Total-Count:
- *             schema:
- *               type: integer
- *             description: Total number of matching games (before limit)
- *           X-Latest-Timestamp:
- *             schema:
- *               type: string
- *               format: date-time
- *             description: Timestamp of the most recent game in the response
+ *             description: Matching database rows before limit and record verification
+ *             schema: {type: integer}
  *         content:
  *           application/x-ndjson:
- *             schema:
- *               type: string
- *               description: One JSON object per line (JSONL format)
- *       400:
- *         description: Invalid query parameters
- *       500:
- *         description: Server error
+ *             schema: {type: string}
+ *       400: {description: Invalid filters}
+ *       401: {description: Sign-in required}
+ *       403: {description: Administrator access required}
  */
-router.get('/human-games', async (req: Request, res: Response) => {
+router.get('/human-games', async (req, res) => {
+  const parsed = filters.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid review filters' });
+    return;
+  }
+  const { since: fromDate, boardType, limit, numPlayers } = parsed.data;
+  const filter: GameRecordFilter = {
+    limit,
+    ...(fromDate && { fromDate }),
+    ...(boardType && { boardType }),
+    ...(numPlayers && { numPlayers }),
+  };
   try {
-    const since = req.query.since as string | undefined;
-    const limitParam = req.query.limit as string | undefined;
-    const boardType = req.query.boardType as BoardType | undefined;
-    const numPlayersParam = req.query.numPlayers as string | undefined;
-
-    // Parse and validate limit
-    let limit = 500;
-    if (limitParam) {
-      limit = parseInt(limitParam, 10);
-      if (isNaN(limit) || limit < 1) {
-        res.status(400).json({ error: 'Invalid limit parameter' });
-        return;
-      }
-      limit = Math.min(limit, 1000); // Cap at 1000
-    }
-
-    // Parse numPlayers
-    let numPlayers: number | undefined;
-    if (numPlayersParam) {
-      numPlayers = parseInt(numPlayersParam, 10);
-      if (isNaN(numPlayers) || numPlayers < 2 || numPlayers > 4) {
-        res.status(400).json({ error: 'Invalid numPlayers parameter (must be 2, 3, or 4)' });
-        return;
-      }
-    }
-
-    // Parse since timestamp
-    let fromDate: Date | undefined;
-    if (since) {
-      fromDate = new Date(since);
-      if (isNaN(fromDate.getTime())) {
-        res.status(400).json({ error: 'Invalid since parameter (must be ISO 8601 date)' });
-        return;
-      }
-    }
-
-    // Build filter for human vs AI games
-    // Human vs AI games have AI opponents (not all human players)
-    const filter: GameRecordFilter = {
-      limit,
-      // Note: We filter for games with AI players in the repository query
-      // by checking if any player slot is null (AI player)
-    };
-    // Only add optional properties if they have values (exactOptionalPropertyTypes)
-    if (fromDate) {
-      filter.fromDate = fromDate;
-    }
-    if (boardType) {
-      filter.boardType = boardType;
-    }
-    if (numPlayers) {
-      filter.numPlayers = numPlayers;
-    }
-
-    // Get total count for header
-    const totalCount = await repo.countHumanVsAiGames(filter);
-
-    // Set response headers
+    const count = await repo.countHumanVsAiGames(filter);
     res.setHeader('Content-Type', 'application/x-ndjson');
-    res.setHeader('X-Total-Count', totalCount.toString());
-    res.setHeader('Transfer-Encoding', 'chunked');
-
-    // Track latest timestamp
-    let latestTimestamp = '';
-
-    // Stream JSONL response
-    let gameCount = 0;
-    for await (const line of repo.exportHumanVsAiGamesAsJsonl(filter)) {
-      res.write(line + '\n');
-      gameCount++;
-
-      // Extract timestamp from line for header
-      try {
-        const record = JSON.parse(line);
-        if (record.endedAt && record.endedAt > latestTimestamp) {
-          latestTimestamp = record.endedAt;
-        }
-      } catch {
-        // Ignore parse errors for timestamp extraction
-      }
+    res.setHeader('X-Total-Count', String(count));
+    const rows = repo.exportHumanVsAiGamesAsJsonl(filter);
+    async function* lines() {
+      for await (const row of rows) yield row + '\n';
     }
-
-    // Set latest timestamp header (must be set before end)
-    // Note: Headers already sent, so we add it to the final response
-    if (latestTimestamp) {
-      // For streaming, we can't set headers after starting to write
-      // The coordinator will parse the last timestamp from the records
-    }
-
-    httpLogger.info(req, 'Training export completed', {
-      event: 'training_export',
-      gameCount,
-      totalCount,
-      since,
-      boardType,
-      numPlayers,
-      latestTimestamp,
-    });
-
-    res.end();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    httpLogger.error(req, 'Training export failed', { error: message });
-
-    // Only send error response if headers haven't been sent
-    if (!res.headersSent) {
-      res.status(500).json({ error: 'Export failed', message });
-    }
+    await pipeline(lines(), res);
+  } catch {
+    httpLogger.error(req, 'Human game review failed');
+    if (!res.headersSent && !res.destroyed) res.status(500).json({ error: 'Review failed' });
   }
 });
 
@@ -198,64 +104,31 @@ router.get('/human-games', async (req: Request, res: Response) => {
  * @openapi
  * /training-export/stats:
  *   get:
- *     summary: Get statistics about available training data
- *     description: |
- *       Returns counts and breakdowns of human vs AI games available for training.
+ *     summary: Counts of spectator-visible evaluation games for administrators
+ *     security:
+ *       - bearerAuth: []
  *     parameters:
  *       - in: query
  *         name: since
- *         schema:
- *           type: string
- *           format: date-time
- *         description: Only count games ended after this timestamp
+ *         schema: {type: string, format: date-time}
  *     responses:
- *       200:
- *         description: Training data statistics
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 totalGames:
- *                   type: integer
- *                   description: Total human vs AI games
- *                 byBoardType:
- *                   type: object
- *                   description: Counts per board type
- *                 byNumPlayers:
- *                   type: object
- *                   description: Counts per player count
- *                 humanWins:
- *                   type: integer
- *                   description: Games where human won
- *                 aiWins:
- *                   type: integer
- *                   description: Games where AI won
+ *       200: {description: Human versus AI review statistics}
+ *       400: {description: Invalid date}
+ *       401: {description: Sign-in required}
+ *       403: {description: Administrator access required}
  */
-router.get('/stats', async (req: Request, res: Response) => {
+router.get('/stats', async (req, res) => {
+  const parsed = z.object({ since }).strict().safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid review filters' });
+    return;
+  }
   try {
-    const since = req.query.since as string | undefined;
-
-    let fromDate: Date | undefined;
-    if (since) {
-      fromDate = new Date(since);
-      if (isNaN(fromDate.getTime())) {
-        res.status(400).json({ error: 'Invalid since parameter' });
-        return;
-      }
-    }
-
-    const stats = await repo.getHumanVsAiStats(fromDate);
-
-    res.json({
-      success: true,
-      stats,
-      generatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    httpLogger.error(req, 'Training stats failed', { error: message });
-    res.status(500).json({ error: 'Stats retrieval failed', message });
+    const stats = await repo.getHumanVsAiStats(parsed.data.since);
+    res.json({ success: true, stats, generatedAt: new Date().toISOString() });
+  } catch {
+    httpLogger.error(req, 'Human game review stats failed');
+    res.status(500).json({ error: 'Stats retrieval failed' });
   }
 });
 

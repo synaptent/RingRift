@@ -753,6 +753,7 @@ def dump_divergence_bundle(
         "python_summary": asdict(divergence.python_summary) if divergence.python_summary else None,
         "ts_summary": asdict(divergence.ts_summary) if divergence.ts_summary else None,
         "ts_k_values": ks,
+        "python_ring_order": "top_first",
         "python_states": {str(k): py_states.get(k) for k in ks},
         "ts_states": {str(k): ts_states.get(k) for k in ks},
         "moves_window": moves_window,

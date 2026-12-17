@@ -4,7 +4,8 @@ Descent AI implementation for RingRift.
 This agent implements a Descent / UBFM‑style tree search (inspired by
 “A Simple AlphaZero” – arXiv:2008.01188v4) over a shared rules engine.
 
-When ``config.use_incremental_search`` is True (the default), DescentAI uses
+When ``config.use_incremental_search`` is True (default: False, since the
+make/unmake phase model is simplified and lost 6-15 at level 6), DescentAI uses
 the make/unmake pattern on ``MutableGameState`` for faster search by
 avoiding repeated object allocation. When False, it falls back to the
 legacy immutable state cloning via ``apply_move()``. Both modes are kept
@@ -21,12 +22,18 @@ import time
 from enum import Enum
 from typing import Any
 
+from .inference_evidence import checked_values, record_fallback
+from .legal_priors import project_policy, uniform_prior
 from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.mutable_state import MutableGameState
 from ..utils.memory_config import MemoryConfig
 from .base import BaseAI
+from .mcts_tree import _move_key as _semantic_move_key
+from .tt_key import tt_key
+from .turn_budget import check_search_cancelled
 from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players, victory_progress_for_player
+from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 
 # Lazy imports for neural network components to avoid loading torch when not needed
 
@@ -51,6 +58,33 @@ class NodeStatus(Enum):
     DRAW = 3
 
 
+def _backed_value(best: float, *, maximizing: bool, complete: bool) -> tuple[float, NodeStatus]:
+    """Only propagate a forced outcome when the visited children prove it.
+
+    One winning move suffices for the actor. A loss needs every legal reply
+    covered. The tail of the widening queue can be truncated, so an empty
+    queue alone is not evidence. Ancestors also use +/-1 as proof markers.
+    """
+    if best == 1.0 and (maximizing or complete):
+        return best, NodeStatus.PROVEN_WIN
+    if best == -1.0 and (not maximizing or complete):
+        return best, NodeStatus.PROVEN_LOSS
+    return max(-0.99, min(0.99, best)), NodeStatus.HEURISTIC
+
+
+def _matching_legal_move(move: Move, valid_moves: list[Move]) -> Move | None:
+    """The legal move that is the same move as ``move``, else None.
+
+    Moves carry a timestamp, so ``move in valid_moves`` (pydantic equality)
+    missed a stored move whenever the position was reached at another time.
+    """
+    key = _semantic_move_key(move)
+    for legal in valid_moves:
+        if _semantic_move_key(legal) == key:
+            return legal
+    return None
+
+
 class DescentAI(BaseAI):
     """AI that uses a Descent / UBFM‑style tree search.
 
@@ -62,7 +96,7 @@ class DescentAI(BaseAI):
 
     Configuration overview (:class:`AIConfig` / related fields):
 
-    - ``use_incremental_search``: When ``True`` (default), uses the
+    - ``use_incremental_search``: When ``True`` (default False), uses the
       :class:`MutableGameState` make/unmake path; when ``False``, falls
       back to the legacy immutable path.
     - ``think_time``: Per‑move wall‑clock budget in milliseconds. When
@@ -219,6 +253,13 @@ class DescentAI(BaseAI):
         # Track last root state key for visit distribution extraction
         self._last_root_state_key: int | None = None
 
+        # 3-4 player value conversion (see multiplayer_value.py): the root
+        # player's network value at the search root, the player count, and
+        # whether a search is running (outside a search no reference applies).
+        self._mp_value_ref: float = 0.0
+        self._mp_num_players: int | None = None
+        self._mp_search_active: bool = False
+
         # Progressive widening parameters for large boards. We store only a
         # bounded tail of unexpanded moves to keep TT entries small.
         self._pw_max_remaining_store: int = 512
@@ -231,8 +272,11 @@ class DescentAI(BaseAI):
         self.search_log: list[tuple[Any, float]] = []
 
         # Configuration option for incremental search (make/unmake pattern)
-        self.use_incremental_search: bool = getattr(
-            config, 'use_incremental_search', True
+        # Unset -> real rules (apply_move). make/unmake plays a simplified
+        # game and lost equal-time matches (hex8, Dec 2026).
+        _incremental = getattr(config, 'use_incremental_search', None)
+        self.use_incremental_search: bool = (
+            False if _incremental is None else bool(_incremental)
         )
 
         # Optional vector value-head selection for multi-player evaluation.
@@ -430,6 +474,7 @@ class DescentAI(BaseAI):
         # No simulated thinking for Descent, we use the time for search.
 
         # Get all valid moves for this AI player via the rules engine
+        check_search_cancelled()
         valid_moves = self.get_valid_moves(game_state)
         if not valid_moves:
             return None
@@ -443,6 +488,12 @@ class DescentAI(BaseAI):
             m for m in valid_moves if m.type != MoveType.SWAP_SIDES
         ]
 
+        # One legal move (often a forced no_*_action step): nothing to decide.
+        # Searching it used the whole think time (7-14 s on large boards).
+        if len(valid_moves) == 1 and not self.collect_training_data:
+            self.move_count += 1
+            return valid_moves[0]
+
         if self.should_pick_random_move():
             selected = self.get_random_element(valid_moves)
             # get_random_element only returns None when the list is empty, but
@@ -451,11 +502,60 @@ class DescentAI(BaseAI):
                 return None
             return selected
 
+        self._warm_network(game_state)
+        self._begin_mp_search(game_state)
+
         # Route to incremental or legacy search based on config
-        if self.use_incremental_search:
-            return self._select_move_incremental(game_state, valid_moves)
-        else:
+        try:
+            if self.use_incremental_search:
+                return self._select_move_incremental(game_state, valid_moves)
             return self._select_move_legacy(game_state, valid_moves)
+        finally:
+            self._mp_search_active = False
+
+    def _begin_mp_search(self, game_state: GameState) -> None:
+        """Set the 3-4 player value reference for this search.
+
+        Values stored in the transposition table are relative to the
+        reference, so the table is cleared when the reference changes.
+        Two-player searches are untouched.
+        """
+        num_players = infer_num_players(game_state)
+        self._mp_num_players = num_players
+        if num_players <= 2 or not self.neural_net:
+            return
+        ref = mover_value_reference(self.neural_net.evaluate_batch, game_state)
+        if ref != self._mp_value_ref:
+            self._mp_value_ref = ref
+            self.transposition_table.clear()
+        self._mp_search_active = True
+
+    def _root_value(self, value: float, state: GameState) -> float:
+        """Side-to-move network value of ``state`` -> this player's value."""
+        mover_is_root = state.current_player == self.player_number
+        if self._mp_search_active and self._mp_num_players:
+            return root_value_from_mover_value(
+                value, mover_is_root, self._mp_num_players, self._mp_value_ref
+            )
+        # Outside a search (the evaluation the service reports): the plain
+        # side-to-move value, negated when an opponent is to move.
+        return value if mover_is_root else -value
+
+    def _warm_network(self, game_state: GameState) -> None:
+        """Load the network before the move clock starts.
+
+        The network loads lazily on its first evaluation. On large boards
+        that took most of the think time, so the root was never expanded
+        and the first move of a fresh instance (every server request) was
+        a uniform random fallback.
+        """
+        if self.neural_net is None or getattr(self, "_network_warm", False):
+            return
+        self._network_warm = True
+        try:
+            self.neural_net.evaluate_batch([game_state])
+        except Exception:  # noqa: BLE001 - the search path handles failures
+            logger.debug("DescentAI network warm-up failed", exc_info=True)
 
     def _select_move_legacy(
         self, game_state: GameState, valid_moves: list[Move]
@@ -519,9 +619,11 @@ class DescentAI(BaseAI):
                 best_move = children_values[best_move_key][0]
                 # Validate the move is still legal for the current state.
                 # The transposition table may contain stale moves from hash
-                # collisions or previous games.
-                if best_move in valid_moves:
-                    return best_move
+                # collisions or previous games. Match by move identity: the
+                # stored move's timestamp differs from the legal move's.
+                legal_move = _matching_legal_move(best_move, valid_moves)
+                if legal_move is not None:
+                    return legal_move
                 # Fall through to random fallback if TT move is invalid
 
         # Log transposition table stats at end of search
@@ -540,6 +642,7 @@ class DescentAI(BaseAI):
 
         # Fallback if something went wrong or no search happened. Use the
         # per-instance RNG for reproducible behaviour under a fixed seed.
+        record_fallback("search_incomplete")
         fallback = self.get_random_element(valid_moves)
         if fallback is None:
             return None
@@ -579,7 +682,7 @@ class DescentAI(BaseAI):
             iterations += 1
 
             # Completion: Stop if root is solved
-            state_key = mutable_state.zobrist_hash
+            state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
             entry = self.transposition_table.get(state_key)
             if entry is not None:
                 _, _, status, _, _ = self._unpack_tt_entry(entry)
@@ -590,7 +693,7 @@ class DescentAI(BaseAI):
                     break
 
         # Select best move from root
-        state_key = mutable_state.zobrist_hash
+        state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
         # Store root key for visit distribution extraction
         self._last_root_state_key = state_key
         entry = self.transposition_table.get(state_key)
@@ -611,9 +714,11 @@ class DescentAI(BaseAI):
                 best_move = children_values[best_move_key][0]
                 # Validate the move is still legal for the current state.
                 # The transposition table may contain stale moves from hash
-                # collisions or previous games.
-                if best_move in valid_moves:
-                    return best_move
+                # collisions or previous games. Match by move identity: the
+                # stored move's timestamp differs from the legal move's.
+                legal_move = _matching_legal_move(best_move, valid_moves)
+                if legal_move is not None:
+                    return legal_move
                 # Fall through to random fallback if TT move is invalid
 
         # Log transposition table stats at end of search
@@ -633,10 +738,36 @@ class DescentAI(BaseAI):
 
         # Fallback if something went wrong or no search happened. Use the
         # per-instance RNG for reproducible behaviour under a fixed seed.
+        record_fallback("search_incomplete")
         fallback = self.get_random_element(valid_moves)
         if fallback is None:
             return None
         return fallback
+
+    def _move_probabilities(self, state: GameState, moves: list[Move]) -> dict[str, float]:
+        """Project only a valid single policy. Split mass shared by several moves."""
+        network = self.neural_net
+        if network is None:
+            return {}
+        try:
+            values, rows = (
+                self.nn_batcher.evaluate([state])
+                if self.nn_batcher is not None
+                else network.evaluate_batch([state])
+            )
+            checked_values(values, 1)
+            if rows is None or len(rows) != 1:
+                raise ValueError("policy_shape_mismatch")
+            prior = project_policy(rows[0], moves, state.board, network)
+            if self.require_neural_net and prior.source in ("neural_inference_failed", "policy_shape_mismatch"):
+                raise ValueError(prior.source)
+        except Exception as exc:
+            record_fallback("policy_shape_mismatch" if str(exc) == "policy_shape_mismatch" else "neural_inference_failed")
+            if self.require_neural_net:
+                raise
+            logger.debug("NN prior evaluation failed, using uniform: %s", exc)
+            prior = uniform_prior(len(moves))
+        return {str(m): float(prob) for m, prob in zip(moves, prior.probabilities, strict=True)}
 
     def _descent_iteration(
         self,
@@ -650,6 +781,7 @@ class DescentAI(BaseAI):
         Recursively selects the best child until a terminal position or
         timeout is reached, then backpropagates values to the root.
         """
+        check_search_cancelled()
         # Global time budget: if we have reached or exceeded the deadline,
         # return a heuristic value for the current node without further
         # descent or expansion.
@@ -723,8 +855,15 @@ class DescentAI(BaseAI):
 
             best_move = children_values[best_move_key][0]
 
-            # Descend using the canonical rules engine
-            next_state = self.rules_engine.apply_move(state, best_move)
+            # Descend using the canonical rules engine. A stored move that no
+            # longer applies (key collision) is dropped instead of failing the
+            # whole request.
+            try:
+                next_state = self.rules_engine.apply_move(state, best_move)
+            except (ValueError, RuntimeError) as exc:
+                logger.warning("Descent: dropping stale child %s: %s", best_move_key, exc)
+                children_values.pop(best_move_key, None)
+                return current_val
             val = self._descent_iteration(
                 next_state,
                 depth + 1,
@@ -749,35 +888,17 @@ class DescentAI(BaseAI):
             children_values[best_move_key] = (best_move, val, prob, child_visits + 1)
 
             # Update current node value and status
-            if state.current_player == self.player_number:
-                new_best_val = max(v[1] for v in children_values.values())
-
-                # Check for proven status.
-                # If any child is PROVEN_WIN (1.0), we are PROVEN_WIN.
-                # If ALL children are PROVEN_LOSS (-1.0), we are PROVEN_LOSS.
-                # Note: 1.0/-1.0 are reserved for proven outcomes.
-                if any(v[1] == 1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_WIN
-                elif all(v[1] == -1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_LOSS
-                else:
-                    new_status = NodeStatus.HEURISTIC
-            else:
-                new_best_val = min(v[1] for v in children_values.values())
-
-                # If any child is PROVEN_LOSS (-1.0), we are PROVEN_LOSS
-                # (opponent wins). If ALL children are PROVEN_WIN (1.0),
-                # we are PROVEN_WIN (opponent loses).
-                if any(v[1] == -1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_LOSS
-                elif all(v[1] == 1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_WIN
-                else:
-                    new_status = NodeStatus.HEURISTIC
-
+            # Older entries lack a legal count and cannot prove an all-moves outcome.
+            legal_count = entry[5] if len(entry) >= 6 else None
+            choose = max if maximizing else min
+            new_best_val, new_status = _backed_value(
+                choose(v[1] for v in children_values.values()),
+                maximizing=maximizing,
+                complete=len(children_values) == legal_count,
+            )
             self.transposition_table.put(
                 state_key,
-                (new_best_val, children_values, new_status, remaining_moves, visits),
+                (new_best_val, children_values, new_status, remaining_moves, visits, legal_count),
             )
 
             # Log update (only if collecting training data)
@@ -799,47 +920,7 @@ class DescentAI(BaseAI):
                 return 0.0
 
             # Get policy if available
-            move_probs: dict[str, float] = {}
-            if self.neural_net:
-                try:
-                    from .neural_net import INVALID_MOVE_INDEX  # Lazy import
-                    _, policy_batch = (
-                        self.nn_batcher.evaluate([state])
-                        if self.nn_batcher is not None
-                        else self.neural_net.evaluate_batch([state])
-                    )
-                    policy_probs = policy_batch[0]
-
-                    use_hex_encoder = (
-                        self.hex_encoder is not None
-                        and state.board.type in (BoardType.HEXAGONAL, BoardType.HEX8)
-                    )
-
-                    total_prob = 0.0
-                    for m in valid_moves:
-                        idx = (
-                            self.hex_encoder.encode_move(m, state.board)  # type: ignore[union-attr]
-                            if use_hex_encoder
-                            else self.neural_net.encode_move(m, state.board)
-                        )
-                        if (
-                            idx != INVALID_MOVE_INDEX
-                            and 0 <= idx < len(policy_probs)
-                        ):
-                            p = float(policy_probs[idx])
-                            move_probs[str(m)] = p
-                            total_prob += p
-
-                    if total_prob > 0:
-                        for move_key in move_probs:
-                            move_probs[move_key] /= total_prob
-                    else:
-                        uniform = 1.0 / len(valid_moves)
-                        for m in valid_moves:
-                            move_probs[str(m)] = uniform
-                except Exception as e:
-                    # Fallback if NN fails entirely (e.g. missing weights)
-                    logger.debug("NN prior evaluation failed, using uniform: %s", e)
+            move_probs = self._move_probabilities(state, valid_moves)
 
             # Progressive widening: on large boards, only expand top-K moves
             # by prior initially and store the rest for later widening.
@@ -872,16 +953,24 @@ class DescentAI(BaseAI):
                 best_val = float("-inf")
             else:
                 best_val = float("inf")
+            # Set when the deadline cuts the expansion short. Such a node is
+            # neither stored nor scored from its partial children: storing it
+            # would drop its unexpanded moves for good, and with no child
+            # expanded best_val is still the +/-inf sentinel, which used to
+            # climb through single-move turn steps to the root as a fake
+            # forced win and decide the move.
+            timed_out = False
 
             expanded_children: list[tuple[Move, float, float | None]] = []
             non_terminal_states: list[GameState] = []
 
             for move in expand_moves:
+                check_search_cancelled()
                 next_state = self.rules_engine.apply_move(state, move)
 
-                # If we are out of time, stop expanding and return the
-                # current best_val so far.
+                # Out of time: stop expanding (handled after the loop).
                 if deadline is not None and time.time() >= deadline:
+                    timed_out = True
                     break
 
                 move_key = str(move)
@@ -899,6 +988,9 @@ class DescentAI(BaseAI):
                 else:
                     expanded_children.append((move, prob, None))
                     non_terminal_states.append(next_state)
+
+            if timed_out:
+                return self.evaluate_position(state)
 
             non_terminal_values = (
                 self._batch_evaluate_positions(non_terminal_states)
@@ -925,18 +1017,14 @@ class DescentAI(BaseAI):
                     best_val = min(best_val, val)
 
             # Determine status
-            status = NodeStatus.HEURISTIC
-            if best_val == 1.0 and state.current_player == self.player_number:
-                status = NodeStatus.PROVEN_WIN
-            elif (
-                best_val == -1.0
-                and state.current_player != self.player_number
-            ):
-                status = NodeStatus.PROVEN_LOSS
-
+            best_val, status = _backed_value(
+                best_val,
+                maximizing=state.current_player == self.player_number,
+                complete=len(children_values) == len(valid_moves),
+            )
             self.transposition_table.put(
                 state_key,
-                (best_val, children_values, status, remaining_moves, 1),
+                (best_val, children_values, status, remaining_moves, 1, len(valid_moves)),
             )
 
             # Log initial visit (only if collecting training data)
@@ -962,6 +1050,7 @@ class DescentAI(BaseAI):
         This is the incremental version that avoids object allocation by
         modifying MutableGameState in-place and using MoveUndo tokens.
         """
+        check_search_cancelled()
         # Global time budget: if we have reached or exceeded the deadline,
         # return a heuristic value for the current node without further
         # descent or expansion.
@@ -978,7 +1067,7 @@ class DescentAI(BaseAI):
         if depth >= MAX_SEARCH_DEPTH:
             return self._evaluate_mutable(state)
 
-        state_key = state.zobrist_hash
+        state_key = tt_key(state, state.zobrist_hash)
 
         # Check if state is in transposition table
         entry = self.transposition_table.get(state_key)
@@ -1063,35 +1152,17 @@ class DescentAI(BaseAI):
             children_values[best_move_key] = (best_move, val, prob, child_visits + 1)
 
             # Update current node value and status
-            if state.current_player == self.player_number:
-                new_best_val = max(v[1] for v in children_values.values())
-
-                # Check for proven status.
-                # If any child is PROVEN_WIN (1.0), we are PROVEN_WIN.
-                # If ALL children are PROVEN_LOSS (-1.0), we are PROVEN_LOSS.
-                # Note: 1.0/-1.0 are reserved for proven outcomes.
-                if any(v[1] == 1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_WIN
-                elif all(v[1] == -1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_LOSS
-                else:
-                    new_status = NodeStatus.HEURISTIC
-            else:
-                new_best_val = min(v[1] for v in children_values.values())
-
-                # If any child is PROVEN_LOSS (-1.0), we are PROVEN_LOSS
-                # (opponent wins). If ALL children are PROVEN_WIN (1.0),
-                # we are PROVEN_WIN (opponent loses).
-                if any(v[1] == -1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_LOSS
-                elif all(v[1] == 1.0 for v in children_values.values()):
-                    new_status = NodeStatus.PROVEN_WIN
-                else:
-                    new_status = NodeStatus.HEURISTIC
-
+            # Older entries lack a legal count and cannot prove an all-moves outcome.
+            legal_count = entry[5] if len(entry) >= 6 else None
+            choose = max if maximizing else min
+            new_best_val, new_status = _backed_value(
+                choose(v[1] for v in children_values.values()),
+                maximizing=maximizing,
+                complete=len(children_values) == legal_count,
+            )
             self.transposition_table.put(
                 state_key,
-                (new_best_val, children_values, new_status, remaining_moves, visits),
+                (new_best_val, children_values, new_status, remaining_moves, visits, legal_count),
             )
 
             # Log update (only if collecting training data)
@@ -1114,47 +1185,7 @@ class DescentAI(BaseAI):
                 return 0.0
 
             # Get policy if available
-            move_probs: dict[str, float] = {}
-            if self.neural_net:
-                try:
-                    from .neural_net import INVALID_MOVE_INDEX  # Lazy import
-                    _, policy_batch = (
-                        self.nn_batcher.evaluate([immutable])
-                        if self.nn_batcher is not None
-                        else self.neural_net.evaluate_batch([immutable])
-                    )
-                    policy_probs = policy_batch[0]
-
-                    use_hex_encoder = (
-                        self.hex_encoder is not None
-                        and state.board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
-                    )
-
-                    total_prob = 0.0
-                    for m in valid_moves:
-                        idx = (
-                            self.hex_encoder.encode_move(m, immutable.board)  # type: ignore[union-attr]
-                            if use_hex_encoder
-                            else self.neural_net.encode_move(m, immutable.board)
-                        )
-                        if (
-                            idx != INVALID_MOVE_INDEX
-                            and 0 <= idx < len(policy_probs)
-                        ):
-                            p = float(policy_probs[idx])
-                            move_probs[str(m)] = p
-                            total_prob += p
-
-                    if total_prob > 0:
-                        for move_key in move_probs:
-                            move_probs[move_key] /= total_prob
-                    else:
-                        uniform = 1.0 / len(valid_moves)
-                        for m in valid_moves:
-                            move_probs[str(m)] = uniform
-                except Exception as e:
-                    # Fallback if NN fails entirely (e.g. missing weights)
-                    logger.debug("NN prior evaluation failed, using uniform: %s", e)
+            move_probs = self._move_probabilities(immutable, valid_moves)
 
             # Progressive widening on large boards.
             use_pw = self._use_progressive_widening(state.board_type)
@@ -1186,16 +1217,24 @@ class DescentAI(BaseAI):
                 best_val = float("-inf")
             else:
                 best_val = float("inf")
+            # Set when the deadline cuts the expansion short. Such a node is
+            # neither stored nor scored from its partial children: storing it
+            # would drop its unexpanded moves for good, and with no child
+            # expanded best_val is still the +/-inf sentinel, which used to
+            # climb through single-move turn steps to the root as a fake
+            # forced win and decide the move.
+            timed_out = False
 
             if not self.neural_net:
                 # Preserve existing heuristic path when NN is unavailable.
                 for move in expand_moves:
+                    check_search_cancelled()
                     undo = state.make_move(move)
 
-                    # If we are out of time, stop expanding and return the
-                    # current best_val so far.
+                    # Out of time: stop expanding (handled after the loop).
                     if deadline is not None and time.time() >= deadline:
                         state.unmake_move(undo)
+                        timed_out = True
                         break
 
                     # Evaluate leaf
@@ -1225,12 +1264,13 @@ class DescentAI(BaseAI):
                 non_terminal_states: list[GameState] = []
 
                 for move in expand_moves:
+                    check_search_cancelled()
                     undo = state.make_move(move)
 
-                    # If we are out of time, stop expanding and return the
-                    # current best_val so far.
+                    # Out of time: stop expanding (handled after the loop).
                     if deadline is not None and time.time() >= deadline:
                         state.unmake_move(undo)
+                        timed_out = True
                         break
 
                     move_key = str(move)
@@ -1252,6 +1292,9 @@ class DescentAI(BaseAI):
                         non_terminal_states.append(immutable_child)
 
                     state.unmake_move(undo)
+
+                if timed_out:
+                    return self._evaluate_mutable(state)
 
                 non_terminal_values = (
                     self._batch_evaluate_positions(non_terminal_states)
@@ -1276,19 +1319,18 @@ class DescentAI(BaseAI):
                     else:
                         best_val = min(best_val, val)
 
-            # Determine status
-            status = NodeStatus.HEURISTIC
-            if best_val == 1.0 and state.current_player == self.player_number:
-                status = NodeStatus.PROVEN_WIN
-            elif (
-                best_val == -1.0
-                and state.current_player != self.player_number
-            ):
-                status = NodeStatus.PROVEN_LOSS
+            if timed_out:
+                return self._evaluate_mutable(state)
 
+            # Determine status
+            best_val, status = _backed_value(
+                best_val,
+                maximizing=state.current_player == self.player_number,
+                complete=len(children_values) == len(valid_moves),
+            )
             self.transposition_table.put(
                 state_key,
-                (best_val, children_values, status, remaining_moves, 1),
+                (best_val, children_values, status, remaining_moves, 1, len(valid_moves)),
             )
 
             # Log initial visit (only if collecting training data)
@@ -1421,12 +1463,12 @@ class DescentAI(BaseAI):
     ) -> list[float]:
         """Batch-evaluate immutable states with NN when available.
 
-        Returns values in this agent's fixed perspective. NeuralNetAI encodes
-        features relative to each state's ``current_player``; for Paranoid
-        root-vs-coalition reductions (3p/4p) we therefore negate values when
-        evaluating any non-root-to-move state (treating all opponents as a
-        single minimizing coalition).
+        Returns values in this agent's fixed perspective. NeuralNetAI's
+        value is for each state's ``current_player``; ``_root_value`` converts
+        it (negation in 2-player games; for 3-4 players see
+        multiplayer_value.py).
         """
+        check_search_cancelled()
         if not game_states:
             return []
 
@@ -1437,7 +1479,11 @@ class DescentAI(BaseAI):
                     return self._gpu_batch_heuristic_eval(game_states)
                 except (RuntimeError, ValueError, AttributeError):
                     logger.warning("GPU heuristic batch eval failed, falling back to CPU", exc_info=True)
-            return [self.evaluate_position(s) for s in game_states]
+            scores = []
+            for position in game_states:
+                check_search_cancelled()
+                scores.append(self.evaluate_position(position))
+            return scores
 
         try:
             use_vector_head = (
@@ -1458,15 +1504,14 @@ class DescentAI(BaseAI):
                 def _drain_one() -> None:
                     chunk, fut = pending.pop(0)
                     values, _policy = fut.result()
-                    for val, st in zip(values, chunk, strict=False):
+                    for val, st in zip(checked_values(values, len(chunk)), chunk, strict=True):
                         v = float(val)
-                        if (not use_vector_head) and (
-                            st.current_player != self.player_number
-                        ):
-                            v = -v
+                        if not use_vector_head:
+                            v = self._root_value(v, st)
                         adjusted.append(max(-0.99, min(0.99, v)))
 
                 for i in range(0, len(game_states), step):
+                    check_search_cancelled()
                     chunk = game_states[i:i + step]
                     pending.append(
                         (
@@ -1494,15 +1539,14 @@ class DescentAI(BaseAI):
                 )
 
             adjusted: list[float] = []
-            for val, st in zip(values, game_states, strict=False):
+            for val, st in zip(checked_values(values, len(game_states)), game_states, strict=True):
                 v = float(val)
-                if (not use_vector_head) and (
-                    st.current_player != self.player_number
-                ):
-                    v = -v
+                if not use_vector_head:
+                    v = self._root_value(v, st)
                 adjusted.append(max(-0.99, min(0.99, v)))
             return adjusted
-        except (RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+        except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError):
+            record_fallback()
             if self.require_neural_net:
                 logger.error(
                     "DescentAI neural batch evaluation failed with RINGRIFT_REQUIRE_NEURAL_NET=1; "
@@ -1517,7 +1561,11 @@ class DescentAI(BaseAI):
             self.neural_net = None
             self.hex_encoder = None
             self.nn_batcher = None
-            return [self.evaluate_position(s) for s in game_states]
+            scores = []
+            for position in game_states:
+                check_search_cancelled()
+                scores.append(self.evaluate_position(position))
+            return scores
 
     def _gpu_batch_heuristic_eval(self, game_states: list[GameState]) -> list[float]:
         """Batch-evaluate positions using full-parity GPU heuristic.
@@ -1549,8 +1597,10 @@ class DescentAI(BaseAI):
         for i, st in enumerate(game_states):
             # Get score for this player from the batch result
             val = float(scores_tensor[i, self.player_number].item())
-            # Negate if opponent to move (paranoid perspective)
-            if st.current_player != self.player_number:
+            # Column self.player_number is already this player's own score.
+            # The 2-player path keeps its historical negation for opponent-to-
+            # move states; 3-4 player searches use the score as is.
+            if num_players <= 2 and st.current_player != self.player_number:
                 val = -val
             # Clamp to avoid extreme values
             adjusted.append(max(-0.99, min(0.99, val / 100.0)))  # Normalize heuristic range
@@ -1562,12 +1612,19 @@ class DescentAI(BaseAI):
     # =========================================================================
 
     def _get_state_key(self, state: GameState) -> int:
-        """Generate a unique key for the game state using Zobrist hashing"""
-        if state.zobrist_hash is not None:
-            return state.zobrist_hash
-        # Fallback if hash is missing (shouldn't happen with updated engine)
-        from .zobrist import ZobristHash
-        return ZobristHash().compute_initial_hash(state)
+        """Transposition-table key: the Zobrist hash plus the fields it omits.
+
+        The hash alone leaves out rings in hand, eliminated rings, territory
+        owners and pending turn obligations, so positions differing only in
+        those shared an entry and its stored moves (a level-6 search tried to
+        place a ring the player no longer had).
+        """
+        h = state.zobrist_hash
+        if h is None:
+            # Fallback if hash is missing (shouldn't happen with updated engine)
+            from ..core.zobrist import ZobristHash
+            h = ZobristHash().compute_initial_hash(state)
+        return tt_key(state, h)
 
     def _calculate_terminal_value(self, state: GameState, depth: int) -> float:
         """Calculate terminal value with bonuses and discount"""
@@ -1645,26 +1702,23 @@ class DescentAI(BaseAI):
                         [game_state],
                         value_head=value_head,
                     )
-                    val = float(values[0]) if values else 0.0
                 else:
                     values, _ = self.neural_net.evaluate_batch(
                         [game_state],
                         value_head=value_head,
                     )
-                    val = float(values[0]) if values else 0.0
 
-                # Default path: NeuralNetAI encodes features relative to the state's
-                # current_player, so convert to this agent's fixed perspective by
-                # negating opponent-to-move states.
+                # Default path: column 0 is the value for the state's
+                # current_player; convert it to this agent's value (negation
+                # in 2-player games, see multiplayer_value.py for 3-4 players).
                 #
                 # When using a vector value head we assume the selected head already
-                # represents this agent's utility, so no turn-based negation is
-                # applied here.
-                if (not use_vector_head) and (
-                    game_state.current_player != self.player_number
-                ):
-                    val = -val
-            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+                # represents this agent's utility, so no conversion is applied.
+                val = checked_values(values, 1)[0]
+                if not use_vector_head:
+                    val = self._root_value(val, game_state)
+            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError):
+                record_fallback()
                 if self.require_neural_net:
                     logger.error(
                         "DescentAI neural evaluation failed with RINGRIFT_REQUIRE_NEURAL_NET=1; "

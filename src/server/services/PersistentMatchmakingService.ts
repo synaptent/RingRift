@@ -1,16 +1,20 @@
-import {
-  MatchmakingPreferences,
-  MatchmakingStatus,
-  WebSocketErrorPayload,
-} from '../../shared/types/websocket';
-import { BoardType as PrismaBoardType, GameStatus, MatchmakingOutcome } from '@prisma/client';
+import { MatchmakingPreferences, MatchmakingStatus } from '../../shared/types/websocket';
+import { BoardType as PrismaBoardType, GameStatus } from '@prisma/client';
 import { getDatabaseClient } from '../database/connection';
-import { WebSocketServer } from '../websocket/server';
+import { serializableWrite } from '../database/serializableWrite';
+import type { WebSocketServer } from '../websocket/server';
 import { logger } from '../utils/logger';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import os from 'os';
 import { generateGameSeed } from '../../shared/utils/rng';
+
+type Cancellation = 'cancelled_user' | 'cancelled_disconnect' | 'expired';
+interface Admission {
+  socketId: string;
+  cancel?: Cancellation;
+}
+class TicketChanged extends Error {}
 
 interface QueueEntry {
   id: string;
@@ -27,7 +31,7 @@ interface QueueEntry {
  * Persistent Matchmaking Service
  *
  * Extends the basic MatchmakingService with database persistence:
- * - Queue state survives server restarts
+ * - Ticket history survives restarts. A live search belongs to one connected socket.
  * - Multi-instance support via heartbeats
  * - Analytics tracking for match quality
  */
@@ -40,14 +44,18 @@ export class PersistentMatchmakingService {
   private readonly RATING_EXPANSION_RATE = 50;
   private readonly MAX_WAIT_TIME_MS = 60000;
   private readonly serverId: string;
+  private readonly initialized: Promise<void>;
+  private readonly admissions = new Map<string, Admission>();
+  private stopped = false;
 
   constructor(private wsServer: WebSocketServer) {
     this.serverId = `${os.hostname()}-${process.pid}`;
-    this.initialize();
+    this.initialized = this.initialize();
   }
 
   private async initialize() {
-    await this.loadQueueFromDB();
+    await this.retireOrphans();
+    if (this.stopped) return;
     this.startMatchmakingLoop();
     this.startHeartbeatLoop();
 
@@ -57,83 +65,34 @@ export class PersistentMatchmakingService {
     });
   }
 
-  /**
-   * Load queue entries from database on startup.
-   * Claims orphaned entries whose server has stopped heartbeating.
-   */
-  private async loadQueueFromDB() {
+  /** A new tab for a signed-in account did not request a rated game.
+   * Retire tickets from dead hosts only after three missed heartbeats.
+   * Recheck the observed owner and timestamp inside the cancellation. */
+  private async retireOrphans() {
+    const db = getDatabaseClient();
+    if (!db) return;
     try {
-      const prisma = getDatabaseClient();
-      if (!prisma) return;
-
       const staleThreshold = new Date(Date.now() - this.HEARTBEAT_INTERVAL_MS * 3);
-
-      // Find active entries that belong to us or are orphaned
-      const entries = await prisma.matchmakingQueue.findMany({
-        where: {
-          status: 'searching',
-          OR: [
-            { serverId: this.serverId },
-            { serverId: null },
-            { lastHeartbeat: { lt: staleThreshold } },
-          ],
+      const stale = await db.matchmakingQueue.findMany({
+        where: { status: 'searching', lastHeartbeat: { lt: staleThreshold } },
+        select: {
+          id: true,
+          userId: true,
+          ticketId: true,
+          joinedAt: true,
+          lastHeartbeat: true,
+          serverId: true,
         },
-        include: {
-          user: { select: { id: true, rating: true } },
-        },
+        orderBy: { lastHeartbeat: 'asc' },
+        take: 100,
       });
-
-      for (const entry of entries) {
-        // Claim this entry for our server
-        await prisma.matchmakingQueue.update({
-          where: { id: entry.id },
-          data: {
-            serverId: this.serverId,
-            lastHeartbeat: new Date(),
-          },
-        });
-
-        // Check if user is still connected
-        const connectedUsers = this.wsServer.getConnectedUsers();
-        if (!connectedUsers.includes(entry.userId)) {
-          // User disconnected while we were down - cancel their entry
-          await this.cancelQueueEntry(entry.id, 'cancelled_disconnect');
-          continue;
-        }
-
-        // Add to local queue
-        const socketId = this.wsServer.getSocketIdForUser(entry.userId);
-        if (socketId) {
-          this.localQueue.set(entry.userId, {
-            id: entry.id,
-            ticketId: entry.ticketId,
-            userId: entry.userId,
-            socketId,
-            preferences: {
-              boardType: entry.boardType,
-              ratingRange: {
-                min: entry.ratingRangeMin,
-                max: entry.ratingRangeMax,
-              },
-              timeControl: {
-                min: entry.timeControlMin,
-                max: entry.timeControlMax,
-              },
-            },
-            rating: entry.rating,
-            joinedAt: entry.joinedAt,
-          });
-        }
+      for (const entry of stale) {
+        if (this.stopped) break;
+        if (this.localQueue.get(entry.userId)?.id === entry.id) continue;
+        await this.cancelQueueEntry(entry, 'cancelled_disconnect', entry);
       }
-
-      logger.info('Loaded queue from database', {
-        loaded: this.localQueue.size,
-        total: entries.length,
-      });
-    } catch (err) {
-      logger.error('Failed to load queue from database', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch (error) {
+      logger.warn('Matchmaking recovery failed', { error });
     }
   }
 
@@ -142,123 +101,112 @@ export class PersistentMatchmakingService {
     socketId: string,
     preferences: MatchmakingPreferences,
     rating: number
-  ): Promise<string> {
-    // Remove existing entry if present
-    await this.removeFromQueue(userId);
-
-    const ticketId = uuidv4();
-    const prisma = getDatabaseClient();
-
+  ): Promise<string | undefined> {
+    if (this.admissions.has(userId)) throw new Error('A search is already starting');
+    const pending: Admission = { socketId };
+    this.admissions.set(userId, pending);
     try {
-      // Persist to database
-      const queueSize = this.localQueue.size;
-      const dbEntry = await prisma?.matchmakingQueue.create({
-        data: {
-          ticketId,
-          userId,
-          boardType: preferences.boardType as PrismaBoardType,
-          ratingRangeMin: preferences.ratingRange.min,
-          ratingRangeMax: preferences.ratingRange.max,
-          timeControlMin: preferences.timeControl.min,
-          timeControlMax: preferences.timeControl.max,
-          rating,
-          serverId: this.serverId,
-          status: 'searching',
-        },
+      await this.initialized;
+      if (pending.cancel || this.stopped || !this.wsServer.hasLiveSocket(userId, socketId)) return;
+      const current = this.localQueue.get(userId);
+      if (current) {
+        if (current.socketId !== socketId) throw new Error('Already searching in another tab');
+        this.emitStatus(current);
+        return current.ticketId;
+      }
+      const db = getDatabaseClient();
+      if (!db) throw new Error('Matchmaking database unavailable');
+      const ticketId = uuidv4();
+      const joinedAt = new Date();
+      const stored = await serializableWrite(db, async (tx) => {
+        const row = await tx.matchmakingQueue.create({
+          data: {
+            ticketId,
+            userId,
+            boardType: preferences.boardType as PrismaBoardType,
+            ratingRangeMin: preferences.ratingRange.min,
+            ratingRangeMax: preferences.ratingRange.max,
+            timeControlMin: preferences.timeControl.min,
+            timeControlMax: preferences.timeControl.max,
+            rating,
+            joinedAt,
+            serverId: this.serverId,
+            status: 'searching',
+          },
+        });
+        await tx.matchmakingMetrics.create({
+          data: {
+            ticketId,
+            userId,
+            boardType: row.boardType,
+            rating,
+            joinedAt,
+            outcome: null,
+            queueSizeAtJoin: this.localQueue.size,
+          },
+        });
+        return row;
       });
-
-      // Record metrics
-      await prisma?.matchmakingMetrics.create({
-        data: {
-          ticketId,
-          userId,
-          boardType: preferences.boardType as PrismaBoardType,
-          rating,
-          joinedAt: new Date(),
-          outcome: 'matched', // Will be updated when match completes
-          queueSizeAtJoin: queueSize,
-        },
-      });
-
+      if (pending.cancel || this.stopped || !this.wsServer.hasLiveSocket(userId, socketId)) {
+        await this.cancelQueueEntry(stored, pending.cancel ?? 'cancelled_disconnect');
+        return;
+      }
       const entry: QueueEntry = {
-        id: dbEntry?.id || ticketId,
+        id: stored.id,
         ticketId,
         userId,
         socketId,
         preferences,
         rating,
-        joinedAt: new Date(),
+        joinedAt,
       };
-
       this.localQueue.set(userId, entry);
+      this.admissions.delete(userId);
       this.emitStatus(entry);
-
-      logger.info('User added to matchmaking queue', {
-        userId,
-        rating,
-        preferences,
-        queueSize: this.localQueue.size,
-      });
-
-      // Try to find a match immediately
-      this.findMatch(entry);
-
+      await this.findMatch(entry);
       return ticketId;
-    } catch (err) {
-      logger.error('Failed to add user to queue', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
+    } finally {
+      if (this.admissions.get(userId) === pending) this.admissions.delete(userId);
     }
   }
 
-  public async removeFromQueue(userId: string): Promise<void> {
+  public async removeFromQueue(
+    userId: string,
+    socketId?: string,
+    outcome: Cancellation = 'cancelled_user'
+  ): Promise<void> {
+    const pending = this.admissions.get(userId);
+    if (pending && (!socketId || pending.socketId === socketId)) pending.cancel = outcome;
     const entry = this.localQueue.get(userId);
-    if (!entry) return;
-
+    if (!entry || (socketId && entry.socketId !== socketId)) return;
     this.localQueue.delete(userId);
-
-    try {
-      const prisma = getDatabaseClient();
-      if (prisma) {
-        await this.cancelQueueEntry(entry.id, 'cancelled_user');
-      }
-    } catch (err) {
-      logger.warn('Failed to remove queue entry from DB', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-
-    logger.info('User removed from matchmaking queue', { userId });
+    await this.cancelQueueEntry(entry, outcome);
   }
 
   private async cancelQueueEntry(
-    entryId: string,
-    outcome: 'cancelled_user' | 'cancelled_disconnect' | 'expired'
+    entry: Pick<QueueEntry, 'id' | 'ticketId' | 'joinedAt'>,
+    outcome: Cancellation,
+    observed?: { serverId: string | null; lastHeartbeat: Date }
   ) {
-    const prisma = getDatabaseClient();
-    if (!prisma) return;
-
+    const db = getDatabaseClient();
+    if (!db) throw new Error('Matchmaking database unavailable');
     const now = new Date();
-
-    // Update queue entry
-    const entry = await prisma.matchmakingQueue.update({
-      where: { id: entryId },
-      data: {
-        status: outcome === 'expired' ? 'expired' : 'cancelled',
-        cancelledAt: now,
-      },
-    });
-
-    // Update metrics
-    await prisma.matchmakingMetrics.updateMany({
-      where: { ticketId: entry.ticketId },
-      data: {
-        outcome: outcome as MatchmakingOutcome,
-        waitTimeMs: now.getTime() - entry.joinedAt.getTime(),
-      },
+    await serializableWrite(db, async (tx) => {
+      const updated = await tx.matchmakingQueue.updateMany({
+        where: {
+          id: entry.id,
+          status: 'searching',
+          ...(observed
+            ? { serverId: observed.serverId, lastHeartbeat: observed.lastHeartbeat }
+            : { serverId: this.serverId }),
+        },
+        data: { status: outcome === 'expired' ? 'expired' : 'cancelled', cancelledAt: now },
+      });
+      if (!updated.count) return;
+      await tx.matchmakingMetrics.updateMany({
+        where: { ticketId: entry.ticketId },
+        data: { outcome, waitTimeMs: Math.max(0, now.getTime() - entry.joinedAt.getTime()) },
+      });
     });
   }
 
@@ -266,7 +214,7 @@ export class PersistentMatchmakingService {
     if (this.matchCheckInterval) return;
 
     this.matchCheckInterval = setInterval(() => {
-      this.processQueue();
+      void this.processQueue().catch((error) => logger.warn('Matchmaking tick failed', { error }));
     }, this.MATCH_CHECK_INTERVAL_MS);
   }
 
@@ -275,7 +223,7 @@ export class PersistentMatchmakingService {
 
     this.heartbeatInterval = setInterval(async () => {
       await this.updateHeartbeat();
-      await this.cleanupStaleEntries();
+      await this.retireOrphans();
     }, this.HEARTBEAT_INTERVAL_MS);
   }
 
@@ -284,12 +232,13 @@ export class PersistentMatchmakingService {
     if (!prisma) return;
 
     try {
-      const userIds = Array.from(this.localQueue.keys());
-      if (userIds.length === 0) return;
+      const ids = Array.from(this.localQueue.values(), (p) => p.id);
+      if (ids.length === 0) return;
 
       await prisma.matchmakingQueue.updateMany({
         where: {
-          userId: { in: userIds },
+          id: { in: ids },
+          serverId: this.serverId,
           status: 'searching',
         },
         data: {
@@ -321,55 +270,27 @@ export class PersistentMatchmakingService {
         matchedUserIds.add(entry.userId);
         matchedUserIds.add(match.userId);
       } else {
-        this.emitStatus(entry);
+        if (this.isCurrent(entry)) this.emitStatus(entry);
       }
     }
   }
 
   private async cleanupStaleEntries(): Promise<void> {
-    const now = Date.now();
-    const MAX_QUEUE_TIME_MS = this.MAX_WAIT_TIME_MS * 2;
-    const MAX_MATCH_CREATION_MS = 30_000;
-
-    const connectedUsers = new Set(this.wsServer.getConnectedUsers());
-    const staleEntries: QueueEntry[] = [];
-
-    for (const entry of this.localQueue.values()) {
-      const waitTime = now - entry.joinedAt.getTime();
-
-      if (!connectedUsers.has(entry.userId)) {
-        staleEntries.push(entry);
-        continue;
-      }
-
-      if (waitTime > MAX_QUEUE_TIME_MS) {
-        staleEntries.push(entry);
-        continue;
-      }
-
-      if (entry.matchCreationInProgress && waitTime > MAX_MATCH_CREATION_MS) {
-        entry.matchCreationInProgress = false;
-        logger.warn('Reset stuck matchCreationInProgress flag', {
-          userId: entry.userId,
-          ticketId: entry.ticketId,
-          waitTime,
-        });
-      }
-    }
-
-    for (const entry of staleEntries) {
-      this.localQueue.delete(entry.userId);
-      const reason = !connectedUsers.has(entry.userId) ? 'cancelled_disconnect' : 'expired';
-      await this.cancelQueueEntry(entry.id, reason as 'cancelled_disconnect' | 'expired');
-      logger.info('Removed stale matchmaking entry', {
-        userId: entry.userId,
-        ticketId: entry.ticketId,
-        reason,
-      });
+    for (const entry of [...this.localQueue.values()]) {
+      if (this.localQueue.get(entry.userId) !== entry) continue;
+      const connected = this.isCurrent(entry);
+      if (connected && Date.now() - entry.joinedAt.getTime() <= this.MAX_WAIT_TIME_MS * 2) continue;
+      await this.removeFromQueue(
+        entry.userId,
+        entry.socketId,
+        connected ? 'expired' : 'cancelled_disconnect'
+      );
+      if (connected) this.emitStatus(entry, false);
     }
   }
 
   private async findMatch(player: QueueEntry): Promise<QueueEntry | null> {
+    if (!this.isCurrent(player) || player.matchCreationInProgress) return null;
     const now = Date.now();
     const waitTime = now - player.joinedAt.getTime();
 
@@ -387,7 +308,7 @@ export class PersistentMatchmakingService {
 
     for (const other of this.localQueue.values()) {
       if (other.userId === player.userId) continue;
-      if (other.matchCreationInProgress) continue;
+      if (other.matchCreationInProgress || !this.isCurrent(other)) continue;
       if (other.preferences.boardType !== player.preferences.boardType) continue;
 
       // Check time control range overlap (both players' ranges must intersect)
@@ -396,7 +317,7 @@ export class PersistentMatchmakingService {
         other.preferences.timeControl.min <= player.preferences.timeControl.max;
       if (!tcOverlap) continue;
 
-      const otherWaitTime = now - other.joinedAt.getTime();
+      const otherWaitTime = Math.min(this.MAX_WAIT_TIME_MS, now - other.joinedAt.getTime());
       const otherExpansion = Math.floor(otherWaitTime / this.MATCH_CHECK_INTERVAL_MS);
       const otherBuffer = this.RATING_EXPANSION_RATE * otherExpansion;
 
@@ -413,159 +334,135 @@ export class PersistentMatchmakingService {
     }
 
     if (opponent) {
-      await this.createMatch(player, opponent);
-      return opponent;
+      return (await this.createMatch(player, opponent)) ? opponent : null;
     }
 
     return null;
   }
 
-  private async createMatch(player1: QueueEntry, player2: QueueEntry) {
+  private isCurrent(entry: QueueEntry): boolean {
+    return (
+      this.localQueue.get(entry.userId) === entry &&
+      this.wsServer.hasLiveSocket(entry.userId, entry.socketId)
+    );
+  }
+
+  private async createMatch(player1: QueueEntry, player2: QueueEntry): Promise<boolean> {
+    const db = getDatabaseClient();
+    if (
+      !db ||
+      !this.isCurrent(player1) ||
+      !this.isCurrent(player2) ||
+      player1.matchCreationInProgress ||
+      player2.matchCreationInProgress
+    )
+      return false;
     player1.matchCreationInProgress = true;
     player2.matchCreationInProgress = true;
-
-    const prisma = getDatabaseClient();
-    if (!prisma) {
-      player1.matchCreationInProgress = false;
-      player2.matchCreationInProgress = false;
-      return;
-    }
-
+    const pair = [player1, player2];
+    const ids = pair.map((p) => p.id);
+    const initialTime = Math.max(
+      player1.preferences.timeControl.min,
+      player2.preferences.timeControl.min
+    );
+    const ratingDiff = Math.abs(player1.rating - player2.rating);
+    const matchQualityScore = Math.max(0, 1 - ratingDiff / (this.RATING_EXPANSION_RATE * 12));
+    let gameId: string;
     try {
-      // Update queue entries to 'matching' status
-      await prisma.matchmakingQueue.updateMany({
-        where: {
-          id: { in: [player1.id, player2.id] },
-        },
-        data: {
-          status: 'matching',
-        },
-      });
-
-      // Generate per-game RNG seed and invite code
-      const rngSeed = generateGameSeed();
-      const inviteCode = crypto.randomBytes(6).toString('base64url').slice(0, 8);
-
-      // Create game in DB
-      const game = await prisma.game.create({
-        data: {
-          boardType: player1.preferences.boardType as PrismaBoardType,
-          maxPlayers: 2,
-          timeControl: {
-            type: 'rapid',
-            initialTime: player1.preferences.timeControl.min,
-            increment: 0,
-          },
-          isRated: true,
-          allowSpectators: true,
-          player1Id: player1.userId,
-          player2Id: player2.userId,
-          status: GameStatus.active,
-          startedAt: new Date(),
-          gameState: {},
-          rngSeed,
-          inviteCode,
-        },
-        include: {
-          player1: { select: { id: true, username: true, rating: true } },
-          player2: { select: { id: true, username: true, rating: true } },
-        },
-      });
-
-      const now = new Date();
-      const ratingDiff = Math.abs(player1.rating - player2.rating);
-      const maxRatingDiff = this.RATING_EXPANSION_RATE * 12; // ~600 after 1 minute
-      const matchQualityScore = Math.max(0, 1 - ratingDiff / maxRatingDiff);
-
-      // Update queue entries to 'matched'
-      await prisma.matchmakingQueue.updateMany({
-        where: {
-          id: { in: [player1.id, player2.id] },
-        },
-        data: {
-          status: 'matched',
-          matchedAt: now,
-          gameId: game.id,
-          matchedWithId: player1.id, // Will be overwritten for player2
-        },
-      });
-
-      // Update individual matchedWithId
-      await prisma.matchmakingQueue.update({
-        where: { id: player1.id },
-        data: { matchedWithId: player2.id },
-      });
-      await prisma.matchmakingQueue.update({
-        where: { id: player2.id },
-        data: { matchedWithId: player1.id },
-      });
-
-      // Update metrics for both players
-      const queueSize = this.localQueue.size;
-      for (const player of [player1, player2]) {
-        const waitTimeMs = now.getTime() - player.joinedAt.getTime();
-        await prisma.matchmakingMetrics.updateMany({
-          where: { ticketId: player.ticketId },
-          data: {
-            outcome: 'matched',
-            matchedAt: now,
-            waitTimeMs,
-            ratingDiff,
-            matchQualityScore,
-            queueSizeAtMatch: queueSize,
-          },
+      gameId = await serializableWrite(db, async (tx) => {
+        const claimed = await tx.matchmakingQueue.updateMany({
+          where: { id: { in: ids }, status: 'searching', serverId: this.serverId },
+          data: { status: 'matching' },
         });
+        if (claimed.count !== 2 || !pair.every((p) => this.isCurrent(p))) throw new TicketChanged();
+        const now = new Date();
+        const game = await tx.game.create({
+          data: {
+            boardType: player1.preferences.boardType as PrismaBoardType,
+            maxPlayers: 2,
+            timeControl: { type: 'rapid', initialTime, increment: 0 },
+            isRated: true,
+            allowSpectators: true,
+            player1Id: player1.userId,
+            player2Id: player2.userId,
+            status: GameStatus.active,
+            startedAt: now,
+            gameState: {},
+            rngSeed: generateGameSeed(),
+            inviteCode: crypto.randomBytes(6).toString('base64url').slice(0, 8),
+          },
+          select: { id: true },
+        });
+        for (const player of pair) {
+          await tx.matchmakingQueue.update({
+            where: { id: player.id, status: 'matching', serverId: this.serverId },
+            data: {
+              status: 'matched',
+              matchedAt: now,
+              gameId: game.id,
+              matchedWithId: player === player1 ? player2.id : player1.id,
+            },
+          });
+          await tx.matchmakingMetrics.updateMany({
+            where: { ticketId: player.ticketId },
+            data: {
+              outcome: 'matched',
+              matchedAt: now,
+              waitTimeMs: Math.max(0, now.getTime() - player.joinedAt.getTime()),
+              ratingDiff,
+              matchQualityScore,
+              queueSizeAtMatch: this.localQueue.size,
+            },
+          });
+        }
+        if (!pair.every((p) => this.isCurrent(p))) throw new TicketChanged();
+        return game.id;
+      });
+    } catch (error) {
+      // A lost acknowledgement can follow a successful commit. Only retain
+      // tickets that are still searching here. Never undo a committed match.
+      if (!(error instanceof TicketChanged))
+        logger.warn('Match transaction failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      const stored = await db.matchmakingQueue.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, status: true, serverId: true, gameId: true },
+      });
+      for (const p of pair) {
+        const row = stored.find((r) => r.id === p.id);
+        if (this.localQueue.get(p.userId) !== p) continue;
+        if (row?.status === 'searching' && row.serverId === this.serverId) continue;
+        this.localQueue.delete(p.userId);
+        if (row?.status === 'matched' && row.gameId) this.notifyMatch(p, row.gameId);
+        else this.emitStatus(p, false);
       }
-
-      // Remove from local queue
-      this.localQueue.delete(player1.userId);
-      this.localQueue.delete(player2.userId);
-
-      // Notify players
-      this.wsServer.sendToUser(player1.userId, 'match-found', { gameId: game.id });
-      this.wsServer.sendToUser(player2.userId, 'match-found', { gameId: game.id });
-
-      logger.info('Match created', {
-        gameId: game.id,
-        player1: player1.userId,
-        player2: player2.userId,
-        ratingDiff,
-        matchQualityScore,
-      });
-    } catch (err) {
-      logger.error('Failed to create match', {
-        error: err instanceof Error ? err.message : String(err),
-        player1: player1.userId,
-        player2: player2.userId,
-      });
-
+      return false;
+    } finally {
       player1.matchCreationInProgress = false;
       player2.matchCreationInProgress = false;
+    }
+    // Transport errors must never turn a committed match back into two searches.
+    for (const player of pair) {
+      if (this.localQueue.get(player.userId) === player) this.localQueue.delete(player.userId);
+      this.notifyMatch(player, gameId);
+    }
+    return true;
+  }
 
-      // Revert queue status
-      await prisma.matchmakingQueue.updateMany({
-        where: {
-          id: { in: [player1.id, player2.id] },
-        },
-        data: {
-          status: 'searching',
-        },
+  private notifyMatch(player: QueueEntry, gameId: string) {
+    try {
+      this.wsServer.sendToUser(player.userId, 'match-found', { gameId }, player.socketId);
+    } catch (error) {
+      logger.warn('Match committed but notice failed', {
+        gameId,
+        userId: player.userId,
+        error: error instanceof Error ? error.message : String(error),
       });
-
-      const errorPayload: WebSocketErrorPayload = {
-        type: 'error',
-        code: 'INTERNAL_ERROR',
-        message: 'Match creation failed temporarily. You remain in the queue.',
-      };
-      this.wsServer.sendToUser(player1.userId, 'error', errorPayload);
-      this.wsServer.sendToUser(player2.userId, 'error', errorPayload);
-
-      this.emitStatus(player1);
-      this.emitStatus(player2);
     }
   }
 
-  private emitStatus(entry: QueueEntry) {
+  private emitStatus(entry: QueueEntry, inQueue = true) {
     const now = Date.now();
     const waitTime = now - entry.joinedAt.getTime();
     const entries = Array.from(this.localQueue.values());
@@ -575,13 +472,13 @@ export class PersistentMatchmakingService {
     const estimatedWaitTime = Math.max(5000, baseEstimate - waitTime);
 
     const status: MatchmakingStatus = {
-      inQueue: true,
+      inQueue,
       estimatedWaitTime,
       queuePosition: position,
       searchCriteria: entry.preferences,
     };
 
-    this.wsServer.sendToUser(entry.userId, 'matchmaking-status', status);
+    this.wsServer.sendToUser(entry.userId, 'matchmaking-status', status, entry.socketId);
   }
 
   /**
@@ -615,6 +512,8 @@ export class PersistentMatchmakingService {
    * Clean up on shutdown
    */
   public async shutdown() {
+    this.stopped = true;
+    await this.initialized;
     if (this.matchCheckInterval) {
       clearInterval(this.matchCheckInterval);
       this.matchCheckInterval = null;
@@ -624,8 +523,7 @@ export class PersistentMatchmakingService {
       this.heartbeatInterval = null;
     }
 
-    // Don't cancel queue entries on shutdown - they'll be picked up by another instance
-    // or when this instance restarts
+    // Remaining tickets expire after missed heartbeats on a running instance.
     logger.info('PersistentMatchmakingService shutdown', {
       serverId: this.serverId,
       queueSize: this.localQueue.size,

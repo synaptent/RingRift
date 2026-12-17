@@ -17,6 +17,8 @@ import type {
   StackViewModel,
   BoardDecisionHighlightsViewModel,
 } from '../adapters/gameViewModels';
+import { getPlayerColors as getThemedPlayerColors } from '../adapters/gameViewModels';
+import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -154,6 +156,8 @@ export interface BoardViewProps {
    * Triggered when user presses "?" key while focused on the board.
    */
   onShowKeyboardHelp?: () => void;
+  /** Release any preview owned by the host when the board handles Escape. */
+  onClearSelection?: (() => void) | undefined;
   /**
    * Optional chain capture path to visualize. When provided, renders
    * arrows connecting the positions in the capture sequence. Used during
@@ -181,6 +185,8 @@ export interface BoardViewProps {
    * This allows different hosts (sandbox vs backend) to have different board sizes.
    */
   scaleAdjustment?: number;
+  /** Limit automatic scaling to the parent content width in embedded layouts. */
+  fitParent?: boolean;
   /**
    * Optional pending ring placement indicator for click-to-increment feature.
    * When provided, shows a badge with the pending count on the specified cell.
@@ -188,56 +194,11 @@ export interface BoardViewProps {
   pendingRingPlacement?: { positionKey: string; count: number; playerNumber: number } | null;
 }
 
-// Tailwind-friendly, fixed color classes per player number to avoid
-// dynamic class name generation that PurgeCSS cannot see.
-const PLAYER_COLOR_CLASSES: Record<
-  number,
-  { ring: string; ringBorder: string; marker: string; territory: string }
-> = {
-  1: {
-    ring: 'bg-emerald-400',
-    ringBorder: 'border-emerald-200',
-    marker: 'border-emerald-400',
-    territory: 'bg-emerald-700/85',
-  },
-  2: {
-    ring: 'bg-sky-600',
-    ringBorder: 'border-sky-300',
-    marker: 'border-sky-500',
-    territory: 'bg-sky-700/85',
-  },
-  3: {
-    ring: 'bg-amber-400',
-    ringBorder: 'border-amber-200',
-    marker: 'border-amber-400',
-    territory: 'bg-amber-600/85',
-  },
-  4: {
-    ring: 'bg-fuchsia-400',
-    ringBorder: 'border-fuchsia-200',
-    marker: 'border-fuchsia-400',
-    territory: 'bg-fuchsia-700/85',
-  },
-};
-
-const getPlayerColors = (playerNumber?: number) => {
-  if (!playerNumber) {
-    return {
-      ring: 'bg-slate-300',
-      ringBorder: 'border-slate-100',
-      marker: 'border-slate-300',
-      territory: 'bg-slate-800/70',
-    };
-  }
-  return (
-    PLAYER_COLOR_CLASSES[playerNumber] || {
-      ring: 'bg-slate-300',
-      ringBorder: 'border-slate-100',
-      marker: 'border-slate-300',
-      territory: 'bg-slate-800/70',
-    }
-  );
-};
+// Player colours come from the shared themes so the colour-vision setting
+// applies to rings, markers, territory and animations on the board too
+// (BoardView used to keep its own fixed palette).
+const getPlayerColors = (playerNumber: number | undefined, colorVisionMode: ColorVisionMode) =>
+  getThemedPlayerColors(playerNumber, colorVisionMode);
 
 const generateFileLabels = (size: number, skipI = false): string[] => {
   const labels: string[] = [];
@@ -280,6 +241,7 @@ const StackWidget: React.FC<{
   ownerPlayerId,
   isJustMoved = false,
 }) => {
+  const { colorVisionMode } = useAccessibility();
   const { rings, capHeight, stackHeight } = stack;
 
   // Engine semantics: rings[0] is the top ring (cap); additional rings
@@ -327,7 +289,7 @@ const StackWidget: React.FC<{
     >
       <div className="flex flex-col items-center -space-y-[1px]">
         {rings.map((playerNumber, index) => {
-          const { ring, ringBorder } = getPlayerColors(playerNumber);
+          const { ring, ringBorder } = getPlayerColors(playerNumber, colorVisionMode);
           const isTop = index === topIndex;
           const isInCap = index <= capEndIndex;
 
@@ -481,6 +443,7 @@ const MoveAnimationLayer: React.FC<MoveAnimationLayerProps> = ({
   containerRef,
   onComplete,
 }) => {
+  const { colorVisionMode } = useAccessibility();
   const [currentStep, setCurrentStep] = useState(0);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const animationRef = useRef<number | null>(null);
@@ -596,7 +559,7 @@ const MoveAnimationLayer: React.FC<MoveAnimationLayerProps> = ({
     return null;
   }
 
-  const colors = getPlayerColors(animation.playerNumber);
+  const colors = getPlayerColors(animation.playerNumber, colorVisionMode);
 
   return (
     <div
@@ -650,13 +613,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
   pendingAnimation,
   onAnimationComplete,
   onShowKeyboardHelp,
+  onClearSelection,
   chainCapturePath,
   shakingCellKey,
   squareRankFromBottom = false,
   decisionHighlights: decisionHighlightsProp,
   scaleAdjustment = 1.0,
+  fitParent = false,
   pendingRingPlacement,
 }) => {
+  const { colorVisionMode } = useAccessibility();
   // Animation state tracking
   const [animations, setAnimations] = useState<AnimationState[]>([]);
   const prevBoardRef = useRef<BoardState | null>(null);
@@ -942,9 +908,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Clear selection handler
   const clearSelection = useCallback(() => {
     setFocusedPosition(null);
+    onClearSelection?.();
     // Announce to screen readers
     setAnnouncement('Selection cleared');
-  }, []);
+  }, [onClearSelection]);
 
   // Handle keyboard navigation
   const handleKeyDown = useCallback(
@@ -1047,11 +1014,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Auto-scale boards to fit viewport with room for sidebar
   // RR-FIX-2025-01-10: Calculate scale factor based on board natural size vs available space
   useEffect(() => {
+    const parent = fitParent
+      ? (scalingWrapperRef.current ?? boardContainerRef.current)?.parentElement
+      : null;
     const calculateScale = () => {
-      // Get viewport dimensions
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
+      // Unlike innerWidth the layout viewport stays stable when a mobile
+      // browser zooms out to accommodate an initially oversized board.
+      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
       const isDesktop = viewportWidth >= 1024;
+      const usesMediumCellSize = viewportWidth >= 768;
 
       // Calculate board natural dimensions based on board type and cell sizes
       let naturalWidth: number;
@@ -1062,8 +1034,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
       // Calibrated using diagnostics: target ~15px extra space (like sq19)
       // Diagnostics showed: sq8 had 81px extra, hex8 had 115px extra, hexagonal had 62px extra
       if (effectiveBoardType === 'square8') {
-        // Cell size matches CSS: md:w-[65px] md:h-[65px] for desktop, w-10 (40px) for mobile
-        const cellSize = isDesktop ? 65 : 40;
+        // Match the Tailwind cell breakpoints exactly: w-10, sm:w-[50px], md:w-[65px].
+        // Using the lg/sidebar breakpoint here underestimates the board at tablet widths,
+        // letting the transformed board overlap the panels that follow it.
+        const cellSize = usesMediumCellSize ? 65 : viewportWidth >= 640 ? 50 : 40;
         // Buffer for coordinate labels + padding + panel gaps.
         // Split into X (right) and Y (top+bottom) for independent control.
         // Reduced buffers to minimize gap between board and status panel.
@@ -1072,7 +1046,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         naturalWidth = 8 * cellSize + 7 * gap + labelBufferX;
         naturalHeight = 8 * cellSize + 7 * gap + labelBufferY;
       } else if (effectiveBoardType === 'square19') {
-        const cellSize = isDesktop ? 56 : 44;
+        const cellSize = usesMediumCellSize ? 56 : 44;
         // Board is full-size (internal scale-75 was removed), so calculate actual dimensions:
         // 19 cells + 18 gaps (space-y-0.5 = 2px) + padding (p-2 = 8px each side) + coord labels
         const gridSize = 19 * cellSize + 18 * gap; // 1064 + 36 = 1100
@@ -1088,14 +1062,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
         // Diagnostics 2026-01-11: board 585x538, wrapper 562x534 (23px width overflow)
         // Board pre-scale is 450x414, scaled 1.3x = 585x538
         // naturalWidth should yield wrapper >= 585 after scaling
-        const cellSize = isDesktop ? 48 : 44;
+        const cellSize = usesMediumCellSize ? 48 : 44;
         naturalWidth = 9 * cellSize * 1.0 + 50; // ~482 → 482*1.3 = 627 > 585 ✓
         naturalHeight = 9 * cellSize * 0.93 + 30; // ~432 → 432*1.3 = 562 > 538 ✓
       } else {
         // Hexagonal board (radius 12)
         // Diagnostics 2026-01-11: board 662x608, wrapper 653x620 (9px width overflow)
         // Add buffer to prevent overflow
-        const cellSize = isDesktop ? 48 : 44;
+        const cellSize = usesMediumCellSize ? 48 : 44;
         naturalWidth = 25 * cellSize * 1.0 + 30; // ~1230, extra buffer for width
         naturalHeight = 25 * cellSize * 0.92 + 15; // ~1115 for full hex (height OK)
       }
@@ -1129,7 +1103,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const containerScale = Math.max(0.5, Math.min(adjustedScale, 1.3));
 
       // Final scale for rendering - apply optional scale adjustment from props
-      const finalScale = containerScale * scaleAdjustment;
+      let finalScale = containerScale * scaleAdjustment;
+      if (parent && parent.clientWidth) {
+        const style = getComputedStyle(parent);
+        const width =
+          parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        if (width > 0) finalScale = Math.min(finalScale, width / naturalWidth);
+      }
 
       setBoardScale(finalScale);
 
@@ -1137,7 +1117,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
       // This ensures container matches the visual size of the transformed board
       const scaledWidth = Math.ceil(naturalWidth * finalScale);
       const scaledHeight = Math.ceil(naturalHeight * finalScale);
-      setScaledDimensions({ width: scaledWidth, height: scaledHeight });
+      setScaledDimensions((prev) =>
+        prev?.width === scaledWidth && prev.height === scaledHeight
+          ? prev
+          : { width: scaledWidth, height: scaledHeight }
+      );
 
       // Top offset to shift board down within wrapper (more top gap, less bottom gap)
       // Square boards need ~12px shift; hex boards are fine as-is
@@ -1150,8 +1134,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
     // Recalculate on resize
     window.addEventListener('resize', calculateScale);
-    return () => window.removeEventListener('resize', calculateScale);
-  }, [effectiveBoardType, scaleAdjustment]);
+    const observer =
+      parent && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(calculateScale) : null;
+    if (parent) observer?.observe(parent);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', calculateScale);
+    };
+  }, [effectiveBoardType, scaleAdjustment, fitParent]);
 
   // Register cell ref for keyboard navigation
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
@@ -1182,18 +1172,35 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [animations]
   );
 
-  // Detect board changes and trigger animations.
-  // Uses a single useEffect to avoid race conditions between prevBoardRef
-  // updates and animation timeout cleanup.
+  // Equal snapshots (for example, a clock update) must not cancel a
+  // placement animation or enqueue another render. Keep one timer per board.
+  const animationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      clearTimeout(animationTimer.current);
+      animationTimer.current = undefined;
+    },
+    []
+  );
   useEffect(() => {
     const prevBoard = prevBoardRef.current;
     prevBoardRef.current = board;
-
-    if (!prevBoard) {
-      // First render - no animations needed
-      return undefined;
-    }
-
+    if (!prevBoard) return;
+    if (
+      board.type === prevBoard.type &&
+      board.stacks.size === prevBoard.stacks.size &&
+      Array.from(board.stacks).every(([key, stack]) => {
+        const previous = prevBoard.stacks.get(key);
+        return (
+          previous?.stackHeight === stack.stackHeight &&
+          previous.controllingPlayer === stack.controllingPlayer
+        );
+      })
+    )
+      return;
+    const active = animationTimer.current !== undefined;
+    clearTimeout(animationTimer.current);
+    animationTimer.current = undefined;
     const newAnimations: AnimationState[] = [];
 
     // Detect new stacks (pieces placed or moved to new positions)
@@ -1240,19 +1247,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
       setAnimations(newAnimations);
 
       // Clear animations after they complete (use the longest duration: 400ms for capture)
-      const timeoutId = setTimeout(() => {
+      animationTimer.current = setTimeout(() => {
+        animationTimer.current = undefined;
         setAnimations([]);
       }, 450);
-
-      return () => clearTimeout(timeoutId);
+    } else if (active) {
+      setAnimations([]);
     }
-
-    // No new animations detected on this board change. Clear any stale
-    // animations left over from a previous render whose cleanup timeout
-    // was cancelled by this re-run (race condition: board changes faster
-    // than the 450ms animation window).
-    setAnimations((prev) => (prev.length > 0 ? [] : prev));
-    return undefined;
   }, [board]);
 
   // Square boards: simple grid using (x, y) coordinates.
@@ -1590,7 +1591,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         pathSegments.push({
           from: fromCenter,
           to: toCenter,
-          key: `${fromKey}->${toKey}`,
+          // A chain may repeat a hop (back and forth over the same
+          // cells), so the hop number keeps keys unique.
+          key: `${i}:${fromKey}->${toKey}`,
         });
       }
     }
@@ -1667,7 +1670,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           const opacity = 0.3 + (index / chainCapturePath.length) * 0.3;
           return (
             <circle
-              key={`visited-${key}`}
+              key={`visited-${index}-${key}`}
               cx={center.cx}
               cy={center.cy}
               r={currentPosRadius * 0.7}
@@ -1844,7 +1847,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         const collapsedOwner =
           cellVM?.collapsedSpace?.ownerPlayerNumber ||
           (collapsedOwnerFromBoard !== undefined ? collapsedOwnerFromBoard : undefined);
-        const territoryClasses = collapsedOwner ? getPlayerColors(collapsedOwner).territory : '';
+        const territoryClasses = collapsedOwner
+          ? getPlayerColors(collapsedOwner, colorVisionMode).territory
+          : '';
 
         // Rules-lab overlays: detected lines and territory/disconnected regions.
         // These are visual debugging aids only and do not affect rules.
@@ -2009,7 +2014,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         const hasMarker = hasMarkerVM || hasMarkerBoard;
         const markerColorClass =
           cellVM?.marker?.colorClass ??
-          (hasMarkerBoard && marker ? getPlayerColors(marker.player).marker : null);
+          (hasMarkerBoard && marker
+            ? getPlayerColors(marker.player, colorVisionMode).marker
+            : null);
 
         // Mobile-responsive marker sizing for W3-12 (44px mobile cells)
         const markerOuterSizeClasses =
@@ -2193,7 +2200,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
             {collapsedOwner && (
               <div
-                className={`pointer-events-none absolute inset-[2px] rounded-sm border-2 ${getPlayerColors(collapsedOwner).marker} border-opacity-90`}
+                className={`pointer-events-none absolute inset-[2px] rounded-sm border-2 ${getPlayerColors(collapsedOwner, colorVisionMode).marker} border-opacity-90`}
               />
             )}
 
@@ -2202,7 +2209,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
                 <div className="flex flex-col items-center -space-y-[1px] animate-pulse opacity-80">
                   {Array.from({ length: pendingRingPlacement.count }).map((_, i) => {
-                    const { ring, ringBorder } = getPlayerColors(pendingRingPlacement.playerNumber);
+                    const { ring, ringBorder } = getPlayerColors(
+                      pendingRingPlacement.playerNumber,
+                      colorVisionMode
+                    );
                     const isSquare8 = boardType === 'square8';
                     const isHex = boardType === 'hexagonal' || boardType === 'hex8';
                     const ringSizeClasses = isSquare8
@@ -2340,7 +2350,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           (collapsedOwnerFromBoard !== undefined ? collapsedOwnerFromBoard : undefined);
 
         const territoryClasses = collapsedOwner
-          ? getPlayerColors(collapsedOwner).territory
+          ? getPlayerColors(collapsedOwner, colorVisionMode).territory
           : 'bg-slate-300/80';
 
         const lineOverlayPlayer = showLineOverlays ? lineOverlayByKey.get(key) : undefined;
@@ -2511,7 +2521,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
         const hasMarker = hasMarkerVM || hasMarkerBoard;
         const markerColorClass =
           cellVM?.marker?.colorClass ??
-          (hasMarkerBoard && marker ? getPlayerColors(marker.player).marker : null);
+          (hasMarkerBoard && marker
+            ? getPlayerColors(marker.player, colorVisionMode).marker
+            : null);
 
         // Mobile-responsive hex marker sizing (scales with larger 44px cells)
         const markerOuterSizeClasses = 'w-5 h-5 md:w-6 md:h-6';
@@ -2693,7 +2705,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
             {collapsedOwner && (
               <div
-                className={`pointer-events-none absolute inset-[1.5px] rounded-full border-2 ${getPlayerColors(collapsedOwner).marker} border-opacity-90`}
+                className={`pointer-events-none absolute inset-[1.5px] rounded-full border-2 ${getPlayerColors(collapsedOwner, colorVisionMode).marker} border-opacity-90`}
               />
             )}
 
@@ -2708,7 +2720,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
                 <div className="flex flex-col items-center -space-y-[1px] animate-pulse opacity-80">
                   {Array.from({ length: pendingRingPlacement.count }).map((_, i) => {
-                    const { ring, ringBorder } = getPlayerColors(pendingRingPlacement.playerNumber);
+                    const { ring, ringBorder } = getPlayerColors(
+                      pendingRingPlacement.playerNumber,
+                      colorVisionMode
+                    );
                     const isSquare8 = boardType === 'square8';
                     const isHex = boardType === 'hexagonal' || boardType === 'hex8';
                     const ringSizeClasses = isSquare8

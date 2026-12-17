@@ -49,11 +49,13 @@ jest.mock('../../src/server/services/MetricsService', () => ({
 // Mock Redis cache service
 const mockAcquireLock = jest.fn();
 const mockReleaseLock = jest.fn();
+const mockExtendLock = jest.fn();
 
 jest.mock('../../src/server/cache/redis', () => ({
   getCacheService: jest.fn(() => ({
     acquireLock: mockAcquireLock,
     releaseLock: mockReleaseLock,
+    extendLock: mockExtendLock,
   })),
 }));
 
@@ -81,6 +83,7 @@ describe('GameSessionManager', () => {
     manager = new GameSessionManager(io, userSockets);
     mockAcquireLock.mockResolvedValue(true);
     mockReleaseLock.mockResolvedValue(undefined);
+    mockExtendLock.mockResolvedValue(true);
   });
 
   describe('getOrCreateSession', () => {
@@ -167,10 +170,12 @@ describe('GameSessionManager', () => {
       const result = await manager.withGameLock('game-1', operation);
 
       expect(result).toBe('result');
-      // P0 FIX: Lock TTL increased from 5s to 15s
-      expect(mockAcquireLock).toHaveBeenCalledWith('lock:game:game-1', 15);
+      // P0 FIX: Lock TTL increased from 5s to 15s. Each holder gets its own
+      // token, and only that token releases the lock.
+      expect(mockAcquireLock).toHaveBeenCalledWith('lock:game:game-1', 15, expect.any(String));
+      const token = mockAcquireLock.mock.calls[0][2];
       expect(operation).toHaveBeenCalled();
-      expect(mockReleaseLock).toHaveBeenCalledWith('lock:game:game-1');
+      expect(mockReleaseLock).toHaveBeenCalledWith('lock:game:game-1', token);
     });
 
     it('releases lock even if operation throws', async () => {
@@ -196,8 +201,9 @@ describe('GameSessionManager', () => {
       expect(mockAcquireLock).toHaveBeenCalledTimes(3);
     });
 
-    it('throws error after max retries', async () => {
+    it('throws "busy" once the wait budget runs out', async () => {
       mockAcquireLock.mockResolvedValue(false);
+      manager.lockMaxWaitMs = 600;
 
       const operation = jest.fn().mockResolvedValue('result');
 
@@ -205,8 +211,79 @@ describe('GameSessionManager', () => {
         'Game is busy, please try again'
       );
 
-      expect(mockAcquireLock).toHaveBeenCalledTimes(8); // maxRetries = 8
+      expect(mockAcquireLock.mock.calls.length).toBeGreaterThan(1);
       expect(operation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the lock alive while a long operation runs', async () => {
+      manager.lockTtlSeconds = 0.03; // heartbeat every 10 ms
+      const operation = jest.fn(() => new Promise((r) => setTimeout(() => r('done'), 80)));
+
+      await expect(manager.withGameLock('game-1', operation)).resolves.toBe('done');
+
+      const token = mockAcquireLock.mock.calls[0][2];
+      expect(mockExtendLock).toHaveBeenCalledWith('lock:game:game-1', token, 0.03);
+    });
+
+    it('runs same-game operations one at a time without Redis', async () => {
+      const redisModule = require('../../src/server/cache/redis');
+      redisModule.getCacheService.mockReturnValue(null);
+      try {
+        const order: string[] = [];
+        const slow = () =>
+          new Promise<void>((r) =>
+            setTimeout(() => {
+              order.push('first-end');
+              r();
+            }, 30)
+          );
+        const a = manager.withGameLock('game-1', async () => {
+          order.push('first-start');
+          await slow();
+        });
+        const b = manager.withGameLock('game-1', async () => {
+          order.push('second-start');
+        });
+        await Promise.all([a, b]);
+        expect(order).toEqual(['first-start', 'first-end', 'second-start']);
+      } finally {
+        redisModule.getCacheService.mockImplementation(() => ({
+          acquireLock: mockAcquireLock,
+          releaseLock: mockReleaseLock,
+          extendLock: mockExtendLock,
+        }));
+      }
+    });
+
+    it('a caller that gives up waiting does not let the next one skip the holder', async () => {
+      const redisModule = require('../../src/server/cache/redis');
+      redisModule.getCacheService.mockReturnValue(null);
+      try {
+        manager.lockMaxWaitMs = 20;
+        let holderDone = false;
+        let releaseHolder!: () => void;
+        const holder = manager.withGameLock('game-1', async () => {
+          await new Promise<void>((r) => (releaseHolder = r));
+          holderDone = true;
+        });
+        await expect(manager.withGameLock('game-1', async () => 'x')).rejects.toThrow('busy');
+
+        manager.lockMaxWaitMs = 10_000;
+        let sawHolderDone: boolean | undefined;
+        const next = manager.withGameLock('game-1', async () => {
+          sawHolderDone = holderDone;
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        releaseHolder();
+        await Promise.all([holder, next]);
+        expect(sawHolderDone).toBe(true);
+      } finally {
+        redisModule.getCacheService.mockImplementation(() => ({
+          acquireLock: mockAcquireLock,
+          releaseLock: mockReleaseLock,
+          extendLock: mockExtendLock,
+        }));
+      }
     });
 
     it('proceeds without lock when Redis is unavailable', async () => {
@@ -344,5 +421,40 @@ describe('GameSessionManager error handling', () => {
 
     // Should not throw when removing
     expect(() => manager.removeSession('game-1')).not.toThrow();
+  });
+  it("drops the game's AI seats from the shared engine when the session is removed", () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { globalAIEngine } = require('../../src/server/game/ai/AIEngine');
+    globalAIEngine.createAIFromProfile(2, { difficulty: 5, mode: 'service' }, 'game-to-remove');
+    expect(globalAIEngine.getAllAIPlayerNumbers('game-to-remove')).toEqual([2]);
+
+    manager.removeSession('game-to-remove');
+
+    expect(globalAIEngine.getAllAIPlayerNumbers('game-to-remove')).toEqual([]);
+  });
+});
+
+describe('GameSessionManager stale-session eviction', () => {
+  it('terminates evicted sessions so their timers stop', async () => {
+    const manager = new GameSessionManager(createMockIo(), new Map());
+    const session = await manager.getOrCreateSession('old-game');
+    const entry = (manager as any).sessions.get('old-game');
+    entry.lastActivityAt = Date.now() - 49 * 60 * 60 * 1000;
+
+    (manager as any).cleanupStaleSessions();
+
+    expect(session.terminate).toHaveBeenCalledWith('session_cleanup');
+    expect(manager.hasSession('old-game')).toBe(false);
+    manager.stopCleanupInterval();
+  });
+
+  it('hasSession does not count as activity', async () => {
+    const manager = new GameSessionManager(createMockIo(), new Map());
+    await manager.getOrCreateSession('g');
+    const entry = (manager as any).sessions.get('g');
+    entry.lastActivityAt = 1;
+    expect(manager.hasSession('g')).toBe(true);
+    expect(entry.lastActivityAt).toBe(1);
+    manager.stopCleanupInterval();
   });
 });

@@ -9,6 +9,7 @@ scripts.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -17,6 +18,7 @@ from typing import Any, cast
 
 import numpy as np
 
+from .inference_evidence import record_fallback
 from ..models import BoardType, GamePhase, GameState, Move
 from ..rules.mutable_state import MoveUndo
 from .game_state_utils import infer_num_players
@@ -125,6 +127,15 @@ def _pos_seq_key(seq: tuple[Any, ...] | None) -> tuple[str, ...] | None:
     return tuple(k for k in (_pos_key(p) for p in seq) if k is not None)
 
 
+def _regions_key(regions: Any) -> tuple:
+    """Order of region cells can vary with flood fill and serialization."""
+    return tuple(sorted(
+        (region.controlling_player, region.is_disconnected,
+         tuple(sorted(p.to_key() for p in region.spaces)))
+        for region in (regions or ())
+    ))
+
+
 def _move_key(move: Move) -> tuple:
     """Return a stable, hashable key for comparing AI moves."""
     move_type = move.type.value if hasattr(move.type, "value") else str(move.type)
@@ -145,40 +156,44 @@ def _move_key(move: Move) -> tuple:
         getattr(move, "elimination_context", None),
         _pos_seq_key(getattr(move, "capture_chain", None)),
         tuple(getattr(move, "overtaken_rings", None) or ()),
+        _regions_key(getattr(move, "disconnected_regions", None)),
+        tuple(
+            (line.player, line.length, _pos_key(line.direction), _pos_seq_key(line.positions))
+            for line in (getattr(move, "formed_lines", None) or ())
+        ),
+        tuple(
+            tuple(sorted(payment.items()))
+            for payment in (getattr(move, "eliminated_rings", None) or ())
+        ),
     )
 
 
 def _moves_match(m1: Move, m2: Move) -> bool:
     """Check if two moves match by semantic identity, not timing metadata."""
-    if m1.type != m2.type or m1.player != m2.player:
-        return False
-    if m1.from_pos != m2.from_pos:
-        return False
-    if m1.to != m2.to:
-        return False
-    if m1.capture_target != m2.capture_target:
-        return False
-    if m1.placement_count != m2.placement_count:
-        return False
-    if m1.placed_on_stack != m2.placed_on_stack:
-        return False
-    if m1.line_index != m2.line_index:
-        return False
-    if m1.collapsed_markers != m2.collapsed_markers:
-        return False
-    if m1.collapse_positions != m2.collapse_positions:
-        return False
-    if m1.extraction_stacks != m2.extraction_stacks:
-        return False
-    if m1.recovery_option != m2.recovery_option:
-        return False
-    if m1.recovery_mode != m2.recovery_mode:
-        return False
-    if m1.elimination_context != m2.elimination_context:
-        return False
-    if m1.capture_chain != m2.capture_chain:
-        return False
-    return m1.overtaken_rings == m2.overtaken_rings
+    return _move_key(m1) == _move_key(m2)
+
+
+def policy_move_key(move: Move) -> str:
+    """Share policy keys across search, statistics and self-play export.
+
+    Keep the familiar keys for simple moves. Endpoints alone cannot identify
+    a particular line, recovery payment or territory region. A deterministic
+    suffix retains the decision without including IDs or timestamps.
+    """
+    if not hasattr(move, "type") or not hasattr(move, "to"):
+        return move.id if getattr(move, "id", "simulated") != "simulated" else str(move)
+    src = f"{move.from_pos.x},{move.from_pos.y}" if move.from_pos else "none"
+    dst = f"{move.to.x},{move.to.y}" if move.to else "none"
+    count = f"_{move.placement_count}" if getattr(move, "placement_count", None) else ""
+    key = f"{move.type.value}_{src}_{dst}{count}"
+    if isinstance(move, Move):
+        identity = _move_key(move)
+        # The player and whether the placement covers a stack are determined
+        # by the root. Preserve explicit zero choices (e.g. line_index=0).
+        details = (identity[4], *identity[7:])
+        if any(field is not None and field != () for field in details):
+            key += "|" + json.dumps(details, separators=(",", ":"))
+    return key
 
 
 class MCTSNode:
@@ -237,7 +252,10 @@ class MCTSNode:
                 beta = math.sqrt(float(rave_k) / (3 * self.visits + float(rave_k)))
 
             combined_value = (1 - beta) * q_value + beta * amaf_value
-            prior = getattr(child, "prior", 1.0 / len(self.children))
+            # A child without a prior (no policy for this node) counts as
+            # uniform. ``prior`` defaults to 0.0, and the old getattr fallback
+            # never fired, so such children got no exploration term at all.
+            prior = child.prior if child.prior > 0 else 1.0 / len(self.children)
             u_value = c_puct * prior * math.sqrt(self.visits) / (1 + child.visits)
             return combined_value + u_value
 
@@ -603,7 +621,12 @@ class MCTSSearchSupportMixin:
     def _maybe_seed_root_priors(self, root: Any, game_state: GameState) -> None:
         board_type = game_state.board.type
         use_progressive = self._use_progressive_widening(board_type)
-        if not use_progressive and (self.neural_net or self.nnue_policy_model is None):
+        # Legacy search (MCTSNode) never evaluates a fresh root, so without
+        # seeding its children get no network prior on square8/hex8 either.
+        seed_with_nn = bool(self.neural_net) and (
+            use_progressive or isinstance(root, MCTSNode)
+        )
+        if not seed_with_nn and (self.neural_net or self.nnue_policy_model is None):
             return
 
         existing_map = getattr(root, "policy_map", None)
@@ -699,6 +722,7 @@ class MCTSSearchSupportMixin:
             if self.transposition_table.get(state_hash) is None:
                 self.transposition_table.put(state_hash, (value, policy_vec))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            record_fallback()
             logger.debug("Failed to seed root priors", exc_info=True)
 
     def _sample_child_by_temperature(

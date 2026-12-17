@@ -87,9 +87,7 @@ describe('territoryProcessing.property - 2x2 region invariants on square8', () =
           // outside the region.
           addStack(board, pos(0, 0), movingPlayer, 3);
 
-          const expectedBorder = getBorderMarkerPositionsForRegion(board, regionSpaces, {
-            mode: 'rust_aligned',
-          });
+          const expectedBorder = getBorderMarkerPositionsForRegion(board, regionSpaces);
           expect(expectedBorder.length).toBeGreaterThan(0);
 
           const ctx: TerritoryProcessingContext = { player: movingPlayer };
@@ -194,9 +192,7 @@ describe('territoryDecisionHelpers.property – decision enumeration and self-el
     // prerequisite; we randomise its height to vary the self-elim cost.
     addStack(board, pos(0, 0), movingPlayer, outsideHeight);
 
-    const expectedBorder = getBorderMarkerPositionsForRegion(board, regionSpaces, {
-      mode: 'rust_aligned',
-    });
+    const expectedBorder = getBorderMarkerPositionsForRegion(board, regionSpaces);
 
     const state = createTestGameState({
       boardType,

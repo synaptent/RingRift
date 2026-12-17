@@ -137,6 +137,20 @@ describe('App auth routing', () => {
     expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument();
   });
 
+  it.each(['/login', '/register'])(
+    'resumes the requested destination when %s finishes',
+    async (pathname) => {
+      mockedUseAuth.mockReturnValue({ user: { id: 'u1' }, isLoading: false } as any);
+      render(
+        <MemoryRouter initialEntries={[{ pathname, state: { from: '/lobby' } }]}>
+          <App />
+        </MemoryRouter>
+      );
+      expect(await screen.findByTestId('lobby-page')).toBeInTheDocument();
+      expect(screen.queryByTestId('home-page')).toBeNull();
+    }
+  );
+
   it('allows authenticated users to access protected routes', async () => {
     mockedUseAuth.mockReturnValue({ user: { id: 'u1' }, isLoading: false } as any);
 

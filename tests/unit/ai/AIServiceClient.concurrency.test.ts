@@ -1,4 +1,5 @@
-import { AIServiceClient } from '../../../src/server/services/AIServiceClient';
+import { CanonicalReplayEngine } from '../../../src/shared/replay/CanonicalReplayEngine';
+import { AIServiceClient, CircuitBreaker } from '../../../src/server/services/AIServiceClient';
 import { GameState } from '../../../src/shared/types/game';
 import { createCancellationSource } from '../../../src/shared/utils/cancellation';
 import { getConfiguredTotalRingsInPlay } from '../../utils/fixtures';
@@ -154,4 +155,99 @@ describe('AIServiceClient concurrency backpressure', () => {
     expect(mockPost).not.toHaveBeenCalled();
     expect(AIServiceClient.getInFlightRequestsForTest()).toBe(0);
   });
+});
+
+describe('AIServiceClient per-move cancellation', () => {
+  const state = new CanonicalReplayEngine({
+    gameId: 'abort',
+    boardType: 'square8',
+    numPlayers: 2,
+    strictReplay: true,
+  }).getState();
+
+  beforeEach(() => {
+    mockPost.mockClear();
+    AIServiceClient.resetMoveTrafficSnapshotForTest();
+    (AIServiceClient as any).inFlightRequests = 0;
+    (AIServiceClient as any).maxConcurrent = 1;
+  });
+
+  it('skips dispatch when already aborted', async () => {
+    const client = new AIServiceClient();
+    const controller = new AbortController();
+    const reason = new Error('aborted before starting');
+    controller.abort(reason);
+    mockPost.mockResolvedValueOnce({ data: {} });
+    try {
+      await expect(
+        client.getAIMove(state, 1, 7, undefined, undefined, { signal: controller.signal })
+      ).rejects.toBe(reason);
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(AIServiceClient.getMoveTrafficSnapshotForTest().totalRequests).toBe(0);
+    } finally {
+      mockPost.mockReset();
+    }
+  });
+
+  it.each([3, 10])(
+    'propagates the signal for level %d without counting an outage',
+    async (level) => {
+      const client = new AIServiceClient();
+      for (let i = 0; i < 6; i++) {
+        const controller = new AbortController();
+        const reason = new Error('superseded');
+        mockPost.mockImplementationOnce(async () => {
+          controller.abort(reason);
+          throw new Error('transport canceled');
+        });
+        await expect(
+          client.getAIMove(state, 1, level, undefined, undefined, { signal: controller.signal })
+        ).rejects.toBe(reason);
+        expect(mockPost.mock.calls[i][2].signal).toBe(controller.signal);
+        if (level === 10) expect(mockPost.mock.calls[i][2].timeout).toBeGreaterThanOrEqual(90000);
+        expect(AIServiceClient.getInFlightRequestsForTest()).toBe(0);
+      }
+      expect(client.getCircuitBreakerStatus()).toMatchObject({ isOpen: false, failureCount: 0 });
+      expect(AIServiceClient.getMoveTrafficSnapshotForTest().erroredResponses).toBe(0);
+    }
+  );
+
+  it('ignores late success from a transport that lost a race with abort', async () => {
+    const client = new AIServiceClient();
+    const controller = new AbortController();
+    const reason = new Error('no longer needed');
+    mockPost.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return { data: { move: null } };
+    });
+    await expect(
+      client.getAIMove(state, 1, 7, undefined, undefined, { signal: controller.signal })
+    ).rejects.toBe(reason);
+    expect(AIServiceClient.getMoveTrafficSnapshotForTest().successfulResponses).toBe(0);
+  });
+});
+
+it('an aborted half-open request neither heals nor delays the next health trial', async () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(100);
+  try {
+    const breaker = new CircuitBreaker();
+    for (let i = 0; i < 5; i++) {
+      await expect(breaker.execute(() => Promise.reject(new Error('offline')))).rejects.toThrow(
+        'offline'
+      );
+    }
+    now.mockReturnValue(60101);
+    const ctrl = new AbortController();
+    await expect(
+      breaker.execute(async () => {
+        ctrl.abort();
+        throw new Error('aborted probe');
+      }, ctrl.signal)
+    ).rejects.toThrow('aborted probe');
+    expect(breaker.getStatus()).toMatchObject({ state: 'open', failureCount: 5 });
+    await expect(breaker.execute(async () => 'healthy')).resolves.toBe('healthy');
+    expect(breaker.getStatus()).toMatchObject({ state: 'closed', failureCount: 0 });
+  } finally {
+    now.mockRestore();
+  }
 });

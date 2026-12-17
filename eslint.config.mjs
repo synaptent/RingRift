@@ -18,6 +18,7 @@ export default [
       'coverage/**',
       '*.config.js',
       '*.config.ts',
+      '!vite.config.ts',
       '.eslintrc.json',
       'tests/test-environment.js',
       'src/server/ecosystem.prod.config.js',
@@ -30,7 +31,13 @@ export default [
 
   // Project-specific TypeScript/React rules
   {
-    files: ['src/**/*.{ts,tsx,js,jsx}', 'tests/**/*.{ts,tsx,js,jsx}', 'scripts/**/*.ts'],
+    files: [
+      'src/**/*.{ts,tsx,js,jsx}',
+      'tests/**/*.{ts,tsx,js,jsx}',
+      'scripts/**/*.ts',
+      'vite.config.ts',
+      'docs/planning/**/*.ts',
+    ],
     languageOptions: {
       parser: tsParser,
       parserOptions: {

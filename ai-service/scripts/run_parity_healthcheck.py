@@ -43,6 +43,7 @@ if ROOT not in sys.path:
 
 # Contract vectors runner and helpers
 import tests.contracts.test_contract_vectors as contract_vectors  # type: ignore
+from app.game_engine import GameEngine
 from app.utils.progress_reporter import ProgressReporter  # type: ignore
 
 # Plateau snapshot builders (seed plateau parity)
@@ -131,24 +132,11 @@ def run_contract_vectors_suite() -> list[ParityCaseResult]:
     This reuses the existing contract-vector runner module, but instead of
     asserting via pytest it records pass/fail outcomes per vector.
 
-    Vectors with explicit 'skip' field or 'multi_phase' tag are excluded
-    because they require orchestrator-level execution, not single-move testing.
+    Use the same cases as pytest, including explicit multi-step payments.
     """
     results: list[ParityCaseResult] = []
-    all_vectors = contract_vectors.load_all_vectors()
-
-    # Filter out vectors that require orchestrator execution or have known
-    # fixture issues (matching the logic in test_contract_vector pytest test)
-    # Orchestrator-tagged vectors may have expected values that assume a different
-    # phase of turn processing (e.g., before victory check runs) and aren't
-    # suitable for single-move apply_move testing.
-    vectors = [
-        v for v in all_vectors
-        if not v.skip
-        and "multi_phase" not in v.tags
-        and "orchestrator" not in v.tags
-        and v.id not in contract_vectors.KNOWN_FAILING_VECTORS
-    ]
+    runnable = set(contract_vectors.get_runnable_vector_ids())
+    vectors = [v for v in contract_vectors.load_all_vectors() if v.id in runnable]
 
     total_vectors = len(vectors)
     reporter = ProgressReporter(
@@ -161,6 +149,7 @@ def run_contract_vectors_suite() -> list[ParityCaseResult]:
     mismatches_so_far = 0
 
     for idx, vec in enumerate(vectors, start=1):
+        GameEngine.clear_cache()
         validation = contract_vectors.execute_vector(vec)
         if validation.passed:
             results.append(

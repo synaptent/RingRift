@@ -1,5 +1,7 @@
 # RingRift AI Inference Service
 
+> **Not used in production (Dec 2026).** This service only exposes `/move` with five levels, but the game server calls `/ai/move` and the decision endpoints for levels 1-10, so every request failed and fell back to the local heuristic. `docker-compose.production.yml` now runs the full `ai-service` app instead (as staging does).
+
 Minimal AI service for production game server. Serves AI moves without any training infrastructure.
 
 ## Purpose

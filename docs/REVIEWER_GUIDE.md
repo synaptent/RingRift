@@ -29,8 +29,9 @@ npm run play
 ```
 
 This opens the no-account Human-vs-AI sandbox at
-`http://localhost:5173/sandbox?preset=hex8-1h-1ai`. It is the fastest way to
-verify that RingRift is a playable game, not only a rules and training codebase.
+`http://localhost:5173/sandbox?preset=hex8-1h-1ai`. This preset starts the browser client. Check the named opponent
+before play. If remote play is unavailable, a weaker local opponent requires
+consent. A browser-local move cannot establish a neural ladder result.
 
 Read these in order:
 
@@ -92,6 +93,7 @@ Run these before deeper review:
 python3 scripts/check_github_workflows.py
 python3 scripts/check_reviewer_surface.py
 python3 scripts/check_ai_surface.py
+python3 scripts/check_results_evidence.py
 python3 scripts/build_reviewer_packet.py --clean
 bash scripts/check_supported_path.sh
 npm run test:coverage:rules-critical
@@ -127,6 +129,29 @@ Treat these as secondary until needed:
 
 The important distinction is not "delete everything else." It is "do not confuse
 support infrastructure with the proof path."
+
+## Local review on 15 December 2026
+
+The manifests describe the paths and commands reviewed today. The training
+snapshot and its evidence remain dated 12 May 2026. The evidence check fails
+its 30-day freshness limit. The dry-run refresh reports missing metrics for
+hex8_2p, square8_2p and square8_3p on this checkout. It preserves earlier
+numbers when files are missing. Verify all three sources and their provenance
+before revising claims. The reviewer packet now includes every source listed
+in the checked-in evidence manifest. Checkpoints remain external.
+
+For a local AI readiness check, run from the ai-service directory with the
+Python dependencies installed.
+
+```bash
+PYTHONPATH=. OMP_NUM_THREADS=1 RINGRIFT_FORCE_CPU=1 RINGRIFT_USE_PARALLEL_EVAL=false \
+  python3 scripts/check_playable_ladder.py --all-selections --require-full
+```
+
+This queries every selection separately and plays a legal opening for each
+available priority tier. It fails if a two-player hex8 or square8 tier is
+unavailable. Keep experiments in qualify_search.py separate from ordinary
+play. An opening test cannot establish a difficulty ranking.
 
 ## Current Reviewer Risks
 

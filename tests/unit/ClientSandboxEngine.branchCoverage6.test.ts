@@ -311,7 +311,7 @@ describe('ClientSandboxEngine Branch Coverage 6', () => {
       engine.initFromSerializedState(serialized, ['human', 'human'], handler);
 
       const newState = engine.getGameState();
-      expect(newState.currentPhase).toBe('ring_placement');
+      expect(newState.currentPhase).toBe('game_over');
     });
 
     it('uses default AI difficulty when not provided', () => {

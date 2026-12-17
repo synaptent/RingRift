@@ -1,5 +1,14 @@
 {
-  "as_of": "2026-05-12",
+  "as_of": "2026-12-17",
+  "training_as_of": "2026-05-12",
+  "replay_check": {
+    "date": "2026-12-17",
+    "test": "tests/unit/verifySearchPair.test.ts",
+    "format": "legacy-v1",
+    "scope": "Empty-board historical fixtures, reversed seats. Replay agreement only.",
+    "hex8_steps": [140, 148],
+    "square8_steps": [90, 88]
+  },
   "caveats": [
     {
       "id": "multiplayer_elo_formula_pre_dfb3d20c1",

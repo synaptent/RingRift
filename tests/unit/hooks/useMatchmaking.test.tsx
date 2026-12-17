@@ -163,6 +163,70 @@ describe('useMatchmaking', () => {
   });
 
   describe('socket event handling', () => {
+    it('authenticates with the signed-in session and stays connected on a queue update until unmount', () => {
+      localStorage.setItem('token', 'signed-in-session');
+      const { result, unmount } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      expect(jest.requireMock('socket.io-client').io).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ auth: { token: 'signed-in-session' } })
+      );
+      act(() =>
+        eventHandlers['matchmaking-status']({
+          inQueue: true,
+          queuePosition: 1,
+          estimatedWaitTime: 20000,
+          searchCriteria: createPreferences(),
+        })
+      );
+      expect(mockSocket.disconnect).not.toHaveBeenCalled();
+      expect(result.current.isConnecting).toBe(false);
+      unmount();
+      expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:leave');
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+    });
+    it('keeps a connected search through repeated status and tears it down once after match', () => {
+      const { result, unmount } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 2 }));
+      act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 1 }));
+      expect(mockSocket.disconnect).not.toHaveBeenCalled();
+      act(() => eventHandlers['match-found']({ gameId: 'paired' }));
+      unmount();
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockSocket.emit).not.toHaveBeenCalledWith('matchmaking:leave');
+    });
+    it('drops stale status and late match notices after leaving before connection', () => {
+      mockSocket.connected = false;
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      const staleStatus = eventHandlers['matchmaking-status'];
+      const staleFound = eventHandlers['match-found'];
+      act(() => result.current.leaveQueue());
+      act(() => {
+        staleStatus({ inQueue: true });
+        staleFound({ gameId: 'late' });
+      });
+      expect(result.current.isConnecting).toBe(false);
+      expect(result.current.inQueue).toBe(false);
+      expect(result.current.matchFound).toBe(false);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+    });
+    it('does not submit duplicate requests while joining or navigate twice for one match', () => {
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => {
+        result.current.joinQueue(createPreferences());
+        result.current.joinQueue(createPreferences());
+      });
+      expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+      act(() => {
+        eventHandlers['match-found']({ gameId: 'win' });
+        eventHandlers['match-found']({ gameId: 'win' });
+      });
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
+    });
+
     it('should update state when matchmaking-status event is received', () => {
       const { result } = renderHook(() => useMatchmaking());
 

@@ -1,0 +1,168 @@
+import { matchingTier, readLevels } from './aiLevels';
+import type { BoardType, CreateGameRequest } from '../../shared/types/game';
+
+type Mode = 'service' | 'local_heuristic';
+/** Await an explicit choice without blocking the browser or starting a game clock. */
+export function chooseLocalAI(
+  message: string,
+  alternative: string,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  const dialog = document.createElement('dialog');
+  if (!dialog.showModal)
+    return Promise.resolve(!!window.confirm(message + ' Play with weaker local AI?'));
+  dialog.className =
+    'm-auto w-11/12 max-w-sm rounded-xl border border-amber-500/40 bg-slate-900 p-6 text-slate-100 shadow-xl backdrop:bg-black/70';
+  dialog.setAttribute('aria-label', 'Choose AI opponent');
+  const title = document.createElement('h2');
+  title.textContent = 'Choose AI opponent';
+  title.className = 'mb-2 text-lg font-semibold';
+  const copy = document.createElement('p');
+  copy.textContent = message;
+  copy.className = 'mb-4 text-sm leading-relaxed text-slate-200';
+  dialog.append(title, copy);
+  for (const [value, label] of [
+    ['back', alternative],
+    ['local', 'Play with weaker local AI'],
+  ]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.className =
+      'mt-2 block w-full rounded border border-slate-500 px-3 py-2 hover:bg-slate-700 focus:ring-2 focus:ring-amber-300';
+    button.onclick = () => dialog.close(value);
+    dialog.append(button);
+  }
+  return new Promise((resolve) => {
+    const cancel = () => {
+      dialog.onclose = null;
+      dialog.remove();
+      resolve(false);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    dialog.onclose = () => {
+      signal?.removeEventListener('abort', cancel);
+      dialog.remove();
+      resolve(!signal?.aborted && dialog.returnValue === 'local');
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+export async function checkOpponents(
+  board: BoardType,
+  count: number,
+  levels: number[],
+  calibration = false,
+  signal?: AbortSignal
+): Promise<Mode | null> {
+  if (signal?.aborted) return null;
+  if (!levels.length) return 'service';
+  const requested = [...new Set(levels)];
+  const checks = await Promise.all(
+    requested.map(async (level) => {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      const timer = setTimeout(cancel, 20000);
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const data = await readLevels(board, count, controller.signal, level);
+        return (
+          !controller.signal.aborted &&
+          matchingTier(data, board, count, level)?.availability === 'available'
+        );
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+      }
+    })
+  );
+  if (signal?.aborted) return null;
+  const unavailable = requested.filter((_, i) => !checks[i]);
+  if (!unavailable.length) return 'service';
+  if (calibration)
+    throw new Error('The selected AI is unavailable. Calibration requires the full engine.');
+  const accepted = await chooseLocalAI(
+    'Unavailable AI levels for this board and player count — ' +
+      unavailable.join(', ') +
+      '. You can use local heuristics for all AI seats in this game. This opponent has no trained network.',
+    'Back to setup',
+    signal
+  );
+  return accepted ? 'local_heuristic' : null;
+}
+
+export async function prepareAIRequest(
+  request: CreateGameRequest,
+  signal?: AbortSignal
+): Promise<void> {
+  const ai = request.aiOpponents;
+  if (!ai || ai.mode === 'local_heuristic') return;
+  const mode = await checkOpponents(
+    request.boardType,
+    request.maxPlayers,
+    ai.difficulty,
+    request.isCalibrationGame,
+    signal
+  );
+  if (signal?.aborted) return;
+  if (!mode) throw new Error('Game not started. Choose another opponent or try again.');
+  ai.mode = mode;
+}
+
+/** Leaving the board cancels a decision, without authorizing a local move. */
+export class SandboxTurnCancelled extends Error {}
+
+/** One instance per interactive board. Consent follows the AI identity across swaps. */
+export class SandboxOpponents {
+  private readonly local = new Map<string, number>();
+  private pending = new AbortController();
+
+  get signal(): AbortSignal {
+    return this.pending.signal;
+  }
+
+  cancelPending(): void {
+    // A player may return to this board. Keep the consent history.
+    const previous = this.pending;
+    this.pending = new AbortController();
+    previous.abort();
+  }
+
+  constructor(
+    private readonly localOnly = false,
+    private readonly movesPlayed: () => number = () => 0
+  ) {}
+
+  localAfterMove(id: string): number | undefined {
+    return this.localOnly ? 0 : this.local.get(id);
+  }
+
+  async request<T extends { fallbackReason?: string | null }>(
+    id: string,
+    level: number,
+    request: () => Promise<T | null>,
+    legal: (reply: T) => boolean
+  ): Promise<T | null> {
+    const signal = this.signal;
+    while (!this.localOnly && !this.local.has(id)) {
+      const reply = await request();
+      if (signal.aborted) throw new SandboxTurnCancelled();
+      if (reply && !reply.fallbackReason && legal(reply)) return reply;
+      const accepted = await chooseLocalAI(
+        'Level ' +
+          level +
+          ' is unavailable. The turn is paused. Switch this opponent to local heuristics for the rest of the game?',
+        'Retry level ' + level,
+        signal
+      );
+      if (signal.aborted) throw new SandboxTurnCancelled();
+      if (accepted && !this.local.has(id)) this.local.set(id, this.movesPlayed());
+    }
+    return null;
+  }
+}

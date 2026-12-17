@@ -1,35 +1,19 @@
 /**
  * territoryBorders.branchCoverage.test.ts
  *
- * Branch coverage tests for territoryBorders.ts targeting uncovered branches:
- * - getBorderMarkerPositionsForRegion: mode selection
- * - getBorderMarkersRustAligned: empty region, seed finding, Moore expansion
- * - getTerritoryNeighbors: hexagonal, von_neumann, Moore fallback
- * - getMooreNeighbors: hex board returns empty
+ * Branch coverage tests for territoryBorders.ts:
+ * - getBorderMarkerPositionsForRegion: empty region, territory-adjacent
+ *   border markers only (RR-CANON-R145 step 2), no expansion beyond the
+ *   border on any board type
+ * - getTerritoryNeighbors: hexagonal, von_neumann
  * - isValidPositionOnBoard: hex vs square validation
  * - comparePositionsStable: square vs hex sorting
  *
- * COVERAGE ANALYSIS:
- * Lines 160-170: Moore adjacency fallback in getTerritoryNeighbors.
- *   This branch is only reached when territoryAdjacency === 'moore'.
- *   However, NO production board type uses 'moore' for territoryAdjacency:
- *   - square8, square19: 'von_neumann'
- *   - hexagonal: 'hexagonal'
- *   This is defensive code for potential future board types.
- *
- * Line 180: Hex check in getMooreNeighbors.
- *   getMooreNeighbors is ONLY called when board.type !== 'hexagonal' (line 83),
- *   so the condition `if (board.type === 'hexagonal')` can never be true.
- *   This is unreachable defensive code.
- *
- * Maximum achievable branch coverage: ~78.43% (40/51 branches)
- * Unreachable branches: lines 160-170 (Moore fallback), 180 (hex check in getMooreNeighbors)
+ * The Moore fallback in getTerritoryNeighbors is unreachable defensive code:
+ * no production board type uses 'moore' for territoryAdjacency.
  */
 
-import {
-  getBorderMarkerPositionsForRegion,
-  TerritoryBorderOptions,
-} from '../../src/shared/engine/territoryBorders';
+import { getBorderMarkerPositionsForRegion } from '../../src/shared/engine/territoryBorders';
 import type { BoardState, Position, MarkerInfo } from '../../src/shared/engine/types';
 import type { BoardType } from '../../src/shared/types/game';
 import { positionToString } from '../../src/shared/types/game';
@@ -68,45 +52,6 @@ function addMarker(board: BoardState, position: Position, player: number): void 
 
 describe('territoryBorders branch coverage', () => {
   describe('getBorderMarkerPositionsForRegion', () => {
-    describe('mode selection', () => {
-      it('defaults to rust_aligned mode when no options provided', () => {
-        const board = makeBoardState();
-        addMarker(board, pos(1, 0), 1);
-        const region = [pos(0, 0)];
-
-        const result = getBorderMarkerPositionsForRegion(board, region);
-
-        // Should use rust_aligned mode by default
-        expect(result).toHaveLength(1);
-        expect(result[0]).toEqual(pos(1, 0));
-      });
-
-      it('uses rust_aligned mode when explicitly specified', () => {
-        const board = makeBoardState();
-        addMarker(board, pos(1, 0), 1);
-        const region = [pos(0, 0)];
-        const opts: TerritoryBorderOptions = { mode: 'rust_aligned' };
-
-        const result = getBorderMarkerPositionsForRegion(board, region, opts);
-
-        expect(result).toHaveLength(1);
-      });
-
-      it('uses ts_legacy mode when specified', () => {
-        const board = makeBoardState();
-        addMarker(board, pos(1, 0), 1);
-        const region = [pos(0, 0)];
-        const opts: TerritoryBorderOptions = { mode: 'ts_legacy' };
-
-        const result = getBorderMarkerPositionsForRegion(board, region, opts);
-
-        // ts_legacy uses same implementation as rust_aligned
-        expect(result).toHaveLength(1);
-      });
-    });
-  });
-
-  describe('getBorderMarkersRustAligned', () => {
     describe('empty region handling', () => {
       it('returns empty array for empty region', () => {
         const board = makeBoardState();
@@ -168,12 +113,11 @@ describe('territoryBorders branch coverage', () => {
       });
     });
 
-    describe('Moore expansion on square boards', () => {
-      it('expands border via Moore adjacency to connected markers', () => {
+    describe('no expansion beyond the border (RR-CANON-R145)', () => {
+      it('does not follow a marker chain away from the region', () => {
         const board = makeBoardState();
-        // Region at (0,0), marker at (1,0) is adjacent via von_neumann
-        // Marker at (2,0) is connected to (1,0) via Moore
-        // Marker at (2,1) is connected diagonally via Moore
+        // Region at (0,0); (1,0) is the border. (2,0) continues the chain
+        // and (2,1) touches it diagonally: neither is on the region border.
         addMarker(board, pos(1, 0), 1);
         addMarker(board, pos(2, 0), 1);
         addMarker(board, pos(2, 1), 1);
@@ -181,11 +125,10 @@ describe('territoryBorders branch coverage', () => {
 
         const result = getBorderMarkerPositionsForRegion(board, region);
 
-        // Should include all three markers via Moore expansion
-        expect(result).toHaveLength(3);
+        expect(result).toEqual([pos(1, 0)]);
       });
 
-      it('does not expand into region spaces', () => {
+      it('does not include markers inside the region', () => {
         const board = makeBoardState();
         addMarker(board, pos(1, 0), 1);
         addMarker(board, pos(2, 0), 1); // This is inside region
@@ -194,23 +137,20 @@ describe('territoryBorders branch coverage', () => {
 
         const result = getBorderMarkerPositionsForRegion(board, region);
 
-        // (2,0) should not be in result
-        expect(result.find((p) => p.x === 2 && p.y === 0)).toBeUndefined();
+        // (1,0) and (3,0) are border; (2,0) is interior.
+        expect(result).toEqual([pos(1, 0), pos(3, 0)]);
       });
 
-      it('skips already visited positions during expansion', () => {
+      it('excludes a diagonal corner marker of the border', () => {
         const board = makeBoardState();
-        // Create a cycle of markers
         addMarker(board, pos(1, 0), 1);
-        addMarker(board, pos(1, 1), 1);
+        addMarker(board, pos(1, 1), 1); // diagonal to (0,0): not border
         addMarker(board, pos(0, 1), 1);
-        // (0,1) is adjacent to starting region and to (1,1) and (1,0)
         const region = [pos(0, 0)];
 
         const result = getBorderMarkerPositionsForRegion(board, region);
 
-        // Should find all 3 markers without infinite loop
-        expect(result).toHaveLength(3);
+        expect(result).toEqual([pos(1, 0), pos(0, 1)]);
       });
 
       it('handles marker at edge of board', () => {
@@ -221,8 +161,7 @@ describe('territoryBorders branch coverage', () => {
 
         const result = getBorderMarkerPositionsForRegion(board, region);
 
-        // Should find both markers
-        expect(result.length).toBeGreaterThanOrEqual(1);
+        expect(result).toEqual([pos(3, 0)]);
       });
     });
 
@@ -280,53 +219,34 @@ describe('territoryBorders branch coverage', () => {
 
         const result = getBorderMarkerPositionsForRegion(board, region);
 
-        // (1,1) and (0,2) are von_neumann adjacent
-        // (2,2) is only diagonally adjacent but can be reached via Moore expansion
-        expect(result.some((p) => p.x === 1 && p.y === 1)).toBe(true);
-        expect(result.some((p) => p.x === 0 && p.y === 2)).toBe(true);
+        // (1,1) and (0,2) are von_neumann adjacent; (2,2) is not border.
+        expect(result).toEqual([pos(1, 1), pos(0, 2)]);
       });
-    });
-
-    describe('Moore adjacency fallback', () => {
-      // The Moore fallback is used when territoryAdjacency is 'moore'
-      // But all current board configs use 'von_neumann' or 'hexagonal'
-      // This branch is covered by the expansion logic which uses Moore
     });
   });
 
-  describe('getMooreNeighbors', () => {
-    it('returns empty for hex boards', () => {
+  describe('hex boards (both hex8 and hexagonal) are border-only', () => {
+    it('does not reach a second-ring hex marker on hexagonal', () => {
       // Size = bounding box = 2*radius + 1. size=9 means radius=4.
       const board = makeBoardState({ type: 'hexagonal' as BoardType, size: 9 });
       addMarker(board, pos(1, 0, -1), 1);
-      addMarker(board, pos(1, 1, -2), 1); // Would be Moore neighbor
+      addMarker(board, pos(1, 1, -2), 1); // not adjacent to (0,0,0)
       const region = [pos(0, 0, 0)];
 
       const result = getBorderMarkerPositionsForRegion(board, region);
 
-      // Only direct hex adjacency found, no Moore expansion
-      expect(result).toHaveLength(1);
+      expect(result).toEqual([pos(1, 0, -1)]);
     });
 
-    it('returns 8 neighbors for square boards', () => {
-      const board = makeBoardState();
-      // Place markers in all 8 Moore directions around (3,3)
-      addMarker(board, pos(2, 2), 1); // NW
-      addMarker(board, pos(3, 2), 1); // N
-      addMarker(board, pos(4, 2), 1); // NE
-      addMarker(board, pos(4, 3), 1); // E
-      addMarker(board, pos(4, 4), 1); // SE
-      addMarker(board, pos(3, 4), 1); // S
-      addMarker(board, pos(2, 4), 1); // SW
-      addMarker(board, pos(2, 3), 1); // W
-      // Seed with direct adjacency marker
-      addMarker(board, pos(1, 3), 1); // West of region
-      const region = [pos(0, 3)];
+    it('does not reach a second-ring hex marker on hex8', () => {
+      const board = makeBoardState({ type: 'hex8' as BoardType, size: 9 });
+      addMarker(board, pos(1, 0, -1), 1);
+      addMarker(board, pos(1, 1, -2), 1); // not adjacent to (0,0,0)
+      const region = [pos(0, 0, 0)];
 
       const result = getBorderMarkerPositionsForRegion(board, region);
 
-      // All markers should be found via Moore expansion chain
-      expect(result.length).toBeGreaterThan(1);
+      expect(result).toEqual([pos(1, 0, -1)]);
     });
   });
 
@@ -398,17 +318,16 @@ describe('territoryBorders branch coverage', () => {
   describe('comparePositionsStable (sorting)', () => {
     it('sorts square positions in row-major order (y then x)', () => {
       const board = makeBoardState();
-      addMarker(board, pos(2, 0), 1);
-      addMarker(board, pos(0, 1), 1);
+      addMarker(board, pos(2, 1), 1);
+      addMarker(board, pos(1, 2), 1);
       addMarker(board, pos(1, 0), 1);
-      const region = [pos(0, 0)];
+      addMarker(board, pos(0, 1), 1);
+      const region = [pos(1, 1)];
 
       const result = getBorderMarkerPositionsForRegion(board, region);
 
-      // Should be sorted: (1,0), (2,0), (0,1)
-      expect(result[0]).toEqual(pos(1, 0));
-      expect(result[1]).toEqual(pos(2, 0));
-      expect(result[2]).toEqual(pos(0, 1));
+      // Should be sorted row-major: (1,0), (0,1), (2,1), (1,2)
+      expect(result).toEqual([pos(1, 0), pos(0, 1), pos(2, 1), pos(1, 2)]);
     });
 
     it('sorts hex positions in cube-lexicographic order (x, y, z)', () => {
@@ -463,13 +382,13 @@ describe('territoryBorders branch coverage', () => {
       // Surround region with markers
       addMarker(board, pos(1, 0), 1);
       addMarker(board, pos(0, 1), 1);
-      addMarker(board, pos(1, 1), 1);
+      addMarker(board, pos(1, 1), 1); // diagonal: not border
       const region = [pos(0, 0)];
 
       const result = getBorderMarkerPositionsForRegion(board, region);
 
-      // Should find all adjacent markers
-      expect(result).toHaveLength(3);
+      // Only the two orthogonal border markers
+      expect(result).toHaveLength(2);
     });
 
     it('handles large region with scattered markers', () => {

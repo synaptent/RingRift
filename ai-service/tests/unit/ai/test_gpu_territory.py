@@ -515,3 +515,36 @@ class TestTerritoryEdgeCases:
         compute_territory_batch(state)
 
         # Should complete without error
+
+
+# =============================================================================
+# RR-CANON-R145 step 2: border-only marker collapse
+# =============================================================================
+
+
+class TestBorderOnlyMarkerCollapse:
+    """Only territory-adjacent border markers collapse (mirrors CPU/TS)."""
+
+    def test_corner_region_collapses_only_its_two_border_markers(self, device):
+        state = create_test_state(1, 8, 3, device)
+        # P2 markers enclose (0,0); a P2 chain runs along row 0; a P3 marker
+        # touches the chain diagonally. (y, x) indexing.
+        place_marker(state, 0, 0, 1, owner=2)
+        place_marker(state, 0, 1, 0, owner=2)
+        for x in range(2, 8):
+            place_marker(state, 0, 0, x, owner=2)
+        place_marker(state, 0, 1, 2, owner=3)
+        place_stack(state, 0, 6, 6, owner=1, height=2)
+        place_stack(state, 0, 3, 6, owner=2, height=1)
+        place_stack(state, 0, 6, 3, owner=3, height=1)
+
+        compute_territory_batch(state, current_player_only=True)
+
+        assert bool(state.is_collapsed[0, 0, 0])
+        assert bool(state.is_collapsed[0, 0, 1])
+        assert bool(state.is_collapsed[0, 1, 0])
+        assert int(state.territory_count[0, 1]) == 3
+        for x in range(2, 8):
+            assert int(state.marker_owner[0, 0, x]) == 2
+            assert not bool(state.is_collapsed[0, 0, x])
+        assert int(state.marker_owner[0, 1, 2]) == 3

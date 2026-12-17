@@ -83,8 +83,8 @@ describe('Scenario: Complex Chain Captures (FAQ 15.3.1, 15.3.2)', () => {
       boardManager.setStack(s.pos, stack, gameState.board);
     }
 
-    // Force capture phase
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
   }
 

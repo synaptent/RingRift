@@ -166,9 +166,8 @@ describe('GameEngine cyclic capture scenarios (square19)', () => {
     const gameState = engine.gameState as any;
     const boardManager = engine.boardManager as any;
 
-    // Force capture phase and correct current player so RuleEngine will
-    // accept an overtaking_capture move.
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     // Inner targets (Player 2) - cap=2, height=2.

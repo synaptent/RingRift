@@ -1,0 +1,127 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { listGuestGames, type GuestGameSummary } from '../services/LocalGameStorage';
+import { loadGuestReview } from '../services/gameReview';
+import { GameReviewDialog } from './GameReviewDialog';
+import { Dialog } from './ui/Dialog';
+import { Button } from './ui/Button';
+
+const PAGE = 8;
+export function GuestReplays() {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const [games, setGames] = useState<GuestGameSummary[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const close = useCallback(() => {
+    setOpen(false);
+    setPage(0);
+    setGames(null);
+    setFailed(false);
+  }, []);
+  const back = useCallback(() => setSelected(null), []);
+  const load = useCallback(() => loadGuestReview(selected!), [selected]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setGames(null);
+    setFailed(false);
+    void listGuestGames(page * PAGE, PAGE + 1).then(
+      (rows) => {
+        if (active) setGames(rows);
+      },
+      () => {
+        if (active) setFailed(true);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [open, page]);
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="mt-2 text-sm text-emerald-300 underline underline-offset-4 hover:text-emerald-100"
+      >
+        Saved on this device
+      </button>
+      {selected !== null ? (
+        <GameReviewDialog load={load} onBack={back} backLabel="Back to saves" offline />
+      ) : (
+        <Dialog
+          isOpen={open}
+          onClose={close}
+          labelledBy="guest-saves-title"
+          initialFocusRef={title}
+          className="mx-3 max-h-[90dvh] w-full max-w-md overflow-auto rounded-2xl border border-slate-700 bg-slate-950 text-slate-100 shadow-xl"
+        >
+          <div className="p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="guest-saves-title" ref={title} tabIndex={-1} className="font-semibold">
+                Saved on this device
+              </h2>
+              <Button size="sm" variant="secondary" onClick={close}>
+                Close
+              </Button>
+            </div>
+            <p className="my-3 text-sm text-slate-300">
+              Guest games stay in this browser. Anyone using this browser profile can review them.
+              Clearing site data removes them.
+            </p>
+            {failed ? (
+              <p role="alert">This browser could not open the saved games.</p>
+            ) : !games ? (
+              <p role="status">Finding saved games…</p>
+            ) : games.length === 0 ? (
+              <p role="status">No guest games saved here yet.</p>
+            ) : (
+              <ul className="space-y-2">
+                {games.slice(0, PAGE).map((game) => (
+                  <li key={game.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSelected(game.id)}
+                      className="flex w-full flex-col items-start rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-left hover:border-emerald-400"
+                    >
+                      <span className="text-sm font-semibold">
+                        Review {game.boardType} · {game.numPlayers} players
+                      </span>
+                      <span className="text-xs text-slate-300">
+                        {new Date(game.createdAt).toLocaleString()} · {game.totalMoves}{' '}
+                        {game.totalMoves === 1 ? 'action' : 'actions'}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(page > 0 || (games?.length ?? 0) > PAGE) && (
+              <div className="mt-3 flex justify-between">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setPage((n) => n - 1)}
+                  disabled={!page}
+                >
+                  Newer
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setPage((n) => n + 1)}
+                  disabled={!games || games.length <= PAGE}
+                >
+                  Older
+                </Button>
+              </div>
+            )}
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}

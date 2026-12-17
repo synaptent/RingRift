@@ -1,9 +1,11 @@
+import { randomUUID } from 'crypto';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from './GameSession';
 import { PythonRulesClient } from '../services/PythonRulesClient';
 import { getCacheService } from '../cache/redis';
 import { logger } from '../utils/logger';
 import { getMetricsService } from '../services/MetricsService';
+import { globalAIEngine } from './ai/AIEngine';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
 
 /**
@@ -16,6 +18,7 @@ interface SessionEntry {
 }
 
 export class GameSessionManager {
+  private draining = false;
   private sessions: Map<string, SessionEntry> = new Map();
   private pythonRulesClient: PythonRulesClient;
   private cleanupIntervalHandle: NodeJS.Timeout | null = null;
@@ -92,7 +95,20 @@ export class GameSessionManager {
           getMetricsService().updateGameSessionStatusCurrent(snapshot.kind, null);
         }
 
+        // Stop the session's watchdog, decision and clock timers; evicting
+        // without this left them running and holding the session in memory.
+        try {
+          entry.session.terminate('session_cleanup');
+        } catch (err) {
+          logger.warn('Error terminating evicted session', {
+            gameId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         this.sessions.delete(gameId);
+        // AI seats are keyed by game id in the shared engine; drop them with
+        // the session so they cannot accumulate.
+        globalAIEngine.clearGame(gameId);
         evictedCount++;
 
         logger.info('Evicted stale game session', {
@@ -111,13 +127,38 @@ export class GameSessionManager {
     }
   }
 
-  public async getOrCreateSession(gameId: string): Promise<GameSession> {
-    const existing = this.sessions.get(gameId);
-    if (existing) {
-      // Update last activity time on access
-      existing.lastActivityAt = Date.now();
-      return existing.session;
+  /** Abort searches, then let active game writes finish and release Redis
+   * locks while the database and cache are still connected. */
+  public async shutdown(): Promise<void> {
+    this.draining = true;
+    this.stopCleanupInterval();
+    const saves: Array<() => Promise<void>> = [];
+    for (const { session } of this.sessions.values()) {
+      const save = session.suspendForRestart();
+      if (save) saves.push(save);
     }
+    await Promise.all(this.localLockTails.values());
+    let failures = 0;
+    for (const save of saves) {
+      try {
+        await save();
+      } catch (error) {
+        ++failures;
+        logger.error('Failed to checkpoint a running clock', { error });
+      }
+    }
+    this.sessions.clear();
+    if (failures) throw new Error('Could not save ' + failures + ' active clock(s) at shutdown');
+  }
+
+  private assertRunning(): void {
+    if (this.draining) throw new Error('Game server is shutting down');
+  }
+
+  public async getOrCreateSession(gameId: string): Promise<GameSession> {
+    this.assertRunning();
+    const existing = this.getSession(gameId);
+    if (existing) return existing;
 
     // Create a bound lock function for this specific game
     const withLockForGame = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -133,6 +174,10 @@ export class GameSessionManager {
     );
 
     await session.initialize();
+    if (this.draining) {
+      session.suspendForRestart();
+      throw new Error('Game server is shutting down');
+    }
 
     const entry: SessionEntry = {
       session,
@@ -143,14 +188,65 @@ export class GameSessionManager {
     return session;
   }
 
+  /**
+   * Re-read a waiting game's seats after a player joined over HTTP.
+   *
+   * The creator's page opens a session holding only player 1; the opponent
+   * then takes a seat through the join route, but the cached session never
+   * re-read seats, so the game stayed 'waiting' and every move failed with
+   * "Game is not active". A waiting session is rebuilt from the database,
+   * which starts the game once all seats are filled, and the new state is
+   * sent to everyone already in the room. Sessions of started games are left
+   * alone.
+   */
+  public async refreshSeatsAfterJoin(
+    gameId: string,
+    closed = false,
+    beforeRefresh?: () => Promise<void>
+  ): Promise<GameSession | undefined> {
+    return this.withGameLock(gameId, async () => {
+      // A join already holding this lock must finish registering its socket
+      // before HTTP leave revokes subscriptions and publishes the new seats.
+      if (beforeRefresh) await beforeRefresh();
+      const existing = this.sessions.get(gameId);
+      if (!existing) {
+        return undefined;
+      }
+      if (existing.session.getGameState().gameStatus !== 'waiting') {
+        return existing.session;
+      }
+      existing.session.terminate('session_cleanup');
+      this.removeSession(gameId);
+      if (closed) return undefined;
+      const fresh = await this.getOrCreateSession(gameId);
+      await fresh.broadcastCurrentState();
+      return fresh;
+    });
+  }
+
   public getSession(gameId: string): GameSession | undefined {
     const entry = this.sessions.get(gameId);
+    // Failed writes leave a speculative board in the now-terminated engine.
+    // Reload only through getOrCreateSession under the game lock.
+    if (entry?.session.needsReload) {
+      this.removeSession(gameId);
+      return undefined;
+    }
     if (entry) {
       // Update last activity time on access
       entry.lastActivityAt = Date.now();
       return entry.session;
     }
     return undefined;
+  }
+
+  /**
+   * Whether a session exists, without counting as activity (getSession
+   * refreshes lastActivityAt, so housekeeping that polled it kept every
+   * session alive forever).
+   */
+  public hasSession(gameId: string): boolean {
+    return this.sessions.has(gameId);
   }
 
   public removeSession(gameId: string): void {
@@ -175,6 +271,7 @@ export class GameSessionManager {
     }
 
     this.sessions.delete(gameId);
+    globalAIEngine.clearGame(gameId);
   }
 
   /**
@@ -195,52 +292,116 @@ export class GameSessionManager {
     }
   }
 
+  /** Per-game queue of holders in this process (works with or without Redis). */
+  private readonly localLockTails = new Map<string, Promise<void>>();
+  /** Redis lock TTL; a heartbeat keeps it alive while the holder runs. */
+  public lockTtlSeconds = 15;
   /**
-   * Execute an operation with a distributed lock on the gameId.
-   * This prevents race conditions where multiple requests (e.g. concurrent moves)
-   * attempt to modify the game state simultaneously.
+   * How long a caller waits for the lock before "Game is busy". Strong AI
+   * turns run under the lock for up to ~90 s, so this has to outlast them
+   * (it was ~6.75 s, so a resign or reconnect during a level-8+ AI turn
+   * failed).
+   */
+  public lockMaxWaitMs = 120_000;
+
+  /**
+   * Execute an operation holding the game's lock.
    *
-   * P0 FIX (2026-01-11): Increased TTL from 5s to 15s to handle complex operations
-   * that involve Python parity checks, database persistence, and broadcasting.
-   * Operations typically complete in 100-500ms, but network issues or database
-   * latency can occasionally extend this. The 15s TTL provides safety margin
-   * while still preventing deadlocks from crashed processes.
+   * - In this process, holders of the same game run one at a time (a queue),
+   *   also when Redis is absent (before: no lock at all).
+   * - Across processes, a Redis lock with a per-holder token: released only
+   *   by its holder, and extended by a heartbeat while the operation runs
+   *   (before: a 15 s TTL that strong AI turns outlived, after which other
+   *   operations ran concurrently, and an unconditional DEL that could free
+   *   another holder's lock).
+   *
+   * Not re-entrant: a nested call for the same game waits (and, under Redis,
+   * always did). The only in-session user is the decision-timeout timer,
+   * which must queue behind a running holder, not slip past it.
    */
   public async withGameLock<T>(gameId: string, operation: () => Promise<T>): Promise<T> {
+    this.assertRunning();
+    const previous = this.localLockTails.get(gameId) ?? Promise.resolve();
+    let releaseLocal!: () => void;
+    const mine = new Promise<void>((resolve) => (releaseLocal = resolve));
+    const tail = previous.then(() => mine);
+    this.localLockTails.set(gameId, tail);
+
+    try {
+      await this.waitForLocalTurn(previous, gameId);
+      this.assertRunning();
+      return await this.withRedisLock(gameId, operation);
+    } finally {
+      releaseLocal();
+      // Drop the queue entry only once everyone ahead has finished too: a
+      // waiter that timed out must not let the next caller skip a holder
+      // that is still running.
+      void tail.then(() => {
+        if (this.localLockTails.get(gameId) === tail) {
+          this.localLockTails.delete(gameId);
+        }
+      });
+    }
+  }
+
+  private async waitForLocalTurn(previous: Promise<void>, gameId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        getMetricsService().recordLockAcquisition('failed');
+        reject(new Error('Game is busy, please try again'));
+      }, this.lockMaxWaitMs);
+    });
+    try {
+      await Promise.race([previous, timeout]);
+    } catch (err) {
+      logger.warn('Timed out waiting for the game lock in this process', { gameId });
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async withRedisLock<T>(gameId: string, operation: () => Promise<T>): Promise<T> {
     const cacheService = getCacheService();
     const metrics = getMetricsService();
 
-    // If Redis is not available, fall back to executing without a lock.
-    // This degrades gracefully but reintroduces race condition risks.
     if (!cacheService) {
-      logger.warn('Redis not available for locking, proceeding without lock', { gameId });
+      // No Redis: the in-process queue above is the only lock.
       return operation();
     }
 
     const lockKey = `lock:game:${gameId}`;
-    // P0 FIX: Increased from 5s to 15s to prevent lock expiration during
-    // complex operations (Python rules calls, DB persistence, broadcasts).
-    const ttlSeconds = 15;
-    const maxRetries = 8; // More retries with longer wait between
+    const ttlSeconds = this.lockTtlSeconds;
+    const token = randomUUID();
+    const deadline = Date.now() + this.lockMaxWaitMs;
     const retryDelayMs = 250;
 
-    for (let i = 0; i < maxRetries; i++) {
-      const acquired = await cacheService.acquireLock(lockKey, ttlSeconds);
+    for (let i = 0; ; i++) {
+      this.assertRunning();
+      const acquired = await cacheService.acquireLock(lockKey, ttlSeconds, token);
       if (acquired) {
         // Record acquisition outcome: 'acquired' on first try, 'contention' if retries were needed
         metrics.recordLockAcquisition(i === 0 ? 'acquired' : 'contention');
 
+        const heartbeat = setInterval(
+          () => {
+            void cacheService.extendLock(lockKey, token, ttlSeconds).then((ok) => {
+              if (!ok) {
+                logger.warn('Lost the game lock while holding it', { gameId });
+              }
+            });
+          },
+          Math.max(10, (ttlSeconds * 1000) / 3)
+        );
         const startTime = Date.now();
         try {
+          this.assertRunning();
           const result = await operation();
           const elapsed = Date.now() - startTime;
-
-          // Record lock hold duration
           metrics.recordLockHoldDuration(elapsed);
-
-          // Warn if operation took more than 50% of TTL
           if (elapsed > ttlSeconds * 500) {
-            logger.warn('Game lock operation took significant time', {
+            logger.info('Long game lock hold (kept alive by heartbeat)', {
               gameId,
               elapsedMs: elapsed,
               ttlSeconds,
@@ -248,19 +409,20 @@ export class GameSessionManager {
           }
           return result;
         } finally {
-          await cacheService.releaseLock(lockKey);
+          clearInterval(heartbeat);
+          await cacheService.releaseLock(lockKey, token);
         }
       }
 
       // Record retry attempt (contention)
       metrics.recordLockContentionRetry();
-
-      // Wait before retrying with exponential backoff
+      if (Date.now() >= deadline) {
+        break;
+      }
       const backoffDelay = retryDelayMs * Math.min(2 ** i, 4);
       await new Promise((resolve) => setTimeout(resolve, backoffDelay));
     }
 
-    // Record failed acquisition
     metrics.recordLockAcquisition('failed');
     throw new Error('Game is busy, please try again');
   }

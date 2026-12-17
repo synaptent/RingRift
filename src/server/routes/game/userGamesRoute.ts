@@ -1,10 +1,11 @@
+import { readGameSnapshot, replayMetadata } from '../../services/replayMetadata';
 import { Router, Response } from 'express';
 import { Prisma, GameStatus as PrismaGameStatus } from '@prisma/client';
 import { getDatabaseClient, withQueryTimeoutStrict } from '../../database/connection';
-import { AuthenticatedRequest } from '../../middleware/auth';
+import { AuthenticatedRequest, getAuthUserId } from '../../middleware/auth';
 import { createError, asyncHandler } from '../../middleware/errorHandler';
 import { ErrorCodes } from '../../errors';
-import { UUIDSchema } from '../../../shared/validation/schemas';
+import { DatabaseIdSchema } from '../../../shared/validation/schemas';
 import { BoardType, GameStatus } from '../../../shared/types/game';
 import { getDisplayUsername } from '../user';
 
@@ -110,7 +111,7 @@ export function registerUserGamesRoute(router: Router): void {
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const { userId } = req.params;
 
-      const userIdResult = UUIDSchema.safeParse(userId);
+      const userIdResult = DatabaseIdSchema.safeParse(userId);
       if (!userIdResult.success) {
         throw createError('Invalid user ID format', 400, 'INVALID_USER_ID');
       }
@@ -146,6 +147,7 @@ export function registerUserGamesRoute(router: Router): void {
       }
 
       const whereClause: Prisma.GameWhereInput = {
+        ...(getAuthUserId(req) !== userId && { allowSpectators: true }),
         OR: [
           { player1Id: userId },
           { player2Id: userId },
@@ -190,27 +192,18 @@ export function registerUserGamesRoute(router: Router): void {
           game.player3Id,
           game.player4Id,
         ].filter(Boolean);
-        const playerCount = participantIds.length;
-
-        let resultReason: string | undefined;
-        const gameRecord = game as typeof game & {
-          finalState?: Prisma.JsonObject | null;
-          recordMetadata?: (Prisma.JsonObject & { source?: string }) | null;
-          outcome?: string | null;
-          isRated?: boolean;
-        };
-        if (
-          game.status === PrismaGameStatus.completed ||
-          game.status === PrismaGameStatus.abandoned ||
-          (game.status as string) === 'finished'
-        ) {
-          const finalState = gameRecord.finalState;
-          const gameResult = (finalState?.gameResult ?? null) as { reason?: string } | null;
-          if (gameResult && typeof gameResult.reason === 'string') {
-            resultReason = gameResult.reason;
-          }
-        }
-
+        const snapshot = readGameSnapshot(game.gameState);
+        const ai = (snapshot.aiOpponents as { count?: number } | undefined)?.count;
+        const playerCount = Math.min(
+          game.maxPlayers,
+          participantIds.length +
+            (typeof ai === 'number' && Number.isInteger(ai) && ai > 0 ? ai : 0)
+        );
+        const metadata = replayMetadata({ ...game, gameState: snapshot });
+        const result = 'result' in metadata ? metadata.result : undefined;
+        const resultReason = result?.reason;
+        const winnerSeat = result?.winner;
+        const gameRecord = game as typeof game & { recordMetadata?: Prisma.JsonObject | null };
         const recordMetadata = gameRecord.recordMetadata;
         const source =
           recordMetadata && typeof recordMetadata.source === 'string'
@@ -228,6 +221,7 @@ export function registerUserGamesRoute(router: Router): void {
           numPlayers: playerCount,
           maxPlayers: game.maxPlayers,
           winnerId: game.winnerId,
+          ...(winnerSeat != null && { winnerSeat }),
           winnerName: game.winner ? getDisplayUsername(game.winner.username) : null,
           createdAt: game.createdAt.toISOString(),
           endedAt: game.endedAt?.toISOString() || null,

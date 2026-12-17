@@ -1,13 +1,19 @@
-import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { WaitingRoom } from '../components/backend/WaitingRoom';
+import { loadOnlineReview } from '../services/gameReview';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
+import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
 import { Button } from '../components/ui/Button';
 import { StatusBanner } from '../components/ui/StatusBanner';
+import { OpponentNotice } from '../components/OpponentNotice';
+import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
+import { PlayerClockRow } from '../components/GameHUD';
 import { BackendBoardSection } from '../components/backend/BackendBoardSection';
 import { BackendGameSidebar } from '../components/backend/BackendGameSidebar';
 import {
@@ -70,10 +76,11 @@ function getAIDifficultyLabel(difficulty: number): { label: string; color: strin
 }
 
 function renderGameHeader(gameState: GameState) {
-  const playerSummary = gameState.players
+  const playerSummary = [...gameState.players]
     .sort((a, b) => a.playerNumber - b.playerNumber)
     .map((p) => {
       if (p.type === 'ai') {
+        if (p.aiProfile?.mode === 'local_heuristic') return 'Weaker local AI';
         const difficulty = p.aiProfile?.difficulty ?? p.aiDifficulty ?? 5;
         const diffLabel = getAIDifficultyLabel(difficulty);
         return `${p.username || `AI-${p.playerNumber}`} (AI ${diffLabel.label} Lv${difficulty})`;
@@ -98,42 +105,6 @@ function renderGameHeader(gameState: GameState) {
   );
 }
 
-function InviteLinkBanner({ inviteCode }: { inviteCode: string }) {
-  const [copied, setCopied] = useState(false);
-  const inviteUrl = `${window.location.origin}/join/${inviteCode}`;
-
-  const handleCopy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      const textArea = document.createElement('textarea');
-      textArea.value = inviteUrl;
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textArea);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  }, [inviteUrl]);
-
-  return (
-    <div className="mt-4 p-4 bg-slate-800/70 rounded-xl border border-emerald-500/30 max-w-lg">
-      <p className="text-sm text-slate-300 mb-2">Share this link to invite a friend:</p>
-      <div className="flex items-center gap-2">
-        <code className="flex-1 px-3 py-2 bg-slate-900 rounded text-sm text-emerald-300 truncate">
-          {inviteUrl}
-        </code>
-        <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
-          {copied ? 'Copied!' : 'Copy'}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export interface BackendGameHostProps {
   /** Game id from the route (e.g. /game/:gameId or /spectate/:gameId) */
   gameId: string;
@@ -151,10 +122,9 @@ export interface BackendGameHostProps {
  */
 export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeGameId }) => {
   const navigate = useNavigate();
-  const location = useLocation();
   const { user } = useAuth();
-  const inviteCode = (location.state as { inviteCode?: string } | null)?.inviteCode;
   const {
+    respondToAIFallback,
     pendingRematchRequest,
     requestRematch,
     acceptRematch,
@@ -176,10 +146,11 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     validMoves,
     victoryState,
     decisionAutoResolved,
+    aiFallback,
     decisionPhaseTimeoutWarning,
     evaluationHistory,
   } = useGameState();
-  const { submitMove } = useGameActions();
+  const { submitMove, submitMoveById } = useGameActions();
   const { messages: backendChatMessages, sendMessage: sendChatMessage } = useChatMessages();
 
   // Move animations - auto-detects moves from game state changes
@@ -273,26 +244,16 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
   // Help / controls overlay
   const [showBoardControls, setShowBoardControls] = useState(false);
 
-  // Recovery choice dialog state for overlength recovery lines
-  const [recoveryChoiceDialogOpen, setRecoveryChoiceDialogOpen] = useState(false);
-  const recoveryChoiceResolverRef = useRef<((choice: 'option1' | 'option2' | null) => void) | null>(
-    null
+  const { recoveryChoices, requestRecoveryChoice, resolveRecoveryChoice } = useRecoveryChoice(
+    routeGameId,
+    [
+      connectionStatus,
+      gameState?.gameStatus,
+      gameState?.currentPlayer,
+      gameState?.currentPhase,
+      gameState?.moveHistory?.length,
+    ].join('|')
   );
-
-  const requestRecoveryChoice = useCallback(
-    () =>
-      new Promise<'option1' | 'option2' | null>((resolve) => {
-        recoveryChoiceResolverRef.current = resolve;
-        setRecoveryChoiceDialogOpen(true);
-      }),
-    []
-  );
-
-  const resolveRecoveryChoice = useCallback((choice: 'option1' | 'option2' | null) => {
-    recoveryChoiceResolverRef.current?.(choice);
-    recoveryChoiceResolverRef.current = null;
-    setRecoveryChoiceDialogOpen(false);
-  }, []);
 
   // Sidebar density: keep advanced diagnostics available without overwhelming
   // new players. Persist preference locally per browser.
@@ -463,7 +424,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
   );
   const currentPlayerName =
     currentPlayerForAnnouncements?.username || `Player ${gameState?.currentPlayer ?? 1}`;
-  const isLocalPlayerTurn = currentPlayerForAnnouncements?.id === user?.id;
+  const playing = gameState?.gameStatus === 'active' && !victoryState;
 
   // Map victory reason to the type expected by GameAnnouncements
   const mapVictoryCondition = (
@@ -481,9 +442,11 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
 
   // Use the automatic game state announcements hook
   useGameStateAnnouncements({
-    currentPlayerName,
-    isYourTurn: isLocalPlayerTurn,
-    phase: gameState?.currentPhase,
+    ...(playing && {
+      currentPlayerName,
+      isYourTurn: currentPlayerForAnnouncements?.id === user?.id,
+      phase: gameState.currentPhase,
+    }),
     previousPhase: undefined, // Let the hook track this internally
     phaseDescription: undefined,
     timeRemaining: reconciledDecisionTimeRemainingMs,
@@ -504,7 +467,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
   const myPlayer = gameState?.players.find((p) => p.id === user?.id);
   const isPlayer = !!myPlayer;
-  const isMyTurn = currentPlayer?.id === user?.id;
+  const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
   // AI think time tracking - show progress when AI is thinking
   const [aiThinkingStartedAt, setAiThinkingStartedAt] = useState<number | null>(null);
@@ -514,11 +477,12 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     if (!gameState || gameState.gameStatus !== 'active') return false;
     if (!currentPlayer) return false;
     // Check if current player is AI type
-    if (currentPlayer.type !== 'ai') return false;
+    if (currentPlayer.type !== 'ai' || currentPlayer.aiProfile?.mode === 'local_heuristic')
+      return false;
     // Don't show think time during pending human decisions
-    if (pendingChoice) return false;
+    if (pendingChoice || aiFallback?.offerId) return false;
     return true;
-  }, [gameState, currentPlayer, pendingChoice]);
+  }, [gameState, currentPlayer, pendingChoice, aiFallback]);
 
   // Get AI player info for display
   const aiPlayerInfo = useMemo(() => {
@@ -592,7 +556,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
   })();
 
   const getInstruction = () => {
-    if (!gameState || !currentPlayer) return undefined;
+    if (!playing || !gameState || !currentPlayer) return undefined;
     if (!isPlayer) {
       return `Spectating: ${currentPlayer.username || `Player ${currentPlayer.playerNumber}`}'s turn`;
     }
@@ -852,6 +816,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     setSelected,
     setValidTargets,
     submitMove,
+    submitMoveById,
     isPlayer,
     isConnectionActive,
     isMyTurn,
@@ -893,7 +858,12 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
         }
       }
 
-      if (event.key === 'Enter') {
+      // Enter on Help, Cancel or any other focused control must keep
+      // its native action. The board handles its own focused cells.
+      if (
+        event.key === 'Enter' &&
+        (target === document.body || target === document.documentElement)
+      ) {
         event.preventDefault();
         confirmPendingRingPlacement();
       } else if (event.key === 'Escape') {
@@ -961,7 +931,6 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
       <div className="container mx-auto px-4 py-8">
         <h1 className="text-2xl font-bold mb-2">Connecting to game…</h1>
         <p className="text-sm text-gray-500">Game ID: {routeGameId}</p>
-        {inviteCode && <InviteLinkBanner inviteCode={inviteCode} />}
       </div>
     );
   }
@@ -1020,6 +989,30 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
 
   const board = gameState.board;
   const boardType = gameState.boardType;
+  const boardDisplayLabel = (() => {
+    const typeLabels: Record<string, string> = {
+      square8: '8×8 Square',
+      square19: '19×19 Square',
+      hex8: 'Small Hex',
+      hexagonal: 'Large Hex',
+    };
+    return typeLabels[boardType] ?? boardType;
+  })();
+
+  if (gameState.gameStatus === 'waiting') {
+    return (
+      <>
+        {reconnectionBanner}
+        <WaitingRoom
+          key={gameId}
+          gameId={gameId}
+          players={gameState.players}
+          userId={user?.id}
+          boardLabel={boardDisplayLabel}
+        />
+      </>
+    );
+  }
 
   const rulesUxContext = {
     boardType,
@@ -1093,8 +1086,39 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     }
   }
 
+  // Canonical elimination moves can arrive in the authoritative game_state
+  // immediately before (or without) the corresponding transient
+  // player_choice_required event. Keep the board actionable in that window by
+  // deriving the visual targets only from the server-supplied moves.
+  if (
+    !decisionHighlights &&
+    gameState.gameStatus === 'active' &&
+    (gameState.currentPhase === 'forced_elimination' ||
+      gameState.currentPhase === 'line_processing' ||
+      gameState.currentPhase === 'territory_processing') &&
+    Array.isArray(validMoves) &&
+    validMoves.length > 0
+  ) {
+    const seen = new Set<string>();
+    const highlights = validMoves
+      .filter((move) => move.type === 'eliminate_rings_from_stack' && move.to)
+      .flatMap((move) => {
+        const positionKey = positionToString(move.to as Position);
+        if (seen.has(positionKey)) return [];
+        seen.add(positionKey);
+        return [{ positionKey, intensity: 'primary' as const }];
+      });
+
+    if (highlights.length > 0) {
+      decisionHighlights = {
+        choiceKind: 'ring_elimination',
+        highlights,
+      };
+    }
+  }
+
   // Decision phase status indicators - matching sandbox host behavior
-  const isRingEliminationChoice = pendingChoice?.type === 'ring_elimination';
+  const isRingEliminationChoice = decisionHighlights?.choiceKind === 'ring_elimination';
   const isRegionOrderChoice = pendingChoice?.type === 'region_order';
   const isCaptureDirectionPending = decisionHighlights?.choiceKind === 'capture_direction';
   const isChainCaptureContinuationStep = !!(
@@ -1110,17 +1134,6 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
   const boardDisplaySubtitle = `Move ${gameState.moveHistory.length} • ${
     gameState.gameStatus === 'active' ? 'Active' : gameState.gameStatus
   }`;
-
-  // Board display label - human-readable board type name
-  const boardDisplayLabel = (() => {
-    const typeLabels: Record<string, string> = {
-      square8: '8×8 Square',
-      square19: '19×19 Square',
-      hex8: 'Small Hex',
-      hexagonal: 'Large Hex',
-    };
-    return typeLabels[boardType] ?? boardType;
-  })();
 
   const backendBoardViewModel = toBoardViewModel(board, {
     selectedPosition: selected || backendMustMoveFrom,
@@ -1179,8 +1192,8 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
             ? 'Optional capture available'
             : 'Capture available from this stack',
           description: hasSkipCaptureMove
-            ? 'You may jump over a neighbouring stack for an overtaking capture, or skip capture to continue this turn.'
-            : 'You may jump over a neighbouring stack for an overtaking capture from your last move.',
+            ? 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture, or skip capture to continue this turn.'
+            : 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture from your last move.',
           shortLabel: 'Capture opportunity',
           timeRemainingMs: null,
           showCountdown: false,
@@ -1238,6 +1251,10 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
         />
 
         {reconnectionBanner}
+
+        {!victoryState && aiFallback && (
+          <OpponentNotice fallback={aiFallback} userId={user?.id} respond={respondToAIFallback} />
+        )}
 
         {/* Opponent disconnection banner - shown when opponents have disconnected but game continues */}
         {disconnectedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
@@ -1346,6 +1363,16 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
           isOpen={!!victoryState && !isVictoryModalDismissed}
           viewModel={victoryViewModel}
           gameEndExplanation={gameEndExplanation}
+          key={routeGameId}
+          onReview={
+            gameState.moveHistory.length
+              ? () =>
+                  loadOnlineReview({
+                    ...gameState,
+                    winner: victoryState?.winner ?? gameState.winner,
+                  })
+              : undefined
+          }
           onClose={dismissVictoryModal}
           onReturnToLobby={() => navigate('/lobby')}
           onRequestRematch={() => {
@@ -1365,6 +1392,32 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
           {/* Board container - centers on mobile, takes available space on desktop */}
           <BackendBoardSection
             boardType={boardType}
+            turnStatus={
+              <>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-slate-200">
+                  <span data-testid="hosted-turn-owner">
+                    {gameState.gameStatus === 'active'
+                      ? isMyTurn
+                        ? 'Your turn'
+                        : 'Player ' + gameState.currentPlayer + ' to play'
+                      : gameState.gameStatus}
+                  </span>
+                  {gameState.timeControl?.initialTime > 0 && (
+                    <div className="lg:hidden" data-testid="hosted-board-clocks">
+                      <PlayerClockRow players={hudViewModel.players} />
+                    </div>
+                  )}
+                </div>
+                {isAiThinking && aiThinkingStartedAt && aiPlayerInfo && (
+                  <AIThinkTimeProgress
+                    isAiThinking
+                    thinkingStartedAt={aiThinkingStartedAt}
+                    aiDifficulty={aiPlayerInfo.difficulty}
+                    aiPlayerName={aiPlayerInfo.name}
+                  />
+                )}
+              </>
+            }
             board={board}
             viewModel={backendBoardViewModel}
             selectedPosition={selected || backendMustMoveFrom}
@@ -1378,6 +1431,8 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
                 ? {
                     positionKey: pendingRingPlacement.positionKey,
                     count: pendingRingPlacement.currentCount,
+                    onConfirm: confirmPendingRingPlacement,
+                    onCancel: clearPendingRingPlacement,
                     playerNumber: gameState.currentPlayer,
                   }
                 : null
@@ -1486,10 +1541,6 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
             onSkipCapture={handleSkipCapture}
             onSkipTerritory={handleSkipTerritory}
             onSkipRecovery={handleSkipRecovery}
-            isAiThinking={isAiThinking}
-            aiThinkingStartedAt={aiThinkingStartedAt}
-            aiDifficulty={aiPlayerInfo?.difficulty}
-            aiPlayerName={aiPlayerInfo?.name}
             showMovementGrid={showMovementGrid}
             onToggleMovementGrid={handleToggleMovementGrid}
             showValidTargets={showValidTargets}
@@ -1507,6 +1558,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
         <RingPlacementCountDialog
           isOpen={!!ringPlacementCountPrompt}
           maxCount={ringPlacementCountPrompt?.maxCount ?? 1}
+          legalCounts={ringPlacementCountPrompt?.placeMovesAtPos.map((m) => m.placementCount ?? 1)}
           defaultCount={
             ringPlacementCountPrompt?.hasStack
               ? 1
@@ -1518,10 +1570,9 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
         />
 
         <RecoveryLineChoiceDialog
-          isOpen={recoveryChoiceDialogOpen}
-          onChooseOption1={() => resolveRecoveryChoice('option1')}
-          onChooseOption2={() => resolveRecoveryChoice('option2')}
-          onClose={() => resolveRecoveryChoice(null)}
+          boardType={boardType}
+          choices={recoveryChoices}
+          onChoose={resolveRecoveryChoice}
         />
 
         <TerritoryRegionChoiceDialog

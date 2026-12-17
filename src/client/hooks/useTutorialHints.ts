@@ -50,7 +50,7 @@ const PHASE_HINTS: Partial<Record<GamePhase, Omit<TutorialHint, 'phase' | 'topic
   capture: {
     title: 'Capture!',
     message:
-      "Jump over any adjacent stack to capture it. Your stack's cap (consecutive top rings of your color) must be at least as tall as the target stack. Land on empty space or marker beyond. The captured top ring joins the bottom of your stack. Capturing is optional, but once started, you MUST continue any available chain captures.",
+      "Jump in a straight line over a stack to capture it. The target need not be adjacent and can be your own stack, but the path must be clear. Your stack's cap (consecutive top rings of your color) must be at least as tall as the target's cap. Land on an empty space or marker beyond it, at least as far from your start as your stack is tall. The captured top ring joins the bottom of your stack. Capturing is optional, but once started, you MUST continue any available chain captures.",
     icon: '⚔️',
   },
   chain_capture: {

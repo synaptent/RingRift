@@ -1,3 +1,4 @@
+import { replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
 import { Prisma, GameStatus as PrismaGameStatus } from '@prisma/client';
 import {
@@ -22,9 +23,9 @@ import {
   UserSearchQueryInput,
   LeaderboardQuerySchema,
   LeaderboardQueryInput,
-  UUIDSchema,
+  DatabaseIdSchema,
 } from '../../shared/validation/schemas';
-import { validateBody, validateQuery } from '../middleware/validateRequest';
+import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
 import type { WebSocketServer } from '../websocket/server';
 
@@ -496,7 +497,7 @@ router.get(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = getAuthUserId(req);
 
-    const { status, limit, offset } = req.query as unknown as GameListingQueryInput;
+    const { status, limit, offset } = getValidatedQuery<GameListingQueryInput>(req);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -637,7 +638,7 @@ router.get(
   userSearchRateLimiter,
   validateQuery(UserSearchQuerySchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { q, limit } = req.query as unknown as UserSearchQueryInput;
+    const { q, limit } = getValidatedQuery<UserSearchQueryInput>(req);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -820,7 +821,7 @@ router.get(
   '/leaderboard',
   validateQuery(LeaderboardQuerySchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { limit, offset, boardType, timePeriod } = req.query as unknown as LeaderboardQueryInput;
+    const { limit, offset, boardType, timePeriod } = getValidatedQuery<LeaderboardQueryInput>(req);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -1130,7 +1131,7 @@ router.get(
     const { userId } = req.params;
 
     // Validate userId format to prevent enumeration with invalid IDs
-    const userIdResult = UUIDSchema.safeParse(userId);
+    const userIdResult = DatabaseIdSchema.safeParse(userId);
     if (!userIdResult.success) {
       throw createError('Invalid user ID format', 400, 'INVALID_USER_ID');
     }
@@ -1204,7 +1205,7 @@ router.get(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const { userId } = req.params;
 
-    const userIdResult = UUIDSchema.safeParse(userId);
+    const userIdResult = DatabaseIdSchema.safeParse(userId);
     if (!userIdResult.success) {
       throw createError('Invalid user ID format', 400, 'INVALID_USER_ID');
     }
@@ -1248,6 +1249,7 @@ router.get(
             { player4Id: userId },
           ],
           status: PrismaGameStatus.completed,
+          allowSpectators: true,
         },
         orderBy: { endedAt: 'desc' },
         take: 10,
@@ -1255,6 +1257,7 @@ router.get(
           id: true,
           boardType: true,
           winnerId: true,
+          gameState: true,
           endedAt: true,
           maxPlayers: true,
           player1: { select: { id: true, username: true } },
@@ -1298,132 +1301,17 @@ router.get(
           isProvisional: user.gamesPlayed < 20,
           memberSince: user.createdAt,
         },
-        recentGames: recentGamesResult.success ? recentGamesResult.data : [],
-        ratingHistory,
-      },
-    });
-  })
-);
-
-/**
- * @openapi
- * /users/{userId}/public-profile:
- *   get:
- *     summary: Get public profile for a user
- *     description: Returns public profile info, recent games, and rating history for any user.
- *     tags: [Users]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: userId
- *         required: true
- *         schema:
- *           type: string
- *         description: The user's ID
- *     responses:
- *       200:
- *         description: Public profile retrieved successfully
- *       404:
- *         $ref: '#/components/responses/NotFound'
- */
-router.get(
-  '/:userId/public-profile',
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { userId } = req.params;
-
-    const userIdResult = UUIDSchema.safeParse(userId);
-    if (!userIdResult.success) {
-      throw createError('Invalid user ID format', 400, 'INVALID_USER_ID');
-    }
-
-    const prisma = getDatabaseClient();
-    if (!prisma) {
-      throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
-    }
-
-    const userResult = await withQueryTimeoutStrict(
-      prisma.user.findUnique({
-        where: { id: userId, isActive: true },
-        select: {
-          id: true,
-          username: true,
-          rating: true,
-          gamesPlayed: true,
-          gamesWon: true,
-          createdAt: true,
-        },
-      })
-    );
-
-    if (!userResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const user = userResult.data;
-    if (!user) {
-      throw createError('User not found', 404, 'USER_NOT_FOUND');
-    }
-
-    // Recent completed games
-    const gamesResult = await withQueryTimeoutStrict(
-      prisma.game.findMany({
-        where: {
-          OR: [
-            { player1Id: userId },
-            { player2Id: userId },
-            { player3Id: userId },
-            { player4Id: userId },
-          ],
-          status: PrismaGameStatus.completed,
-        },
-        orderBy: { endedAt: 'desc' },
-        take: 10,
-        select: {
-          id: true,
-          boardType: true,
-          winnerId: true,
-          endedAt: true,
-          maxPlayers: true,
-          player1: { select: { id: true, username: true } },
-          player2: { select: { id: true, username: true } },
-          player3: { select: { id: true, username: true } },
-          player4: { select: { id: true, username: true } },
-        },
-      })
-    );
-
-    if (!gamesResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    // Rating history
-    const { history: ratingHistoryData } = await RatingService.getRatingHistory(userId, 30, 0);
-    const ratingHistory = ratingHistoryData.map((entry) => ({
-      date: entry.timestamp,
-      rating: entry.newRating,
-      change: entry.change,
-    }));
-
-    const winRate =
-      user.gamesPlayed > 0 ? Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100 : 0;
-
-    const isProvisional = user.gamesPlayed < 20;
-
-    res.json({
-      success: true,
-      data: {
-        user: {
-          id: user.id,
-          username: user.username,
-          rating: user.rating,
-          gamesPlayed: user.gamesPlayed,
-          gamesWon: user.gamesWon,
-          winRate,
-          isProvisional,
-          memberSince: user.createdAt,
-        },
-        recentGames: gamesResult.data,
+        recentGames: recentGamesResult.success
+          ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
+              const metadata = replayMetadata({
+                gameState,
+                status: 'completed',
+                maxPlayers: publicFields.maxPlayers,
+              });
+              const winnerSeat = 'result' in metadata ? metadata.result.winner : undefined;
+              return { ...publicFields, ...(winnerSeat != null && { winnerSeat }) };
+            })
+          : [],
         ratingHistory,
       },
     });

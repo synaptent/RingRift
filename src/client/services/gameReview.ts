@@ -1,0 +1,188 @@
+import type { BoardState, GameState, Move } from '../../shared/types/game';
+import { getGuestGame } from './LocalGameStorage';
+import { readStoredMove } from '../../shared/replay/storedMove';
+import { scorePosition } from '../../shared/engine/finalScore';
+import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import {
+  replaySandboxActions,
+  reconstructStateAtMoveWithOptions,
+} from '../../shared/engine/replayHelpers';
+import { gameApi } from './api';
+import { adaptHistoryToGameRecord } from './ReplayService';
+
+export interface GameReview {
+  moves: readonly Move[];
+  /** Zero is the starting position. N is the position after N actions. */
+  boardAt: (step: number) => BoardState | null;
+}
+
+export async function loadSandboxReview(
+  game: GameState,
+  snapshot: (step: number) => GameState | null
+): Promise<GameReview> {
+  // Scenarios may start partway through a game. Never invent their opening.
+  const moves = game.moveHistory;
+  if (!moves.length || game.history.length !== moves.length || !snapshot(0)) {
+    throw new Error('No complete set of snapshots is available for this game.');
+  }
+  return {
+    moves,
+    boardAt: (step) =>
+      Number.isInteger(step) && step >= 0 && step <= moves.length
+        ? (snapshot(step)?.board ?? null)
+        : null,
+  };
+}
+
+function sameBoard(a: BoardState, b: BoardState): boolean {
+  if (
+    a.type !== b.type ||
+    a.size !== b.size ||
+    a.stacks.size !== b.stacks.size ||
+    a.markers.size !== b.markers.size ||
+    a.collapsedSpaces.size !== b.collapsedSpaces.size
+  )
+    return false;
+  // Stack height and cap alone cannot distinguish buried rings.
+  for (const [key, stack] of a.stacks) {
+    const other = b.stacks.get(key);
+    if (
+      !other ||
+      stack.controllingPlayer !== other.controllingPlayer ||
+      stack.capHeight !== other.capHeight ||
+      stack.stackHeight !== other.stackHeight ||
+      stack.rings.length !== other.rings.length ||
+      stack.rings.some((owner, i) => owner !== other.rings[i])
+    )
+      return false;
+  }
+  for (const [key, marker] of a.markers)
+    if (marker.player !== b.markers.get(key)?.player) return false;
+  for (const [key, owner] of a.collapsedSpaces)
+    if (owner !== b.collapsedSpaces.get(key)) return false;
+  return true;
+}
+
+/** Collect the immutable board references in one strict pass. Replaying
+ * every prefix on every slider tick is prohibitively slow on large boards. */
+export async function loadOnlineReview(game: GameState): Promise<GameReview> {
+  const [history, details] = await Promise.all([
+    gameApi.getGameHistory(game.id),
+    gameApi.getGameDetails(game.id),
+  ]);
+  if (history.gameId !== game.id || !history.result || !history.moves.length) {
+    throw new Error('No completed move record is available for this game.');
+  }
+  const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+  const boards: BoardState[] = [];
+  const final = reconstructStateAtMoveWithOptions(record, record.totalMoves, {
+    onBeforeMove: (state) => {
+      boards.push(state.board);
+    },
+  });
+  if (final.gameStatus !== 'completed' && final.gameStatus !== 'abandoned') {
+    throw new Error('The recorded moves end while the game is still active.');
+  }
+  if (record.winner !== game.winner || final.winner !== game.winner) {
+    throw new Error('The recorded winner differs from the game result.');
+  }
+  if (!sameBoard(game.board, final.board)) {
+    throw new Error('The recorded moves do not reproduce the final board.');
+  }
+  boards.push(final.board);
+  return { moves: movesForDisplay, boardAt: (step) => boards[step] ?? null };
+}
+
+/** Recheck a private browser recording before displaying even its first board. */
+export async function loadGuestReview(id: string): Promise<GameReview> {
+  const stored = await getGuestGame(id);
+  if (!stored) throw new Error('The recorded game is no longer available in this browser.');
+  const { initialState: opening, finalState: end, metadata, moves: raw } = stored;
+  const count = opening.players.length;
+  if (
+    !Array.isArray(raw) ||
+    raw.length !== end.moveHistory.length ||
+    !raw.length ||
+    count !== metadata.numPlayers ||
+    count < 2 ||
+    count > 4 ||
+    end.players.length !== count ||
+    opening.board.type !== opening.boardType ||
+    end.board.type !== end.boardType ||
+    (metadata.gameId !== undefined && metadata.gameId !== end.id) ||
+    new Set(opening.players.map((p) => p.id)).size !== count ||
+    count !== new Set(opening.players.map((p) => p.playerNumber)).size ||
+    opening.players.some(
+      (p) => !Number.isInteger(p.playerNumber) || p.playerNumber < 1 || p.playerNumber > count
+    ) ||
+    opening.boardType !== metadata.boardType ||
+    opening.boardType !== end.boardType ||
+    opening.id !== end.id ||
+    end.gameStatus !== 'completed' ||
+    (metadata.winnerPlayerNumber ?? undefined) !== end.winner
+  ) {
+    throw new Error('The recorded game is incomplete or inconsistent.');
+  }
+  const outcome = metadata.victoryReason;
+  if (
+    outcome !== 'ring_elimination' &&
+    outcome !== 'territory_control' &&
+    outcome !== 'last_player_standing' &&
+    outcome !== 'timeout' &&
+    outcome !== 'draw'
+  ) {
+    throw new Error('The recorded result is unavailable for review.');
+  }
+  const parse = (row: Move, i: number) => {
+    return readStoredMove(
+      { moveNumber: row?.moveNumber, moveType: row?.type, moveData: row },
+      i + 1,
+      count
+    );
+  };
+  const moves = raw.map((value, i) => {
+    const parsed = parse(value as Move, i);
+    const mirrored = end.moveHistory[i];
+    if (mirrored !== value && JSON.stringify(parsed) !== JSON.stringify(parse(mirrored, i)))
+      throw new Error('Cannot replay move ' + (i + 1) + '. The two saved action lists disagree.');
+    return parsed;
+  });
+  const boards: BoardState[] = [];
+  const final = replaySandboxActions(
+    {
+      id: opening.id,
+      numPlayers: count,
+      moves,
+      totalMoves: moves.length,
+      outcome,
+      finalScore: scorePosition(end),
+      ...(end.winner !== undefined ? { winner: end.winner } : {}),
+    },
+    opening,
+    (state) => {
+      boards.push(state.board);
+    }
+  );
+  if (
+    !sameBoard(final.board, end.board) ||
+    final.players.some(
+      (player) =>
+        !end.players.some(
+          (p) =>
+            p.playerNumber === player.playerNumber &&
+            p.id === player.id &&
+            p.type === player.type &&
+            p.ringsInHand === player.ringsInHand
+        )
+    ) ||
+    final.winner !== end.winner ||
+    final.gameStatus !== 'completed' ||
+    (outcome === 'timeout' &&
+      (final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
+        winnerAfterDeparture(final, final.currentPlayer) !== end.winner))
+  ) {
+    throw new Error('The recorded moves do not reproduce the final game.');
+  }
+  boards.push(final.board);
+  return { moves: raw as Move[], boardAt: (step) => boards[step] ?? null };
+}

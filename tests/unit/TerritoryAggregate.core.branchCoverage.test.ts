@@ -85,28 +85,25 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       }
     });
 
-    it('getMooreNeighbors returns empty for hexagonal board', () => {
+    it('hexagonal border is the hex-adjacent markers only', () => {
       const state = createTestGameState({ boardType: 'hexagonal' });
       state.board.stacks.clear();
 
       addStack(state.board, { x: 0, y: 0, z: 0 }, 1, 1, 1);
       addMarker(state.board, { x: 1, y: 0, z: -1 }, 1);
 
-      // Border computation on hex should not use Moore expansion
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0, z: 0 }], {
-        mode: 'rust_aligned',
-      });
-      expect(Array.isArray(borders)).toBe(true);
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0, z: 0 }]);
+      expect(borders).toEqual([{ x: 1, y: 0, z: -1 }]);
     });
   });
 
   // ==========================================================================
-  // Border Marker Computation Modes
+  // Border Marker Computation (RR-CANON-R145: territory-adjacent only)
   // ==========================================================================
-  describe('getBorderMarkerPositionsForRegion modes', () => {
+  describe('getBorderMarkerPositionsForRegion', () => {
     it('handles empty region spaces', () => {
       const state = createTestGameState();
-      const borders = getBorderMarkerPositionsForRegion(state.board, [], { mode: 'rust_aligned' });
+      const borders = getBorderMarkerPositionsForRegion(state.board, []);
       expect(borders).toEqual([]);
     });
 
@@ -117,13 +114,11 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
 
       addStack(state.board, { x: 4, y: 4 }, 1, 1, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 4, y: 4 }], {
-        mode: 'rust_aligned',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 4, y: 4 }]);
       expect(borders).toEqual([]);
     });
 
-    it('ts_legacy mode expands via Moore adjacency', () => {
+    it('does not expand to a marker diagonal to the border', () => {
       const state = createTestGameState();
       state.board.stacks.clear();
       state.board.markers.clear();
@@ -131,16 +126,14 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       addStack(state.board, { x: 3, y: 3 }, 1, 1, 1);
       // Direct neighbor
       addMarker(state.board, { x: 2, y: 3 }, 1);
-      // Moore-connected marker (diagonal from direct neighbor)
+      // Diagonal from the direct neighbour: not on the region border
       addMarker(state.board, { x: 1, y: 2 }, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }], {
-        mode: 'ts_legacy',
-      });
-      expect(borders.length).toBeGreaterThanOrEqual(1);
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }]);
+      expect(borders).toEqual([{ x: 2, y: 3 }]);
     });
 
-    it('rust_aligned mode on square board expands markers', () => {
+    it('does not follow a straight marker chain away from the region', () => {
       const state = createTestGameState();
       state.board.stacks.clear();
       state.board.markers.clear();
@@ -149,10 +142,8 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       addMarker(state.board, { x: 2, y: 3 }, 1);
       addMarker(state.board, { x: 1, y: 3 }, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }], {
-        mode: 'rust_aligned',
-      });
-      expect(borders.length).toBeGreaterThan(0);
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }]);
+      expect(borders).toEqual([{ x: 2, y: 3 }]);
     });
   });
 
@@ -440,9 +431,7 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       addMarker(state.board, { x: 1, y: 1 }, 1);
       addMarker(state.board, { x: 1, y: 2 }, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0 }], {
-        mode: 'rust_aligned',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0 }]);
 
       // Borders should be sorted
       for (let i = 1; i < borders.length; i++) {
@@ -464,9 +453,7 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       addMarker(state.board, { x: 0, y: 1, z: -1 }, 1);
       addMarker(state.board, { x: -1, y: 1, z: 0 }, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0, z: 0 }], {
-        mode: 'rust_aligned',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0, z: 0 }]);
 
       expect(Array.isArray(borders)).toBe(true);
     });
@@ -687,9 +674,7 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       addStack(state.board, { x: 18, y: 0 }, 1, 1, 1);
       addMarker(state.board, { x: 17, y: 0 }, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 18, y: 0 }], {
-        mode: 'rust_aligned',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 18, y: 0 }]);
       expect(Array.isArray(borders)).toBe(true);
     });
   });
@@ -1044,9 +1029,7 @@ describe('TerritoryAggregate - Branch Coverage (Core)', () => {
       // von_neumann neighbor (orthogonal only)
       addMarker(state.board, { x: 2, y: 3 }, 1);
 
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }], {
-        mode: 'rust_aligned',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }]);
 
       expect(borders.length).toBeGreaterThan(0);
     });

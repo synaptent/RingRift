@@ -75,6 +75,28 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
 
   const isLoading = isRetrying || isRetryingLocal;
 
+  if (status === 'degraded') {
+    return (
+      <StatusBanner
+        variant="warning"
+        title="Weaker AI opponent"
+        actions={
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onDismiss}
+            className="text-[11px] px-3 py-1"
+          >
+            Dismiss
+          </Button>
+        }
+      >
+        <span className="text-xs">{message}</span>
+      </StatusBanner>
+    );
+  }
+
   return (
     <StatusBanner
       variant="warning"

@@ -30,6 +30,12 @@ let mockRuleEngineMoves: Move[] = [];
 
 // Mock RuleEngine and BoardManager so AIEngine.getAIMove does not depend on
 // the full rules engine or board geometry when verifying service integration.
+// AIEngine takes its legal-move list from the shared orchestrator.
+jest.mock('../../../src/shared/engine/orchestration/turnOrchestrator', () => ({
+  ...jest.requireActual('../../../src/shared/engine/orchestration/turnOrchestrator'),
+  getValidMoves: () => mockRuleEngineMoves,
+}));
+
 jest.mock('../../../src/server/game/RuleEngine', () => ({
   RuleEngine: jest.fn().mockImplementation(() => ({
     getValidMoves: () => mockRuleEngineMoves,
@@ -153,6 +159,182 @@ describe('AIEngine service integration (profile-driven)', () => {
     expect(move).toEqual(fakeMove);
   });
 
+  describe('matching the service move to the legal list', () => {
+    function stateFor(phase: GameState['currentPhase']): GameState {
+      return {
+        id: 'match-game',
+        boardType: 'square8',
+        board: {
+          type: 'square8',
+          stacks: new Map(),
+          markers: new Map(),
+          collapsedSpaces: new Map(),
+          territories: new Map(),
+          formedLines: [],
+          eliminatedRings: new Map(),
+          size: 8,
+        } as any,
+        players: [
+          {
+            id: 'ai-1',
+            username: 'AI',
+            playerNumber: 1,
+            type: 'ai',
+            isReady: true,
+            timeRemaining: 600000,
+            ringsInHand: 0,
+            eliminatedRings: 0,
+            territorySpaces: 0,
+            aiDifficulty: 5,
+            aiProfile: { difficulty: 5, mode: 'service' },
+          },
+        ] as any,
+        currentPhase: phase,
+        currentPlayer: 1,
+        moveHistory: [],
+        history: [],
+        timeControl: { type: 'rapid', initialTime: 600000, increment: 0 },
+        spectators: [],
+        gameStatus: 'active',
+        createdAt: new Date(),
+        lastMoveAt: new Date(),
+        isRated: false,
+        maxPlayers: 2,
+        totalRingsInPlay: 36,
+        totalRingsEliminated: 0,
+        victoryThreshold: 0,
+        territoryVictoryThreshold: 0,
+        rngSeed: 1,
+      } as GameState;
+    }
+    async function ask(serviceMove: Move, legal: Move[], phase: GameState['currentPhase']) {
+      const fakeClient = {
+        getAIMove: jest.fn().mockResolvedValue({
+          move: serviceMove,
+          evaluation: 0,
+          thinking_time_ms: 1,
+          ai_type: 'descent',
+          difficulty: 5,
+        }),
+      } as any;
+      (getAIServiceClient as jest.MockedFunction<typeof getAIServiceClient>).mockReturnValue(
+        fakeClient
+      );
+      const engine = new AIEngine();
+      engine.createAIFromProfile(1, { difficulty: 5, mode: 'service' });
+      mockRuleEngineMoves = legal;
+      return engine.getAIMoveWithTelemetry(1, stateFor(phase));
+    }
+    const base = { player: 1, timestamp: new Date(), thinkTime: 0, moveNumber: 9 };
+
+    it('forwards per-request cancellation without selecting a substitute', async () => {
+      const controller = new AbortController();
+      const cancel = new Error('superseded by another turn');
+      const getAIMove = jest.fn().mockImplementation(async () => {
+        controller.abort(cancel);
+        throw new Error('transport canceled');
+      });
+      (getAIServiceClient as jest.Mock).mockReturnValue({ getAIMove });
+      const engine = new AIEngine();
+      engine.createAIFromProfile(1, { difficulty: 7, mode: 'service' });
+      mockRuleEngineMoves = [0, 1].map(
+        (x): Move => ({
+          ...base,
+          id: 'm' + x,
+          type: 'place_ring',
+          to: { x, y: 0 },
+          placementCount: 1,
+        })
+      );
+      const result = engine.getAIMoveWithTelemetry(1, stateFor('ring_placement'), undefined, {
+        signal: controller.signal,
+      });
+      await expect(result).rejects.toBe(cancel);
+      expect(getAIMove.mock.calls[0][5].signal).toBe(controller.signal);
+    });
+
+    it('accepts an overtaking_capture label for a chain continuation and returns the server move', async () => {
+      const legal: Move[] = [
+        {
+          ...base,
+          id: 'continue-a',
+          type: 'continue_capture_segment',
+          from: { x: 3, y: 2 },
+          captureTarget: { x: 5, y: 2 },
+          to: { x: 7, y: 2 },
+        },
+        {
+          ...base,
+          id: 'continue-b',
+          type: 'continue_capture_segment',
+          from: { x: 3, y: 2 },
+          captureTarget: { x: 3, y: 4 },
+          to: { x: 3, y: 6 },
+        },
+      ] as Move[];
+      const r = await ask(
+        {
+          ...base,
+          id: 'svc',
+          type: 'overtaking_capture',
+          from: { x: 3, y: 2 },
+          captureTarget: { x: 5, y: 2 },
+          to: { x: 7, y: 2 },
+        } as Move,
+        legal,
+        'chain_capture'
+      );
+      expect(r.telemetry.fallbackUsed).toBe(false);
+      expect(r.move?.id).toBe('continue-a');
+    });
+
+    it('matches a territory region by its squares, not by the square that names it', async () => {
+      const region = (spaces: Array<[number, number]>) => [
+        { spaces: spaces.map(([x, y]) => ({ x, y })), controllingPlayer: 1, isDisconnected: true },
+      ];
+      const legal: Move[] = [
+        {
+          ...base,
+          id: 'region-a',
+          type: 'choose_territory_option',
+          to: { x: 2, y: 6 },
+          disconnectedRegions: region([
+            [2, 6],
+            [3, 5],
+            [3, 6],
+          ]),
+        },
+        {
+          ...base,
+          id: 'region-b',
+          type: 'choose_territory_option',
+          to: { x: 0, y: 0 },
+          disconnectedRegions: region([
+            [0, 0],
+            [0, 1],
+          ]),
+        },
+      ] as Move[];
+      const r = await ask(
+        {
+          ...base,
+          id: 'svc',
+          type: 'choose_territory_option',
+          to: { x: 3, y: 5 },
+          disconnectedRegions: region([
+            [3, 5],
+            [2, 6],
+            [3, 6],
+          ]),
+        } as Move,
+        legal,
+        'territory_processing'
+      );
+      expect(r.telemetry.fallbackUsed).toBe(false);
+      expect(r.move?.id).toBe('region-a');
+    });
+  });
+
   it('getAIMoveWithTelemetry returns model identity and fallback status for service-backed moves', async () => {
     const mockedGetClient = getAIServiceClient as jest.MockedFunction<typeof getAIServiceClient>;
 
@@ -174,6 +356,7 @@ describe('AIEngine service integration (profile-driven)', () => {
       ai_type: 'gumbel_mcts',
       difficulty: 9,
       nn_model_version: 'v2.0.0',
+      model_sha256: 'c'.repeat(64),
       nn_checkpoint: 'canonical_square8_2p.pth',
       model_id: 'ringrift_best_sq8_2p',
     };
@@ -253,10 +436,125 @@ describe('AIEngine service integration (profile-driven)', () => {
     expect(result.move).toEqual(fakeMove);
     expect(result.telemetry).toMatchObject({
       modelVersion: 'v2.0.0',
+      modelSha256: 'c'.repeat(64),
       modelPath: 'canonical_square8_2p.pth',
       aiTier: 9,
       fallbackUsed: false,
       fallbackReason: null,
+      aiType: 'gumbel_mcts',
+      source: 'python_service',
+    });
+    expect(result.telemetry.latencyMs).toEqual(expect.any(Number));
+  });
+
+  it('getAIMoveWithTelemetry reports a service-side fallback and no model when the network did not serve the move', async () => {
+    const mockedGetClient = getAIServiceClient as jest.MockedFunction<typeof getAIServiceClient>;
+
+    const fakeMove: Move = {
+      id: 'svc-move-telemetry',
+      type: 'move_stack',
+      player: 1,
+      from: { x: 0, y: 0 },
+      to: { x: 1, y: 0 },
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    };
+
+    const fakeResponse: MoveResponse = {
+      move: fakeMove,
+      evaluation: 0.42,
+      thinking_time_ms: 321,
+      ai_type: 'gumbel_mcts',
+      difficulty: 9,
+      nn_model_version: 'v2.0.0',
+      model_sha256: 'c'.repeat(64),
+      nn_checkpoint: 'canonical_square8_2p.pth',
+      use_neural_net: false,
+      fallback_reason: 'requested_neural_net_unavailable',
+      model_id: 'ringrift_best_sq8_2p',
+    };
+
+    const fakeClient = {
+      getAIMove: jest.fn().mockResolvedValue(fakeResponse),
+    } as any;
+
+    mockedGetClient.mockReturnValue(fakeClient);
+
+    const engine = new AIEngine();
+    const profile: AIProfile = {
+      difficulty: 9,
+      mode: 'service',
+      aiType: 'gumbel_mcts',
+    };
+    engine.createAIFromProfile(1, profile);
+
+    const gameState: GameState = {
+      id: 'test-game-telemetry',
+      boardType: 'square8',
+      board: {
+        type: 'square8',
+        stacks: new Map(),
+        markers: new Map(),
+        collapsedSpaces: new Map(),
+        territories: new Map(),
+        formedLines: [],
+        eliminatedRings: new Map(),
+        size: 8,
+      } as any,
+      players: [
+        {
+          id: 'ai-player-1',
+          username: 'AI Player 1',
+          playerNumber: 1,
+          type: 'ai',
+          isReady: true,
+          timeRemaining: 600000,
+          ringsInHand: 10,
+          eliminatedRings: 0,
+          territorySpaces: 0,
+          aiDifficulty: 9,
+          aiProfile: profile,
+        },
+      ] as any,
+      currentPhase: 'movement',
+      currentPlayer: 1,
+      moveHistory: [],
+      history: [],
+      timeControl: { type: 'rapid', initialTime: 600000, increment: 0 },
+      spectators: [],
+      gameStatus: 'active',
+      createdAt: new Date(),
+      lastMoveAt: new Date(),
+      isRated: false,
+      maxPlayers: 2,
+      totalRingsInPlay: getConfiguredTotalRingsInPlay('square8', 2),
+      totalRingsEliminated: 0,
+      victoryThreshold: 0,
+      territoryVictoryThreshold: 0,
+      rngSeed: 123,
+    };
+
+    mockRuleEngineMoves = [
+      fakeMove,
+      {
+        ...fakeMove,
+        id: 'svc-move-telemetry-2',
+        to: { x: 2, y: 0 },
+        moveNumber: 2,
+      },
+    ];
+
+    const result = await engine.getAIMoveWithTelemetry(1, gameState);
+
+    expect(result.move).toEqual(fakeMove);
+    expect(result.telemetry).toMatchObject({
+      modelVersion: null,
+      modelSha256: null,
+      modelPath: null,
+      aiTier: 9,
+      fallbackUsed: true,
+      fallbackReason: 'requested_neural_net_unavailable',
       aiType: 'gumbel_mcts',
       source: 'python_service',
     });
@@ -623,7 +921,7 @@ describe('AIEngine service integration (profile-driven)', () => {
     expect(config!.thinkTime).toBe(7500);
   });
 
-  it('getAIMove uses canonical ladder aiType and service mapping for difficulty 8 (MCTS)', async () => {
+  it('getAIMove leaves engine choice to the Python ladder for difficulty 8 (no explicit aiType)', async () => {
     const mockedGetClient = getAIServiceClient as jest.MockedFunction<typeof getAIServiceClient>;
 
     const fakeMove: Move = {
@@ -722,10 +1020,12 @@ describe('AIEngine service integration (profile-driven)', () => {
     expect(fakeClient.getAIMove).toHaveBeenCalledTimes(1);
     const callArgs = fakeClient.getAIMove.mock.calls[0];
     expect(callArgs[2]).toBe(8);
-    expect(callArgs[3]).toBe(ServiceAIType.MCTS);
+    // No ai_type: the Python ladder is board-aware; Node's generic preset
+    // (MCTS) would override it.
+    expect(callArgs[3]).toBeUndefined();
   });
 
-  it('getAIMove uses canonical ladder aiType and service mapping for difficulty 10 (Gumbel MCTS)', async () => {
+  it('getAIMove forwards an explicitly chosen aiType (Gumbel MCTS at difficulty 10)', async () => {
     const mockedGetClient = getAIServiceClient as jest.MockedFunction<typeof getAIServiceClient>;
 
     const fakeMove: Move = {
@@ -758,7 +1058,7 @@ describe('AIEngine service integration (profile-driven)', () => {
     const profile: AIProfile = {
       difficulty: 10,
       mode: 'service',
-      // No explicit aiType → rely on canonical ladder mapping (Gumbel MCTS).
+      aiType: 'gumbel_mcts',
     };
 
     engine.createAIFromProfile(1, profile);

@@ -1,3 +1,5 @@
+import { reverseStackOrder } from '../../shared/engine/contracts/ringOrder';
+import { type SerializedGameState } from '../../shared/engine/contracts/serialization';
 /**
  * Service for accessing recorded self-play games from SQLite databases.
  *
@@ -15,10 +17,10 @@ import { logger } from '../utils/logger';
 import { GamePersistenceService } from './GamePersistenceService';
 import { gameRecordRepository } from './GameRecordRepository';
 import { getOrCreateAIUser } from './AIUserService';
-import type { BoardType as DomainBoardType, GameState, Move } from '../../shared/types/game';
-import type { FinalScore, GameOutcome, RecordSource } from '../../shared/types/gameRecord';
-import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
-
+import type { BoardType as DomainBoardType, GameState } from '../../shared/types/game';
+import { verifiedSelfPlayRecord } from './verifiedSelfPlayRecord';
+import type { RecordSource } from '../../shared/types/gameRecord';
+import { replayRecordedActions } from '../../shared/replay/recordedActions';
 // Types for game data
 export interface SelfPlayGameSummary {
   gameId: string;
@@ -284,7 +286,11 @@ export class SelfPlayGameService {
       if (stateRow.compressed && Buffer.isBuffer(stateJson)) {
         stateJson = gunzipSync(stateJson).toString('utf-8');
       }
-      initialState = JSON.parse(typeof stateJson === 'string' ? stateJson : stateJson.toString());
+      const raw = JSON.parse(
+        typeof stateJson === 'string' ? stateJson : stateJson.toString()
+      ) as SerializedGameState;
+      if (raw?.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
+      initialState = raw;
     }
 
     // Get moves
@@ -356,92 +362,32 @@ export class SelfPlayGameService {
 
   /**
    * Get game state at a specific move number.
-   * Uses snapshots if available, otherwise reconstructs from initial state by replaying moves.
+   * Move zero means the initial state. Python's first stored row can be
+   * numbered zero or one. Never substitute a snapshot for a missing ply.
    */
   getStateAtMove(dbPath: string, gameId: string, moveNumber: number): GameState | null {
-    const db = this.getDb(dbPath);
-
-    // Try to find a snapshot at or before the target move
-    const snapshot = db
-      .prepare(
-        `
-      SELECT state_json, compressed, move_number
-      FROM game_state_snapshots
-      WHERE game_id = ? AND move_number <= ?
-      ORDER BY move_number DESC
-      LIMIT 1
-    `
-      )
-      .get(gameId, moveNumber) as
-      | {
-          state_json: string | Buffer;
-          compressed: number;
-          move_number: number;
-        }
-      | undefined;
-
-    let baseState: GameState;
-    let startMoveNumber: number;
-
-    if (snapshot) {
-      let stateJson = snapshot.state_json;
-      if (snapshot.compressed && Buffer.isBuffer(stateJson)) {
-        stateJson = gunzipSync(stateJson).toString('utf-8');
-      }
-      baseState = JSON.parse(
-        typeof stateJson === 'string' ? stateJson : stateJson.toString()
-      ) as GameState;
-      startMoveNumber = snapshot.move_number;
-
-      // If snapshot is at exact target move, return it directly
-      if (startMoveNumber === moveNumber) {
-        return baseState;
-      }
-    } else {
-      // No snapshot - start from initial state
-      const game = this.getGame(dbPath, gameId);
-      if (!game?.initialState) {
-        return null;
-      }
-      baseState = game.initialState as GameState;
-      startMoveNumber = 0;
+    const game = this.getGame(dbPath, gameId);
+    if (
+      !game?.initialState ||
+      !Number.isSafeInteger(moveNumber) ||
+      moveNumber < 0 ||
+      moveNumber > game.moves.length
+    )
+      return null;
+    try {
+      return replayRecordedActions(
+        {
+          ...game,
+          rows: game.moves,
+          moves: game.moves.map((row) => row.move),
+          completed: !!game.completedAt,
+        },
+        moveNumber
+      );
+    } catch (error) {
+      logger.warn('Failed strict self-play replay', { gameId, moveNumber, error });
+      return null;
     }
-
-    // Return initial state directly if target is move 0
-    if (moveNumber === 0) {
-      return baseState;
-    }
-
-    // Get moves from startMoveNumber + 1 to moveNumber
-    const moves = db
-      .prepare(
-        `
-      SELECT move_json
-      FROM game_moves
-      WHERE game_id = ? AND move_number > ? AND move_number <= ?
-      ORDER BY move_number
-    `
-      )
-      .all(gameId, startMoveNumber, moveNumber) as Array<{ move_json: string }>;
-
-    // Apply each move to reconstruct state
-    let currentState = baseState;
-    for (const row of moves) {
-      const move = JSON.parse(row.move_json) as Move;
-      try {
-        const result = processTurn(currentState, move, { replayCompatibility: true });
-        currentState = result.nextState;
-      } catch (error) {
-        logger.warn('Failed to apply move during state reconstruction', {
-          gameId,
-          moveNumber,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      }
-    }
-
-    return currentState;
   }
 
   /**
@@ -525,67 +471,14 @@ export interface SelfPlayImportOptions {
 }
 
 /**
- * Map a self-play terminationReason string into the shared GameOutcome union.
- * Falls back to last_player_standing/draw when the reason is unknown.
- */
-function mapSelfPlayTerminationToOutcome(
-  terminationReason: string | null,
-  winner: number | null
-): GameOutcome {
-  switch (terminationReason) {
-    case 'ring_elimination':
-      return 'ring_elimination';
-    case 'territory':
-    case 'territory_control':
-      return 'territory_control';
-    case 'last_player_standing':
-      return 'last_player_standing';
-    case 'timeout':
-    case 'max_turns_reached':
-    case 'max_moves_reached':
-      return 'timeout';
-    case 'resignation':
-      return 'resignation';
-    case 'abandonment':
-      return 'abandonment';
-    case 'draw':
-    case 'stalemate':
-      return 'draw';
-    default:
-      if (winner !== null && winner !== undefined) {
-        return 'last_player_standing';
-      }
-      return 'draw';
-  }
-}
-
-/**
- * Build a FinalScore object from self-play player summary rows.
- */
-function buildFinalScoreFromSelfPlayPlayers(players: SelfPlayPlayer[]): FinalScore {
-  const ringsEliminated: Record<number, number> = {};
-  const territorySpaces: Record<number, number> = {};
-  const ringsRemaining: Record<number, number> = {};
-
-  for (const player of players) {
-    const seat = player.playerNumber;
-    ringsEliminated[seat] = player.finalEliminatedRings ?? 0;
-    territorySpaces[seat] = player.finalTerritorySpaces ?? 0;
-    ringsRemaining[seat] = 0;
-  }
-
-  return { ringsEliminated, territorySpaces, ringsRemaining };
-}
-
-/**
  * Import a completed self-play game from a SQLite GameReplayDB into the
  * canonical Postgres Game + GameRecord pipeline.
  *
  * This function:
  * - Creates an unrated Game row with AI-only seats.
- * - Persists all recorded moves via GamePersistenceService.saveMoveSync so
+ * - Persists all recorded moves in the same transaction as the result so
  *   moveData JSON is available to GameRecordRepository.
- * - Computes a best-effort FinalScore and GameOutcome from self-play metadata.
+ * - Checks the recorded outcome, scores and client replay before writing.
  * - Writes finalState/finalScore/outcome/recordMetadata via
  *   GameRecordRepository.saveGameRecord so that JSONL exporters can stream it.
  *
@@ -614,105 +507,12 @@ export async function importSelfPlayGameAsGameRecord(
     throw new Error(`Self-play game ${options.gameId} is not completed and cannot be imported`);
   }
 
+  const finalState = service.getStateAtMove(resolvedDbPath, detail.gameId, detail.totalMoves);
+  if (!finalState)
+    throw new Error('Self-play replay did not reproduce the recorded terminal result');
+  const { finalScore, outcome } = verifiedSelfPlayRecord(detail, finalState);
   const createdAt = new Date(detail.createdAt);
   const endedAt = new Date(detail.completedAt);
-
-  let gameId: string;
-  try {
-    gameId = await GamePersistenceService.createGame({
-      boardType: detail.boardType as DomainBoardType,
-      maxPlayers: detail.numPlayers,
-      // Self-play imports use a neutral, non-rated time control bucket. Since
-      // TimeControl.type is restricted to the rated ladder buckets, we map
-      // these offline games into the slowest category so downstream tooling
-      // can treat them consistently without special-casing a new type.
-      timeControl: { type: 'classical', initialTime: 0, increment: 0 },
-      isRated: false,
-      allowSpectators: true,
-    });
-  } catch (err) {
-    logger.error('Failed to create Game row for self-play import', {
-      dbPath: resolvedDbPath,
-      selfPlayGameId: detail.gameId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    throw err;
-  }
-
-  try {
-    // Align basic timestamps and status with the recorded episode.
-    await prisma.game.update({
-      where: { id: gameId },
-      data: {
-        status: 'completed' as PrismaGameStatus,
-        createdAt,
-        startedAt: createdAt,
-        endedAt,
-        updatedAt: new Date(),
-      },
-    });
-  } catch (err) {
-    logger.warn('Failed to update Game timestamps for self-play import', {
-      gameId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  // Persist moves using the shared persistence service so that moveData JSON
-  // is available to GameRecordRepository.
-  try {
-    const aiUser = await getOrCreateAIUser();
-
-    // Define a mutable move type for enrichment
-    type MutableMove = Move & {
-      moveNumber?: number;
-      thinkTime?: number;
-      timestamp?: Date | string;
-    };
-
-    for (const m of detail.moves) {
-      const move = m.move as MutableMove;
-
-      if (typeof move.moveNumber !== 'number') {
-        move.moveNumber = m.moveNumber;
-      }
-      if (typeof move.thinkTime !== 'number') {
-        move.thinkTime = m.thinkTimeMs ?? 0;
-      }
-      const rawTs: Date | string | undefined = move.timestamp;
-      if (rawTs === undefined || typeof rawTs === 'string') {
-        move.timestamp = typeof rawTs === 'string' ? new Date(rawTs) : createdAt;
-      }
-      if (typeof move.player !== 'number') {
-        (move as Move & { player: number }).player = m.player;
-      }
-
-      await GamePersistenceService.saveMoveSync({
-        gameId,
-        playerId: aiUser.id,
-        moveNumber: move.moveNumber as number,
-        move: move as Move,
-      });
-    }
-  } catch (err) {
-    logger.error('Failed to persist self-play moves into Postgres', {
-      gameId,
-      dbPath: resolvedDbPath,
-      selfPlayGameId: detail.gameId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    throw err;
-  }
-
-  // Compute outcome, finalScore, and finalState for GameRecord storage.
-  const finalScore = buildFinalScoreFromSelfPlayPlayers(detail.players);
-  const outcome = mapSelfPlayTerminationToOutcome(detail.terminationReason, detail.winner);
-  const finalStateRaw =
-    service.getStateAtMove(resolvedDbPath, detail.gameId, detail.totalMoves) ??
-    detail.initialState ??
-    {};
-
-  const finalState = finalStateRaw as GameState;
 
   const tagSet = new Set<string>(options.tags ?? []);
   tagSet.add('self_play');
@@ -732,25 +532,35 @@ export async function importSelfPlayGameAsGameRecord(
     tagSet.add(`winner_seat:${detail.winner}`);
   }
 
-  try {
-    await gameRecordRepository.saveGameRecord(gameId, finalState, outcome, finalScore, {
-      source: options.source ?? 'self_play',
-      sourceId: detail.gameId,
-      tags: Array.from(tagSet),
-    });
-  } catch (err) {
-    logger.warn('Failed to save canonical GameRecord for self-play import', {
+  // Resolve the shared AI account before opening the transaction. No importer
+  // may publish a result without all its verified replay rows, even on retry.
+  const aiUser = await getOrCreateAIUser();
+  return prisma.$transaction(async (tx) => {
+    const gameId = await GamePersistenceService.createGame(
+      {
+        boardType: detail.boardType as DomainBoardType,
+        maxPlayers: detail.numPlayers,
+        timeControl: { type: 'classical', initialTime: 0, increment: 0 },
+        isRated: false,
+        allowSpectators: true,
+      },
+      tx
+    );
+    await GamePersistenceService.insertReplayMoves(tx, gameId, aiUser.id, finalState.moveHistory);
+    await gameRecordRepository.saveGameRecord(
       gameId,
-      dbPath: resolvedDbPath,
-      selfPlayGameId: detail.gameId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    throw err;
-  }
-
-  // After record storage, ensure endedAt reflects the original episode end time.
-  try {
-    await prisma.game.update({
+      finalState,
+      outcome,
+      finalScore,
+      {
+        source: options.source ?? 'self_play',
+        sourceId: detail.gameId,
+        eligibleForTraining: false,
+        tags: Array.from(tagSet),
+      },
+      tx
+    );
+    await tx.game.update({
       where: { id: gameId },
       data: {
         status: 'completed' as PrismaGameStatus,
@@ -760,14 +570,8 @@ export async function importSelfPlayGameAsGameRecord(
         updatedAt: new Date(),
       },
     });
-  } catch (err) {
-    logger.warn('Failed to re-apply Game timestamps after GameRecord save', {
-      gameId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  return gameId;
+    return gameId;
+  });
 }
 
 // Singleton instance

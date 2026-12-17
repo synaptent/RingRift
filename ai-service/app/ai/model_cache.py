@@ -8,7 +8,7 @@ in sequence.
 Key features:
 - TTL-based eviction for stale models (default: 1 hour)
 - Max size limit with LRU eviction (default: 10 models)
-- Automatic GPU/MPS cache clearing on eviction
+- GPU/MPS cache clearing on eviction (models in use are left where they are)
 - Thread-safe for typical read/write patterns
 
 Usage
@@ -96,10 +96,12 @@ def evict_stale_models() -> int:
         if now - last_access > MODEL_CACHE_TTL_SECONDS:
             keys_to_remove.append(key)
 
+    # Only drop the cache entry. Never move an evicted model to the CPU:
+    # cached AI instances in running games still hold it and send inputs to
+    # the GPU/MPS device, so their next evaluation failed and they fell back
+    # to the heuristic. Memory is released when the last holder lets go.
     for key in keys_to_remove:
-        model, _, _ = _MODEL_CACHE.pop(key)
-        with contextlib.suppress(Exception):
-            model.cpu()
+        del _MODEL_CACHE[key]
         evicted += 1
 
     # Second pass: if still over limit, remove least recently used
@@ -111,11 +113,9 @@ def evict_stale_models() -> int:
         )
         # Remove oldest until under limit
         while len(_MODEL_CACHE) > MODEL_CACHE_MAX_SIZE and sorted_items:
-            key, (model, _, _) = sorted_items.pop(0)
+            key, _entry = sorted_items.pop(0)
             if key in _MODEL_CACHE:
                 del _MODEL_CACHE[key]
-                with contextlib.suppress(Exception):
-                    model.cpu()
                 evicted += 1
 
     if evicted > 0:
@@ -135,11 +135,9 @@ def clear_model_cache() -> None:
     """
     cache_size = len(_MODEL_CACHE)
 
-    # Move models to CPU before clearing to release GPU memory
-    for model, _, _ in _MODEL_CACHE.values():
-        with contextlib.suppress(Exception):
-            model.cpu()
-
+    # Models are not moved to the CPU here: searches still running (for
+    # example during /ai/reload_models) may hold them. GPU memory is
+    # released once nothing references a model any more.
     _MODEL_CACHE.clear()
     _clear_gpu_caches()
 

@@ -1,3 +1,4 @@
+import { addMarker, addStack } from '../utils/fixtures';
 /**
  * TurnOrchestrator decision surface branch coverage tests
  *
@@ -347,6 +348,20 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
         moveNumber: 1,
       };
 
+      // Leave P2 one step onto a marker. P1 has no free space, and
+      // covering P2 would create a two-ring stack with no legal landing.
+      board.collapsedSpaces.delete('0,0');
+      board.collapsedSpaces.delete('0,1');
+      addStack(board, { x: 0, y: 0 }, 2);
+      addMarker(board, { x: 0, y: 1 }, 2);
+      // With no choices a voluntary skip is not a legal record.
+      expect(() => processTurn(state, move)).toThrow(/placement/i);
+      const forced = processTurn(state, { ...move, type: 'no_placement_action' });
+      expect(forced.nextState.currentPhase).toBe('movement');
+
+      // Give the player an actual move and room to place a ring.
+      state.board.collapsedSpaces.clear();
+      addStack(state.board, { x: 3, y: 3 }, 1);
       const result = processTurn(state, move);
       expect(result).toMatchObject({
         nextState: expect.objectContaining({
@@ -457,7 +472,7 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
   describe('processTurn - movement', () => {
     it('processes a move_stack move', () => {
       const board = createEmptyBoard();
-      board.stacks.set(positionToString({ x: 3, y: 3 }), createStack(1, 2));
+      addStack(board, { x: 3, y: 3 }, 1, 2);
 
       const state = createBaseState('movement', {
         board,
@@ -483,7 +498,7 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
 
     it('processes a move_stack move', () => {
       const board = createEmptyBoard();
-      board.stacks.set(positionToString({ x: 3, y: 3 }), createStack(1, 3));
+      addStack(board, { x: 3, y: 3 }, 1, 2);
 
       const state = createBaseState('movement', {
         board,
@@ -510,9 +525,9 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
     it('processes an overtaking capture', () => {
       const board = createEmptyBoard();
       // Player 1 stack that's tall enough to capture
-      board.stacks.set(positionToString({ x: 3, y: 3 }), createStack(1, 3));
+      addStack(board, { x: 3, y: 3 }, 1, 2);
       // Player 2 stack to capture
-      board.stacks.set(positionToString({ x: 3, y: 4 }), createStack(2, 1));
+      addStack(board, { x: 3, y: 4 }, 2, 1);
 
       const state = createBaseState('movement', {
         board,
@@ -585,7 +600,7 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
   describe('processTurn - multi-player rotation', () => {
     it('rotates to next player after turn completion in 2-player game', () => {
       const board = createEmptyBoard();
-      board.stacks.set(positionToString({ x: 3, y: 3 }), createStack(1, 2));
+      addStack(board, { x: 3, y: 3 }, 1, 2);
 
       const state = createBaseState('movement', {
         board,
@@ -611,7 +626,7 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
 
     it('handles 4-player game rotation', () => {
       const board = createEmptyBoard();
-      board.stacks.set(positionToString({ x: 3, y: 3 }), createStack(3, 2));
+      addStack(board, { x: 3, y: 3 }, 3, 2);
 
       const state = createBaseState('movement', {
         board,
@@ -872,11 +887,11 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
       // Player 1 has a tall stack at 3,3
       board.stacks.set(positionToString({ x: 3, y: 3 }), {
         position: { x: 3, y: 3 },
-        stackHeight: 5,
-        capHeight: 5,
+        stackHeight: 1,
+        capHeight: 1,
         controllingPlayer: 1,
-        composition: [{ player: 1, count: 5 }],
-        rings: [1, 1, 1, 1, 1],
+        composition: [{ player: 1, count: 1 }],
+        rings: [1],
       });
 
       // Two capturable enemy stacks in a line
@@ -897,7 +912,7 @@ describe('TurnOrchestrator decision surface branch coverage', () => {
         rings: [2],
       });
 
-      const state = createBaseState('capture', {
+      const state = createBaseState('movement', {
         board,
         players: [createPlayer(1, { ringsInHand: 0 }), createPlayer(2, { ringsInHand: 0 })],
       });

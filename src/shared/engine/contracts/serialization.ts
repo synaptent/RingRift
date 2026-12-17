@@ -60,6 +60,8 @@ export interface SerializedMarker {
  * Serialized game state.
  */
 export interface SerializedGameState {
+  /** Sandbox saves include their seed. Fixed contract vectors can omit it. */
+  rngSeed?: number;
   gameId?: string;
   board: SerializedBoardState;
   players: Array<{
@@ -68,6 +70,14 @@ export interface SerializedGameState {
     eliminatedRings: number;
     territorySpaces: number;
     isActive?: boolean;
+    // Private versioned saves can resume the post-swap controller mapping.
+    id?: string;
+    username?: string;
+    type?: GameState['players'][number]['type'];
+    isReady?: boolean;
+    timeRemaining?: number;
+    aiDifficulty?: number;
+    aiProfile?: NonNullable<GameState['players'][number]['aiProfile']>;
   }>;
   currentPlayer: number;
   currentPhase: string;
@@ -82,6 +92,9 @@ export interface SerializedGameState {
   turnNumber: number;
   moveHistory: Move[];
   gameStatus: string;
+  /** Winning player once the game is over (omitted while active or drawn). */
+  winner?: number;
+  pendingLineRewardElimination?: boolean;
   victoryThreshold: number;
   territoryVictoryThreshold: number;
   territoryVictoryMinimum?: number;
@@ -90,6 +103,7 @@ export interface SerializedGameState {
   lpsRoundsRequired?: number;
   /** Optional rules options (e.g., swapRuleEnabled for 2p pie rule). */
   rulesOptions?: GameState['rulesOptions'];
+  turnEvidence?: GameState['turnEvidence'];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -237,17 +251,106 @@ export function deserializeBoardState(data: SerializedBoardState): BoardState {
   };
 }
 
+/** Reject partial or cross-version snapshots. Only replay can certify the
+ * historical board positions behind these observations. */
+function checkTurnEvidence(state: GameState | SerializedGameState): void {
+  const { turnEvidence: rows, rulesOptions: options, players } = state;
+  const protocol = options?.turnProtocol;
+  const invalid = () => {
+    throw new Error('Invalid turn evidence in saved game');
+  };
+  if (
+    options?.departureProtocol !== undefined &&
+    (options.departureProtocol !== 'r185-v1' || protocol !== 'explicit-v2')
+  )
+    invalid();
+  if (protocol === undefined) {
+    if (rows != null) invalid();
+    return;
+  }
+  if (protocol !== 'explicit-v2') invalid();
+  const required = state.lpsRoundsRequired ?? options?.lpsRoundsRequired ?? 3;
+  if (
+    !Number.isSafeInteger(required) ||
+    required < 1 ||
+    (options?.lpsRoundsRequired !== undefined && options.lpsRoundsRequired !== required)
+  )
+    throw new Error('Invalid LPS round count in saved game');
+  if (rows != null && !Array.isArray(rows)) invalid();
+  const active = state.gameStatus === 'active';
+  const pending = active && state.currentPhase !== 'ring_placement';
+  const last = state.moveHistory?.[state.moveHistory.length - 1];
+  if (!rows?.length) {
+    const departed =
+      options?.departureProtocol === 'r185-v1' &&
+      (last?.type === 'resign' || last?.type === 'timeout');
+    if (pending || (active && last && last.type !== 'swap_sides' && !departed)) invalid();
+    return;
+  }
+  if (rows.length > players.length * required + Number(pending || !active)) invalid();
+  const mask = (1 << players.length) - 1;
+  rows.forEach((row, i) => {
+    if (!Array.isArray(row) || row.length !== 6 || !row.every(Number.isSafeInteger)) invalid();
+    const [actor, start, available, acted, end, following] = row;
+    if (
+      actor < 1 ||
+      actor > players.length ||
+      start < 1 ||
+      start > mask ||
+      !(start & (1 << (actor - 1))) ||
+      available < 0 ||
+      available > mask ||
+      available & ~start ||
+      (acted !== 0 && acted !== 1)
+    )
+      invalid();
+    if (i && (rows[i - 1][4] !== start || rows[i - 1][5] !== available)) invalid();
+    if (end === -1) {
+      if (
+        following !== -1 ||
+        i !== rows.length - 1 ||
+        (active && (!pending || actor !== state.currentPlayer))
+      )
+        invalid();
+    } else if (
+      end < 0 ||
+      end > mask ||
+      end & ~start ||
+      following < 0 ||
+      following > mask ||
+      following & ~end
+    )
+      invalid();
+  });
+  if (pending && rows[rows.length - 1]?.[4] !== -1) invalid();
+}
+
 /**
  * Serialize a GameState to a plain object.
  */
 export function serializeGameState(state: GameState): SerializedGameState {
+  checkTurnEvidence(state);
   // Compute turnNumber from moveHistory length (1-based)
-  const turnNumber = (state.moveHistory?.length ?? 0) + 1;
+  if (!Array.isArray(state.moveHistory)) {
+    throw new TypeError('Cannot serialize a game without a move history');
+  }
+  const turnNumber = state.moveHistory.length + 1;
 
   const serialized: SerializedGameState = {
     gameId: state.id,
     board: serializeBoardState(state.board),
     players: state.players.map((p) => ({
+      ...(state.rulesOptions?.turnProtocol === 'explicit-v2'
+        ? {
+            id: p.id,
+            username: p.username,
+            type: p.type,
+            isReady: p.isReady,
+            timeRemaining: p.timeRemaining,
+            ...(p.aiDifficulty !== undefined ? { aiDifficulty: p.aiDifficulty } : {}),
+            ...(p.aiProfile ? { aiProfile: { ...p.aiProfile } } : {}),
+          }
+        : {}),
       playerNumber: p.playerNumber,
       ringsInHand: p.ringsInHand,
       eliminatedRings: p.eliminatedRings,
@@ -265,10 +368,20 @@ export function serializeGameState(state: GameState): SerializedGameState {
     totalRingsEliminated: state.totalRingsEliminated,
   };
 
+  if (state.pendingLineRewardElimination != null)
+    serialized.pendingLineRewardElimination = state.pendingLineRewardElimination;
+
+  if (state.winner !== undefined && state.winner !== null) {
+    serialized.winner = state.winner;
+  }
+
   if (state.territoryVictoryMinimum !== undefined) {
     serialized.territoryVictoryMinimum = state.territoryVictoryMinimum;
   }
 
+  if (state.turnEvidence && state.rulesOptions?.turnProtocol === 'explicit-v2') {
+    serialized.turnEvidence = state.turnEvidence.map((row) => [...row]);
+  }
   if (state.lpsRoundsRequired !== undefined) {
     serialized.lpsRoundsRequired = state.lpsRoundsRequired;
   }
@@ -308,6 +421,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     (dataAny.boardType as string) ||
     'square8') as GameState['boardType'];
 
+  checkTurnEvidence(data);
   const rulesOptionsRaw = data.rulesOptions ?? (dataAny.rulesOptions as unknown);
   const rulesOptions =
     rulesOptionsRaw && typeof rulesOptionsRaw === 'object'
@@ -331,6 +445,12 @@ export function deserializeGameState(data: SerializedGameState): GameState {
       playerNumber: p.playerNumber,
       isReady: (pAny.isReady as boolean) ?? true,
       timeRemaining: (pAny.timeRemaining as number) ?? 600,
+      ...(rulesOptions?.turnProtocol === 'explicit-v2' && p.aiDifficulty !== undefined
+        ? { aiDifficulty: p.aiDifficulty }
+        : {}),
+      ...(rulesOptions?.turnProtocol === 'explicit-v2' && p.aiProfile
+        ? { aiProfile: { ...p.aiProfile } }
+        : {}),
       ringsInHand: p.ringsInHand,
       eliminatedRings: p.eliminatedRings,
       territorySpaces: p.territorySpaces,
@@ -347,6 +467,9 @@ export function deserializeGameState(data: SerializedGameState): GameState {
 
   return {
     id: gameId,
+    ...(Number.isSafeInteger(data.rngSeed) && data.rngSeed !== undefined
+      ? { rngSeed: data.rngSeed }
+      : {}),
     boardType,
     board,
     players,
@@ -354,10 +477,17 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     currentPhase: data.currentPhase as GameState['currentPhase'],
     chainCapturePosition: data.chainCapturePosition,
     mustMoveFromStackKey: data.mustMoveFromStackKey,
-    moveHistory: data.moveHistory?.map((m) => ({ ...m })) || [],
+    moveHistory:
+      data.moveHistory?.map((m) => ({
+        ...m,
+        ...(typeof m.timestamp === 'string' ? { timestamp: new Date(m.timestamp) } : {}),
+      })) || [],
     history: [],
     gameStatus: data.gameStatus as GameState['gameStatus'],
-    winner: undefined,
+    ...(typeof data.pendingLineRewardElimination === 'boolean' && {
+      pendingLineRewardElimination: data.pendingLineRewardElimination,
+    }),
+    winner: typeof data.winner === 'number' ? data.winner : undefined,
     timeControl: { initialTime: 600, increment: 5, type: 'rapid' },
     spectators: [],
     createdAt: new Date(),
@@ -372,6 +502,13 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     ...(lpsRoundsRequired !== undefined ? { lpsRoundsRequired } : {}),
     // Only include rulesOptions when defined (exactOptionalPropertyTypes compliance)
     ...(rulesOptions ? { rulesOptions } : {}),
+    ...(rulesOptions?.turnProtocol === 'explicit-v2' && data.turnEvidence
+      ? {
+          turnEvidence: data.turnEvidence.map(
+            (row): NonNullable<GameState['turnEvidence']>[number] => [...row]
+          ),
+        }
+      : {}),
   };
 }
 

@@ -296,8 +296,9 @@ describe('Security Headers Middleware', () => {
     it('should reject requests from non-allowed origins', async () => {
       const response = await request(app).get('/test').set('Origin', 'http://malicious-site.com');
 
-      // CORS middleware throws error for rejected origins
-      expect(response.status).toBe(500);
+      // Origin denial is an expected access decision.
+      expect(response.status).toBe(403);
+      expect(response.headers['access-control-allow-origin']).toBeUndefined();
     });
 
     it('should reject requests from localhost with non-configured port in test mode', async () => {
@@ -306,7 +307,8 @@ describe('Security Headers Middleware', () => {
       const response = await request(app).get('/test').set('Origin', 'http://localhost:8080');
 
       // Should be rejected in test mode since we only allow 3000 and 5173
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(403);
+      expect(response.headers['access-control-allow-origin']).toBeUndefined();
     });
   });
 
@@ -648,7 +650,8 @@ describe('CORS Regex Origin Matching', () => {
     const response = await request(app).get('/test').set('Origin', 'http://evil-site.com');
 
     // Even in development, non-localhost origins should be rejected
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(403);
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
   });
 });
 

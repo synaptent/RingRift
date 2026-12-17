@@ -213,6 +213,66 @@ class FileHandle:
         """Number of valid samples in this file."""
         return len(self._valid_indices)
 
+    def _read_game_ids(self) -> np.ndarray | None:
+        """Per-row game ids of this file (all rows), or None if not stored."""
+        if self._format == 'npz':
+            from app.training.game_split import load_game_ids
+            return load_game_ids(self.path)
+        if self._data is not None and 'game_ids' in self._data:
+            return np.asarray(self._data['game_ids'][()]).astype(str)
+        return None
+
+    def apply_game_holdout(self, side: str, val_fraction: float, seed: int = 0) -> bool:
+        """Keep only the train or val side of a split that never divides a game.
+
+        Dec 2026 (value-head survey F): streaming validation used to read the
+        same rows as training, so value memorisation was invisible. Rows are
+        assigned by a hash of their game id; files without game ids fall back
+        to a contiguous tail split (exported games are stored contiguously).
+
+        Returns True if the split used game ids.
+        """
+        if side not in ('train', 'val'):
+            raise ValueError(f"side must be 'train' or 'val', got {side!r}")
+        from app.training.game_split import holdout_mask_by_game
+        rows = self._valid_indices
+        gids = self._read_game_ids()
+        if gids is not None and len(gids) == self._total_samples:
+            is_val = holdout_mask_by_game(gids[rows], val_fraction, seed)
+            by_game = True
+        else:
+            logger.warning(
+                "[StreamingDataLoader] %s has no game_ids; holding out the last %.0f%% "
+                "of rows as validation instead (games are stored contiguously)",
+                self.path, val_fraction * 100,
+            )
+            cut = round(len(rows) * (1.0 - val_fraction))
+            is_val = np.arange(len(rows)) >= cut
+            by_game = False
+        self._valid_indices = rows[is_val] if side == 'val' else rows[~is_val]
+        self._game_ids_for_valid = gids[self._valid_indices] if by_game else None
+        return by_game
+
+    def compute_value_weights(self) -> None:
+        """Per-sample value-loss weights (equal total weight per game, mean 1)."""
+        from app.training.game_split import per_game_value_weights
+        gids = getattr(self, '_game_ids_for_valid', None)
+        if gids is None:
+            all_ids = self._read_game_ids()
+            if all_ids is not None and len(all_ids) == self._total_samples:
+                gids = all_ids[self._valid_indices]
+        if gids is None:
+            self._value_weights = np.ones(len(self._valid_indices), dtype=np.float32)
+        else:
+            self._value_weights = per_game_value_weights(gids)
+
+    def value_weights_for(self, local_indices: np.ndarray) -> np.ndarray:
+        """Value-loss weights for local (valid-index) positions; ones if not computed."""
+        vw = getattr(self, '_value_weights', None)
+        if vw is None:
+            return np.ones(len(local_indices), dtype=np.float32)
+        return vw[np.asarray(local_indices, dtype=np.int64)]
+
     @property
     def has_multi_player_values(self) -> bool:
         """Whether this file contains v2 multi-player value vectors."""
@@ -560,6 +620,10 @@ class StreamingDataLoader:
         policy_size: int = 55000,
         rank: int = 0,
         world_size: int = 1,
+        holdout: str | None = None,
+        val_fraction: float = 0.2,
+        split_seed: int = 0,
+        return_value_weights: bool = False,
     ):
         """
         Initialize the streaming data loader.
@@ -574,9 +638,20 @@ class StreamingDataLoader:
             policy_size: Size of dense policy vector (default 55000)
             rank: Process rank for distributed training (0-indexed)
             world_size: Total number of processes for distributed training
+            holdout: None (all rows), 'train' or 'val': keep one side of a
+                split that holds out whole games (see FileHandle.apply_game_holdout)
+            val_fraction: Fraction of games held out when holdout is set
+            split_seed: Seed of the game split (must match between train/val loaders)
+            return_value_weights: Append per-sample value-loss weights (equal
+                total weight per game) as the last element of every batch
         """
         if isinstance(data_paths, str):
             data_paths = [data_paths]
+        self.holdout = holdout
+        self.val_fraction = val_fraction
+        self.split_seed = split_seed
+        self.return_value_weights = return_value_weights
+        self.holdout_by_game = True
 
         self.data_paths = data_paths
         self.batch_size = batch_size
@@ -611,6 +686,12 @@ class StreamingDataLoader:
                     path,
                     filter_empty_policies=self.filter_empty_policies
                 )
+                if self.holdout is not None and not handle.apply_game_holdout(
+                    self.holdout, self.val_fraction, self.split_seed
+                ):
+                    self.holdout_by_game = False
+                if self.return_value_weights:
+                    handle.compute_value_weights()
                 self._file_handles.append(handle)
                 self._total_samples += handle.num_samples
                 self._file_offsets.append(self._total_samples)
@@ -729,6 +810,14 @@ class StreamingDataLoader:
             policies[all_batch_idx, all_policy_idx] = all_values
 
         return policies
+
+    def _batch_value_weights(self, batch_indices: np.ndarray) -> torch.Tensor:
+        """Per-sample value-loss weights for a batch of global indices."""
+        out = np.ones(len(batch_indices), dtype=np.float32)
+        for pos, global_idx in enumerate(batch_indices):
+            f_idx, l_idx = self._global_to_file_index(int(global_idx))
+            out[pos] = self._file_handles[f_idx].value_weights_for(np.array([l_idx]))[0]
+        return torch.from_numpy(out)
 
     def __iter__(self) -> Iterator[tuple[
         tuple[torch.Tensor, torch.Tensor],
@@ -849,6 +938,13 @@ class StreamingDataLoader:
                 values_tensor = values_tensor.pin_memory()
                 policies_tensor = policies_tensor.pin_memory()
 
+            if self.return_value_weights:
+                yield (
+                    (features_tensor, globals_tensor),
+                    (values_tensor, policies_tensor),
+                    self._batch_value_weights(batch_indices),
+                )
+                continue
             yield (
                 (features_tensor, globals_tensor),
                 (values_tensor, policies_tensor)
@@ -1031,6 +1127,15 @@ class StreamingDataLoader:
                 values_mp_tensor = torch.from_numpy(values_mp_batch)
                 num_players_tensor = torch.from_numpy(num_players_batch)
 
+            if self.return_value_weights:
+                yield (
+                    (features_tensor, globals_tensor),
+                    (values_tensor, policies_tensor),
+                    values_mp_tensor,
+                    num_players_tensor,
+                    self._batch_value_weights(batch_indices),
+                )
+                continue
             yield (
                 (features_tensor, globals_tensor),
                 (values_tensor, policies_tensor),
@@ -1164,6 +1269,10 @@ class WeightedStreamingDataLoader(StreamingDataLoader):
         engine_weights: dict | None = None,
         file_weights: list[float] | dict | None = None,
         file_weight_mode: str = 'recency',
+        holdout: str | None = None,
+        val_fraction: float = 0.2,
+        split_seed: int = 0,
+        return_value_weights: bool = False,
     ):
         """
         Initialize the weighted streaming data loader.
@@ -1207,6 +1316,10 @@ class WeightedStreamingDataLoader(StreamingDataLoader):
             policy_size=policy_size,
             rank=rank,
             world_size=world_size,
+            holdout=holdout,
+            val_fraction=val_fraction,
+            split_seed=split_seed,
+            return_value_weights=return_value_weights,
         )
 
         self.sampling_weights = sampling_weights
@@ -1693,6 +1806,13 @@ class WeightedStreamingDataLoader(StreamingDataLoader):
             values_tensor = torch.from_numpy(values_batch).unsqueeze(1)
             policies_tensor = torch.from_numpy(policies_batch)
 
+            if self.return_value_weights:
+                yield (
+                    (features_tensor, globals_tensor),
+                    (values_tensor, policies_tensor),
+                    self._batch_value_weights(batch_indices),
+                )
+                continue
             yield (
                 (features_tensor, globals_tensor),
                 (values_tensor, policies_tensor)

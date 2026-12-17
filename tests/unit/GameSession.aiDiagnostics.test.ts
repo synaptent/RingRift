@@ -3,6 +3,7 @@ import { globalAIEngine } from '../../src/server/game/ai/AIEngine';
 
 jest.mock('../../src/server/game/ai/AIEngine', () => ({
   globalAIEngine: {
+    clearGame: jest.fn(),
     getDiagnostics: jest.fn(),
   },
 }));

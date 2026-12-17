@@ -2,6 +2,27 @@ import { z } from 'zod';
 import { CreateGameSchema } from '../../../src/shared/validation/schemas';
 
 describe('CreateGameSchema', () => {
+  it.each([{ aiType: 'heuristic' }, { aiTypes: ['random'] }, { aiTypes: ['descent', 'random'] }])(
+    'keeps engine overrides out of ladder calibration while allowing custom games (%j)',
+    (override) => {
+      const input = {
+        boardType: 'square8',
+        maxPlayers: 3,
+        timeControl: { type: 'rapid', initialTime: 600, increment: 0 },
+        isRated: false,
+        isCalibrationGame: true,
+        calibrationDifficulty: 6,
+        aiOpponents: { count: 2, difficulty: [2, 6], mode: 'service' },
+      };
+      expect(CreateGameSchema.safeParse(input).success).toBe(true);
+      const custom = { ...input, aiOpponents: { ...input.aiOpponents, ...override } };
+      expect(CreateGameSchema.safeParse(custom).success).toBe(false);
+      expect(CreateGameSchema.safeParse({ ...custom, isCalibrationGame: false }).success).toBe(
+        true
+      );
+    }
+  );
+
   it('accepts a minimal valid payload and applies defaults', () => {
     const input = {
       boardType: 'square8',

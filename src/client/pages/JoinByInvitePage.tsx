@@ -1,3 +1,4 @@
+import { InviteCodeSchema } from '../../shared/validation/schemas';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { gameApi } from '../services/api';
@@ -11,80 +12,67 @@ export default function JoinByInvitePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [error, setError] = useState<string | null>(null);
-  const [gameInfo, setGameInfo] = useState<{
-    id: string;
-    boardType: string;
-    maxPlayers: number;
-    status: string;
-    playerCount: number;
-    players: { id: string; username: string; rating: number }[];
-  } | null>(null);
+  type InviteInfo = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
+  const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
   const [isJoining, setIsJoining] = useState(false);
-
+  const userId = user?.id;
   useEffect(() => {
-    if (!inviteCode) {
-      setError('No invite code provided');
+    setGameInfo(null);
+    setError(null);
+    if (!inviteCode || !InviteCodeSchema.safeParse(inviteCode).success) {
+      setError('Invalid invitation link.');
+      return;
+    }
+    if (!userId) {
+      navigate('/login', { replace: true, state: { from: '/join/' + inviteCode } });
       return;
     }
 
-    if (!user) {
-      // Not authenticated - redirect to login with return path
-      navigate('/login', { replace: true, state: { from: `/join/${inviteCode}` } });
-      return;
-    }
-
-    // Fetch game info and auto-join
     let cancelled = false;
+    function resolveSeat(info: InviteInfo) {
+      if (cancelled) return true;
+      setGameInfo(info);
+      if (info.players.some((p) => p.id === userId)) {
+        navigate('/game/' + info.id, { replace: true });
+        return true;
+      }
+      if (info.status === 'waiting') return false;
+      setError(
+        info.status === 'active'
+          ? 'This game is already in progress.'
+          : 'This game is no longer accepting players.'
+      );
+      return true;
+    }
 
-    async function joinViaInvite() {
+    async function join(code: string) {
+      setIsJoining(true);
+      const info = await gameApi.getGameByInvite(code);
+      if (resolveSeat(info)) return;
       try {
-        setIsJoining(true);
-        // First fetch game info to show loading state
-        const info = await gameApi.getGameByInvite(inviteCode!);
+        const result = await gameApi.joinByInvite(code);
+        if (!cancelled && result.id === info.id) {
+          navigate('/game/' + info.id, { replace: true });
+        } else if (!cancelled) throw new Error('The invitation changed. Please reopen the link.');
+      } catch (error) {
         if (cancelled) return;
-        setGameInfo(info);
-
-        // If the game is not waiting, show info without joining
-        if (info.status !== 'waiting') {
-          // If user is already a player, navigate to the game
-          const isPlayer = info.players.some((p) => p.id === user?.id);
-          if (isPlayer) {
-            navigate(`/game/${info.id}`, { replace: true });
-            return;
-          }
-          setError(
-            info.status === 'active'
-              ? 'This game is already in progress.'
-              : 'This game is no longer accepting players.'
-          );
-          setIsJoining(false);
-          return;
-        }
-
-        // Auto-join the game
-        const result = await gameApi.joinByInvite(inviteCode!);
-        if (cancelled) return;
-        navigate(`/game/${result.id}`, { replace: true });
-      } catch (err: unknown) {
-        if (cancelled) return;
+        // A different tab may have taken this seat, or the server may have
+        // committed the join before losing its reply. Never post a second time.
+        const latest = await gameApi.getGameByInvite(code).catch(() => null);
+        if (latest?.id === info.id && resolveSeat(latest)) return;
+        throw error;
+      }
+    }
+    void join(inviteCode).catch((err) => {
+      if (!cancelled) {
         setIsJoining(false);
         setError(extractErrorMessage(err, 'Failed to join game'));
       }
-    }
-
-    joinViaInvite();
+    });
     return () => {
       cancelled = true;
     };
-  }, [inviteCode, user, navigate]);
-
-  if (!user) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
+  }, [inviteCode, userId, navigate]);
 
   if (isJoining && !error) {
     return (
@@ -115,7 +103,7 @@ export default function JoinByInvitePage() {
             <Button type="button" onClick={() => navigate('/lobby')}>
               Go to Lobby
             </Button>
-            {gameInfo && gameInfo.status === 'active' && (
+            {gameInfo?.allowSpectators && gameInfo.status === 'active' && (
               <Button
                 type="button"
                 variant="secondary"

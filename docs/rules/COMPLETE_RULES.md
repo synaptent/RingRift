@@ -657,7 +657,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
     - You may process **any subset** of eligible disconnected regions, in any order you choose, subject to the self‑elimination prerequisite in Section 12.2; you are **not** required to process every region that happens to be disconnected.
     - For each disconnected region that you choose to process:
       - Fill all cells in the region with collapsed spaces of your color (removing any stacks or markers inside).
-      - Identify the markers of the single border colour that actually participate in at least one blocked path from the region to the rest of the board (per the disconnection definition in Section 12.2); collapse **only those** markers to your colour. Same‑colour markers that do not contribute to blocking any such path remain as markers.
+      - Identify the markers of the single border colour that actually participate in at least one blocked path from the region to the rest of the board (per the disconnection definition in Section 12.2); collapse **only those** markers to your colour. Same‑colour markers that do not contribute to blocking any such path remain as markers. Concretely, these are the markers on spaces territory‑adjacent to the region (orthogonally on square boards, any of the 6 neighbours on hex boards); markers that touch the region only diagonally (such as the corners of a square ring of markers) and markers further along a marker chain stay.
       - Eliminate all rings within the region (all colours); these are credited to you.
       - Eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled ring stacks **outside** the region (subject to the prerequisite check in Section 12.2). **Exception:** Recovery actions pay with one buried ring extraction instead of an entire cap.
       - After each region is processed, re‑check for any new disconnected regions that may have been created.
@@ -1501,6 +1501,8 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 ### 13.3 Last Player Standing
 
+> The private explicit-v2 replay study checks each possible starting seat for three completed rounds. A blocked player with buried rings remains in rotation. For this study the canonical definition of a round takes precedence over the reference to empty seats below. Permanently eliminated seats have no further turns. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
+
 • **Last-player-standing Victory:** Last Player Standing is a third victory condition, alongside Ring Elimination and Territory victories.
 
 • **Real actions vs forced elimination:** For Last Player Standing purposes, a player P has a **real action** on their own turn if they have at least one legal ring placement, non-capture movement, or overtaking capture available at the start of their action. **Recovery actions (Section 4.5) are NOT counted as real actions** for LPS purposes—this creates strategic tension where rings in hand act as a “survival budget” because ring placement is often the last remaining real action when stacks are blocked. Having only forced elimination or recovery available does **not** count as having a real action.
@@ -2289,20 +2291,20 @@ _This example illustrates basic movement. The ring only needs to satisfy the min
 BEFORE PLAYER A'S TURN: AFTER PLAYER A'S TURN:
 0 1 2 3 4 5 6 7 0 1 2 3 4 5 6 7
 +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-0 |A|A|A|A|A| | | | 0 |A|A|A|A|A| | | |
+0 |A|A|A|A|A| | | | 0 |A|X|X|X|A| | | |
 +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-1 |A| | | |A| | | | 1 |A|X|X|X|A| | | |
+1 |A| | | |A| | | | 1 |X|X|X|X|X| | | |
 +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-2 |A| |B|B|A| | | | Legend: 2 |A|X|✓|✓|A| | | | Legend:
+2 |A| |B|B|A| | | | Legend: 2 |X|X|✓|✓|X| | | | Legend:
 +-+-+-+-+-+-+-+-+ A = A's marker +-+-+-+-+-+-+-+-+ A = A's marker
-3 |A| | | |A| | | | B = B's ring 3 |A|X|X|X|A| | | | X = A's collapsed space
+3 |A| | | |A| | | | B = B's ring 3 |X|X|X|X|X| | | | X = A's collapsed space
 +-+-+-+-+-+-+-+-+ C = C's ring +-+-+-+-+-+-+-+-+ ✓ = Eliminated B rings
-4 |A|A|A|A|A| | | | 4 |A|A|A|A|A| | | | _ = A's self-eliminated ring
+4 |A|A|A|A|A| | | | 4 |A|X|X|X|A| | | | _ = A's self-eliminated ring
 +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
 5 | | | | | | | | | Key points: 5 | | | | | |_| | | Key points:
 +-+-+-+-+-+-+-+-+ • Region contains +-+-+-+-+-+-+-+-+ • A completes border with move
 6 | | | | | | | | | only B rings (no C) 6 | | | | | | | | | • Region becomes disconnected
-+-+-+-+-+-+-+-+-+ • C rings exist +-+-+-+-+-+-+-+-+ • A fills with collapsed spaces
++-+-+-+-+-+-+-+-+ • C rings exist +-+-+-+-+-+-+-+-+ • A fills region + side-on border
 7 | | |C| | | | | | elsewhere on board 7 | | |C| | | | | | • All B rings are eliminated
 +-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+ • A must eliminate one own ring
 • All eliminated rings count
@@ -2319,8 +2321,9 @@ The example above illustrates how territory disconnection works in the 8×8 vers
    - It lacks representation from C (whose rings/stacks exist elsewhere on the board) - the B rings inside are the only stack representation.
 4. As a result:
    - The entire region is filled with A's collapsed spaces
+   - The 12 A-markers that touch the region side-on also become A's collapsed spaces; the 4 corner markers, which touch it only diagonally, stay as markers (RR-CANON-R145)
    - All rings within the region (B's rings) are Eliminated
-   - A must also eliminate one of their own rings
+   - A must also eliminate the entire cap of one of their stacks outside the region (here a single ring)
    - All eliminated rings count toward A's victory total
 
 This powerful mechanic can shift the balance dramatically, often leading to victory when timed correctly.

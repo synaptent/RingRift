@@ -190,7 +190,7 @@ export function getProcessableTerritoryRegions(
   board: BoardState,
   ctx: TerritoryProcessingContext
 ): Territory[] {
-  const allRegions = findDisconnectedRegionsShared(board);
+  const allRegions = findDisconnectedRegionsShared(board, ctx.player);
   const processableRegions = filterProcessableTerritoryRegions(board, allRegions, ctx);
   return processableRegions;
 }
@@ -231,9 +231,7 @@ export function applyTerritoryRegion(
   const nextBoard = cloneBoard(board);
 
   // 1. Determine border markers for this region using the shared helper.
-  const borderMarkers = getBorderMarkerPositionsForRegion(board, region.spaces, {
-    mode: 'rust_aligned',
-  });
+  const borderMarkers = getBorderMarkerPositionsForRegion(board, region.spaces);
 
   const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
 

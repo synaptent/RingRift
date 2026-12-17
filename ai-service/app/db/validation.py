@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash, _serialize_state
+from app.db.replay_serialization import _decompress_json, _deserialize_state, _simple_hash
 from app.models import GameState, Move
+from app.rules.core import hash_game_state, legacy_game_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,15 @@ class ValidationResult:
     initial_state: GameState | None = None
     moves_up_to_divergence: list[Move] = field(default_factory=list)
     error: str | None = None
+
+
+def _matches_snapshot(snapshot: dict, replay: GameState, saved: GameState) -> bool:
+    """Compare the full ordered state even when a v1 digest or no digest was saved."""
+    if hash_game_state(replay) != hash_game_state(saved):
+        return False
+    stored = snapshot["hash"]
+    return (stored is None or stored == _compute_state_hash(replay)
+            or stored == _simple_hash(legacy_game_fingerprint(replay)))
 
 
 def validate_game(
@@ -113,9 +124,11 @@ def validate_game(
             # Check against stored snapshot if available
             if i in snapshots:
                 stored_hash = snapshots[i]["hash"]
-                if stored_hash and stored_hash != computed_hash:
-                    # Divergence detected!
-                    stored_state = db.get_state_at_move(game_id, i)
+                payload = snapshots[i]["state_json"]
+                if snapshots[i]["compressed"]:
+                    payload = _decompress_json(payload)
+                stored_state = _deserialize_state(payload)
+                if not _matches_snapshot(snapshots[i], next_state, stored_state):
                     return ValidationResult(
                         game_id=game_id,
                         valid=False,
@@ -258,12 +271,12 @@ def export_fixture(
 def _get_snapshots_with_hashes(db: GameReplayDB, game_id: str) -> dict:
     """Get all snapshots for a game with their hashes.
 
-    Returns dict mapping move_number -> {"hash": state_hash, "compressed": bool}
+    Returns dict mapping move_number -> the stored payload, compression flag and hash
     """
     with db._get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT move_number, state_hash, compressed
+            SELECT move_number, state_hash, compressed, state_json
             FROM game_state_snapshots
             WHERE game_id = ?
             ORDER BY move_number
@@ -274,6 +287,7 @@ def _get_snapshots_with_hashes(db: GameReplayDB, game_id: str) -> dict:
         return {
             row["move_number"]: {
                 "hash": row["state_hash"],
+                "state_json": row["state_json"],
                 "compressed": bool(row["compressed"]),
             }
             for row in rows

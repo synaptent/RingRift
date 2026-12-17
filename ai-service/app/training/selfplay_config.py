@@ -777,7 +777,7 @@ def create_argument_parser(
         "--difficulty-band",
         type=str,
         default="light",
-        choices=["light", "canonical", "full"],
+        choices=["light", "canonical", "full", "portable"],
         help="Difficulty band for game generation (default: light)",
     )
 

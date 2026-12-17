@@ -199,3 +199,11 @@ def test_parity_healthcheck_cli_respects_fail_on_mismatch(
     assert payload["mismatches_total"] == 1
     assert payload["mismatches_by_type"]["hash"] == 1
     assert payload["samples"][0]["case_id"] == "vec-001"
+
+
+def test_healthcheck_executes_each_current_contract_once():
+    cases = parity.run_contract_vectors_suite()
+    expected = parity.contract_vectors.get_runnable_vector_ids()
+    assert expected
+    assert [case.case_id for case in cases] == expected
+    assert not [case for case in cases if case.mismatch_type is not None]

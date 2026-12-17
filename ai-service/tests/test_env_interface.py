@@ -66,28 +66,7 @@ class TestRingRiftEnv(unittest.TestCase):
         env = make_env(config)
         env.reset()
 
-        # Force a terminal state
-        # We'll manually set the winner on the internal state to simulate end
-        # of game. This is a bit hacky but avoids playing a full game
-        if env._state:
-            env._state.game_status = GameStatus.COMPLETED
-            env._state.winner = 1
-
-        # Create a dummy move from player 1 (winner)
-        # We need a move to pass to step(), even if state is already finished
-        # In reality, step() calls apply_move() which might reject moves if
-        # game is finished. So we need to be careful.
-        # Instead, let's mock a state just BEFORE winning.
-
-        # Actually, let's just test the reward logic by inspecting the code
-        # path or by using a scenario where a move causes a win.
-        # Constructing a winning state is complex.
-        # Let's rely on the fact that step() returns reward based on
-        # state.winner
-
-        # Let's simulate the effect of a winning move by mocking
-        # GameEngine.apply_move to return a finished state.
-
+        # Take a legal action in an active game and simulate the winning transition.
         # Use a context-managed patch to avoid leaking global state between
         # tests. This ensures GameEngine.apply_move is always restored
         # automatically, even if assertions fail.
@@ -102,10 +81,7 @@ class TestRingRiftEnv(unittest.TestCase):
             # Perspective: P1 (mover)
             # Reward should be +1
             dummy_move_p1 = env.legal_moves()[0]
-            # Ensure move is from P1
-            if dummy_move_p1.player != 1:
-                # Force player 1 move
-                dummy_move_p1 = dummy_move_p1.model_copy(update={"player": 1})
+            self.assertEqual(dummy_move_p1.player, 1)
 
             _, reward, done, _ = env.step(dummy_move_p1)
             self.assertTrue(done)

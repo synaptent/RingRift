@@ -234,11 +234,11 @@ class TestMinimaxAIIncrementalSearch(unittest.TestCase):
             territoryVictoryThreshold=20,
         )
 
-    def test_use_incremental_search_defaults_to_true(self) -> None:
-        """Verify use_incremental_search defaults to True."""
+    def test_use_incremental_search_defaults_to_false(self) -> None:
+        """Minimax searches with the real rules (apply_move) by default."""
         config = AIConfig(difficulty=5)
         ai = MinimaxAI(player_number=1, config=config)
-        self.assertTrue(ai.use_incremental_search)
+        self.assertFalse(ai.use_incremental_search)
 
     def test_use_incremental_search_can_be_disabled(self) -> None:
         """Verify use_incremental_search can be set to False."""

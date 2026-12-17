@@ -102,22 +102,12 @@ describe('ClientSandboxEngine placement + forced elimination', () => {
     const initialRingsInHand = player1.ringsInHand;
 
     // Attempt to place a ring at (0,0). The sandbox no-dead-placement check
-    // should reject this with an error. The state remains unchanged.
+    // rejects it: the click is ignored (no throw out of the click handler,
+    // which the page does not catch) and the state remains unchanged.
     const placementPos: Position = { x: 0, y: 0 };
 
-    // Use try/catch for robust Jest worker isolation (avoids parallel worker crashes)
-    let caughtError: Error | null = null;
-    try {
-      await engine.handleHumanCellClick(placementPos);
-    } catch (err) {
-      caughtError = err as Error;
-    }
-
-    expect(caughtError).not.toBeNull();
-    // SandboxOrchestratorAdapter wraps errors; check for the key portion
-    expect(caughtError!.message).toMatch(
-      /Invalid placement position.*\(0, 0\)|Placement would result in a stack with no legal moves or captures/
-    );
+    await expect(engine.handleHumanCellClick(placementPos)).resolves.toBeUndefined();
+    expect(engine.getGameState().moveHistory).toHaveLength(0);
 
     const finalState = engine.getGameState();
     const finalBoard = finalState.board;

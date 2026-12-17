@@ -25,6 +25,7 @@ import {
   RecoverySlideMove,
 } from '../../src/shared/engine/aggregates/RecoveryAggregate';
 
+import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { createTestBoard, createTestGameState, addMarker, pos, posStr } from '../utils/fixtures';
 
 // ============================================================================
@@ -847,6 +848,10 @@ describe('Option 1/2 Semantics', () => {
       // 1 ring extracted
       expect(result.extractionCount).toBe(1);
 
+      expect(result.nextState.totalRingsEliminated).toBe(state.totalRingsEliminated + 1);
+      expect(result.nextState.board.eliminatedRings[1]).toBe(1);
+      expect(state.board.eliminatedRings[1] ?? 0).toBe(0);
+
       // Player gains 4 territory spaces
       const player1 = result.nextState.players.find((p) => p.playerNumber === 1);
       expect(player1?.territorySpaces).toBe(4);
@@ -929,6 +934,8 @@ describe('Option 1/2 Semantics', () => {
 
       // No extraction
       expect(result.extractionCount).toBe(0);
+      expect(result.nextState.totalRingsEliminated).toBe(state.totalRingsEliminated);
+      expect(result.nextState.board.eliminatedRings).toEqual(state.board.eliminatedRings);
 
       // Player gains only 3 territory spaces
       const player1 = result.nextState.players.find((p) => p.playerNumber === 1);
@@ -1387,6 +1394,57 @@ describe('applyRecoverySlide', () => {
   });
 });
 
+describe('applyRecoverySlide with 3 players (line length 3)', () => {
+  // hex8 with 3-4 players needs lines of 3 (RR-CANON-R120); its base length is
+  // 4. Enumeration used the effective threshold, but applying re-checked
+  // against the base length and threw "Recovery slide did not form a valid
+  // line" for a move the engine itself had offered.
+  test('a 3-long hex8 recovery line that enumeration offers can be applied', () => {
+    const board = createTestBoard('hex8');
+    addMarker(board, pos(0, 0, 0), 1);
+    addMarker(board, pos(1, -1, 0), 1);
+    addMarker(board, pos(2, -1, -1), 1); // slides to (2,-2,0): line of 3
+    addStackWithRings(board, pos(-3, 3, 0), [1, 2]);
+    const player = (n: number, rings: number) => ({
+      id: `p${n}`,
+      username: `P${n}`,
+      type: 'human' as const,
+      playerNumber: n,
+      isReady: true,
+      timeRemaining: 600,
+      ringsInHand: rings,
+      eliminatedRings: 0,
+      territorySpaces: 0,
+    });
+    const state = createTestGameState({
+      boardType: 'hex8',
+      board,
+      players: [player(1, 0), player(2, 5), player(3, 5)],
+    });
+
+    const targets = enumerateRecoverySlideTargets(state, 1);
+    expect(
+      targets.some(
+        (t) =>
+          positionToString(t.from) === posStr(2, -1, -1) &&
+          positionToString(t.to) === posStr(2, -2, 0)
+      )
+    ).toBe(true);
+
+    const move: RecoverySlideMove = {
+      type: 'recovery_slide',
+      player: 1,
+      from: pos(2, -1, -1),
+      to: pos(2, -2, 0),
+      extractionStacks: [posStr(-3, 3, 0)],
+    };
+    const result = applyRecoverySlide(state, move);
+    expect(result.formedLine!.length).toBe(3);
+    expect(result.nextState.board.collapsedSpaces.has(posStr(0, 0, 0))).toBe(true);
+    expect(result.nextState.board.collapsedSpaces.has(posStr(2, -2, 0))).toBe(true);
+  });
+});
+
 // ============================================================================
 // Extraction Stack Choice Tests (RR-CANON-R113)
 // ============================================================================
@@ -1668,12 +1726,99 @@ describe('Stack-strike recovery (v1)', () => {
     });
   }
 
+  test('overlength recovery offers both windows through the destination and every payment', () => {
+    const state = createStackStrikeState();
+    state.currentPhase = 'movement';
+    state.currentPlayer = 1;
+    state.gameStatus = 'active';
+    state.board.stacks.delete(posStr(3, 3));
+    addStackWithRings(state.board, pos(0, 0), [1, 2]);
+    for (const x of [1, 2, 4, 5]) addMarker(state.board, pos(x, 3), 1);
+    const options = getValidMoves(state).filter(
+      (m) =>
+        m.type === 'recovery_slide' &&
+        m.from?.x === 3 &&
+        m.from.y === 2 &&
+        m.to.x === 3 &&
+        m.to.y === 3
+    );
+    expect(options).toHaveLength(4);
+    expect(new Set(options.map((m) => m.id)).size).toBe(4);
+    expect(
+      options
+        .filter((m) => m.recoveryOption === 1)
+        .map((m) => m.extractionStacks?.[0])
+        .sort()
+    ).toEqual(['0,0', '7,7']);
+    expect(
+      options
+        .filter((m) => m.recoveryOption === 2)
+        .map((m) =>
+          m.collapsePositions
+            ?.map((p) => p.x)
+            .sort()
+            .join('')
+        )
+        .sort()
+    ).toEqual(['1234', '2345']);
+    for (const m of options) {
+      const after = processTurn(state, m, {
+        skipAutoLineProcessing: true,
+        skipSingleTerritoryAutoProcess: true,
+      }).nextState;
+      expect(after.totalRingsEliminated).toBe(m.recoveryOption === 1 ? 1 : 0);
+      expect(after.board.collapsedSpaces.size).toBe(m.recoveryOption === 1 ? 5 : 4);
+      if (m.extractionStacks?.length)
+        expect(after.board.stacks.get(m.extractionStacks[0])?.rings).toEqual([2]);
+    }
+  });
+
+  test('fallback and stack strikes preserve the chosen extraction stack', () => {
+    const state = createStackStrikeState();
+    state.currentPhase = 'movement';
+    state.currentPlayer = 1;
+    state.gameStatus = 'active';
+    addStackWithRings(state.board, pos(0, 0), [1, 2]);
+    for (const y of [1, 3]) {
+      const moves = getValidMoves(state).filter(
+        (m) => m.type === 'recovery_slide' && m.to.x === 3 && m.to.y === y
+      );
+      expect(moves.map((m) => m.extractionStacks?.[0]).sort()).toEqual(['0,0', '7,7']);
+      expect(moves.every((m) => m.recoveryMode === (y === 1 ? 'fallback' : 'stack_strike'))).toBe(
+        true
+      );
+    }
+  });
+
   test('enumerates stack_strike targets when no line recovery exists', () => {
     const state = createStackStrikeState();
     const targets = enumerateExpandedRecoverySlideTargets(state, 1);
     const strikeTargets = targets.filter((t) => t.recoveryMode === 'stack_strike');
     expect(strikeTargets.length).toBeGreaterThan(0);
     expect(strikeTargets.some((t) => t.to.x === 3 && t.to.y === 3)).toBe(true);
+  });
+
+  test('fallback extraction increments existing elimination counts without altering the input', () => {
+    const state = createStackStrikeState();
+    state.totalRingsEliminated = 5;
+    state.board.eliminatedRings = { 1: 2, 2: 3 };
+    state.players[0].eliminatedRings = 2;
+    const move: RecoverySlideMove = {
+      type: 'recovery_slide',
+      player: 1,
+      from: pos(3, 2),
+      to: pos(3, 1),
+      recoveryMode: 'fallback',
+      extractionStacks: [posStr(7, 7)],
+    };
+    expect(validateRecoverySlide(state, move).valid).toBe(true);
+    const { nextState, extractionCount } = applyRecoverySlide(state, move);
+    expect(extractionCount).toBe(1);
+    expect(nextState.totalRingsEliminated).toBe(6);
+    expect(nextState.board.eliminatedRings).toEqual({ 1: 3, 2: 3 });
+    expect(nextState.players[0].eliminatedRings).toBe(3);
+    expect(state.board.eliminatedRings).toEqual({ 1: 2, 2: 3 });
+    expect(state.players[0].eliminatedRings).toBe(2);
   });
 
   test('applies stack_strike by sacrificing marker and eliminating top ring', () => {
@@ -1702,5 +1847,8 @@ describe('Stack-strike recovery (v1)', () => {
 
     const p1 = outcome.nextState.players.find((p) => p.playerNumber === 1)!;
     expect(p1.eliminatedRings).toBe(2);
+    expect(outcome.nextState.totalRingsEliminated).toBe(state.totalRingsEliminated + 2);
+    expect(outcome.nextState.board.eliminatedRings[1]).toBe(2);
+    expect(state.board.eliminatedRings[1] ?? 0).toBe(0);
   });
 });

@@ -1,32 +1,30 @@
 import type { BoardState, Position } from './types';
 import type { AdjacencyType } from '../types/game';
 import { BOARD_CONFIGS, positionToString } from '../types/game';
-import { SQUARE_MOORE_DIRECTIONS } from './core';
-
-export type TerritoryBorderMode = 'ts_legacy' | 'rust_aligned';
-
-export interface TerritoryBorderOptions {
-  mode?: TerritoryBorderMode;
-}
 
 /****************************************************************************
- * Shared border-marker helper
+ * Shared border-marker helper (RR-CANON-R145 step 2)
  *
- * This module centralises the geometry used to expand a disconnected
- * territory region's marker border. Both the backend BoardManager and the
- * client sandbox delegate to this helper so that border enumeration is
- * defined in exactly one place.
+ * This module is the single definition of which markers collapse when a
+ * disconnected territory region R is processed. The backend BoardManager,
+ * the shared aggregates/mutators and the client sandbox all delegate here.
  *
- * Behaviour (rust_aligned / ts_legacy):
- *   1) Seed border markers using the board's territory adjacency
- *      (BOARD_CONFIGS[board.type].territoryAdjacency) by looking for
- *      marker-owning spaces directly adjacent to any region space.
- *   2) For square boards, expand that seed set across connected markers
- *      using Moore (8-direction) adjacency, never stepping into the
- *      region itself.
- *   3) For hex boards, the effective behaviour of the current backend
- *      implementation is seed-only (no additional expansion), so the
- *      shared helper preserves that semantics.
+ * Canonical rule (RULES_CANONICAL_SPEC.md RR-CANON-R145 step 2, §12.2):
+ *   collapse only the markers of the single border colour B that lie on the
+ *   border of R. The border of R is the set of cells adjacent to R under the
+ *   board's `territoryAdjacency` (Von Neumann on square boards, hex
+ *   adjacency on both hex boards) that are not in R (Compact §6.1).
+ *
+ * Because regions are discovered as maximal `territoryAdjacency`-connected
+ * components of cells that are neither collapsed nor B markers
+ * (territoryDetection.ts), every non-collapsed border cell of a disconnected
+ * region is a B marker, so "markers territory-adjacent to R" is exactly the
+ * B-coloured border. Markers that only touch the border diagonally, markers
+ * further along a chain, and markers of any other colour are NOT collapsed.
+ *
+ * (Before Dec 2026 the helper flood-filled from these seeds across every
+ * Moore-adjacent marker of any colour on square and hex8 boards; that
+ * over-collapsed far beyond the border and made hex8 and hexagonal disagree.)
  *
  * The returned list is de-duplicated and sorted in a stable
  * (row-major / cube-lexicographic) order to make tests deterministic.
@@ -34,72 +32,22 @@ export interface TerritoryBorderOptions {
 
 export function getBorderMarkerPositionsForRegion(
   board: BoardState,
-  regionSpaces: Position[],
-  opts?: TerritoryBorderOptions
+  regionSpaces: Position[]
 ): Position[] {
-  const mode = opts?.mode ?? 'rust_aligned';
-
-  switch (mode) {
-    case 'ts_legacy':
-    case 'rust_aligned':
-    default:
-      return getBorderMarkersRustAligned(board, regionSpaces);
-  }
-}
-
-function getBorderMarkersRustAligned(board: BoardState, regionSpaces: Position[]): Position[] {
   if (regionSpaces.length === 0) {
     return [];
   }
 
   const regionSet = new Set(regionSpaces.map((p) => positionToString(p)));
-  const config = BOARD_CONFIGS[board.type];
-  const territoryAdjacency: AdjacencyType = config.territoryAdjacency;
-
-  // Step 1: seed border markers = direct territory-adjacent markers.
-  const seedMap = new Map<string, Position>();
+  const territoryAdjacency: AdjacencyType = BOARD_CONFIGS[board.type].territoryAdjacency;
+  const borderMarkers = new Map<string, Position>();
 
   for (const space of regionSpaces) {
-    const neighbors = getTerritoryNeighbors(board, space, territoryAdjacency);
-    for (const neighbor of neighbors) {
+    for (const neighbor of getTerritoryNeighbors(board, space, territoryAdjacency)) {
       const key = positionToString(neighbor);
-      if (regionSet.has(key)) continue;
-      const marker = board.markers.get(key);
-      if (marker && !seedMap.has(key)) {
-        seedMap.set(key, neighbor);
-      }
-    }
-  }
-
-  if (seedMap.size === 0) {
-    return [];
-  }
-
-  // Step 2: expand across connected markers using Moore adjacency on square
-  // boards. For hex boards, the effective backend behaviour is seed-only, so
-  // we intentionally skip any further expansion to preserve parity.
-  const borderMarkers = new Map<string, Position>(seedMap);
-
-  if (board.type !== 'hexagonal') {
-    const queue: Position[] = Array.from(seedMap.values());
-    const visited = new Set<string>(seedMap.keys());
-
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (!current) continue;
-      const neighbors = getMooreNeighbors(board, current);
-
-      for (const neighbor of neighbors) {
-        const key = positionToString(neighbor);
-        if (visited.has(key)) continue;
-        if (regionSet.has(key)) continue; // never step into region
-
-        const marker = board.markers.get(key);
-        if (marker) {
-          visited.add(key);
-          borderMarkers.set(key, neighbor);
-          queue.push(neighbor);
-        }
+      if (regionSet.has(key) || borderMarkers.has(key)) continue;
+      if (board.markers.has(key)) {
+        borderMarkers.set(key, neighbor);
       }
     }
   }
@@ -164,32 +112,6 @@ function getTerritoryNeighbors(
       if (isValidPositionOnBoard(board, neighbor)) {
         neighbors.push(neighbor);
       }
-    }
-  }
-
-  return neighbors;
-}
-
-function getMooreNeighbors(board: BoardState, position: Position): Position[] {
-  const neighbors: Position[] = [];
-
-  // Moore adjacency is only meaningful on square boards; for hex boards we
-  // deliberately return an empty set so that border expansion remains
-  // seed-only, matching the effective backend behaviour.
-  if (board.type === 'hexagonal') {
-    return neighbors;
-  }
-
-  for (const dir of SQUARE_MOORE_DIRECTIONS) {
-    const nx = position.x + dir.x;
-    const ny = position.y + dir.y;
-    // RR-PARITY-FIX-2026-01-13: For hex8 boards, compute z = -x-y to match
-    // marker storage keys. Markers on hex8 use 3D keys (e.g., "3,-4,1").
-    // Without z, positionToString returns 2D key ("3,-4") which fails lookup.
-    const neighbor: Position =
-      board.type === 'hex8' ? { x: nx, y: ny, z: -nx - ny } : { x: nx, y: ny };
-    if (isValidPositionOnBoard(board, neighbor)) {
-      neighbors.push(neighbor);
     }
   }
 

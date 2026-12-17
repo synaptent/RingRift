@@ -439,7 +439,7 @@ jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
   __esModule: true,
   useSandboxAIServiceStatus: () => ({
     state: { status: 'connected', message: null, isServiceConfigured: true },
-    actions: { retryConnection: jest.fn(), dismissMessage: jest.fn() },
+    actions: { retryConnection: jest.fn(), dismissMessage: jest.fn(), resetForNewGame: jest.fn() },
   }),
 }));
 

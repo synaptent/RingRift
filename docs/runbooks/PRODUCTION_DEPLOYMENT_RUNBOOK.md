@@ -142,7 +142,7 @@ npm ci
 npm run build
 
 # Verify build output exists
-ls -la dist/server/index.js
+ls -la dist/server/server/index.js
 ls -la dist/client/
 
 # Build Docker images
@@ -152,6 +152,18 @@ docker compose build --no-cache
 ---
 
 ## 5. Deployment Steps
+
+### Check the compiled browser locally
+
+Start the compiled application with `npm start` against isolated local dependencies. Use the same origin (scheme, host and port) for `CLIENT_URL` and `CORS_ORIGIN`, and include it in `ALLOWED_ORIGINS`. The browser sends the origin when requesting scripts and styles. A plain health check can pass while those requests fail. Leave the production allowlist unchanged during a local test.
+
+With Playwright Chromium installed, run the following against the loopback instance in production mode.
+
+```bash
+node --import tsx scripts/verify-packaged-client.ts http://127.0.0.1:3000
+```
+
+The check exercises an offline reload, local opponent consent, missing files, deep links and origin denial. Set `CHROME_CHANNEL=chrome` for a local Chrome installation. The bundle report is in `dist/analysis/stats.html`, outside the served client.
 
 ### Option A: Docker Compose (Staging/Small Production)
 

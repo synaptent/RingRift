@@ -2,35 +2,40 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { RecoveryLineChoiceDialog } from '../../../src/client/components/RecoveryLineChoiceDialog';
+import type { Move } from '../../../src/shared/types/game';
 
-describe('RecoveryLineChoiceDialog', () => {
-  it('focuses Option 2 by default and calls callbacks', async () => {
-    const onChooseOption1 = jest.fn();
-    const onChooseOption2 = jest.fn();
-    const onClose = jest.fn();
-
-    render(
-      <RecoveryLineChoiceDialog
-        isOpen={true}
-        onChooseOption1={onChooseOption1}
-        onChooseOption2={onChooseOption2}
-        onClose={onClose}
-      />
-    );
-
-    const option2 = screen.getByText('Option 2 (Free)').closest('button')!;
-
-    await waitFor(() => {
-      expect(option2).toHaveFocus();
-    });
-
-    fireEvent.click(option2);
-    expect(onChooseOption2).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByText('Option 1 (Cost)').closest('button')!);
-    expect(onChooseOption1).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByText('Cancel'));
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
+it('focuses a free slide and labels each distinct segment and payment with board coordinates', async () => {
+  const onChoose = jest.fn();
+  const row = [1, 2, 3, 4, 5].map((x) => ({ x, y: 3 }));
+  const choices = [
+    { id: 'pay1', recoveryOption: 1, extractionStacks: ['0,0'] },
+    { id: 'pay2', recoveryOption: 1, extractionStacks: ['7,7'] },
+    { id: 'free1', recoveryOption: 2, collapsePositions: row.slice(0, 4) },
+    { id: 'free2', recoveryOption: 2, collapsePositions: row.slice(1) },
+  ].map(
+    (fields) =>
+      ({
+        ...fields,
+        type: 'recovery_slide',
+        player: 1,
+        recoveryMode: 'line',
+        from: { x: 3, y: 2 },
+        to: { x: 3, y: 3 },
+      }) as Move
+  );
+  render(<RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={onChoose} />);
+  const free = screen.getByRole('button', { name: /free.*b5.*e5/i });
+  await waitFor(() => expect(free).toHaveFocus());
+  for (const [i, name] of [
+    /extract.*a8/i,
+    /extract.*h1/i,
+    /free.*b5.*e5/i,
+    /free.*c5.*f5/i,
+  ].entries()) {
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(onChoose).toHaveBeenLastCalledWith(choices[i]);
+  }
+  fireEvent.click(screen.getByText('Cancel'));
+  expect(onChoose).toHaveBeenLastCalledWith(null);
+  expect(onChoose).toHaveBeenCalledTimes(5);
 });

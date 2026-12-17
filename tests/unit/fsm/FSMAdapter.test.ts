@@ -1,3 +1,9 @@
+import pieRule from '../../fixtures/contract-vectors/v2/meta_moves.vectors.json';
+import {
+  deserializeGameState,
+  type SerializedGameState,
+} from '../../../src/shared/engine/contracts/serialization';
+import { addStack } from '../../utils/fixtures';
 /**
  * FSMAdapter integration tests
  *
@@ -514,7 +520,7 @@ describe('FSMAdapter', () => {
       expect(result.validEventTypes).toBeDefined();
     });
 
-    it('should accept swap_sides as a meta-move in ring_placement', () => {
+    it('checks eligibility even though swap_sides is a placement meta-move', () => {
       const state = createTestGameState();
       const move: Move = {
         id: 'test-3',
@@ -528,9 +534,11 @@ describe('FSMAdapter', () => {
 
       const result = validateMoveWithFSM(state, move);
 
-      // swap_sides is a meta-move that bypasses FSM event conversion
-      // and is allowed in ring_placement via isMoveTypeValidForPhase
-      expect(result.valid).toBe(true);
+      expect(result.valid).toBe(false);
+      const opening = deserializeGameState(
+        pieRule.vectors[0].input.state as unknown as SerializedGameState
+      );
+      expect(validateMoveWithFSM(opening, { ...move, player: 2, moveNumber: 5 }).valid).toBe(true);
     });
 
     it('should accept skip_placement when player has stacks (player choice to not place)', () => {
@@ -548,9 +556,10 @@ describe('FSMAdapter', () => {
         moveNumber: 1,
       };
 
+      expect(validateMoveWithFSM(state, move).valid).toBe(false);
+      addStack(state.board, { x: 3, y: 3 }, 1);
+      state.players[0].ringsInHand--;
       const result = validateMoveWithFSM(state, move);
-
-      // Should PASS because skip_placement is trusted as a player choice
       expect(result.valid).toBe(true);
     });
 

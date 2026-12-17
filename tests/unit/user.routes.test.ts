@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { useLoopbackApp } from '../helpers/loopbackApp';
 
 // Simple error handler
 function testErrorHandler(err: any, _req: any, res: any, _next: any) {
@@ -83,7 +84,7 @@ jest.mock('../../src/server/services/RatingService', () => ({
 import userRoutes from '../../src/server/routes/user';
 import { authenticate } from '../../src/server/middleware/auth';
 
-function createTestApp() {
+const createTestApp = useLoopbackApp(() => {
   const app = express();
   app.use(express.json());
   const { setWebSocketServer } = require('../../src/server/routes/user');
@@ -92,7 +93,7 @@ function createTestApp() {
   app.use('/api/users', authenticate as any, userRoutes);
   app.use(testErrorHandler);
   return app;
-}
+});
 
 const mockUser = {
   id: 'user-123',

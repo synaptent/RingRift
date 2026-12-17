@@ -8,7 +8,7 @@
  * See: ai-service/app/routes/replay.py
  */
 
-import type { BoardType, GameState } from '../../shared/types/game';
+import type { AIControlMode, BoardType, GameState } from '../../shared/types/game';
 
 // =============================================================================
 // Player Metadata
@@ -17,8 +17,11 @@ import type { BoardType, GameState } from '../../shared/types/game';
 export interface ReplayPlayerMetadata {
   playerNumber: number;
   playerType: 'ai' | 'human';
-  aiType?: string;
-  aiDifficulty?: number;
+  aiType?: string | null;
+  aiDifficulty?: number | null;
+  aiMode?: AIControlMode | null;
+  requestedDifficulty?: number | null;
+  localAfterMove?: number | null;
   finalEliminatedRings?: number;
   finalTerritorySpaces?: number;
   finalRingsInHand?: number;
@@ -167,6 +170,8 @@ export interface StoreGameResponse {
   parityStatus?: string | null;
   /** True when the server ignored a duplicate idempotent submission. */
   deduplicated?: boolean;
+  /** The server compared the starting state, moves, choices and final state on a retry. */
+  matchedContent?: boolean;
 }
 
 // =============================================================================

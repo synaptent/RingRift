@@ -159,7 +159,6 @@ def test_territory_processing_q23_region_property(
     initial_territory = p1.territory_spaces
     initial_eliminated = p1.eliminated_rings
     initial_total = state.total_rings_eliminated
-    len(board.collapsed_spaces)
 
     terr_moves = GameEngine._get_territory_processing_moves(state, 1)
     assert terr_moves, "expected territory-processing moves"
@@ -198,17 +197,12 @@ def test_territory_processing_q23_region_property(
 
     # TerritorySpaces increases by the region plus border size.
     delta_territory = p1_after.territory_spaces - initial_territory
-    # Reconstruct the border ring used in _build_q23_region_state so we do not
-    # need to change its return type.
-    border_coords: list[tuple[int, int]] = []
-    for x in range(1, 5):
-        border_coords.append((x, 1))
-        border_coords.append((x, 4))
-    for y in range(2, 4):
-        border_coords.append((1, y))
-        border_coords.append((4, y))
-    expected_territory_gain = len(region_positions) + len(border_coords)
-    assert delta_territory == expected_territory_gain
+    # R145 collapses the eight edge neighbours. The four diagonal markers remain.
+    edges = {(x, y) for x in (2, 3) for y in (1, 4)} | {(x, y) for x in (1, 4) for y in (2, 3)}
+    assert delta_territory == len(region_positions) + len(edges)
+    for x, y in edges:
+        assert board_after.collapsed_spaces[Position(x=x, y=y).to_key()] == 1
+    assert set(board_after.markers) == {Position(x=x, y=y).to_key() for x in (1, 4) for y in (1, 4)}
 
     # Internal eliminations credited consistently.
     delta_elim_p1 = p1_after.eliminated_rings - initial_eliminated
@@ -306,7 +300,7 @@ def test_no_territory_action_then_forced_elimination_phase_transition(
     board = state.board
 
     # Set up a stack for Player 1 so the ANM/FE gating logic applies.
-    # Place a blocked stack (surrounded by collapsed spaces) to ensure
+    # Place a blocked stack to ensure
     # no movement or capture actions are available.
     p1_stack_pos = Position(x=3, y=3)
     board.stacks[p1_stack_pos.to_key()] = RingStack(
@@ -324,6 +318,17 @@ def test_no_territory_action_then_forced_elimination_phase_transition(
                 continue
             block_pos = Position(x=3 + dx, y=3 + dy)
             board.collapsed_spaces[block_pos.to_key()] = 2
+
+    # Connect the interior to the rest of the board through a taller enemy cap.
+    # A complete wall would leave P1 a legal territory claim outside it.
+    blocker = Position(x=3, y=2)
+    del board.collapsed_spaces[blocker.to_key()]
+    board.stacks[blocker.to_key()] = RingStack(
+        position=blocker, rings=[2, 2, 2], stackHeight=3, capHeight=3, controllingPlayer=2,
+    )
+    p2 = next(p for p in state.players if p.player_number == 2)
+    p2.rings_in_hand = 15
+    p2.territory_spaces = len(board.collapsed_spaces)
 
     # Set rings_in_hand to 0 so player has no placements available.
     # This ensures the ANM/FE gating triggers properly.

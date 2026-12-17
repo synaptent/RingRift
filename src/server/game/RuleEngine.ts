@@ -39,8 +39,8 @@ import {
   // Recovery action (RR-CANON-R110–R115)
   isEligibleForRecovery,
   validateRecoverySlide as validateRecoverySlideAggregate,
-  enumerateRecoverySlideTargets,
 } from '../../shared/engine';
+import { enumerateRecoveryMoves } from '../../shared/engine/aggregates/RecoveryAggregate';
 import { getMovementDirectionsForBoardType } from '../../shared/engine/core';
 import { validateMoveWithFSM } from '../../shared/engine/fsm/FSMAdapter';
 import { flagEnabled, debugLog } from '../../shared/utils/envFlags';
@@ -392,8 +392,7 @@ export class RuleEngine {
       type: 'recovery_slide' as const,
       from: move.from,
       to: move.to,
-      // extractionStacks is required but can be derived during apply if not provided
-      extractionStacks: [],
+      extractionStacks: move.extractionStacks ?? [],
     };
 
     // Only set option if defined (exactOptionalPropertyTypes compliance)
@@ -539,9 +538,7 @@ export class RuleEngine {
         // chosen directly when legal.
         moves.push(...this.getValidStackMovements(currentPlayer, gameState));
         moves.push(...this.getValidCaptures(currentPlayer, gameState));
-        // Recovery slides (RR-CANON-R110–R115): marker slides that complete
-        // lines for temporarily eliminated players.
-        moves.push(...this.getValidRecoverySlides(currentPlayer, gameState));
+        moves.push(...enumerateRecoveryMoves(gameState, currentPlayer));
         // If no movements, captures, or recovery available, emit no_movement_action
         // per RR-CANON-R075 to record that the phase was visited.
         if (moves.length === 0) {
@@ -840,63 +837,6 @@ export class RuleEngine {
           moveNumber: baseMoveNumber,
         });
       });
-    }
-
-    return moves;
-  }
-
-  /**
-   * Gets valid recovery slide moves for the given player using the shared
-   * RecoveryAggregate (RR-CANON-R110–R115).
-   *
-   * Recovery slides are only available when the player is "temporarily
-   * eliminated" (no stacks, no rings in hand, has markers, has buried rings)
-   * and can slide a marker to complete a line.
-   */
-  private getValidRecoverySlides(player: number, gameState: GameState): Move[] {
-    // Early exit if player is not eligible for recovery
-    if (!isEligibleForRecovery(gameState, player)) {
-      return [];
-    }
-
-    const baseMoveNumber = gameState.moveHistory.length + 1;
-    const targets = enumerateRecoverySlideTargets(gameState, player);
-    const moves: Move[] = [];
-
-    for (const target of targets) {
-      // Create base move for this slide target
-      const baseMove: Move = {
-        id: `recovery-${positionToString(target.from)}-${positionToString(target.to)}`,
-        type: 'recovery_slide',
-        player,
-        from: target.from,
-        to: target.to,
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber: baseMoveNumber,
-      };
-
-      // For overlength lines, create separate moves for Option 1 and Option 2
-      if (target.isOverlength && target.option2Available) {
-        // Option 1 (collapse all, cost 1) - always available for overlength
-        const opt1Move: Move = {
-          ...baseMove,
-          id: `recovery-${positionToString(target.from)}-${positionToString(target.to)}-opt1`,
-          recoveryOption: 1,
-        };
-        moves.push(opt1Move);
-
-        // Option 2 (collapse minimum, free)
-        const opt2Move: Move = {
-          ...baseMove,
-          id: `recovery-${positionToString(target.from)}-${positionToString(target.to)}-opt2`,
-          recoveryOption: 2,
-        };
-        moves.push(opt2Move);
-      } else {
-        // Exact-length: only Option 1 semantics (costs 1 buried ring)
-        moves.push(baseMove);
-      }
     }
 
     return moves;

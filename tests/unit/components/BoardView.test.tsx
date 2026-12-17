@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BoardView } from '../../../src/client/components/BoardView';
 import { BoardState, Position, RingStack } from '../../../src/shared/types/game';
@@ -37,6 +37,29 @@ function createBoardWithStacks(positions: Array<{ pos: Position; rings: number[]
 
 describe('BoardView', () => {
   describe('rendering', () => {
+    it('keeps the original animation interval across equal board snapshots', () => {
+      jest.useFakeTimers();
+      try {
+        const renderBoard = (board: BoardState) => <BoardView boardType="square8" board={board} />;
+        const { container, rerender } = render(renderBoard(createEmptyBoardState()));
+        const next = () => createBoardWithStacks([{ pos: { x: 3, y: 3 }, rings: [1] }]);
+        rerender(renderBoard(next()));
+        const appearing = () => container.querySelector('.animate-piece-appear');
+        expect(appearing()).not.toBeNull();
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        rerender(renderBoard(next()));
+        expect(appearing()).not.toBeNull();
+        act(() => {
+          jest.advanceTimersByTime(250);
+        });
+        expect(appearing()).toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('renders without crashing', () => {
       const board = createEmptyBoardState('square8');
       render(<BoardView boardType="square8" board={board} />);

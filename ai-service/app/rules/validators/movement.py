@@ -7,7 +7,7 @@ stack ownership, and path reachability.
 
 # from app.game_engine import GameEngine
 from app.board_manager import BoardManager
-from app.models import GamePhase, GameState, Move
+from app.models import BoardType, GamePhase, GameState, Move
 from app.rules.interfaces import Validator
 
 
@@ -39,6 +39,11 @@ class MovementValidator(Validator):
         if not move.from_pos or not move.to:
             return False
 
+        # Coordinates must address the same stack/marker/space map as the
+        # board. A projected (x,y) alone is not a hex key, and vice versa.
+        hex_board = state.board.type in (BoardType.HEX8, BoardType.HEXAGONAL)
+        if any((pos.z is not None) != hex_board for pos in (move.from_pos, move.to)):
+            return False
         if not BoardManager.is_valid_position(
             move.from_pos, state.board.type, state.board.size
         ):

@@ -1,3 +1,4 @@
+import { redactInvitePath } from './redactInvite';
 import winston from 'winston';
 import fs from 'fs';
 import path from 'path';
@@ -69,6 +70,7 @@ const SENSITIVE_KEY_PATTERNS = [
   /access[_-]?key/i,
   /session/i,
   /cookie/i,
+  /invite[_-]?code/i,
 ];
 
 /**
@@ -138,7 +140,7 @@ export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown =
   }
 
   if (typeof obj === 'string') {
-    return obj;
+    return redactInvitePath(obj);
   }
 
   if (Array.isArray(obj)) {
@@ -256,7 +258,11 @@ const structuredFormat = winston.format((info) => {
   const masked = maskSensitiveData(rest);
   return {
     level,
-    message,
+    // maskSensitiveData copies string fields only. Winston needs its
+    // original level symbol for colorization. Never copy raw MESSAGE or
+    // SPLAT fields back over the redacted payload.
+    [Symbol.for('level')]: info[Symbol.for('level')] ?? level,
+    message: typeof message === 'string' ? redactInvitePath(message) : message,
     timestamp,
     ...(masked as Record<string, unknown>),
   };
@@ -284,6 +290,7 @@ const consoleFormat = winston.format.combine(
   }),
   winston.format.errors({ stack: true }),
   addRequestContext(),
+  structuredFormat(),
   winston.format.colorize(),
   winston.format.printf(({ timestamp, level, message, requestId, ...meta }) => {
     const reqIdStr = requestId ? ` [${requestId}]` : '';

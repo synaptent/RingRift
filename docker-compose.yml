@@ -96,6 +96,8 @@ services:
 
   ai-service:
     build: ./ai-service
+    volumes:
+      - ./ai-service/models:/app/models:ro
     ports:
       - '8001:8001'
     environment:
@@ -105,7 +107,7 @@ services:
       - postgres
     restart: unless-stopped
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:8001/health']
+      # Inherit the image probe. The slim Python image includes httpx.
       interval: 30s
       timeout: 10s
       retries: 3

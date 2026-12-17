@@ -183,6 +183,12 @@ export const ZodMoveSchema = z.object({
   captureChain: z.array(ZodPositionSchema).optional(),
   overtakenRings: z.array(z.number().int().min(1)).optional(),
 
+  recoveryOption: z.union([z.literal(1), z.literal(2)]).optional(),
+  recoveryMode: z.enum(['line', 'fallback', 'stack_strike']).optional(),
+  collapsePositions: z.array(ZodPositionSchema).optional(),
+  extractionStacks: z.array(z.string()).optional(),
+  eliminationContext: z.enum(['line', 'territory', 'forced', 'recovery']).optional(),
+
   // Line formation specific
   formedLines: z.array(ZodLineInfoSchema).optional(),
   collapsedMarkers: z.array(ZodPositionSchema).optional(),
@@ -260,7 +266,7 @@ export function parsePlayerState(data: unknown): ZodPlayerState {
 // Board State Schema & Validators
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const ZodBoardTypeSchema = z.enum(['square8', 'square19', 'hexagonal']);
+export const ZodBoardTypeSchema = z.enum(['square8', 'square19', 'hexagonal', 'hex8']);
 
 export const ZodSerializedBoardStateSchema = z.object({
   type: ZodBoardTypeSchema,
@@ -273,6 +279,7 @@ export const ZodSerializedBoardStateSchema = z.object({
   // plain string keys here.
   eliminatedRings: z.record(z.string(), z.number().int().min(0)),
   formedLines: z.array(z.unknown()).optional(),
+  territories: z.record(z.string(), ZodTerritorySchema).optional(),
 });
 
 export type ZodSerializedBoardState = z.infer<typeof ZodSerializedBoardStateSchema>;
@@ -303,6 +310,7 @@ export const ZodGamePhaseSchema = z.enum([
   'line_processing',
   'territory_processing',
   'forced_elimination',
+  'game_over',
 ]);
 
 export type ZodGamePhase = z.infer<typeof ZodGamePhaseSchema>;
@@ -322,19 +330,41 @@ export type ZodGameStatus = z.infer<typeof ZodGameStatusSchema>;
 // Serialized Game State Schema & Validators
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const ZodSerializedGameStateSchema = z.object({
-  gameId: z.string().optional(),
-  board: ZodSerializedBoardStateSchema,
-  players: z.array(ZodPlayerStateSchema).min(2),
-  currentPlayer: z.number().int().min(1),
-  currentPhase: ZodGamePhaseSchema,
-  turnNumber: z.number().int().min(1),
-  moveHistory: z.array(ZodMoveSchema),
-  gameStatus: ZodGameStatusSchema,
-  victoryThreshold: z.number().int().min(1).optional(),
-  territoryVictoryThreshold: z.number().int().min(1).optional(),
-  totalRingsEliminated: z.number().int().min(0).optional(),
-});
+export const ZodSerializedGameStateSchema = z
+  .object({
+    gameId: z.string().optional(),
+    rngSeed: z.number().int().optional(),
+    chainCapturePosition: ZodPositionSchema.optional(),
+    mustMoveFromStackKey: z.string().optional(),
+    totalRingsInPlay: z.number().int().nonnegative().optional(),
+    territoryVictoryMinimum: z.number().int().nonnegative().optional(),
+    lpsRoundsRequired: z.number().int().positive().optional(),
+    rulesOptions: z
+      .object({
+        swapRuleEnabled: z.boolean().optional(),
+        ringsPerPlayer: z.number().int().positive().optional(),
+        lpsRoundsRequired: z.number().int().positive().optional(),
+      })
+      .optional(),
+    board: ZodSerializedBoardStateSchema,
+    players: z.array(ZodPlayerStateSchema).min(2),
+    currentPlayer: z.number().int().min(1),
+    currentPhase: ZodGamePhaseSchema,
+    turnNumber: z.number().int().min(1),
+    moveHistory: z.array(ZodMoveSchema),
+    gameStatus: ZodGameStatusSchema,
+    winner: z.number().int().positive().optional(),
+    pendingLineRewardElimination: z.boolean().optional(),
+    victoryThreshold: z.number().int().min(1).optional(),
+    territoryVictoryThreshold: z.number().int().min(1).optional(),
+    totalRingsEliminated: z.number().int().min(0).optional(),
+  })
+  .refine(
+    (state) =>
+      state.currentPhase !== 'game_over' ||
+      ['completed', 'abandoned', 'finished'].includes(state.gameStatus),
+    { message: 'Only terminal records can use game_over', path: ['currentPhase'] }
+  );
 
 export type ZodSerializedGameState = z.infer<typeof ZodSerializedGameStateSchema>;
 

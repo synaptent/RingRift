@@ -507,11 +507,12 @@ describe('Protected game route authorization', () => {
     expect(res.body.error.code).toBe('RESOURCE_ACCESS_DENIED');
   });
 
-  it('POST /api/games/:gameId/leave marks an active game as completed and broadcasts lobby cancellation', async () => {
+  it('POST /api/games/:gameId/leave cannot finalize a game without the authoritative host', async () => {
     const validGameId = '550e8400-e29b-41d4-a716-446655440020';
 
     mockPrisma.game.findUnique.mockResolvedValueOnce({
       id: validGameId,
+      allowSpectators: true,
       player1Id: 'user-1',
       player2Id: null,
       player3Id: null,
@@ -533,26 +534,13 @@ describe('Protected game route authorization', () => {
 
     const app = createTestApp(wsServerMock);
 
-    const res = await request(app)
+    await request(app)
       .post(`/api/games/${validGameId}/leave`)
       .set('Authorization', 'Bearer user-1')
-      .expect(200);
-
-    expect(res.body.success).toBe(true);
-    expect(res.body.message).toBe('Resigned from game');
-
-    expect(mockPrisma.game.update).toHaveBeenCalledWith({
-      where: { id: validGameId },
-      data: expect.objectContaining({
-        status: 'completed',
-        endedAt: expect.any(Date),
-        updatedAt: expect.any(Date),
-      }),
-    });
-
-    expect(wsServerMock.broadcastLobbyEvent).toHaveBeenCalledWith('lobby:game_cancelled', {
-      gameId: validGameId,
-    });
+      .expect(503);
+    expect(mockPrisma.game.update).not.toHaveBeenCalled();
+    expect(mockProcessGameResult).not.toHaveBeenCalled();
+    expect(wsServerMock.broadcastLobbyEvent).not.toHaveBeenCalled();
   });
 
   it('POST /api/games/:gameId/leave cancels a waiting game with no remaining players and broadcasts lobby cancellation', async () => {
@@ -560,6 +548,7 @@ describe('Protected game route authorization', () => {
 
     mockPrisma.game.findUnique.mockResolvedValueOnce({
       id: validGameId,
+      allowSpectators: true,
       player1Id: 'user-1',
       player2Id: null,
       player3Id: null,
@@ -567,23 +556,11 @@ describe('Protected game route authorization', () => {
       status: 'waiting',
     } as any);
 
-    // First update removes the leaving player and returns a game with no remaining players.
-    mockPrisma.game.update
-      .mockResolvedValueOnce({
-        id: validGameId,
-        player1Id: null,
-        player2Id: null,
-        player3Id: null,
-        player4Id: null,
-        status: 'waiting',
-      } as any)
-      // Second update marks the game as abandoned.
-      .mockResolvedValueOnce({
-        id: validGameId,
-        status: 'abandoned',
-        endedAt: new Date(),
-        updatedAt: new Date(),
-      } as any);
+    mockPrisma.game.update.mockResolvedValueOnce({
+      id: validGameId,
+      status: 'abandoned',
+      player1Id: null,
+    } as any);
 
     const wsServerMock = {
       getGameDiagnosticsForGame: jest.fn(),
@@ -600,22 +577,13 @@ describe('Protected game route authorization', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.message).toBe('Left game successfully');
 
-    expect(mockPrisma.game.update).toHaveBeenNthCalledWith(
-      1,
+    expect(mockPrisma.game.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.game.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: validGameId },
-        data: expect.objectContaining({
-          updatedAt: expect.any(Date),
-        }),
-      })
-    );
-
-    expect(mockPrisma.game.update).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        where: { id: validGameId },
+        where: expect.objectContaining({ id: validGameId, status: 'waiting', player1Id: 'user-1' }),
         data: expect.objectContaining({
           status: 'abandoned',
+          player1Id: null,
           endedAt: expect.any(Date),
           updatedAt: expect.any(Date),
         }),
@@ -649,7 +617,7 @@ describe('Protected game route authorization', () => {
     const wsServerMock = {
       getGameDiagnosticsForGame: jest.fn(),
       broadcastLobbyEvent: jest.fn(),
-      handlePlayerResignFromHttp: jest.fn().mockResolvedValue(undefined),
+      handlePlayerResignFromHttp: jest.fn().mockResolvedValue(true),
     };
 
     const app = createTestApp(wsServerMock);
@@ -696,7 +664,7 @@ describe('Protected game route authorization', () => {
     const wsServerMock = {
       getGameDiagnosticsForGame: jest.fn(),
       broadcastLobbyEvent: jest.fn(),
-      handlePlayerResignFromHttp: jest.fn().mockResolvedValue(undefined),
+      handlePlayerResignFromHttp: jest.fn().mockResolvedValue(true),
     };
 
     const app = createTestApp(wsServerMock);
@@ -762,8 +730,8 @@ describe('Protected game route authorization', () => {
     // Completed games should use the "leave" path, not the active-game resign path.
     expect(wsServerMock.handlePlayerResignFromHttp).not.toHaveBeenCalled();
 
-    // Only the disconnect update should be performed.
-    expect(mockPrisma.game.update).toHaveBeenCalledTimes(1);
+    // Replay ownership and private access survive closing a completed game.
+    expect(mockPrisma.game.update).not.toHaveBeenCalled();
 
     // No rating updates should be triggered when leaving a completed game.
     expect(mockProcessGameResult).not.toHaveBeenCalled();

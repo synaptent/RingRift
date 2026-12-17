@@ -402,6 +402,31 @@ describe('API Client', () => {
       });
     });
 
+    it('unwraps actual game detail and join responses', async () => {
+      const response = { data: { success: true, data: { game: mockGame } } };
+      mockAxiosInstance.get.mockResolvedValue(response);
+      mockAxiosInstance.post.mockResolvedValue(response);
+      expect(await gameApi.getGame('game-123')).toEqual(mockGame);
+      expect(await gameApi.joinGame('game-123')).toEqual(mockGame);
+    });
+
+    it('uses the hosted games pagination envelope and server offset', async () => {
+      mockAxiosInstance.get.mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            games: [mockGame],
+            pagination: { limit: 10, offset: 10, total: 21, hasMore: true },
+          },
+        },
+      });
+      const response = await gameApi.getGames({ status: 'waiting', page: 2, limit: 10 });
+      expect(mockAxiosInstance.get).toHaveBeenCalledWith('/games', {
+        params: expect.objectContaining({ status: 'waiting', limit: 10, offset: 10 }),
+      });
+      expect(response).toEqual({ games: [mockGame], page: 2, total: 21, totalPages: 3 });
+    });
+
     describe('getGame', () => {
       it('should fetch a game by ID', async () => {
         const mockResponse = { data: mockGame };
@@ -571,6 +596,17 @@ describe('API Client', () => {
     });
 
     describe('leaveGame', () => {
+      it.each(['waiting', 'active'] as const)(
+        'binds the request to the observed %s status',
+        async (expectedStatus) => {
+          mockAxiosInstance.post.mockResolvedValue({ data: {} });
+          await gameApi.leaveGame('game-123', expectedStatus);
+          expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games/game-123/leave', {
+            expectedStatus,
+          });
+        }
+      );
+
       it('should leave a game successfully', async () => {
         mockAxiosInstance.post.mockResolvedValue({ data: {} });
 

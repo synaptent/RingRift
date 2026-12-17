@@ -14,6 +14,7 @@
  */
 
 import client, { Registry, Counter, Histogram, Gauge } from 'prom-client';
+import { redactInvitePath } from '../utils/redactInvite';
 import { logger } from '../utils/logger';
 import { DegradationLevel, ServiceName, ServiceHealthStatus } from './ServiceStatusManager';
 import type { RulesUxEventPayload } from '../../shared/telemetry/rulesUxEvents';
@@ -768,7 +769,7 @@ export class MetricsService {
    */
   private normalizePath(path: string): string {
     // Remove query strings
-    const pathWithoutQuery = path.split('?')[0];
+    const pathWithoutQuery = redactInvitePath(path.split('?')[0]);
 
     // Normalize common dynamic path patterns
     return (
@@ -915,7 +916,7 @@ export class MetricsService {
    * Record a rate limit hit.
    */
   public recordRateLimitHit(endpoint: string, limiter: string): void {
-    this.rateLimitHitsTotal.labels(endpoint, limiter).inc();
+    this.rateLimitHitsTotal.labels(this.normalizePath(endpoint), limiter).inc();
   }
 
   // ===================

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.mutable_state import MutableGameState
+from .search_state import RulesSearchState
 from .heuristic_weights import BASE_V1_BALANCED_WEIGHTS, get_weights
 from .minimax_ai import MINIMAX_ZERO_SUM_EVAL, MinimaxAI
 
@@ -251,7 +252,7 @@ class GPUMinimaxAI(MinimaxAI):
         self._clear_leaf_buffer()
 
         # Create mutable state once for the entire search
-        mutable_state = MutableGameState.from_immutable(game_state)
+        mutable_state = RulesSearchState.from_immutable(game_state, self.rules_engine)
 
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
@@ -315,7 +316,7 @@ class GPUMinimaxAI(MinimaxAI):
             from .gpu_parallel_games import evaluate_positions_batch
 
             # Generate all child states
-            mutable = MutableGameState.from_immutable(game_state)
+            mutable = RulesSearchState.from_immutable(game_state, self.rules_engine)
             child_states: list[GameState] = []
 
             for move in valid_moves:

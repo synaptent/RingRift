@@ -1,3 +1,9 @@
+/** @jest-environment jsdom */
+import { saveCustomScenario } from '../../../src/client/sandbox/scenarioLoader';
+import { deserializeGameState } from '../../../src/shared/engine/contracts/serialization';
+import { validateSerializedGameState } from '../../../src/shared/engine/contracts/validators';
+import { BoardStateSchema } from '../../../src/shared/engine/contracts/schemas';
+import { BOARD_CONFIGS } from '../../../src/shared/types/game';
 /**
  * statePersistence.branchCoverage.test.ts
  *
@@ -13,23 +19,10 @@ import {
   importAndSaveScenarioFromFile,
 } from '../../../src/client/sandbox/statePersistence';
 import type { GameState, BoardState, Player } from '../../../src/shared/types/game';
-import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
 
 // Mock dependencies
 jest.mock('../../../src/client/sandbox/scenarioLoader', () => ({
   saveCustomScenario: jest.fn(),
-}));
-
-jest.mock('../../../src/shared/engine/contracts/serialization', () => ({
-  serializeGameState: jest.fn((state) => ({
-    id: state.id,
-    boardType: state.boardType,
-    board: {},
-    players: state.players,
-    currentPlayer: state.currentPlayer,
-    currentPhase: state.currentPhase,
-    gameStatus: state.gameStatus,
-  })),
 }));
 
 // Helper to create game states for testing
@@ -204,23 +197,6 @@ describe('statePersistence', () => {
     });
   });
 
-  // Skip browser-specific export tests in Node environment
-  // These functions rely on DOM APIs (createElement, URL.createObjectURL, etc.)
-  // that don't exist or work differently in Node.js
-  describe('exportScenarioToFile', () => {
-    // SKIP-REASON: browser-only - requires DOM APIs (createElement, URL.createObjectURL)
-    it.skip('creates download link with sanitized filename (browser-only)', () => {
-      // This test requires browser DOM APIs
-    });
-  });
-
-  describe('exportGameStateToFile', () => {
-    // SKIP-REASON: browser-only - requires DOM APIs (createElement, URL.createObjectURL)
-    it.skip('exports game state with given name (browser-only)', () => {
-      // This test requires browser DOM APIs
-    });
-  });
-
   describe('buildTestFixtureFromGameState', () => {
     it('creates fixture with all required fields', () => {
       const gameState = createGameState({
@@ -307,27 +283,168 @@ describe('statePersistence', () => {
     });
   });
 
-  // Skip File-based import tests in Node environment
-  // File.text() is a browser API that doesn't work the same in Node.js
-  // SKIP-REASON: browser-only - requires File.text() browser API
-  describe('importScenarioFromFile', () => {
-    it.skip('throws on invalid JSON (browser-only)', () => {});
-    it.skip('throws on non-object data (browser-only)', () => {});
-    it.skip('throws on null data (browser-only)', () => {});
-    it.skip('throws on missing id field (browser-only)', () => {});
-    it.skip('throws on missing name field (browser-only)', () => {});
-    it.skip('throws on missing state field (browser-only)', () => {});
-    it.skip('throws on missing boardType field (browser-only)', () => {});
-    it.skip('throws on missing state.board field (browser-only)', () => {});
-    it.skip('throws on missing state.players field (browser-only)', () => {});
-    it.skip('throws on missing state.currentPlayer field (browser-only)', () => {});
-    it.skip('throws on missing state.currentPhase field (browser-only)', () => {});
-    it.skip('imports valid scenario (browser-only)', () => {});
-    it.skip('handles missing optional fields (browser-only)', () => {});
+  const asFile = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
+  const scenario = () => saveCurrentGameState(createGameState(), { name: 'One + two!' });
+
+  it.each(['scenario', 'game'])(
+    'downloads an actual %s as JSON and releases the URL',
+    async (kind) => {
+      const original = scenario();
+      const create = jest.fn((_blob: Blob) => 'blob:local');
+      const revoke = jest.fn();
+      const oldCreate = URL.createObjectURL,
+        oldRevoke = URL.revokeObjectURL;
+      URL.createObjectURL = create;
+      URL.revokeObjectURL = revoke;
+      const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      try {
+        if (kind === 'game') exportGameStateToFile(createGameState(), original.name);
+        else exportScenarioToFile(original);
+        const anchor = click.mock.instances[0] as unknown as HTMLAnchorElement;
+        expect(anchor.download).toEqual('ringrift_scenario_one_two.json');
+        expect(anchor.isConnected).toBe(false);
+        expect(revoke).toHaveBeenCalledWith('blob:local');
+        const blob = create.mock.calls[0][0];
+        const json = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = reject;
+          reader.readAsText(blob);
+        });
+        expect(await importScenarioFromFile({ text: async () => json } as File)).toMatchObject({
+          name: original.name,
+          state: original.state,
+        });
+      } finally {
+        click.mockRestore();
+        URL.createObjectURL = oldCreate;
+        URL.revokeObjectURL = oldRevoke;
+      }
+    }
+  );
+
+  it.each(Object.keys(BOARD_CONFIGS) as GameState['boardType'][])(
+    'accepts a complete %s position without discarding constraints',
+    async (boardType) => {
+      const state = createGameState({
+        boardType,
+        currentPhase: 'movement',
+        mustMoveFromStackKey: '0,0',
+        rngSeed: 73,
+        lpsRoundsRequired: 4,
+        territoryVictoryMinimum: 4,
+        rulesOptions: { swapRuleEnabled: true, lpsRoundsRequired: 4 },
+      });
+      state.board.type = boardType;
+      state.board.size = BOARD_CONFIGS[boardType].size;
+      const position = boardType.startsWith('hex') ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      state.mustMoveFromStackKey = Object.values(position).join(',');
+      state.players[0].ringsInHand--;
+      state.board.stacks.set(state.mustMoveFromStackKey, {
+        position,
+        rings: [1],
+        stackHeight: 1,
+        capHeight: 1,
+        controllingPlayer: 1,
+      });
+      state.moveHistory = [
+        {
+          id: '1',
+          moveNumber: 1,
+          type: 'place_ring',
+          player: 1,
+          to: position,
+          placementCount: 1,
+          thinkTime: 0,
+          timestamp: new Date(0),
+        },
+      ];
+      const wire = saveCurrentGameState(state, { name: 'board' }).state;
+      const result = validateSerializedGameState(JSON.parse(JSON.stringify(wire)));
+      expect(result.success).toBe(true);
+      expect(BoardStateSchema.properties.type.enum).toContain(boardType);
+      if (!result.success) throw new Error(result.error);
+      expect(result.data).toMatchObject({
+        mustMoveFromStackKey: state.mustMoveFromStackKey,
+        rulesOptions: state.rulesOptions,
+        rngSeed: 73,
+        totalRingsInPlay: 36,
+        lpsRoundsRequired: 4,
+        territoryVictoryMinimum: 4,
+      });
+      const saved = await importAndSaveScenarioFromFile(
+        asFile({ ...scenario(), boardType, state: wire })
+      );
+      const restored = deserializeGameState(saved.state);
+      expect(restored.rngSeed).toBe(73);
+      expect(restored.moveHistory[0].timestamp).toEqual(new Date(0));
+      expect(saveCustomScenario).toHaveBeenLastCalledWith(saved);
+    }
+  );
+
+  it.each([
+    ['board mismatch', { boardType: 'hex8' }],
+    ['unknown board', { boardType: 'other' }],
+    ['seat count', { playerCount: 3 }],
+    ['no players', { playerCount: 0 }],
+  ] as const)('refuses %s before saving', async (_case, fields) => {
+    const data = { ...scenario(), ...fields };
+    jest.mocked(saveCustomScenario).mockClear();
+    await expect(importAndSaveScenarioFromFile(asFile(data))).rejects.toThrow('Invalid scenario');
+    expect(saveCustomScenario).not.toHaveBeenCalled();
   });
 
-  // SKIP-REASON: browser-only - requires File.text() browser API
-  describe('importAndSaveScenarioFromFile', () => {
-    it.skip('imports and saves valid scenario (browser-only)', () => {});
+  it.each([
+    'board',
+    'players',
+    'currentPlayer',
+    'currentPhase',
+    'board size',
+    'zero seat',
+    'unknown phase',
+    'duplicate seat',
+    'winner',
+    'current seat',
+    'malformed stack',
+    'out of range',
+    'overlap',
+    'wrong owner',
+    'wrong key',
+  ])('rejects unusable %s before replacing a scenario', async (field) => {
+    const data = scenario();
+    const state = data.state;
+    if (['board', 'players', 'currentPlayer', 'currentPhase'].includes(field))
+      Reflect.deleteProperty(state, field);
+    else if (field === 'board size') state.board.size = 19;
+    else if (field === 'zero seat') state.players[0].playerNumber = 0;
+    else if (field === 'unknown phase') state.currentPhase = 'broken';
+    else if (field === 'duplicate seat') state.players[1].playerNumber = 1;
+    else if (field === 'winner') state.winner = 4;
+    else if (field === 'current seat') state.currentPlayer = 3;
+    else {
+      const x = field === 'out of range' ? 44 : 1;
+      const key = x + ',1';
+      state.board.stacks[key] = {
+        position: { x: field === 'wrong key' ? 2 : x, y: 1 },
+        rings: [1],
+        controllingPlayer: field === 'wrong owner' ? 2 : 1,
+        stackHeight: field === 'malformed stack' ? 0 : 1,
+        capHeight: 1,
+      };
+      if (field === 'overlap') state.board.collapsedSpaces[key] = 1;
+    }
+    jest.mocked(saveCustomScenario).mockClear();
+    await expect(importAndSaveScenarioFromFile(asFile(data))).rejects.toThrow('Invalid scenario');
+    expect(saveCustomScenario).not.toHaveBeenCalled();
+  });
+
+  it('infers the seat count when optional metadata is absent', async () => {
+    const data = scenario();
+    data.state.players.push({ ...data.state.players[0], playerNumber: 3 });
+    const loaded = await importScenarioFromFile(
+      asFile({ id: data.id, name: data.name, boardType: data.boardType, state: data.state })
+    );
+    expect(loaded.playerCount).toBe(3);
+    expect(loaded.tags).toEqual([]);
   });
 });
