@@ -22,7 +22,7 @@ test.describe('sandbox host @host-ux', () => {
   test('falls back to local sandbox when backend /api/games creation fails', async ({ page }) => {
     // Force the backend /api/games route to fail so that the sandbox host must
     // initialise a ClientSandboxEngine-backed local game.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 500,
@@ -45,7 +45,7 @@ test.describe('sandbox host @host-ux', () => {
 
     await assertNoErrors(page);
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('supports preset deep links and ring placement count dialog', async ({ page }) => {
@@ -97,7 +97,7 @@ test.describe('sandbox host @host-ux', () => {
     page,
   }) => {
     // Ensure we always exercise the local sandbox path for determinism.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 502,
@@ -113,6 +113,7 @@ test.describe('sandbox host @host-ux', () => {
     // Configure seats so that Player 1 is Human and Player 2 is AI.
     const player2Card = page.getByText('Player 2').locator('..').locator('..');
     await player2Card.getByRole('button', { name: /Computer/i }).click();
+    await page.getByRole('combobox', { name: /^Difficulty:/ }).selectOption('2');
 
     await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
@@ -145,14 +146,14 @@ test.describe('sandbox host @host-ux', () => {
       await expect(aiMoveEntry.first()).toBeVisible({ timeout: 5_000 });
     }).toPass({ timeout: 60_000 });
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('touch controls panel toggles valid targets and movement grid overlays', async ({
     page,
   }) => {
     // Force local sandbox path for deterministic overlays.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 500,
@@ -198,14 +199,14 @@ test.describe('sandbox host @host-ux', () => {
     await movementGridToggle.click();
     await expect(board.locator('svg')).toHaveCount(0);
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('shows stall warning banner and AI trace diagnostics via test-only helper', async ({
     page,
   }) => {
     // Ensure we are running against a local sandbox host.
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
         return route.fulfill({
           status: 503,
@@ -250,6 +251,6 @@ test.describe('sandbox host @host-ux', () => {
     await dismissButton.click();
     await expect(page.getByText('E2E sandbox stall banner')).toHaveCount(0);
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 });

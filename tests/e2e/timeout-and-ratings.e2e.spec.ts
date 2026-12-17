@@ -53,7 +53,7 @@ test.describe('Timeout & Rating E2E', () => {
     creatorPage: import('@playwright/test').Page,
     token: string,
     { isRated }: { isRated: boolean }
-  ): Promise<string> {
+  ): Promise<{ gameId: string; inviteCode: string }> {
     const response = await creatorPage.request.post(`${apiBaseUrl}/api/games`, {
       data: {
         boardType: 'square8',
@@ -74,18 +74,19 @@ test.describe('Timeout & Rating E2E', () => {
     expect(response.ok()).toBeTruthy();
     const json = await response.json();
     const gameId = json?.data?.game?.id as string | undefined;
-    if (!gameId) {
+    const inviteCode = json?.data?.game?.inviteCode as string | undefined;
+    if (!gameId || !inviteCode) {
       throw new Error(`Unexpected createGame response: ${JSON.stringify(json)}`);
     }
-    return gameId;
+    return { gameId, inviteCode };
   }
 
   async function joinGameHttp(
     page: import('@playwright/test').Page,
     token: string,
-    gameId: string
+    inviteCode: string
   ): Promise<void> {
-    const response = await page.request.post(`${apiBaseUrl}/api/games/${gameId}/join`, {
+    const response = await page.request.post(`${apiBaseUrl}/api/games/invite/${inviteCode}/join`, {
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -156,8 +157,12 @@ test.describe('Timeout & Rating E2E', () => {
       expect(initialRating).toBeGreaterThan(0);
 
       // --- Rated timeout: rating should change ---
-      const ratedGameId = await createShortTimeoutGame(page1, token1, { isRated: true });
-      await joinGameHttp(page2, token2, ratedGameId);
+      const { gameId: ratedGameId, inviteCode: ratedInvite } = await createShortTimeoutGame(
+        page1,
+        token1,
+        { isRated: true }
+      );
+      await joinGameHttp(page2, token2, ratedInvite);
 
       // Open the game for both players so GameSession/GameEngine timers are active.
       await page1.goto(`/game/${ratedGameId}`);
@@ -174,8 +179,12 @@ test.describe('Timeout & Rating E2E', () => {
       expect(afterRatedTimeout).not.toBe(initialRating);
 
       // --- Unrated timeout: rating should NOT change ---
-      const unratedGameId = await createShortTimeoutGame(page1, token1, { isRated: false });
-      await joinGameHttp(page2, token2, unratedGameId);
+      const { gameId: unratedGameId, inviteCode: unratedInvite } = await createShortTimeoutGame(
+        page1,
+        token1,
+        { isRated: false }
+      );
+      await joinGameHttp(page2, token2, unratedInvite);
 
       await page1.goto(`/game/${unratedGameId}`);
       await new GamePage(page1).waitForReady();

@@ -23,7 +23,6 @@ test.describe('Sandbox host E2E', () => {
     // Navigate to the sandbox pre-game setup.
     await goToSandbox(page);
 
-    // Click the Launch Game button in the sandbox host.
     await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
     // Prefer the happy path where the sandbox host creates a real backend game
@@ -71,7 +70,11 @@ test.describe('Sandbox host E2E', () => {
     // Navigate to the sandbox pre-game setup.
     await goToSandbox(page);
 
-    // Click the Launch Game button in the sandbox host.
+    // A hosted game requires a human, a service opponent and a running clock.
+    const player2 = page.getByText('Player 2', { exact: true }).locator('..').locator('..');
+    await player2.getByRole('button', { name: 'Computer' }).click();
+    await page.getByRole('combobox', { name: /^Difficulty:/ }).selectOption('2');
+    await expect(page.getByRole('checkbox', { name: 'Use game clock' })).toBeChecked();
     await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
 
     // Require navigation to /game/:gameId.
@@ -123,12 +126,16 @@ test.describe('Sandbox host E2E', () => {
       .locator('..');
     await territoryScenarioCard.getByRole('button', { name: 'Load', exact: true }).click();
 
-    // After loading, the sandbox board should still be present.
+    // The preceding board remains visible while the new scenario awaits consent.
+    const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+    const loaded = page.getByRole('heading', { name: 'Scenario: Territory Victory Setup' });
+    await expect(choice.or(loaded)).toBeVisible();
+    if (await choice.isVisible()) {
+      await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+    }
     await expect(board).toBeVisible({ timeout: 30_000 });
 
-    await expect(
-      page.getByRole('heading', { name: 'Scenario: Territory Victory Setup' })
-    ).toBeVisible();
+    await expect(loaded).toBeVisible();
 
     // The stored pending region should be surfaced by the BoardView overlay.
     const regionOverlayCell = board.locator('[data-region-overlay="true"]').first();

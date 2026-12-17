@@ -281,7 +281,7 @@ test.describe('Error Recovery - API Error Responses', () => {
     await page.waitForURL('**/lobby', { timeout: 15_000 });
 
     // Intercept game API calls and return 500 error
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       route.fulfill({
         status: 500,
         contentType: 'application/json',
@@ -294,6 +294,8 @@ test.describe('Error Recovery - API Error Responses', () => {
     await expect(page.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible({
       timeout: 5_000,
     });
+    // Isolate creation errors from the opponent readiness request.
+    await page.getByRole('checkbox', { name: 'Play vs AI' }).uncheck();
     await page.getByRole('button', { name: /^Create Game$/i }).click();
 
     // Wait for error state
@@ -303,7 +305,7 @@ test.describe('Error Recovery - API Error Responses', () => {
     await expect(page.getByRole('alert')).toBeVisible({ timeout: 10_000 });
 
     // Remove the route to restore normal behavior
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 
   test('handles API 400 bad request gracefully', async ({ page }) => {
@@ -331,19 +333,15 @@ test.describe('Error Recovery - API Error Responses', () => {
     await expect(page.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible({
       timeout: 5_000,
     });
+    // Isolate creation errors from the opponent readiness request.
+    await page.getByRole('checkbox', { name: 'Play vs AI' }).uncheck();
     await page.getByRole('button', { name: /^Create Game$/i }).click();
 
     // Wait for error handling
     await page.waitForTimeout(3000);
 
-    // Form should still be visible or error shown (page shouldn't crash)
-    const formVisible = await page
-      .getByRole('heading', { name: /Create Backend Game/i })
-      .isVisible();
-    const errorVisible = await page
-      .locator('.text-red-300, .text-red-400, [class*="error"]')
-      .isVisible();
-    expect(formVisible || errorVisible).toBeTruthy();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible();
 
     await page.unroute('**/api/games');
   });
@@ -476,7 +474,7 @@ test.describe('Error Recovery - Rate Limiting', () => {
     await page.waitForURL('**/lobby', { timeout: 15_000 });
 
     // Intercept games API with rate limit
-    await page.route('**/api/games**', (route) => {
+    await page.route('**/api/games', (route) => {
       route.fulfill({
         status: 429,
         contentType: 'application/json',
@@ -489,6 +487,8 @@ test.describe('Error Recovery - Rate Limiting', () => {
     await expect(page.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible({
       timeout: 5_000,
     });
+    // Isolate creation errors from the opponent readiness request.
+    await page.getByRole('checkbox', { name: 'Play vs AI' }).uncheck();
     await page.getByRole('button', { name: /^Create Game$/i }).click();
 
     // Wait for error handling
@@ -497,7 +497,7 @@ test.describe('Error Recovery - Rate Limiting', () => {
     // Form should still be visible or error shown
     await expect(page.getByRole('alert')).toBeVisible({ timeout: 10_000 });
 
-    await page.unroute('**/api/games**');
+    await page.unroute('**/api/games');
   });
 });
 

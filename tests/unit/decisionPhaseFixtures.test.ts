@@ -80,7 +80,7 @@ describe('decision-phase fixture persistence', () => {
     expect(engine.getGameState().currentPhase).not.toBe('line_processing');
   });
 
-  it('exposes a canonical territory choice from the territory timeout fixture', () => {
+  it('offers a claim and rotates after skipping the territory timeout fixture', async () => {
     const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
     const players: Player[] = [1, 2].map((playerNumber) => ({
       id: `player-${playerNumber}`,
@@ -107,6 +107,18 @@ describe('decision-phase fixture persistence', () => {
 
     expect(territoryMoves.length).toBeGreaterThan(0);
     expect(territoryMoves[0]?.disconnectedRegions?.[0]?.isDisconnected).toBe(true);
+
+    const state = engine.getGameState();
+    for (const key of state.board.markers.keys()) {
+      expect(state.board.stacks.has(key)).toBe(false);
+    }
+    const skip = engine.getValidMoves(1).find((move) => move.type === 'skip_territory_processing');
+    if (!skip) throw new Error('Expected a voluntary skip in the territory fixture');
+    expect(await engine.makeMoveById(1, skip.id)).toMatchObject({ success: true });
+    expect(engine.getGameState()).toMatchObject({
+      currentPlayer: 2,
+      currentPhase: 'ring_placement',
+    });
   });
 
   it('applies a canonical continuation move from the chain-capture timeout fixture', async () => {

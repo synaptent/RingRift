@@ -262,13 +262,9 @@ function seedLineProcessingDecisionPhase(engine: GameEngine): void {
 }
 
 /**
- * Seed a minimal enclosed territory configuration and enter territory_processing
- * for Player 1. This creates a small ring formation that forms an enclosed
- * territory requiring a region order choice decision.
- *
- * The geometry places a 3x3 marker enclosure in the corner of the board,
- * with Player 1 stacks on its perimeter to establish the active colour and
- * provide legal self-elimination targets outside the enclosed region.
+ * The last move seals the corner with two markers. Both colours have a
+ * stack outside the region and Player 1 can pay the elimination cost.
+ * Keep the movement in the history so a voluntary skip ends this turn.
  */
 function seedTerritoryProcessingDecisionPhase(engine: GameEngine): void {
   const engineInternal = engine as unknown as GameEngineInternal;
@@ -284,50 +280,40 @@ function seedTerritoryProcessingDecisionPhase(engine: GameEngine): void {
 
   const activePlayerNumber = 1;
 
-  // Create a minimal 3x3 territory enclosure in the corner.
-  // Place markers and rings in a perimeter pattern around position (1,1).
-  //
-  //   0 1 2 3
-  // 0 R R R .
-  // 1 R . R .
-  // 2 R R R .
-  // 3 . . . .
-  //
-  // The center (1,1) is empty, surrounded by Player 1 rings.
-
-  const perimeterPositions: Position[] = [
-    { x: 0, y: 0 },
-    { x: 1, y: 0 },
-    { x: 2, y: 0 },
-    { x: 0, y: 1 },
-    { x: 2, y: 1 },
-    { x: 0, y: 2 },
-    { x: 1, y: 2 },
-    { x: 2, y: 2 },
+  const from = { x: 1, y: 0 };
+  const to = { x: 4, y: 0 };
+  const enclosedPosition = { x: 0, y: 0 };
+  for (const position of [from, { x: 0, y: 1 }]) {
+    board.markers.set(positionToString(position), {
+      player: activePlayerNumber,
+      position,
+      type: 'regular',
+    });
+  }
+  for (const player of state.players) {
+    const position = player.playerNumber === 1 ? to : { x: 5, y: 6 };
+    board.stacks.set(positionToString(position), {
+      position,
+      rings: [player.playerNumber],
+      stackHeight: 1,
+      capHeight: 1,
+      controllingPlayer: player.playerNumber,
+    });
+    player.ringsInHand = BOARD_CONFIGS[state.boardType].ringsPerPlayer - 1;
+  }
+  state.moveHistory = [
+    {
+      id: 'territory-fixture-movement',
+      type: 'move_stack',
+      player: activePlayerNumber,
+      from,
+      to,
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    },
   ];
 
-  for (const pos of perimeterPositions) {
-    const key = positionToString(pos);
-    const marker: MarkerInfo = {
-      player: activePlayerNumber,
-      position: pos,
-      type: 'regular',
-    };
-    board.markers.set(key, marker);
-
-    // Each perimeter position gets a height-3 stack controlled by Player 1.
-    const stack: RingStack = {
-      position: pos,
-      rings: [activePlayerNumber, activePlayerNumber, activePlayerNumber],
-      stackHeight: 3,
-      capHeight: 3,
-      controllingPlayer: activePlayerNumber,
-    };
-    board.stacks.set(key, stack);
-  }
-
-  // Register the enclosed territory. The center cell (1,1) is enclosed.
-  const enclosedPosition: Position = { x: 1, y: 1 };
   const territoryId = `territory_p${activePlayerNumber}_0`;
   const territory: Territory = {
     spaces: [enclosedPosition],

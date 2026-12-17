@@ -116,7 +116,10 @@ function GameCard({
   const canJoin = !seated && !isFull && game.status === 'waiting';
 
   return (
-    <div className="bg-slate-800/70 rounded-xl shadow-md p-4 hover:shadow-lg transition-all border border-slate-700 hover:border-emerald-500/50">
+    <div
+      data-testid={`lobby-game-${game.id}`}
+      className="bg-slate-800/70 rounded-xl shadow-md p-4 hover:shadow-lg transition-all border border-slate-700 hover:border-emerald-500/50"
+    >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h4 className="font-semibold text-white break-all">

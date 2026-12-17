@@ -11,7 +11,7 @@
  * These utilities build on top of the base test-utils.ts helpers.
  */
 
-import { Page, BrowserContext, expect } from '@playwright/test';
+import { Page, BrowserContext, expect, test } from '@playwright/test';
 import type { Browser } from '@playwright/test';
 import {
   generateTestUser,
@@ -252,6 +252,64 @@ export async function waitForTimeoutWarningUI(
 // ============================================================================
 
 /**
+ * Create a two-human game and return the game ID.
+ */
+export async function createMultiplayerGame(page: Page): Promise<string> {
+  await test.step('Navigate to lobby', async () => {
+    await page.getByRole('link', { name: 'Lobby', exact: true }).click();
+    await page.waitForURL('**/lobby', { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: /Game Lobby/i })).toBeVisible({
+      timeout: 10_000,
+    });
+  });
+
+  await test.step('Open create game form', async () => {
+    await page.getByRole('button', { name: /\+ Create Game/i }).click();
+    await expect(page.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible({
+      timeout: 5_000,
+    });
+  });
+
+  await test.step('Reserve the other seat for a human', async () => {
+    await page.getByRole('checkbox', { name: 'Play vs AI' }).uncheck();
+  });
+
+  await test.step('Submit game creation', async () => {
+    await page.getByRole('button', { name: /^Create Game$/i }).click();
+    await page.waitForURL('**/game/**', { timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: 'Waiting for players' })).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+
+  // Extract game ID from URL
+  const url = page.url();
+  const match = url.match(/\/game\/([a-zA-Z0-9-]+)/);
+  if (!match) {
+    throw new Error(`Could not extract game ID from URL: ${url}`);
+  }
+
+  return match[1];
+}
+
+/**
+ * Join an existing game by ID.
+ */
+export async function joinGameById(page: Page, gameId: string): Promise<void> {
+  await test.step(`Navigate to game ${gameId}`, async () => {
+    await page.goto('/lobby');
+    const card = page.getByTestId(`lobby-game-${gameId}`);
+    await card.getByRole('button', { name: 'Join Game' }).click();
+    await page.waitForURL(`**/game/${gameId}`);
+  });
+
+  await test.step('Wait for game to load', async () => {
+    const gamePage = new GamePage(page);
+    await gamePage.waitForReady(20_000);
+  });
+}
+
+/**
  * Creates a complete multiplayer game setup with two registered players.
  * Both players are connected to the same game and ready to play.
  *
@@ -275,37 +333,11 @@ export async function setupMultiplayerGameAdvanced(
   await registerUser(page1, user1.username, user1.email, user1.password);
   await registerUser(page2, user2.username, user2.email, user2.password);
 
-  // Player 1 creates the game
-  await page1.getByRole('link', { name: 'Lobby', exact: true }).click();
-  await page1.waitForURL('**/lobby', { timeout: 15_000 });
-  await expect(page1.getByRole('heading', { name: /Game Lobby/i })).toBeVisible({
-    timeout: 10_000,
-  });
-
-  await page1.getByRole('button', { name: /\+ Create Game/i }).click();
-  await expect(page1.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible({
-    timeout: 5_000,
-  });
-
-  await page1.getByRole('button', { name: /^Create Game$/i }).click();
-  await page1.waitForURL('**/game/**', { timeout: 30_000 });
-
-  // Wait for Player 1's game to be ready
+  const gameId = await createMultiplayerGame(page1);
+  await joinGameById(page2, gameId);
   const p1GamePage = new GamePage(page1);
-  await p1GamePage.waitForReady(30_000);
-
-  // Extract game ID
-  const url = page1.url();
-  const match = url.match(/\/game\/([a-zA-Z0-9-]+)/);
-  if (!match) {
-    throw new Error(`Could not extract game ID from URL: ${url}`);
-  }
-  const gameId = match[1];
-
-  // Player 2 joins the game
-  await page2.goto(`/game/${gameId}`);
   const p2GamePage = new GamePage(page2);
-  await p2GamePage.waitForReady(20_000);
+  await p1GamePage.waitForReady(30_000);
 
   return {
     player1: { context: context1, page: page1, user: user1, gamePage: p1GamePage },

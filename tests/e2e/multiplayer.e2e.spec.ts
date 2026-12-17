@@ -2,6 +2,8 @@ import { test, expect, Browser, BrowserContext, Page } from '@playwright/test';
 import { generateTestUser, registerUser, TestUser, createFixtureGame } from './helpers/test-utils';
 import { GamePage, HomePage } from './pages';
 import {
+  createMultiplayerGame,
+  joinGameById,
   setupMultiplayerGameAdvanced,
   setupMultiplayerFixtureGame,
   cleanupMultiplayerSetup,
@@ -79,62 +81,6 @@ test.describe('Multiplayer Game E2E', () => {
   async function setupPlayer(page: Page, user: TestUser): Promise<void> {
     await registerUser(page, user.username, user.email, user.password);
     await new HomePage(page).assertUsernameDisplayed(user.username);
-  }
-
-  /**
-   * Create a multiplayer game (not vs AI) and return the game ID.
-   */
-  async function createMultiplayerGame(page: Page): Promise<string> {
-    await test.step('Navigate to lobby', async () => {
-      await page.getByRole('link', { name: 'Lobby', exact: true }).click();
-      await page.waitForURL('**/lobby', { timeout: 15_000 });
-      await expect(page.getByRole('heading', { name: /Game Lobby/i })).toBeVisible({
-        timeout: 10_000,
-      });
-    });
-
-    await test.step('Open create game form', async () => {
-      await page.getByRole('button', { name: /\+ Create Game/i }).click();
-      await expect(page.getByRole('heading', { name: /Create Backend Game/i })).toBeVisible({
-        timeout: 5_000,
-      });
-    });
-
-    await test.step('Configure game for human players (not AI)', async () => {
-      // Use default 8x8 board, 2 players, no AI
-      // The form defaults to aiCount: 1, so we need to ensure it's set up for human vs human
-      // Since the current form doesn't have explicit AI toggle, we submit as-is
-      // and rely on another player joining
-    });
-
-    await test.step('Submit game creation', async () => {
-      await page.getByRole('button', { name: /^Create Game$/i }).click();
-      await page.waitForURL('**/game/**', { timeout: 30_000 });
-      await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 15_000 });
-    });
-
-    // Extract game ID from URL
-    const url = page.url();
-    const match = url.match(/\/game\/([a-zA-Z0-9-]+)/);
-    if (!match) {
-      throw new Error(`Could not extract game ID from URL: ${url}`);
-    }
-
-    return match[1];
-  }
-
-  /**
-   * Join an existing game by ID.
-   */
-  async function joinGameById(page: Page, gameId: string): Promise<void> {
-    await test.step(`Navigate to game ${gameId}`, async () => {
-      await page.goto(`/game/${gameId}`);
-    });
-
-    await test.step('Wait for game to load', async () => {
-      const gamePage = new GamePage(page);
-      await gamePage.waitForReady(20_000);
-    });
   }
 
   /**
@@ -231,9 +177,13 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Verify both players are shown in game state', async () => {
-        // Look for player indicators P1 and P2 on both pages
-        await expect(player1Page.locator('text=/P1|P2/i').first()).toBeVisible({ timeout: 15_000 });
-        await expect(player2Page.locator('text=/P1|P2/i').first()).toBeVisible({ timeout: 15_000 });
+        for (const page of [player1Page, player2Page]) {
+          for (const player of [player1User, player2User]) {
+            await expect(
+              page.getByRole('article', { name: new RegExp(player.username) })
+            ).toBeVisible({ timeout: 15_000 });
+          }
+        }
       });
     });
   });
@@ -673,10 +623,12 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Wait for auto-resolve after timeout', async () => {
+          // The 12s phase timer selects the line. Its elimination choice
+          // then has a separate 30s deadline before the result is broadcast.
           const autoResolved = /Decision timed out - move applied automatically/i;
           await Promise.all([
-            expect(setup!.player1.page.getByText(autoResolved)).toBeVisible({ timeout: 18_000 }),
-            expect(setup!.player2.page.getByText(autoResolved)).toBeVisible({ timeout: 18_000 }),
+            expect(setup!.player1.page.getByText(autoResolved)).toBeVisible({ timeout: 55_000 }),
+            expect(setup!.player2.page.getByText(autoResolved)).toBeVisible({ timeout: 55_000 }),
           ]);
         });
       } finally {
@@ -1033,13 +985,13 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Players can see player indicators', async () => {
-        // Both pages should show P1 and P2 indicators somewhere in the HUD
-        await expect(player1Page.locator('text=/P1|Player 1/i').first()).toBeVisible({
-          timeout: 15_000,
-        });
-        await expect(player2Page.locator('text=/P2|Player 2/i').first()).toBeVisible({
-          timeout: 15_000,
-        });
+        for (const page of [player1Page, player2Page]) {
+          for (const player of [player1User, player2User]) {
+            await expect(
+              page.getByRole('article', { name: new RegExp(player.username) })
+            ).toBeVisible({ timeout: 15_000 });
+          }
+        }
       });
     });
 
