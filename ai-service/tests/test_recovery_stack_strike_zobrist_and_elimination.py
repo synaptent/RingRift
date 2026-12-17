@@ -162,3 +162,38 @@ def test_recovery_stack_strike_updates_elimination_and_zobrist_hash() -> None:
     # Zobrist hash must match full recomputation after recovery.
     assert next_state.zobrist_hash == ZobristHash().compute_initial_hash(next_state)
 
+
+def test_last_stack_strike_waits_for_explicit_phase_exits():
+    """Match the R075 and R170 sequence in RecoveryAggregate.shared.test.ts."""
+    from app.evaluation.search_pairs import legal
+    from app.training.initial_state import create_initial_state
+
+    state = create_initial_state(BoardType.SQUARE8, 2).model_copy(
+        update={"rules_options": {"turnProtocol": "explicit-v2"}}
+    )
+    for player in state.players:
+        player.rings_in_hand = 0
+        player.eliminated_rings = 17
+    state.total_rings_eliminated = 34
+    state.board.eliminated_rings = {"1": 17, "2": 17}
+    state.board.stacks["3,3"] = RingStack(
+        position=Position(x=3, y=3), rings=[1, 2], stackHeight=2, capHeight=1, controllingPlayer=2
+    )
+    state.board.markers["3,2"] = MarkerInfo(position=Position(x=3, y=2), player=1, type="regular")
+    state.zobrist_hash = ZobristHash().compute_initial_hash(state)
+
+    def apply_only(current, kind):
+        [move] = legal(current)
+        assert move.type.value == kind
+        return GameEngine.apply_move(current, move, trace_mode=True)
+
+    movement = apply_only(state, "no_placement_action")
+    strike = next(move for move in legal(movement) if move.recovery_mode == "stack_strike")
+    line = GameEngine.apply_move(movement, strike, trace_mode=True)
+    assert line.players[0].eliminated_rings == 19
+    assert not line.board.stacks
+    assert line.game_status == GameStatus.ACTIVE and line.current_phase == GamePhase.LINE_PROCESSING
+    territory = apply_only(line, "no_line_action")
+    assert territory.current_phase == GamePhase.TERRITORY_PROCESSING
+    end = apply_only(territory, "no_territory_action")
+    assert end.game_status == GameStatus.COMPLETED and end.winner == 1

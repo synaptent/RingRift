@@ -1821,6 +1821,51 @@ describe('Stack-strike recovery (v1)', () => {
     expect(state.players[0].eliminatedRings).toBe(2);
   });
 
+  test('R075 records both phase exits after a last-stack recovery crosses the threshold', () => {
+    const state = createStackStrikeState();
+    state.rulesOptions = { ...state.rulesOptions, turnProtocol: 'explicit-v2' };
+    state.currentPlayer = 1;
+    state.currentPhase = 'ring_placement';
+    state.gameStatus = 'active';
+    state.board.stacks.clear();
+    addStackWithRings(state.board, pos(3, 3), [1, 2]);
+    for (const player of state.players) {
+      player.ringsInHand = 0;
+      player.eliminatedRings = 17;
+      state.board.eliminatedRings[player.playerNumber] = 17;
+    }
+    state.totalRingsEliminated = 34;
+    const options = { skipAutoLineProcessing: true, skipSingleTerritoryAutoProcess: true };
+    function apply(s: GameState, move: GameState['moveHistory'][number]) {
+      const next = processTurn(s, move, options).nextState;
+      return { ...next, moveHistory: [...s.moveHistory, move] };
+    }
+    const bookkeeping = (
+      type: 'no_placement_action' | 'no_line_action' | 'no_territory_action',
+      moveNumber: number
+    ) => ({
+      id: type,
+      type,
+      player: 1,
+      to: pos(0, 0),
+      moveNumber,
+      timestamp: new Date(0),
+      thinkTime: 0,
+    });
+    const movement = apply(state, bookkeeping('no_placement_action', 1));
+    const strike = getValidMoves(movement).find((m) => m.recoveryMode === 'stack_strike');
+    if (!strike) throw new Error('Missing last-stack strike');
+    const line = apply(movement, strike);
+    expect(line.players[0].eliminatedRings).toBe(19);
+    expect(line.board.stacks.size).toBe(0);
+    expect(line.gameStatus).toBe('active');
+    expect(line.currentPhase).toBe('line_processing');
+    const territory = apply(line, bookkeeping('no_line_action', 3));
+    expect(territory.currentPhase).toBe('territory_processing');
+    const end = apply(territory, bookkeeping('no_territory_action', 4));
+    expect(end).toMatchObject({ gameStatus: 'completed', currentPhase: 'game_over', winner: 1 });
+  });
+
   test('applies stack_strike by sacrificing marker and eliminating top ring', () => {
     const state = createStackStrikeState();
     const move: RecoverySlideMove = {
