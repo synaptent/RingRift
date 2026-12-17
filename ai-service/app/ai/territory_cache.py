@@ -145,7 +145,7 @@ def _normalize_key_for_hex(key: str, board_type: str) -> str:
     but the geometry cache uses "x,y,z" keys. This function converts "x,y" -> "x,y,z"
     where z = -x - y for cube coordinates.
     """
-    if board_type != "hexagonal":
+    if board_type not in ("hexagonal", "hex8"):
         return key
 
     parts = key.split(",")

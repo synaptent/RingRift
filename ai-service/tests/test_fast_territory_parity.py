@@ -274,3 +274,38 @@ def test_cached_regions_preserve_border_color_and_unbordered_controller(monkeypa
     cache = RegionCache()
     for player in [1, 2]:
         assert owners(find_disconnected_regions_fast(board, player, cache)) == slow
+
+
+@pytest.mark.parametrize(("board_type", "size"), [(BoardType.HEX8, 9), (BoardType.HEXAGONAL, 25)])
+@pytest.mark.parametrize("short", ["stacks", "markers", "collapsed_spaces", "all"])
+def test_mixed_axial_and_cube_keys_keep_regions_and_control(monkeypatch, board_type, size, short):
+    """Every hex cell map accepts axial keys, including on the smaller board."""
+    import app.board_manager as bm
+    from app.ai.territory_cache import RegionCache, find_disconnected_regions_fast
+
+    board = BoardState(type=board_type, size=size)
+    origin = Position(x=0, y=0, z=0)
+    marker = Position(x=-1, y=0, z=1)
+    board.stacks[origin.to_key()] = RingStack(
+        position=origin, rings=[2, 1], stackHeight=2, capHeight=1, controllingPlayer=1
+    )
+    board.markers[marker.to_key()] = MarkerInfo(position=marker, player=2, type="regular")
+    board.collapsed_spaces["0,1,-1"] = 1
+
+    def owners(regions):
+        return {frozenset(p.to_key() for p in region.spaces): region.controlling_player for region in regions}
+
+    monkeypatch.setattr(bm, "USE_FAST_TERRITORY", False)
+    expected = owners(BoardManager.find_disconnected_regions(board, 1))
+    assert len(expected) == 2 and set(expected.values()) == {1, 2}
+    cache = RegionCache()
+    assert owners(find_disconnected_regions_fast(board, 1, cache)) == expected
+    for attr in ("stacks", "markers", "collapsed_spaces"):
+        if short in (attr, "all"):
+            cells = getattr(board, attr)
+            key = next(iter(cells))
+            cells[key.rsplit(",", 1)[0]] = cells.pop(key)
+
+    assert owners(BoardManager.find_disconnected_regions(board, 1)) == expected
+    for player in (1, 2):
+        assert owners(find_disconnected_regions_fast(board, player, cache)) == expected
