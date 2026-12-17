@@ -1137,11 +1137,7 @@ async def create_s3_sync() -> None:
 
 
 async def create_production_game_import() -> None:
-    """Create and run production game import daemon.
-
-    February 2026: Imports games from production ringrift.ai server
-    into the training pipeline.
-    """
+    """Preserve the supervisor slot. Human games stay outside training."""
     try:
         from app.coordination.production_game_import_daemon import (
             get_production_game_import_daemon,

@@ -121,6 +121,57 @@ describe('WebSocketServer.terminateUserSessions', () => {
     wsServer = new WebSocketServer(httpServerStub as any);
   });
 
+  it('ignores a leave from another room or a repeat departure', async () => {
+    const socket = Object.assign(createMockSocket('s1', 'guest'), { gameId: 'private' });
+    const server = wsServer as any;
+    server.gameRooms.set('private', new Set(['s1']));
+    await server.handleLeaveGame(socket, 'other');
+    expect(socket.leave).not.toHaveBeenCalled();
+    expect(socket.to).not.toHaveBeenCalled();
+    expect(socket.gameId).toBe('private');
+    await Promise.all([
+      server.handleLeaveGame(socket, 'private'),
+      server.handleLeaveGame(socket, 'private'),
+    ]);
+    expect(socket.leave).toHaveBeenCalledTimes(1);
+    expect(socket.to).toHaveBeenCalledTimes(1);
+    expect(socket.gameId).toBeUndefined();
+  });
+
+  it('removes the departing private player sockets before publishing new seats', async () => {
+    const left = Object.assign(createMockSocket('s1', 'guest'), { gameId: 'private' });
+    const second = Object.assign(createMockSocket('s2', 'guest'), { gameId: 'private' });
+    const host = Object.assign(createMockSocket('s3', 'host'), { gameId: 'private' });
+    for (const socket of [left, second, host]) mockSockets.set(socket.id, socket);
+    const server = wsServer as any;
+    server.gameRooms.set('private', new Set(['s1', 's2', 's3']));
+    const timeout = setTimeout(() => {}, 10000);
+    server.pendingReconnections.set('private:guest', { timeout });
+    server.sessionManager.refreshSeatsAfterJoin = jest.fn(
+      async (_gameId: string, _closed: boolean, beforeRefresh: () => Promise<void>) => {
+        // A join holding the same lock may open a tab after leave was requested.
+        const last = Object.assign(createMockSocket('late', 'guest'), { gameId: 'private' });
+        mockSockets.set('late', last);
+        server.gameRooms.get('private').add('late');
+        await beforeRefresh();
+        expect(last.leave).toHaveBeenCalledWith('private');
+        expect(server.pendingReconnections.has('private:guest')).toBe(false);
+        expect([...server.gameRooms.get('private')]).toEqual(['s3']);
+      }
+    );
+    try {
+      await wsServer.refreshSeatsAfterLeave('private', 'guest', false);
+    } finally {
+      clearTimeout(timeout);
+    }
+    expect(server.sessionManager.refreshSeatsAfterJoin).toHaveBeenCalledTimes(1);
+    for (const socket of [left, second]) {
+      expect(socket.leave).toHaveBeenCalledWith('private');
+      expect(socket.gameId).toBeUndefined();
+    }
+    expect(host.leave).not.toHaveBeenCalled();
+  });
+
   it('returns 0 when user has no active connections', () => {
     const terminatedCount = wsServer.terminateUserSessions('nonexistent-user', 'Test reason');
 
@@ -497,10 +548,10 @@ describe('WebSocketServer.terminateUserSessions', () => {
     // token should prevent any new AI HTTP calls from being issued.
     await (session as any).maybePerformAITurn();
 
-    expect(mockGetAIMoveResultWithTimeout).toHaveBeenCalledTimes(1);
-    expect(recordedTokens.length).toBe(1);
-    const token = recordedTokens[0] as { isCanceled: boolean };
-    expect(token.isCanceled).toBe(true);
+    // A terminated session does not start AI work at all (before, the call
+    // went out with the canceled token and failed there).
+    expect(mockGetAIMoveResultWithTimeout).not.toHaveBeenCalled();
+    expect(recordedTokens.length).toBe(0);
   });
 
   it('does not emit additional game_state or player_choice_required events for a user after terminateUserSessions during a pending decision', async () => {

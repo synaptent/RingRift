@@ -168,9 +168,9 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   onModeChange,
 }) => {
   return (
-    <section className="flex-shrink-0">
-      {/* Grid layout: board determines column width, panels constrained to match */}
-      <div className="grid gap-2" style={{ gridTemplateColumns: 'min-content' }}>
+    <section className="min-w-0 flex-auto">
+      {/* Give the board the space remaining after the tutorial and HUD. */}
+      <div className="grid grid-cols-1 gap-2">
         {/* Board header with mode toggle and action buttons */}
         <div className="p-2 sm:p-2.5 rounded-xl border border-slate-700 bg-slate-900/70 shadow-lg overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
@@ -179,7 +179,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
               <span className="mx-2 text-slate-600">–</span>
               {boardDisplayLabel}
             </h1>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               {/* Beginner/Debug Mode Toggle */}
               <div className="inline-flex rounded-lg border border-slate-600 p-0.5 bg-slate-900/60">
                 <button
@@ -209,7 +209,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
                   🔧 Debug
                 </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Save State - always visible for undo/redo */}
                 <button
                   type="button"
@@ -299,30 +299,33 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         )}
 
         {/* Board view */}
-        <BoardView
-          boardType={boardState.type}
-          board={boardState}
-          viewModel={boardViewModel}
-          selectedPosition={isInReplayMode ? undefined : selectedPosition}
-          validTargets={isInReplayMode ? [] : validTargets}
-          onCellClick={isInReplayMode ? undefined : onCellClick}
-          onCellDoubleClick={isInReplayMode ? undefined : onCellDoubleClick}
-          onCellContextMenu={isInReplayMode ? undefined : onCellContextMenu}
-          onCellLongPress={isInReplayMode ? undefined : onCellLongPress}
-          onShowKeyboardHelp={onShowBoardControls}
-          showMovementGrid={overlays.showMovementGrid}
-          showCoordinateLabels={boardState.type === 'square8' || boardState.type === 'square19'}
-          squareRankFromBottom={boardState.type === 'square8' || boardState.type === 'square19'}
-          showLineOverlays={overlays.showLineOverlays}
-          showTerritoryRegionOverlays={overlays.showTerritoryOverlays}
-          pendingAnimation={
-            isInReplayMode ? (replayAnimation ?? undefined) : (pendingAnimation ?? undefined)
-          }
-          onAnimationComplete={isInReplayMode ? onReplayAnimationComplete : onAnimationComplete}
-          chainCapturePath={isInReplayMode ? undefined : chainCapturePath}
-          shakingCellKey={isInReplayMode ? null : shakingCellKey}
-          decisionHighlights={isInReplayMode ? undefined : decisionHighlights}
-        />
+        <div className="min-w-0 flex justify-center overflow-clip">
+          <BoardView
+            fitParent
+            boardType={boardState.type}
+            board={boardState}
+            viewModel={boardViewModel}
+            selectedPosition={isInReplayMode ? undefined : selectedPosition}
+            validTargets={isInReplayMode ? [] : validTargets}
+            onCellClick={isInReplayMode ? undefined : onCellClick}
+            onCellDoubleClick={isInReplayMode ? undefined : onCellDoubleClick}
+            onCellContextMenu={isInReplayMode ? undefined : onCellContextMenu}
+            onCellLongPress={isInReplayMode ? undefined : onCellLongPress}
+            onShowKeyboardHelp={onShowBoardControls}
+            showMovementGrid={overlays.showMovementGrid}
+            showCoordinateLabels={boardState.type === 'square8' || boardState.type === 'square19'}
+            squareRankFromBottom={boardState.type === 'square8' || boardState.type === 'square19'}
+            showLineOverlays={overlays.showLineOverlays}
+            showTerritoryRegionOverlays={overlays.showTerritoryOverlays}
+            pendingAnimation={
+              isInReplayMode ? (replayAnimation ?? undefined) : (pendingAnimation ?? undefined)
+            }
+            onAnimationComplete={isInReplayMode ? onReplayAnimationComplete : onAnimationComplete}
+            chainCapturePath={isInReplayMode ? undefined : chainCapturePath}
+            shakingCellKey={isInReplayMode ? null : shakingCellKey}
+            decisionHighlights={isInReplayMode ? undefined : decisionHighlights}
+          />
+        </div>
 
         {/* Board info panel */}
         <section className="p-3 rounded-2xl border border-slate-700 bg-slate-900/70 shadow-lg flex flex-col gap-2 text-xs text-slate-200 overflow-x-auto">

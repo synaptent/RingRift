@@ -23,6 +23,8 @@
  */
 
 import React, { useState, useCallback, useRef } from 'react';
+import { v4 as uuid } from 'uuid';
+import { serializeGameState } from '../../shared/engine/contracts/serialization';
 import { toast } from 'react-hot-toast';
 import type { GameState, Position, Move, BoardType } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
@@ -118,7 +120,7 @@ export interface SandboxScenariosState<T extends ScenarioData = ScenarioData> {
 
   // Handlers
   handleLoadScenario: (scenario: T) => ClientSandboxEngine | null;
-  handleForkFromReplay: (state: GameState, moveIndex: number) => void;
+  handleForkFromReplay: (state: GameState, moveIndex: number) => ClientSandboxEngine | null;
   handleResetScenario: () => void;
   clearScenarioContext: () => void;
 
@@ -169,9 +171,6 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   // waiting for React state updates (which are asynchronous)
   const handleLoadScenario = useCallback(
     (scenario: T): ClientSandboxEngine | null => {
-      // Store for potential reset
-      originalScenarioRef.current = scenario;
-
       // Initialize engine with scenario (parent handles complex logic)
       const engine = initSandboxWithScenario(scenario);
 
@@ -180,6 +179,8 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
         return null;
       }
 
+      // Keep the previous reset target if validation failed.
+      originalScenarioRef.current = scenario;
       // Reset parent's UI state (selection, pending choices, etc.)
       onUIStateReset?.();
 
@@ -226,6 +227,17 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   // Fork from a replay position to start a new playable game
   const handleForkFromReplay = useCallback(
     (state: GameState, moveIndex: number) => {
+      if (
+        (state.gameStatus && state.gameStatus !== 'active') ||
+        state.currentPhase === 'game_over'
+      ) {
+        toast.error('Choose an earlier position to play from.');
+        return null;
+      }
+      // The loader consumes a plain serialized board. Passing Maps directly
+      // looks like an empty position to Object.entries during reconstruction.
+      const snapshot = state.board?.stacks instanceof Map ? serializeGameState(state) : state;
+      const gameId = `sandbox-${uuid()}`;
       // For forking, we create a minimal scenario-like object
       // The parent's initSandboxWithScenario must handle this case
       const forkScenario = {
@@ -236,8 +248,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
         // Extract boardType and playerCount from state for parent's engine init
         boardType: state.boardType,
         playerCount: state.players?.length,
-        // Include the state for the parent to use
-        state,
+        state: { ...snapshot, gameId },
       } as unknown as T;
 
       // Initialize engine with forked state (parent handles complex logic)
@@ -245,7 +256,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
 
       if (!engine) {
         toast.error('Failed to fork from replay');
-        return;
+        return null;
       }
 
       // Reset parent's UI state
@@ -261,6 +272,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
 
       toast.success(`Forked from move ${moveIndex}`);
       onStateVersionChange?.();
+      return engine;
     },
     [initSandboxWithScenario, onStateVersionChange, onUIStateReset]
   );

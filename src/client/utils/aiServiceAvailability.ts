@@ -5,22 +5,9 @@
  * served by the same Express backend, which proxies to the Python AI
  * service when AI_SERVICE_URL is configured server-side.
  *
- * Previously this returned false in production to prevent 404 errors,
- * but the production server now has AI_SERVICE_URL configured and the
- * sandbox endpoints enabled. Returning true allows the sandbox and
- * lobby to use neural network AI in production.
- *
- * Set RINGRIFT_AI_SERVICE_URL in the client environment to override
- * the backend URL (e.g., for direct client→AI-service testing).
- */
-
-import { readEnv } from '../../shared/utils/envFlags';
-
-/**
- * Check if the sandbox AI service endpoints should be called.
- *
- * Returns true in all environments — the backend handles availability
- * and falls back to heuristic AI if the Python service is unreachable.
+ * This switch permits a service request. Only the per-opponent preflight
+ * and move response can establish availability. An outage during ordinary
+ * play requires consent before switching to a local opponent.
  */
 export function isSandboxAIServiceAvailable(): boolean {
   return true;

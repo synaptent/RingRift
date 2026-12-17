@@ -251,7 +251,7 @@ describe('useBackendGameStatus', () => {
         await result.current.handleResign();
       });
 
-      expect(mockLeaveGame).toHaveBeenCalledWith('test-game-123');
+      expect(mockLeaveGame).toHaveBeenCalledWith('test-game-123', 'active');
     });
 
     it('should show success toast on successful resign', async () => {

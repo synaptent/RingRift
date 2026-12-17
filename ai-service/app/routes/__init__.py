@@ -12,7 +12,7 @@ Usage:
     app.include_router(replay_router, prefix="/replay")
 
     # Or include all routes at once
-    include_all_routes(app)
+    include_all_routes(app, verify_admin=verify_admin_api_key)
 
 Route Organization (December 2025):
     Routes are organized to keep main.py lean while maintaining
@@ -30,7 +30,9 @@ Migration Guide:
     6. Call include_all_routes(app) in main.py or include individually
 """
 
-from fastapi import FastAPI
+from collections.abc import Callable
+
+from fastapi import Depends, FastAPI, HTTPException
 
 # Import existing routers
 from app.routes.replay import router as replay_router
@@ -55,7 +57,15 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__))
 
 
-def include_all_routes(app: FastAPI) -> None:
+def _review_unavailable() -> None:
+    raise HTTPException(
+        status_code=403, detail="Administrator review is not configured"
+    )
+
+
+def include_all_routes(
+    app: FastAPI, *, verify_admin: Callable = _review_unavailable
+) -> None:
     """Include all route modules in the FastAPI app.
 
     This function provides a single entry point for including all
@@ -73,11 +83,21 @@ def include_all_routes(app: FastAPI) -> None:
     # Training status routes (added Dec 2025 - Phase 15)
     app.include_router(training_router, prefix="/api", tags=["training"])
 
-    # Human vs AI game export routes (added Jan 2026)
-    app.include_router(human_games_router, prefix="/api", tags=["human-games"])
+    # Human holdout inspection and historical models are administrative data.
+    app.include_router(
+        human_games_router,
+        prefix="/api",
+        tags=["human-games"],
+        dependencies=[Depends(verify_admin)],
+    )
 
     # Online learning routes (added Jan 2026)
-    app.include_router(online_learning_router, prefix="/api", tags=["online-learning"])
+    app.include_router(
+        online_learning_router,
+        prefix="/api",
+        tags=["online-learning"],
+        dependencies=[Depends(verify_admin)],
+    )
 
     # Note: AI and admin routes are still in main.py
     # They should be extracted as separate routers following

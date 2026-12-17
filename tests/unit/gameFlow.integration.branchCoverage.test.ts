@@ -10,15 +10,7 @@
  */
 
 import { GameEngine } from '../../src/server/game/GameEngine';
-import {
-  Player,
-  TimeControl,
-  BOARD_CONFIGS,
-  Move,
-  BoardType,
-  Position,
-} from '../../src/shared/types/game';
-import { positionToString } from '../../src/shared/types/game';
+import { Player, TimeControl, BOARD_CONFIGS } from '../../src/shared/types/game';
 
 describe('Game Flow Integration branch coverage', () => {
   const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'rapid' };
@@ -253,16 +245,13 @@ describe('Game Flow Integration branch coverage', () => {
       expect(result.success).toBe(true);
     });
 
-    it('resignation returns result object', () => {
+    it('rejects a second resignation without overwriting the first winner', () => {
       const engine = new GameEngine('test-resign-3', 'square8', createPlayers(), timeControl);
       engine.startGame();
       engine.resignPlayer(1);
 
-      // After one resignation, the game is completed
-      // Attempting another resignation should return a result (success or failure)
-      const result = engine.resignPlayer(2);
-      expect(result).toBeDefined();
-      expect(typeof result.success).toBe('boolean');
+      expect(engine.resignPlayer(2)).toEqual({ success: false });
+      expect(engine.getGameState().winner).toBe(2);
     });
   });
 

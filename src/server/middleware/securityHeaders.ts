@@ -18,6 +18,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import { RequestHandler } from 'express';
 import { config } from '../config';
+import { CommonErrors } from '../errors';
 import { logger } from '../utils/logger';
 
 // ====================================================================
@@ -211,7 +212,7 @@ export const corsMiddleware: RequestHandler = cors({
       if (!config.isProduction) {
         logger.warn('CORS rejected origin', { origin, event: 'cors_rejected' });
       }
-      callback(new Error(`Origin ${origin} not allowed by CORS`));
+      callback(CommonErrors.forbidden());
     }
   },
 

@@ -559,3 +559,21 @@ class TestVictoryTypeTracking:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_default_checkpoint_never_picks_another_boards_model(tmp_path, monkeypatch):
+    """Without --checkpoint the script used the alphabetically last .pth of any
+    board. It must now use the canonical file for this board or fail loudly."""
+    import pytest
+    from app.models import BoardType
+    from scripts import evaluate_ai_models as mod
+
+    root = tmp_path / "ai-service"
+    (root / "scripts").mkdir(parents=True)
+    (root / "models").mkdir()
+    (root / "models" / "zz_square19_4p.pth").write_bytes(b"x")
+    monkeypatch.setattr(mod, "__file__", str(root / "scripts" / "evaluate_ai_models.py"))
+    with pytest.raises(RuntimeError):
+        mod._default_checkpoint_for(BoardType.HEX8, 2)
+    (root / "models" / "canonical_hex8_2p.pth").write_bytes(b"x")
+    assert mod._default_checkpoint_for(BoardType.HEX8, 2).endswith("canonical_hex8_2p.pth")

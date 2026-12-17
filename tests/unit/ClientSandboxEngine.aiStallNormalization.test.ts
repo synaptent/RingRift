@@ -288,7 +288,7 @@ describe('ClientSandboxEngine – AI stall completion normalization', () => {
 
     const after = engine.getGameState();
     expect(after.gameStatus).toBe('completed');
-    expect(after.currentPhase).toBe('ring_placement');
+    expect(after.currentPhase).toBe('game_over');
     expect(after.chainCapturePosition).toBeUndefined();
     expect((after as any).mustMoveFromStackKey).toBeUndefined();
   });

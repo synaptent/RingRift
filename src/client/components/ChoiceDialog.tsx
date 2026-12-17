@@ -458,6 +458,11 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
         )}
 
         {content}
+        {choice.timeoutAction && (
+          <p className="mt-3 text-sm text-amber-100">
+            When time runs out, the game will {choice.timeoutAction}.
+          </p>
+        )}
 
         <div className="mt-4 flex flex-col space-y-2 text-xs">
           {deadline && (

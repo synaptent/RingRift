@@ -28,6 +28,7 @@ RATE_LIMIT_ENV_KEYS.forEach((key) => {
 
 import express from 'express';
 import request from 'supertest';
+import { useLoopbackApp } from '../../helpers/loopbackApp';
 
 // Keep metrics side effects lightweight for this integration test.
 jest.mock('../../../src/server/services/MetricsService', () => ({
@@ -104,7 +105,7 @@ describe('Rate limiter + errorHandler integration', () => {
     }
   });
 
-  function createTestApp() {
+  const createTestApp = useLoopbackApp(() => {
     const app = express();
 
     // Apply the API rate limiter just as in the main server pipeline.
@@ -116,7 +117,7 @@ describe('Rate limiter + errorHandler integration', () => {
     app.use(errorHandler as any);
 
     return app;
-  }
+  });
 
   it('returns a 429 RATE_LIMIT_EXCEEDED response with standard headers when limit is exceeded', async () => {
     const app = createTestApp();
@@ -135,7 +136,9 @@ describe('Rate limiter + errorHandler integration', () => {
 
     // Exhaust the in-memory quota for this IP.
     for (let i = 0; i < maxRequests; i++) {
-      await request(app).get('/limited');
+      const accepted = await request(app).get('/limited').expect(200);
+      expect(accepted.headers['x-ratelimit-limit']).toBe(String(maxRequests));
+      expect(accepted.headers['x-ratelimit-remaining']).toBe(String(maxRequests - i - 1));
     }
 
     // Next request should be rate-limited.

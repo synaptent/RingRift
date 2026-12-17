@@ -313,6 +313,17 @@ describe('MetricsService', () => {
   });
 
   describe('Rate Limiting Metrics', () => {
+    it('keeps invitations out of both HTTP and rate-limit labels', async () => {
+      const metrics = getMetricsService();
+      const path = '/api/games/invite/u_8-EfXz/join';
+      metrics.recordHttpRequest('POST', path, 200, 0.1);
+      metrics.recordRateLimitHit(path, 'api');
+      const output = await metrics.getMetrics();
+      expect(output).not.toContain('u_8-EfXz');
+      expect(output).toContain('endpoint="/api/games/invite/:code/join"');
+      expect(output).toContain('path="/api/games/invite/:code/join"');
+    });
+
     it('should track rate limit hits', async () => {
       const metrics = getMetricsService();
 

@@ -38,6 +38,8 @@ import {
   getWeirdStateReasonForGameResult,
   getTeachingTopicForReason,
 } from '../weirdStateReasons';
+import { recordedDeparture, applyRecordedDeparture } from '../recordedDeparture';
+import { recordExplicitAction } from '../completedTurns';
 import type { VictoryResult as AggregateVictoryResult } from '../aggregates/VictoryAggregate';
 
 import { hashGameState, computeProgressSnapshot } from '../core';
@@ -90,7 +92,7 @@ import {
 import {
   validatePlacement,
   mutatePlacement,
-  enumeratePlacementPositions,
+  enumeratePlacementOptions,
   evaluateSkipPlacementEligibility,
 } from '../aggregates/PlacementAggregate';
 
@@ -101,7 +103,7 @@ import {
 } from '../aggregates/MovementAggregate';
 
 import {
-  validateCapture,
+  validateCaptureMove,
   enumerateAllCaptureMoves,
   applyCaptureSegment,
   getChainCaptureContinuationInfo,
@@ -112,6 +114,7 @@ import {
   enumerateProcessLineMoves,
   applyProcessLineDecision,
   applyChooseLineRewardDecision,
+  enumerateChooseLineOptionsForLine,
 } from '../aggregates/LineAggregate';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 
@@ -124,10 +127,14 @@ import {
 } from '../aggregates/TerritoryAggregate';
 import type { TerritoryEliminationScope } from '../aggregates/TerritoryAggregate';
 
-import { evaluateVictory } from '../aggregates/VictoryAggregate';
+import {
+  checkScoreThreshold,
+  evaluateVictory,
+  getTerritoryCount,
+} from '../aggregates/VictoryAggregate';
 
 import {
-  enumerateExpandedRecoverySlideTargets,
+  enumerateRecoveryMoves,
   validateRecoverySlide,
   applyRecoverySlide,
 } from '../aggregates/RecoveryAggregate';
@@ -146,8 +153,6 @@ interface ExtendedMoveProperties {
   extractionStacks?: string[];
   extraction_stacks?: string[];
 }
-
-import { isEligibleForRecovery } from '../playerStateHelpers';
 
 import { countRingsOnBoardForPlayer } from '../core';
 
@@ -409,12 +414,18 @@ function resolveANMForCurrentPlayer(state: GameState): {
  * prefer processTurn / processTurnAsync as the main entrypoints.
  */
 export function toVictoryState(state: GameState): VictoryState {
-  const result: AggregateVictoryResult = evaluateVictory(state);
+  return describeVictory(state, evaluateVictory(state));
+}
 
+function describeVictory(state: GameState, result: AggregateVictoryResult): VictoryState {
   const scores: PlayerScore[] = state.players.map((p) => ({
     player: p.playerNumber,
     eliminatedRings: p.eliminatedRings,
-    territorySpaces: p.territorySpaces,
+    // Terminal scores must reflect the same collapsed cells that determined
+    // the winner, even if a loaded player summary predates the last claim.
+    territorySpaces: result.isGameOver
+      ? getTerritoryCount(state, p.playerNumber)
+      : p.territorySpaces,
     ringsOnBoard: countRingsOnBoardForPlayer(state.board, p.playerNumber),
     ringsInHand: p.ringsInHand,
     markerCount: 0, // Will be computed below
@@ -490,9 +501,6 @@ function buildGameEndExplanationForVictory(
   let teaching: GameEndTeachingLink | undefined;
 
   const primaryRingWinner = players.find((p) => p.eliminatedRings >= state.victoryThreshold);
-  const primaryTerritoryWinner = players.find(
-    (p) => p.territorySpaces >= state.territoryVictoryThreshold
-  );
   const noStacksLeft = state.board.stacks.size === 0;
 
   const aggReason = aggregate.reason;
@@ -563,7 +571,9 @@ function buildGameEndExplanationForVictory(
       victoryReasonCode = 'victory_ring_majority';
     }
   } else if (aggReason === 'territory_control') {
-    if (primaryTerritoryWinner && !noStacksLeft) {
+    // A bare board may be a normal R171 win or the R173 tiebreak.
+    // R062 uses player count and strict dominance over all opponents.
+    if (!noStacksLeft) {
       outcomeType = 'territory_control';
       victoryReasonCode = 'victory_territory_majority';
 
@@ -582,16 +592,15 @@ function buildGameEndExplanationForVictory(
           teachingTopics: ['teaching.territory'],
         };
       }
-    } else if (noStacksLeft && !primaryTerritoryWinner) {
+    } else if (checkScoreThreshold(state)?.reason !== 'territory_control') {
       // Bare-board structural stalemate resolved via territory tiebreak.
       outcomeType = 'structural_stalemate';
       victoryReasonCode = 'victory_structural_stalemate_tiebreak';
       primaryConceptId = 'structural_stalemate';
 
       const valuesByPlayer: Record<string, number> = {};
-      for (const p of players) {
-        const pid = toPlayerId(p.playerNumber);
-        valuesByPlayer[pid] = p.territorySpaces;
+      for (const score of scores) {
+        valuesByPlayer[toPlayerId(score.player)] = score.territorySpaces;
       }
       tiebreakSteps = [
         {
@@ -1092,10 +1101,48 @@ function getTerritoryNeighborsForMiniRegion(pos: Position, board: BoardState): P
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
+ * The line-processing moves a player can choose from: process_line for an
+ * exact-length line, and for an overlength line its choose_line_option
+ * variants (collapse all, or each minimum segment). One move surface with
+ * Python.
+ */
+function enumerateLineDecisionMoves(
+  state: GameState,
+  player: number,
+  detectionMode?: 'detect_now'
+): Move[] {
+  const processMoves = enumerateProcessLineMoves(
+    state,
+    player,
+    detectionMode ? { detectionMode } : undefined
+  );
+  const requiredLineLength = getEffectiveLineLengthThreshold(
+    state.board.type,
+    state.players.length,
+    state.rulesOptions
+  );
+  const lineMoves: Move[] = [];
+  processMoves.forEach((m, idx) => {
+    const line = m.formedLines?.[0];
+    if (line && line.length > requiredLineLength) {
+      lineMoves.push(...enumerateChooseLineOptionsForLine(state, player, line, idx));
+    } else {
+      lineMoves.push(m);
+    }
+  });
+  return lineMoves;
+}
+
+/**
  * Create a pending decision for line processing.
  */
 function createLineOrderDecision(state: GameState, lines: DetectedLineInfo[]): PendingDecision {
-  const moves = enumerateProcessLineMoves(state, state.currentPlayer);
+  // Same options as getValidMoves: an overlength line is offered as its
+  // choose_line_option variants (collapse all and pay a ring, or collapse a
+  // minimum segment for free). Offering only process_line made every host
+  // collapse overlength lines whole; the rules say the choice must never
+  // default silently.
+  const moves = enumerateLineDecisionMoves(state, state.currentPlayer);
 
   return {
     type: 'line_order',
@@ -1152,10 +1199,10 @@ function createRegionOrderDecision(state: GameState, regions: Territory[]): Pend
   // canonical skip_territory_processing Move alongside the explicit
   // choose_territory_option options. This keeps the PendingDecision
   // surface aligned with getValidMoves for territory_processing.
-  // Use enumerateTerritoryEliminationMoves for the elimination check since
-  // it's safe to call here (we already know regions exist).
-  const elimMoves = enumerateTerritoryEliminationMoves(state, player);
-  if (regionMoves.length > 0 && elimMoves.length === 0) {
+  // This prompt is only created after resolving any payment. The
+  // previous claim can still be last in history while its payment is
+  // being applied, so re-reading that history here hides a legal skip.
+  if (regionMoves.length > 0) {
     moves.push({
       id: `skip-territory-${moveNumber}`,
       type: 'skip_territory_processing',
@@ -1254,16 +1301,19 @@ function createTerritoryEliminationDecision(
   player: number,
   eliminationMoves: Move[]
 ): PendingDecision {
+  const recovery = eliminationMoves[0]?.eliminationContext === 'recovery';
   return {
     type: 'elimination_target',
     player,
     options: eliminationMoves,
     context: {
-      description: 'Territory claimed. You must eliminate your entire cap from an eligible stack.',
+      description: recovery
+        ? 'Choose a stack to extract one buried ring from after recovery.'
+        : 'Territory claimed. You must eliminate your entire cap from an eligible stack.',
       relevantPositions: eliminationMoves.map((m) => m.to).filter((p): p is Position => !!p),
       extra: {
         reason: 'territory_self_elimination',
-        eliminationContext: 'territory',
+        eliminationContext: recovery ? 'recovery' : 'territory',
       },
     },
   };
@@ -1428,6 +1478,9 @@ export interface ProcessTurnOptions {
    * resolution.
    */
   breakOnDecisionRequired?: boolean;
+  /** A live host can persist the triggering move before asking the next
+   * actor for a separate decision. No decision or transition is consumed. */
+  deferDecision?: (decision: PendingDecision) => boolean;
 
   /**
    * RR-PARITY-FIX-2025-12-21: Track the original non-bookkeeping move that
@@ -1478,7 +1531,38 @@ export function processTurn(
   options?: ProcessTurnOptions
 ): ProcessTurnResult {
   const replayCompatibility = options?.replayCompatibility ?? false;
+  if (replayCompatibility && state.rulesOptions?.turnProtocol === 'explicit-v2') {
+    throw new Error('Phase coercion is not supported in explicit-v2');
+  }
   const move = replayCompatibility ? normalizeLegacyMove(rawMove) : rawMove;
+  if (recordedDeparture(state, move.type)) {
+    const nextState = applyRecordedDeparture(state, move);
+    const victoryResult: VictoryState | undefined =
+      nextState.gameStatus === 'completed'
+        ? {
+            isGameOver: true,
+            winner: nextState.winner,
+            reason: move.type === 'timeout' ? 'timeout' : 'resignation',
+            scores: describeVictory(nextState, { isGameOver: true }).scores,
+            tieBreaker: undefined,
+          }
+        : undefined;
+    return {
+      nextState,
+      status: 'complete',
+      pendingDecision: undefined,
+      victoryResult,
+      metadata: {
+        processedMove: move,
+        phasesTraversed: [],
+        linesDetected: 0,
+        regionsProcessed: 0,
+        durationMs: 0,
+        sInvariantBefore: computeSInvariant(state),
+        sInvariantAfter: computeSInvariant(nextState),
+      },
+    };
+  }
 
   // Detect if phase coercion would be needed for this move
   const coercionResult = detectPhaseCoercion(state, move);
@@ -2029,6 +2113,43 @@ export function processTurn(
     });
   }
 
+  // Versioned records adjudicate the just-completed turn. Threshold and
+  // stalemate results from the orchestrator have priority.
+  if (
+    state.rulesOptions?.turnProtocol === 'explicit-v2' &&
+    finalState.gameStatus === 'active' &&
+    !finalVictory?.isGameOver
+  ) {
+    const { rows, winner } = recordExplicitAction(state, move, finalState);
+    finalState = { ...finalState, turnEvidence: rows };
+    if (winner !== undefined) {
+      finalState = {
+        ...finalState,
+        gameStatus: 'completed',
+        winner,
+        currentPlayer: winner,
+        currentPhase: 'game_over',
+      };
+      finalVictory = describeVictory(finalState, {
+        isGameOver: true,
+        winner,
+        reason: 'last_player_standing',
+      });
+      finalPendingDecision = undefined;
+      finalFsmDecisionSurface = undefined;
+    }
+  }
+
+  // Terminal states have no next actor. Canonical histories identify the
+  // winner as currentPlayer and never publish an interactive terminal phase.
+  if (finalState.gameStatus === 'completed') {
+    finalState = {
+      ...finalState,
+      currentPhase: 'game_over',
+      currentPlayer: finalState.winner ?? finalState.currentPlayer,
+    };
+  }
+
   const processTurnResult: ProcessTurnResult = {
     nextState: finalState,
     status: finalPendingDecision ? 'awaiting_decision' : 'complete',
@@ -2379,7 +2500,7 @@ function applyMoveWithChainInfo(
         const eliminationMoves = enumerateTerritoryEliminationMoves(
           outcome.nextState,
           move.player,
-          { processedRegion: outcome.processedRegion, eliminationContext: 'territory' }
+          { processedRegion: outcome.processedRegion }
         );
 
         if (eliminationMoves.length > 0) {
@@ -3097,7 +3218,12 @@ function processPostMovePhases(
       playerHasStacks
     );
 
-    if (phaseAfterLine === 'forced_elimination') {
+    // R075 and R204 are compatible. When there is no territory choice,
+    // record the required no-op before presenting the forced elimination.
+    if (
+      phaseAfterLine === 'forced_elimination' &&
+      stateMachine.gameState.rulesOptions?.turnProtocol !== 'explicit-v2'
+    ) {
       // Player had no actions in any phase this turn but still controls stacks.
       // Enter forced_elimination and surface explicit forced_elimination options.
       stateMachine.transitionTo('forced_elimination');
@@ -3440,6 +3566,11 @@ export async function processTurnAsync(
     turnSequenceRealMoves,
   };
 
+  // The host appends the entire sequence only after we return. Give
+  // each delegated choice the same preceding actions it would see in
+  // standalone replay. In particular a recovery slide can make territory
+  // payable with a buried ring even when no controlled stack remains.
+  const prior = [...state.moveHistory, move];
   let result = processTurn(state, move, optionsWithRealMoves);
 
   // Process any pending decisions
@@ -3459,7 +3590,7 @@ export async function processTurnAsync(
     // pending decision. The caller (replay driver) is responsible for
     // supplying the next move from the recording, which will resolve this
     // decision.
-    if (options?.breakOnDecisionRequired) {
+    if (options?.breakOnDecisionRequired || options?.deferDecision?.(decision)) {
       return result;
     }
 
@@ -3491,10 +3622,15 @@ export async function processTurnAsync(
     }
 
     // Continue processing with the chosen move, passing accumulated real moves
-    result = processTurn(result.nextState, chosenMove, {
+    const next = processTurn({ ...result.nextState, moveHistory: prior }, chosenMove, {
       ...optionsWithRealMoves,
       turnSequenceRealMoves,
     });
+    result = {
+      ...next,
+      nextState: { ...next.nextState, moveHistory: state.moveHistory },
+    };
+    prior.push(chosenMove);
   }
 
   return result;
@@ -3526,6 +3662,8 @@ export function validateMove(state: GameState, move: Move): { valid: boolean; re
   }
 
   switch (move.type) {
+    case 'swap_sides':
+      return validateSwapSidesMove(state, move.player);
     case 'place_ring': {
       const action = {
         type: 'PLACE_RING' as const,
@@ -3566,19 +3704,8 @@ export function validateMove(state: GameState, move: Move): { valid: boolean; re
     }
 
     case 'overtaking_capture':
-    case 'continue_capture_segment': {
-      if (!move.from || !move.captureTarget) {
-        return { valid: false, reason: 'Move.from and Move.captureTarget are required' };
-      }
-      const action = {
-        type: 'OVERTAKING_CAPTURE' as const,
-        playerId: move.player,
-        from: move.from,
-        captureTarget: move.captureTarget,
-        to: move.to,
-      };
-      return validateCapture(state, action);
-    }
+    case 'continue_capture_segment':
+      return validateCaptureMove(state, move);
 
     case 'no_movement_action': {
       // Forced no-op in movement phase when the player has no legal
@@ -3647,16 +3774,24 @@ export function getValidMoves(state: GameState): Move[] {
       }
 
       // Interactive placement and skip_placement options only.
-      const positions = enumeratePlacementPositions(state, player);
-      const moves: Move[] = positions.map((pos) => ({
-        id: `place-${positionToString(pos)}-${moveNumber}`,
-        type: 'place_ring',
-        player,
-        to: pos,
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      }));
+      // A legal cell is not a promise that every placement count works.
+      // Expose a separate move for each valid count, in ascending order.
+      const moves: Move[] = enumeratePlacementOptions(state, player).flatMap(
+        ({ position: pos, counts }) =>
+          counts.map(
+            (placementCount): Move => ({
+              id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
+              type: 'place_ring',
+              player,
+              to: pos,
+              placementCount,
+              placedOnStack: state.board.stacks.has(positionToString(pos)),
+              timestamp: new Date(),
+              thinkTime: 0,
+              moveNumber,
+            })
+          )
+      );
 
       // Add skip placement if eligible
       const skipResult = evaluateSkipPlacementEligibility(state, player);
@@ -3737,122 +3872,7 @@ export function getValidMoves(state: GameState): Move[] {
         }
       }
 
-      // RR-CANON-R110–R115: Recovery action for temporarily eliminated players
-      // If player is eligible for recovery, add recovery slide moves
-      const recoveryMoves: Move[] = [];
-      if (isEligibleForRecovery(state, player)) {
-        // RR-CANON-R115: recovery-eligible players may explicitly skip recovery.
-        recoveryMoves.push({
-          id: `skip-recovery-${moveNumber}`,
-          type: 'skip_recovery',
-          player,
-          to: { x: 0, y: 0 }, // Sentinel
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber,
-        });
-
-        const recoveryTargets = enumerateExpandedRecoverySlideTargets(state, player);
-        const lineLength = getEffectiveLineLengthThreshold(state.board.type, state.players.length);
-        for (const target of recoveryTargets) {
-          if (target.recoveryMode === 'fallback') {
-            // RR-CANON-R112(b): fallback repositioning when no line recovery exists.
-            recoveryMoves.push({
-              id: `recovery-fallback-${target.from.x},${target.from.y}-${target.to.x},${target.to.y}-${moveNumber}`,
-              type: 'recovery_slide',
-              player,
-              from: target.from,
-              to: target.to,
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-              recoveryMode: 'fallback',
-              extractionStacks: [],
-            } as Move);
-            continue;
-          }
-          if (target.recoveryMode === 'stack_strike') {
-            // Experimental (v1) fallback-class recovery: marker sacrifice to strike adjacent stack.
-            recoveryMoves.push({
-              id: `recovery-stack-strike-${target.from.x},${target.from.y}-${target.to.x},${target.to.y}-${moveNumber}`,
-              type: 'recovery_slide',
-              player,
-              from: target.from,
-              to: target.to,
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-              recoveryMode: 'stack_strike',
-              extractionStacks: [],
-            } as Move);
-            continue;
-          }
-
-          // For each target, generate moves for available options
-          // Option 1 (collapse all, cost 1) - requires buried rings (eligibility already ensured)
-          // Option 2 (collapse lineLength, cost 0) - only for overlength lines
-          const baseId = `recovery-${target.from.x},${target.from.y}-${target.to.x},${target.to.y}-${moveNumber}`;
-          if (target.isOverlength) {
-            // For overlength, offer both options
-            // Option 2 (free)
-            recoveryMoves.push({
-              id: `${baseId}-opt2`,
-              type: 'recovery_slide',
-              player,
-              from: target.from,
-              to: target.to,
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-              option: 2,
-              recoveryMode: 'line',
-              // Default collapse subset: first lineLength positions from the formed line
-              collapsePositions: target.linePositions.slice(0, lineLength),
-              extractionStacks: [],
-            } as Move);
-
-            // Option 1 (cost 1)
-            recoveryMoves.push({
-              id: `${baseId}-opt1`,
-              type: 'recovery_slide',
-              player,
-              from: target.from,
-              to: target.to,
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-              option: 1,
-              recoveryMode: 'line',
-              extractionStacks: [],
-            } as Move);
-          } else {
-            // Exact length: only Option 1
-            recoveryMoves.push({
-              id: `${baseId}`,
-              type: 'recovery_slide',
-              player,
-              from: target.from,
-              to: target.to,
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-              option: 1,
-              recoveryMode: 'line',
-              extractionStacks: [],
-            } as Move);
-          }
-        }
-      }
-
-      // Also filter recovery moves by mustMoveFromStackKey if set
-      let filteredRecoveryMoves = recoveryMoves;
-      if (state.mustMoveFromStackKey) {
-        filteredRecoveryMoves = recoveryMoves.filter(
-          (m) => m.from && positionToString(m.from) === state.mustMoveFromStackKey
-        );
-      }
-
-      const allMoves = [...movements, ...captures, ...filteredRecoveryMoves];
+      const allMoves = [...movements, ...captures, ...enumerateRecoveryMoves(state, player)];
 
       // RR-FIX-2026-01-12: When a player has no movement, capture, or recovery
       // options (e.g., they have no stacks on the board), return no_movement_action
@@ -3941,7 +3961,7 @@ export function getValidMoves(state: GameState): Move[] {
       // 'use_board_cache' mode may return no moves when board.formedLines
       // is empty or stale, causing a mismatch with hasPhaseLocalInteractiveMove
       // which always uses fresh detection.
-      const lineMoves = enumerateProcessLineMoves(state, player, { detectionMode: 'detect_now' });
+      const lineMoves = enumerateLineDecisionMoves(state, player, 'detect_now');
 
       // RR-FIX-2026-01-11: When line reward elimination is pending, include elimination moves.
       // After a line collapse that grants an elimination reward, the player must select a
@@ -3968,7 +3988,10 @@ export function getValidMoves(state: GameState): Move[] {
           } as Move);
         }
 
-        return [...lineMoves, ...eliminationMoves];
+        // While the reward elimination is owed, only elimination moves are
+        // legal (as in Python); further lines wait until it is paid.
+        if (eliminationMoves.length > 0) return eliminationMoves;
+        return lineMoves;
       }
 
       return lineMoves;
@@ -4154,9 +4177,9 @@ export interface ApplyMoveForReplayResult {
  *
  * This is a lower-level function than `processTurn` - it applies the move's effects
  * to the board but does NOT run full turn orchestration (victory checks, automatic
- * phase transitions, etc.). Use this when replaying a sequence of moves that were
- * already validated and processed, such as when reconstructing snapshots from
- * move history.
+ * phase transitions, etc.). Use only to inspect board effects. For player,
+ * phase, victory and history reconstruction use CanonicalReplayEngine, or
+ * processTurn with explicit decisions and the host's history bookkeeping.
  *
  * @param state - The current game state
  * @param move - The move to apply

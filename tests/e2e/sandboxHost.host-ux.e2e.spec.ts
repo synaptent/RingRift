@@ -49,7 +49,7 @@ test.describe('sandbox host @host-ux', () => {
   });
 
   test('supports preset deep links and ring placement count dialog', async ({ page }) => {
-    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
 
     const board = page.getByTestId('board-view');
     await expect(board).toBeVisible({ timeout: 30_000 });
@@ -63,8 +63,35 @@ test.describe('sandbox host @host-ux', () => {
     await overlay.getByRole('button', { name: /Cancel/i }).click();
     await expect(overlay).toHaveCount(0);
 
+    await cell.click({ button: 'right' });
+    await overlay.getByRole('spinbutton').fill('3');
+    await overlay.getByRole('spinbutton').press('Enter');
+    await expect(cell).toHaveAttribute('aria-label', /Stack height 3/);
     await assertNoErrors(page);
   });
+
+  for (const width of [375, 1024, 1280]) {
+    test(`fits a ${width}px viewport and stays responsive while idle`, async ({ page }) => {
+      const loops: string[] = [];
+      page.on('console', (msg) => {
+        if (msg.type() === 'error' && msg.text().includes('Maximum update depth'))
+          loops.push(msg.text());
+      });
+      await page.setViewportSize({ width, height: 800 });
+      await goToSandbox(page, '/sandbox?preset=sq8-2h');
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+        .toBeLessThanOrEqual(width);
+      await board.locator('[data-x="0"][data-y="0"]').first().click();
+      await expect(board.locator('[data-x="0"][data-y="0"]').first()).toHaveAttribute(
+        'aria-label',
+        /Stack height 1/
+      );
+      expect(loops).toEqual([]);
+    });
+  }
 
   test('runs a short human vs AI sandbox game where AI responds after a human move', async ({
     page,

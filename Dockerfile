@@ -42,6 +42,7 @@ COPY --from=builder --chown=ringrift:nodejs /app/dist ./dist
 COPY --from=builder --chown=ringrift:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=ringrift:nodejs /app/package*.json ./
 COPY --from=builder --chown=ringrift:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=ringrift:nodejs /app/prisma.config.ts ./prisma.config.ts
 
 # Create necessary directories
 RUN mkdir -p uploads logs && \

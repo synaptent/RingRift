@@ -2,7 +2,7 @@
   "name": "ringrift",
   "version": "0.1.0-beta",
   "description": "Web-based multiplayer RingRift game",
-  "main": "dist/server/index.js",
+  "main": "dist/server/server/index.js",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "dev:e2e": "concurrently \"TS_NODE_PROJECT=tsconfig.server.json ts-node src/server/index.ts\" \"npm run dev:client\"",
@@ -69,7 +69,7 @@
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build && npm run verify:bundle-secrets",
     "verify:bundle-secrets": "tsx scripts/check-bundle-secrets.ts",
-    "start": "node dist/server/index.js",
+    "start": "node dist/server/server/index.js",
     "test": "jest --forceExit --workerIdleMemoryLimit=512MB",
     "test:fast": "bash scripts/check_supported_path.sh && cd ai-service && PYTHONPATH=. python3 -m pytest tests/contracts/ tests/unit/coordination/test_infrastructure_quality_contracts.py tests/unit/coordination/test_event_subscription_completeness.py tests/unit/scripts/test_master_loop_profiles.py tests/unit/scripts/test_deploy_minimal_loops.py -q --timeout=120",
     "test:medium": "jest --forceExit --workerIdleMemoryLimit=512MB --testPathPattern='tests/unit' --testPathIgnorePatterns='/node_modules/' '/dist/' '<rootDir>/tests/e2e/' '<rootDir>/tests/unit/archive/' 'aiSimulation' 'aiHeuristicCoverage' '\\.MoveDriven\\.' 'Parity\\.' 'movementCapture\\.test' 'RulesMatrix\\.' 'FAQ_Q' 'territoryDisconnection\\.hex' 'territory\\.scenarios' 'LineAndTerritory'",

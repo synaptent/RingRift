@@ -13,6 +13,8 @@ import {
   SandboxInteractionHandler,
 } from '../../src/client/sandbox/ClientSandboxEngine';
 import { AIEngine } from '../../src/server/game/ai/AIEngine';
+import * as turnOrchestrator from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { RuleEngine } from '../../src/server/game/RuleEngine';
 import { LocalAIRng } from '../../src/shared/engine/localAIMoveSelection';
 
 // Ensure that any attempt by AIEngine to call the Python service during
@@ -69,6 +71,11 @@ jest.mock('../../src/server/game/RuleEngine', () => {
       },
     })),
   };
+});
+
+const afterTestCleanups: Array<() => void> = [];
+afterEach(() => {
+  while (afterTestCleanups.length) afterTestCleanups.pop()!();
 });
 
 /**
@@ -259,6 +266,11 @@ describe('Sandbox vs Backend AI RNG hooks', () => {
   });
 
   test('backend getAIMove local fallback threads injected RNG through to local heuristic selection', async () => {
+    // AIEngine takes its legal moves from the shared orchestrator; feed it the
+    // same stubbed pair as the RuleEngine mock above, for this test only.
+    const stubbed = (new (RuleEngine as any)() as { getValidMoves: () => Move[] }).getValidMoves();
+    const spy = jest.spyOn(turnOrchestrator, 'getValidMoves').mockReturnValue(stubbed);
+    afterTestCleanups.push(() => spy.mockRestore());
     const engine = new AIEngine();
     // Configure a simple AI profile so getAIMove has a config entry.
     engine.createAI(1, 5);

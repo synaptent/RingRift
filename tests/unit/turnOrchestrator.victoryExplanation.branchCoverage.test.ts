@@ -1047,7 +1047,7 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
         await import('../../src/shared/engine/orchestration/turnOrchestrator');
       const move: Move = {
         id: 'skip-terr',
-        type: 'skip_territory_processing',
+        type: 'no_territory_action',
         player: 1,
         to: { x: 0, y: 0 },
         timestamp: new Date(),

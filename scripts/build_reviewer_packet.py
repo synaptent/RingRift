@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = ROOT / "docs" / "data" / "reviewer_surface_manifest.json"
 DEFAULT_OUTPUT = ROOT / "dist" / "reviewer_packet"
 EXTRA_PACKET_FILES = (
+    "docs/data/reviewer_surface_manifest.json",
     "docs/data/results_snapshot.json",
     "docs/data/results_evidence_manifest.json",
     "docs/assets/results/headline_results.svg",
@@ -44,11 +45,16 @@ def _copy_file(relative_path: str, output_dir: Path) -> Path:
 
 
 def _packet_files(manifest: dict[str, Any]) -> list[str]:
+    evidence = json.loads((ROOT / "docs/data/results_evidence_manifest.json").read_text(encoding="utf-8"))
     files: list[str] = []
-    for item in manifest.get("must_read", []):
-        if isinstance(item, str) and (ROOT / item).is_file():
-            files.append(item)
-    for item in EXTRA_PACKET_FILES:
+    for item in (*manifest["must_read"], *EXTRA_PACKET_FILES, *evidence["checked_in_sources"]):
+        # Validate the source AND the destination before clearing a previous packet.
+        relative = Path(item)
+        source = ROOT / relative
+        if relative.is_absolute() or ".." in relative.parts or not source.resolve().is_relative_to(ROOT):
+            raise ValueError(f"Invalid packet path: {item}")
+        if not source.is_file():
+            raise FileNotFoundError(f"Reviewer packet source missing: {item}")
         if item not in files:
             files.append(item)
     return files
@@ -56,11 +62,14 @@ def _packet_files(manifest: dict[str, Any]) -> list[str]:
 
 def _write_index(manifest: dict[str, Any], copied_files: list[str], output_dir: Path) -> None:
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    snapshot = json.loads((output_dir / "files/docs/data/results_snapshot.json").read_text(encoding="utf-8"))
     lines = [
         "# RingRift Reviewer Packet",
         "",
         f"Generated at: `{generated_at}`",
         f"Reviewer manifest: `{manifest.get('as_of', 'unknown')}`",
+        "",
+        f"Training results as of `{snapshot.get('training_as_of', snapshot['as_of'])}`. Packet generation does not refresh those results.",
         "",
         "This packet is a compact copy of the supported review surface. It does not include large external artifacts such as model checkpoints or training NPZ files.",
         "",
@@ -97,13 +106,15 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    manifest = _load_manifest()
+    files = _packet_files(manifest)
     output_dir = Path(args.out).resolve()
     if args.clean and output_dir.exists():
+        if any(output_dir.iterdir()) and not (output_dir / "PACKET_INDEX.md").is_file():
+            parser.error("Refusing to clean a nonempty directory without a reviewer packet index")
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = _load_manifest()
-    files = _packet_files(manifest)
     copied_files: list[str] = []
     for relative_path in files:
         _copy_file(relative_path, output_dir)

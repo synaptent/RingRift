@@ -380,6 +380,18 @@ describe('serialization', () => {
       expect(serialized.territoryVictoryThreshold).toBe(33);
     });
 
+    it('keeps the winner of a finished game through a round trip', () => {
+      const state = createMinimalGameState();
+      expect(serializeGameState(state).winner).toBeUndefined();
+
+      state.gameStatus = 'completed';
+      state.winner = 2;
+      const serialized = serializeGameState(state);
+      expect(serialized.winner).toBe(2);
+      expect(deserializeGameState(serialized).winner).toBe(2);
+      expect(jsonToGameState(gameStateToJson(state)).winner).toBe(2);
+    });
+
     it('should calculate turnNumber from moveHistory length', () => {
       const state = createMinimalGameState();
       state.moveHistory = [];

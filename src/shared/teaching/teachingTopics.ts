@@ -219,7 +219,7 @@ export const CHAIN_CAPTURE_TIPS: TeachingTip[] = [
 export const LINE_TERRITORY_ORDER_TIPS: TeachingTip[] = [
   // GAP-LINE-01: When lines form
   {
-    text: 'WHEN LINES FORM: A line forms when 5+ same-colored markers align orthogonally (horizontally, vertically, or diagonally). On hex boards, you need 6+ markers.',
+    text: 'WHEN LINES FORM: A line forms when enough of your markers sit in an unbroken straight row (horizontal, vertical or diagonal; along any of the three axes on hex boards). On 8×8 and Hex8 you need 4 in a 2-player game and 3 in a 3–4 player game; on 19×19 and Hex24 you need 4 for any player count.',
     category: 'formation',
     emphasis: 'important',
     addressesGap: 'GAP-LINE-01',
@@ -245,7 +245,7 @@ export const LINE_TERRITORY_ORDER_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-LINE-03',
   },
   {
-    text: 'OPTION 1 vs OPTION 2: For overlength lines (6+ on square, 7+ on hex), you choose: collapse ALL markers (costs one ring) or collapse MINIMUM length (free but less territory).',
+    text: 'OPTION 1 vs OPTION 2: A line longer than the required length is overlength. You choose: collapse ALL its markers (costs one ring) or collapse just the required length (free but less territory).',
     category: 'options',
     emphasis: 'important',
   },
@@ -275,7 +275,7 @@ export const TERRITORY_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-TERR-04',
   },
   {
-    text: 'The self-elimination cost ensures territory is not free. You need at least one eligible stack outside the region (multicolour or single-colour height > 1) to pay this cost.',
+    text: 'The self-elimination cost ensures territory is not free. You need at least one stack you control outside the region to pay this cost; any controlled stack is eligible, including a single ring.',
     category: 'self_elimination',
     emphasis: 'normal',
     addressesGap: 'GAP-TERR-04',

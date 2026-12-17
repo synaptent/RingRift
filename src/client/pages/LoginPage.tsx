@@ -1,5 +1,6 @@
+import { authDestination } from '../utils/authDestination';
 import React, { useState, FormEvent } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { Input } from '../components/ui/Input';
@@ -10,9 +11,8 @@ import { extractErrorMessage, extractErrorCode } from '../utils/errorReporting';
 export default function LoginPage() {
   useDocumentTitle('Login');
   const { login } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
-  const redirectTo = (location.state as { from?: string } | null)?.from || '/';
+  const redirectTo = authDestination(location.state);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -32,9 +32,6 @@ export default function LoginPage() {
 
     try {
       await login(email, password, rememberMe);
-      // Redirect to the page the user was trying to reach (e.g. /join/:code),
-      // or fall back to the main app shell.
-      navigate(redirectTo);
     } catch (error: unknown) {
       const errorCode = extractErrorCode(error);
       const serverMessage = extractErrorMessage(error, '');
@@ -146,6 +143,7 @@ export default function LoginPage() {
                   Don't have an account yet?{' '}
                   <Link
                     to="/register"
+                    state={{ from: redirectTo }}
                     className="text-emerald-400 hover:text-emerald-300 underline font-medium"
                   >
                     Create an account

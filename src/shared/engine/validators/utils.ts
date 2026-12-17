@@ -2,6 +2,23 @@ import { BoardType, Position } from '../../types/game';
 import { debugLog, flagEnabled } from '../../utils/envFlags';
 
 /**
+ * A canonical cell must have the same key as the one used in board maps.
+ * A third square coordinate or an omitted hex coordinate can otherwise
+ * hide an occupied landing even if the projected coordinate is in bounds.
+ */
+export function hasBoardCoordinates(
+  pos: Position | undefined,
+  boardType: BoardType
+): pos is Position {
+  return (
+    !!pos &&
+    Number.isInteger(pos.x) &&
+    Number.isInteger(pos.y) &&
+    (boardType === 'hex8' || boardType === 'hexagonal' ? Number.isInteger(pos.z) : pos.z == null)
+  );
+}
+
+/**
  * Checks if a position is within the bounds of the board.
  *
  * Note: Uses STRICT hex validation (q + r + s === 0) to match VictoryAggregate.ts.

@@ -9,19 +9,9 @@ production deployment: run N fully-configured AI instances (each with
 its own checkpoint) against the same game state in parallel, then
 majority-vote their selected moves.
 
-Characteristics:
-
-- **Latency**: total wall-clock ≈ max(per_ai_time), not sum.  All
-  instances run concurrently via ``asyncio.to_thread``.  GPU batching
-  effectively shares compute across them.
-- **Elo gain**: empirically 30–60 Elo over the strongest constituent
-  (see Silver et al. for ensemble effect on AlphaZero).  Comes from the
-  parallel search trees exploring different regions of the game tree.
-- **Latency cost**: ~3× total GPU work; mitigated by sharing GPU
-  batching infrastructure already used by ``GumbelMCTSAI``.
-- **Safety**: if any constituent fails, its vote is dropped; if all
-  fail, raises ``EnsembleFailure``; the caller is expected to have a
-  single-model fallback path.
+Constituents submit independent searches. Actual concurrency depends on
+the service's worker limit. Only successful move selections count toward
+agreement. No playing-strength or latency gain is assumed.
 
 Used today only at difficulties 9–10 when both
 ``RINGRIFT_ENSEMBLE_ENABLED`` is on and the caller supplies ≥ 2 AI
@@ -34,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -86,14 +77,14 @@ class EnsembleVoteResult:
 
 
 def _repr_move(move: Any) -> str:
-    """Stable string key for a move used both for voting and logging.
-
-    Mirrors the ``_move_key`` helper in ``scripts/lib/model_quality_gate``
-    so the same logic is used wherever we need a simple dedup key for
-    move equality without comparing ``Move`` pydantic instances.
-    """
+    """Distinguish complete decisions, ignoring per-request IDs and times."""
     if move is None:
         return "<none>"
+    if getattr(move, "player", None) is not None:
+        from .mcts_tree import _move_key
+
+        return repr(_move_key(move))
+    # Lightweight coordinate-only selectors do not supply a seat.
     mtype = getattr(move, "type", None)
     key = mtype.value if hasattr(mtype, "value") else str(mtype)
     from_pos = getattr(move, "from_pos", None)
@@ -110,6 +101,7 @@ async def select_move_ensemble(
     game_state: Any,
     *,
     timeout: float,
+    run: Callable[..., Awaitable[Any]] = asyncio.to_thread,
 ) -> EnsembleVoteResult:
     """Run all ``ais`` against ``game_state`` in parallel, vote on the
     resulting move.
@@ -135,7 +127,7 @@ async def select_move_ensemble(
     # off the event loop so we don't block other requests while the
     # tree search runs.  return_exceptions=True so a single failure
     # doesn't collapse the whole vote.
-    tasks = [asyncio.to_thread(ai.select_move, game_state) for ai in ais]
+    tasks = [run(ai.select_move, game_state) for ai in ais]
     try:
         raw_results = await asyncio.wait_for(
             asyncio.gather(*tasks, return_exceptions=True),
@@ -149,10 +141,15 @@ async def select_move_ensemble(
 
     # Partition into successes vs failures.
     successful_moves: list[Any] = []
+    keys: list[str] = []
     individual_repr: list[str] = []
     failure_count = 0
     for idx, result in enumerate(raw_results):
-        if isinstance(result, Exception):
+        if result is None:
+            failure_count += 1
+            individual_repr.append("<none>")
+            continue
+        if isinstance(result, (Exception, asyncio.CancelledError)):
             failure_count += 1
             individual_repr.append(f"<error: {type(result).__name__}>")
             logger.warning(
@@ -161,7 +158,8 @@ async def select_move_ensemble(
             )
             continue
         successful_moves.append(result)
-        individual_repr.append(_repr_move(result))
+        keys.append(_repr_move(result))
+        individual_repr.append(keys[-1])
 
     if not successful_moves:
         raise EnsembleFailure(
@@ -171,7 +169,6 @@ async def select_move_ensemble(
     # Vote.  Counter.most_common() preserves insertion order on ties,
     # which together with our convention of "put the canonical first"
     # gives the deterministic tie-break we want.
-    keys = [_repr_move(m) for m in successful_moves]
     counts = Counter(keys)
     winning_key, agreement_count = counts.most_common(1)[0]
     winning_move = next(m for m, k in zip(successful_moves, keys) if k == winning_key)

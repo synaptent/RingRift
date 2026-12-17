@@ -1,3 +1,4 @@
+import type { PlayerRecordInfo } from '../../shared/types/gameRecord';
 import axios from 'axios';
 import { User } from '../../shared/types/user';
 import {
@@ -6,9 +7,10 @@ import {
   BoardType,
   GameStatus,
   GameResult,
+  RulesOptions,
   Move,
 } from '../../shared/types/game';
-import { readEnv } from '../../shared/utils/envFlags';
+import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 
 /**
@@ -34,6 +36,9 @@ export interface GameHistoryMove {
 }
 
 export interface GameHistoryResponse {
+  aiPlayers?: PlayerRecordInfo[];
+  rngSeed?: number;
+  rulesOptions?: RulesOptions;
   gameId: string;
   moves: GameHistoryMove[];
   totalMoves: number;
@@ -45,6 +50,7 @@ export interface GameHistoryResponse {
    */
   result?: {
     reason: GameResult['reason'];
+    finalScore?: GameResult['finalScore'];
     /**
      * Winner seat index (1-based) when known. May be null for draws or
      * abandonment without a winner, and omitted entirely when the game has
@@ -65,6 +71,7 @@ export interface GameDetailsResponse {
   isRated: boolean;
   allowSpectators: boolean;
   players: {
+    playerNumber?: number;
     id: string;
     username: string;
     rating: number;
@@ -100,6 +107,8 @@ export interface GameSummary {
   playerCount: number;
   maxPlayers: number;
   winnerId?: string | null;
+  /** A winning AI has a seat but no human account. */
+  winnerSeat?: number;
   winnerName?: string | null;
   createdAt: string;
   endedAt?: string | null;
@@ -152,14 +161,12 @@ export interface UserGamesResponse {
  * API base URL:
  * - In typical dev/prod setups, we rely on same-origin `/api` (Vite dev proxy or nginx).
  * - VITE_API_URL is available for advanced setups (e.g. pointing the client at a remote API).
- *   For browser builds, this is injected into the client bundle via `process.env.VITE_API_URL`
- *   in [`vite.config.ts`](vite.config.ts:29).
+ *   For browser builds, this is injected into the client bundle via the public allowlist
+ *   in vite.config.ts.
  */
 export function getApiBaseUrl(): string {
-  const explicit = readEnv('VITE_API_URL');
-  if (explicit && typeof explicit === 'string') {
-    return explicit.replace(/\/$/, '');
-  }
+  const explicit = configuredApiBase();
+  if (explicit !== undefined) return explicit;
 
   // In the browser, prefer same-origin `/api` when no explicit base URL is configured.
   if (typeof window !== 'undefined' && window.location?.origin) {
@@ -183,17 +190,27 @@ const api = axios.create({
   withCredentials: true,
 });
 
-// Track refresh state to avoid concurrent refresh attempts
-let isRefreshing = false;
-let refreshSubscribers: Array<(token: string) => void> = [];
-
-function subscribeTokenRefresh(cb: (token: string) => void) {
-  refreshSubscribers.push(cb);
-}
-
-function onTokenRefreshed(token: string) {
-  refreshSubscribers.forEach((cb) => cb(token));
-  refreshSubscribers = [];
+// The refresh cookie rotates. Share a single request across the HTTP client
+// and all open sockets. A late response must never restore a signed-out user.
+let pendingRefresh: Promise<string | null> | undefined;
+export function refreshAccessToken(): Promise<string | null> {
+  if (!pendingRefresh) {
+    const previous = localStorage.getItem('token');
+    pendingRefresh = axios
+      .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 10000 })
+      .then((response) => {
+        const next = response.data?.data?.accessToken;
+        if (typeof next !== 'string' || !next || localStorage.getItem('token') !== previous)
+          return null;
+        localStorage.setItem('token', next);
+        return next;
+      })
+      .catch(() => null)
+      .finally(() => {
+        pendingRefresh = undefined;
+      });
+  }
+  return pendingRefresh;
 }
 
 // Add auth token to requests
@@ -216,43 +233,15 @@ api.interceptors.response.use(
     const isAuthEndpoint = url.startsWith('/auth');
 
     if (error.response?.status === 401 && !isAuthEndpoint && !originalRequest._retry) {
-      // Try to refresh the token
-      if (!isRefreshing) {
-        isRefreshing = true;
-        originalRequest._retry = true;
-
-        try {
-          // Call refresh endpoint - the httpOnly cookie is sent automatically
-          const response = await axios.post(
-            `${API_BASE_URL}/auth/refresh`,
-            {},
-            { withCredentials: true }
-          );
-
-          const newToken = response.data?.data?.accessToken;
-          if (newToken) {
-            localStorage.setItem('token', newToken);
-            onTokenRefreshed(newToken);
-            isRefreshing = false;
-
-            // Retry the original request with new token
-            originalRequest.headers.Authorization = `Bearer ${newToken}`;
-            return api(originalRequest);
-          }
-        } catch (_refreshError) {
-          isRefreshing = false;
-          refreshSubscribers = [];
-          // Refresh failed - proceed with 401 handling below
-        }
-      } else {
-        // Another request is already refreshing, queue this one
-        return new Promise((resolve) => {
-          subscribeTokenRefresh((token: string) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            resolve(api(originalRequest));
-          });
-        });
+      originalRequest._retry = true;
+      const previous = localStorage.getItem('token');
+      const next = await refreshAccessToken();
+      if (next && localStorage.getItem('token') === next) {
+        originalRequest.headers.Authorization = `Bearer ${next}`;
+        return api(originalRequest);
       }
+      // Do not clear the credentials of a user who has since signed in.
+      if (localStorage.getItem('token') !== previous) return Promise.reject(error);
     }
 
     // If we get here with a 401, refresh failed or wasn't attempted
@@ -356,7 +345,7 @@ export const gameApi = {
 
   async getGame(gameId: string): Promise<Game> {
     const response = await api.get(`/games/${gameId}`);
-    return response.data;
+    return response.data.data?.game ?? response.data;
   },
 
   async getGames(params?: {
@@ -365,8 +354,20 @@ export const gameApi = {
     page?: number;
     limit?: number;
   }): Promise<{ games: Game[]; total: number; page: number; totalPages: number }> {
-    const response = await api.get('/games', { params });
-    return response.data;
+    const query =
+      params?.page && params.page > 1
+        ? { ...params, offset: (params.page - 1) * (params.limit ?? 20) }
+        : params;
+    const response = await api.get('/games', { params: query });
+    const list = response.data.data;
+    if (!list?.pagination) return response.data;
+    const { offset, total, limit } = list.pagination;
+    return {
+      games: list.games,
+      total,
+      page: Math.floor(offset / limit) + 1,
+      totalPages: Math.ceil(total / limit),
+    };
   },
 
   async getAvailableGames(params?: {
@@ -382,7 +383,7 @@ export const gameApi = {
 
   async joinGame(gameId: string): Promise<Game> {
     const response = await api.post(`/games/${gameId}/join`);
-    return response.data;
+    return response.data.data?.game ?? response.data;
   },
 
   async getGameByInvite(inviteCode: string): Promise<{
@@ -392,6 +393,7 @@ export const gameApi = {
     maxPlayers: number;
     status: string;
     isRated: boolean;
+    allowSpectators: boolean;
     playerCount: number;
     players: { id: string; username: string; rating: number }[];
     createdAt: string;
@@ -405,7 +407,11 @@ export const gameApi = {
     return response.data.data.game;
   },
 
-  async leaveGame(gameId: string): Promise<void> {
+  async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {
+    if (expectedStatus !== undefined) {
+      await api.post('/games/' + gameId + '/leave', { expectedStatus });
+      return;
+    }
     await api.post(`/games/${gameId}/leave`);
   },
 
@@ -433,7 +439,9 @@ export const gameApi = {
     const game = response.data.data.game;
 
     // Transform the response to match our typed format
-    const players = [game.player1, game.player2, game.player3, game.player4].filter(Boolean);
+    const players = [game.player1, game.player2, game.player3, game.player4].flatMap((user, i) =>
+      user ? [{ ...user, playerNumber: i + 1 }] : []
+    );
 
     return {
       id: game.id,
@@ -546,6 +554,7 @@ export const userApi = {
       id: string;
       boardType: string;
       winnerId: string | null;
+      winnerSeat?: number;
       endedAt: string | null;
       maxPlayers: number;
       player1: { id: string; username: string } | null;

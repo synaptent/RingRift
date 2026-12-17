@@ -366,6 +366,67 @@ describe('GamePersistenceService', () => {
   });
 
   describe('finishGame', () => {
+    it('skips a repeated host completion and refuses a changed winner', async () => {
+      const result: GameResult = {
+        reason: 'resignation',
+        winner: 1,
+        finalScore: { territorySpaces: {}, ringsRemaining: {}, ringsEliminated: {} },
+      };
+      mockPrisma.game.findUnique.mockResolvedValue({
+        status: 'completed',
+        winnerId: 'p1',
+        player1Id: 'p1',
+        player2Id: 'p2',
+        isRated: true,
+        gameState: JSON.stringify({ result }),
+      });
+      await expect(
+        GamePersistenceService.finishGame('g', 'p1', undefined, result)
+      ).resolves.toEqual({});
+      await expect(
+        GamePersistenceService.finishGame('g', 'p2', undefined, { ...result, winner: 2 })
+      ).rejects.toThrow('Conflicting game completion');
+      expect(mockPrisma.game.update).not.toHaveBeenCalled();
+      expect(RatingService.processGameResult).not.toHaveBeenCalled();
+    });
+
+    it.each(['length', 'same-size'])(
+      'refuses an external finish from a stale %s prefix before any rating write',
+      async (variant) => {
+        const { createInitialGameState } = require('../../src/shared/engine/initialState');
+        const state = createInitialGameState(
+          'g',
+          'square8',
+          [],
+          { type: 'rapid', initialTime: 60, increment: 0 },
+          true
+        );
+        state.moveHistory = [
+          { id: 'old', moveNumber: 1, player: 1, type: 'place_ring', to: { x: 1, y: 1 } },
+        ];
+        mockPrisma.game.findUnique.mockResolvedValue({
+          status: 'active',
+          gameState: JSON.stringify({
+            _checkpoint: variant === 'length' ? 2 : 1,
+            moveHistory: [{ ...state.moveHistory[0], id: 'new', to: { x: 0, y: 0 } }],
+          }),
+          player1Id: 'p1',
+          player2Id: 'p2',
+          isRated: true,
+        });
+        const result: GameResult = {
+          reason: 'resignation',
+          winner: 1,
+          finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+        };
+        await expect(GamePersistenceService.finishGame('g', 'p1', state, result)).rejects.toThrow(
+          /stale|checkpoint/i
+        );
+        expect(mockPrisma.game.update).not.toHaveBeenCalled();
+        expect(RatingService.processGameResult).not.toHaveBeenCalled();
+      }
+    );
+
     it('should update game status to completed', async () => {
       mockPrisma.game.findUnique.mockResolvedValue({ gameState: '{}' });
       mockPrisma.game.update.mockResolvedValue({ id: 'game-123' });
@@ -373,7 +434,7 @@ describe('GamePersistenceService', () => {
       await GamePersistenceService.finishGame('game-123', 'winner-id');
 
       expect(mockPrisma.game.update).toHaveBeenCalledWith({
-        where: { id: 'game-123' },
+        where: { id: 'game-123', status: 'active', gameState: { equals: '{}' } },
         data: expect.objectContaining({
           status: 'completed',
           winner: { connect: { id: 'winner-id' } },
@@ -458,6 +519,7 @@ describe('GamePersistenceService', () => {
         player3Id: null,
         player4Id: null,
         isRated: true,
+        maxPlayers: 2,
         gameState: '{}',
       });
       mockPrisma.game.update.mockResolvedValue({ id: 'game-123' });
@@ -466,6 +528,7 @@ describe('GamePersistenceService', () => {
 
       await GamePersistenceService.finishGame('game-123', 'p1', undefined, mockResult);
 
+      expect(mockPrisma.game.update.mock.calls[0][0].data.ratingJob).toEqual({ create: {} });
       expect(processSpy).toHaveBeenCalledTimes(1);
       expect(processSpy).toHaveBeenCalledWith(
         'game-123',
@@ -491,6 +554,7 @@ describe('GamePersistenceService', () => {
         player3Id: null,
         player4Id: null,
         isRated: true,
+        maxPlayers: 2,
         gameState: '{}',
       });
       mockPrisma.game.update.mockResolvedValue({ id: 'game-123' });
@@ -1113,6 +1177,7 @@ describe('GamePersistenceService', () => {
         player3Id: null,
         player4Id: null,
         isRated: true,
+        maxPlayers: 2,
         gameState: '{}',
       });
       mockPrisma.game.update.mockResolvedValue({ id: 'game-123' });
@@ -1139,6 +1204,7 @@ describe('GamePersistenceService', () => {
         player3Id: 'p3',
         player4Id: 'p4',
         isRated: true,
+        maxPlayers: 4,
         gameState: '{}',
       });
       mockPrisma.game.update.mockResolvedValue({ id: 'game-123' });
@@ -1162,6 +1228,7 @@ describe('GamePersistenceService', () => {
         player3Id: null,
         player4Id: null,
         isRated: true,
+        maxPlayers: 2,
         gameState: '{}',
       });
       mockPrisma.game.update.mockResolvedValue({ id: 'game-123' });
@@ -1306,4 +1373,335 @@ describe('GamePersistenceService', () => {
       );
     });
   });
+});
+
+describe('atomic turn checkpoint', () => {
+  it('commits the complete holdout record once and rejects changes to the result on retry', async () => {
+    const { createInitialGameState } = require('../../src/shared/engine/initialState');
+    const state = createInitialGameState(
+      'g',
+      'square8',
+      [],
+      { type: 'rapid', initialTime: 600, increment: 0 },
+      false
+    );
+    state.players = [
+      { playerNumber: 1, id: 'human', type: 'human' },
+      { playerNumber: 2, id: 'bot', type: 'ai', aiDifficulty: 7 },
+    ];
+    state.gameStatus = 'completed';
+    state.currentPhase = 'game_over';
+    state.winner = 1;
+    state.board.markers.set('1,2', { player: 1 });
+    const move = {
+      type: 'no_line_action',
+      id: 'm',
+      player: 1,
+      moveNumber: 1,
+      timestamp: new Date(),
+      to: { x: 0, y: 0 },
+      thinkTime: 0,
+    } as Move;
+    state.moveHistory = [move];
+    const rows = [{ gameId: 'g', move, moveNumber: 1, playerId: 'human' }];
+    const result: GameResult = {
+      winner: 1,
+      reason: 'ring_elimination',
+      finalScore: {
+        ringsEliminated: { 1: 18 },
+        ringsRemaining: { 1: 0 },
+        territorySpaces: { 1: 1 },
+      },
+    };
+    const db: any = {
+      game: {
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ status: 'active', gameState: {}, isRated: false }),
+        update: jest.fn(),
+      },
+      move: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findFirst: jest.fn(),
+        findMany: jest.fn(),
+      },
+      $transaction: jest.fn((fn) => fn(db)),
+    };
+    (getDatabaseClient as jest.Mock).mockReturnValue(db);
+    const save = (r?: GameResult) => GamePersistenceService.commitTurn('g', rows, state, {}, [], r);
+    await save(result);
+    const stored = db.game.update.mock.calls[0][0].data;
+    expect(stored).toMatchObject({
+      status: 'completed',
+      outcome: result.reason,
+      winnerId: 'human',
+      finalScore: result.finalScore,
+      endedAt: expect.any(Date),
+      finalState: { board: { markers: { '1,2': { player: 1 } } } },
+      recordMetadata: {
+        source: 'human_vs_ai',
+        aiDifficulty: 7,
+        humanWon: true,
+        eligibleForTraining: false,
+      },
+    });
+    const written = db.move.createMany.mock.calls[0][0].data;
+    db.game.findUniqueOrThrow.mockResolvedValue(stored);
+    db.move.findFirst.mockResolvedValue(written[0]);
+    db.move.findMany.mockResolvedValue(written);
+    await save(result);
+    await expect(save({ ...result, winner: 2 })).rejects.toThrow('Conflicting turn retry');
+    await expect(save()).rejects.toThrow('Conflicting turn retry');
+    expect(db.game.update).toHaveBeenCalledTimes(1);
+    expect(db.move.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues a move-driven human win in the turn and applies it to the person after a swap', async () => {
+    const { createInitialGameState } = require('../../src/shared/engine/initialState');
+    const state = createInitialGameState(
+      'g',
+      'hex8',
+      [],
+      { type: 'rapid', initialTime: 60, increment: 0 },
+      true
+    );
+    state.players = [
+      { id: 'b', playerNumber: 1, type: 'human' },
+      { id: 'a', playerNumber: 2, type: 'human' },
+    ];
+    state.currentPhase = 'game_over';
+    state.gameStatus = 'completed';
+    state.winner = 1;
+    const move = {
+      type: 'no_territory_action',
+      id: 'm',
+      player: 1,
+      moveNumber: 1,
+      timestamp: new Date(),
+      to: { x: 0, y: 0, z: 0 },
+      thinkTime: 0,
+    } as Move;
+    state.moveHistory = [move];
+    const rows = [{ gameId: 'g', playerId: 'b', moveNumber: 1, move }];
+    const result: GameResult = {
+      winner: 1,
+      reason: 'territory_control',
+      finalScore: { ringsEliminated: {}, ringsRemaining: {}, territorySpaces: { 1: 31 } },
+    };
+    const seats = { isRated: true, maxPlayers: 2, player1Id: 'a', player2Id: 'b' };
+    const db: any = {
+      game: {
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ ...seats, status: 'active', gameState: {} }),
+        update: jest.fn(),
+      },
+      move: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findFirst: jest.fn(),
+        findMany: jest.fn(),
+      },
+      $transaction: jest.fn((run) => run(db)),
+    };
+    (getDatabaseClient as jest.Mock).mockReturnValue(db);
+    const service = RatingService.processGameResult as jest.Mock;
+    service.mockReset().mockResolvedValue([]);
+    const save = () => GamePersistenceService.commitTurn('g', rows, state, {}, [], result);
+    await save();
+    const stored = db.game.update.mock.calls[0][0].data;
+    expect(stored).toMatchObject({ status: 'completed', winnerId: 'b', ratingJob: { create: {} } });
+    expect(service).toHaveBeenCalledWith('g', 'b', ['a', 'b']);
+    const written = db.move.createMany.mock.calls[0][0].data;
+    db.move.findFirst.mockResolvedValue(written[0]);
+    db.move.findMany.mockResolvedValue(written);
+    db.game.findUniqueOrThrow.mockResolvedValue({
+      ...seats,
+      ...stored,
+      ratingJob: { gameId: 'g' },
+    });
+    await save();
+    expect(service).toHaveBeenCalledTimes(2);
+    db.game.findUniqueOrThrow.mockResolvedValue({ ...seats, ...stored, ratingJob: null });
+    await save();
+    expect(service).toHaveBeenCalledTimes(2);
+    expect(db.game.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores every action, preserves creation metadata and rejects conflicting retries', async () => {
+    const { createInitialGameState } = require('../../src/shared/engine/initialState');
+    const state = createInitialGameState(
+      'g',
+      'hex8',
+      [],
+      { type: 'rapid', initialTime: 600, increment: 0 },
+      false
+    );
+    const rows = ['place_ring', 'move_stack', 'no_line_action', 'no_territory_action'].map(
+      (type, i) => {
+        const move = {
+          type,
+          player: 1,
+          id: String(i),
+          moveNumber: i + 1,
+          timestamp: new Date(),
+          to: { x: 0, y: 0, z: 0 },
+          thinkTime: 0,
+        } as Move;
+        return { gameId: 'g', playerId: 'p1', move, moveNumber: i + 1 };
+      }
+    );
+    state.moveHistory = rows.map((r) => r.move);
+    const db: any = {
+      game: {
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ status: 'active', gameState: { aiOpponents: { count: 1 } } }),
+        update: jest.fn(),
+      },
+      move: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 4 }),
+      },
+      $transaction: jest.fn((fn) => fn(db)),
+    };
+    (getDatabaseClient as jest.Mock).mockReturnValue(db);
+    const commit = () => GamePersistenceService.commitTurn('g', rows, state, {}, ['bot']);
+    db.$transaction.mockRejectedValueOnce({
+      name: 'DriverAdapterError',
+      cause: { kind: 'TransactionWriteConflict' },
+    });
+    await commit();
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    const written = db.move.createMany.mock.calls[0][0].data;
+    expect(written.map((m: any) => m.moveNumber)).toEqual([1, 2, 3, 4]);
+    const saved = db.game.update.mock.calls[0][0].data.gameState;
+    expect(JSON.parse(saved)).toMatchObject({
+      _checkpoint: 4,
+      aiOpponents: { count: 1 },
+      _localOpponents: ['bot'],
+    });
+    db.game.findUniqueOrThrow.mockResolvedValue({ gameState: saved, status: 'active' });
+    db.move.findFirst.mockResolvedValue(written[3]);
+    db.move.findMany.mockResolvedValue(written);
+    await commit();
+    expect(db.move.createMany).toHaveBeenCalledTimes(1);
+    rows[0].move.placementCount = 3;
+    await expect(commit()).rejects.toThrow('Conflicting turn retry');
+  });
+});
+
+describe('Durable opponent offers', () => {
+  function setup() {
+    const pending = {
+      checkpoint: 4,
+      playerId: 'bot',
+      offer: { offerId: 'nonce', hostId: 'host', playerNumber: 2, aiTier: 10, reason: 'timeout' },
+    };
+    const game = {
+      status: 'active',
+      player1Id: 'host',
+      gameState: JSON.stringify({
+        _checkpoint: 4,
+        aiOpponents: { count: 1, difficulty: [10] },
+        _stateHash: 'kept',
+      }),
+    };
+    const db: any = {
+      game: {
+        findUniqueOrThrow: jest.fn(async () => game),
+        update: jest.fn(async ({ data }) => Object.assign(game, data)),
+      },
+      move: { findFirst: jest.fn(async () => ({ moveNumber: 4 })) },
+      $transaction: jest.fn((fn) => fn(db)),
+    };
+    (getDatabaseClient as jest.Mock).mockReturnValue(db);
+    return { pending, game, db, read: () => JSON.parse(game.gameState) };
+  }
+  it('re-reads an offer after rollback without consuming another host’s choice', async () => {
+    const { db, game, read, pending } = setup();
+    db.$transaction.mockImplementationOnce(async () => {
+      game.gameState = JSON.stringify({
+        ...read(),
+        _pendingAI: { ...pending, offer: { ...pending.offer, offerId: 'other' } },
+      });
+      throw { code: 'P2034' };
+    });
+    await expect(
+      GamePersistenceService.saveOpponentDecision('g', pending, 'offer')
+    ).rejects.toThrow('Stale or invalid opponent decision');
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    expect(db.game.update).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['persistent rollback', { code: 'P2034' }, 3],
+    ['connection lost', { code: 'P1017' }, 1],
+    ['unrelated message', new Error('TransactionWriteConflict'), 1],
+    [
+      'different adapter error',
+      { name: 'DriverAdapterError', cause: { kind: 'UniqueConstraintViolation' } },
+      1,
+    ],
+  ] as const)('bounds attempts for %s', async (_, error, attempts) => {
+    const { db, pending } = setup();
+    db.$transaction.mockRejectedValue(error);
+    await expect(GamePersistenceService.saveOpponentDecision('g', pending, 'offer')).rejects.toBe(
+      error
+    );
+    expect(db.$transaction).toHaveBeenCalledTimes(attempts);
+  });
+
+  it('persists an offer, consumes it once and keeps the actual opponent change without creating a move', async () => {
+    const { pending, read, db } = setup();
+    await GamePersistenceService.saveOpponentDecision('g', pending, 'offer');
+    expect(read()._pendingAI).toEqual(pending);
+    await expect(
+      GamePersistenceService.saveOpponentDecision(
+        'g',
+        { ...pending, offer: { ...pending.offer, offerId: 'stale' } },
+        'local'
+      )
+    ).rejects.toThrow();
+    await GamePersistenceService.saveOpponentDecision('g', pending, 'local');
+    expect(read()._pendingAI).toBeUndefined();
+    expect(read()).toMatchObject({
+      _checkpoint: 4,
+      _stateHash: 'kept',
+      _localOpponents: ['bot'],
+      _opponentChanges: [
+        { afterMove: 4, playerId: 'bot', playerNumber: 2, aiTier: 10, reason: 'timeout' },
+      ],
+    });
+    await expect(
+      GamePersistenceService.saveOpponentDecision('g', pending, 'local')
+    ).rejects.toThrow();
+    expect(db.game.update).toHaveBeenCalledTimes(2);
+  });
+  it('removes a retried offer and retains the requested profile', async () => {
+    const { pending, read } = setup();
+    const before = read();
+    await GamePersistenceService.saveOpponentDecision('g', pending, 'offer');
+    await GamePersistenceService.saveOpponentDecision('g', pending, 'retry');
+    expect(read()).toEqual(before);
+  });
+  it.each(['terminal', 'calibration', 'stale', 'host', 'pending'])(
+    'rejects a %s conflict before publishing an offer',
+    async (kind) => {
+      const { pending, db, game, read } = setup();
+      if (kind === 'terminal') game.status = 'completed';
+      if (kind === 'calibration')
+        game.gameState = JSON.stringify({ ...read(), calibration: { isCalibrationGame: true } });
+      if (kind === 'stale') db.move.findFirst.mockResolvedValue({ moveNumber: 5 });
+      if (kind === 'host') game.player1Id = 'other';
+      if (kind === 'pending')
+        game.gameState = JSON.stringify({
+          ...read(),
+          _pendingAI: { ...pending, offer: { ...pending.offer, offerId: 'prior' } },
+        });
+      await expect(
+        GamePersistenceService.saveOpponentDecision('g', pending, 'offer')
+      ).rejects.toThrow();
+      expect(db.game.update).not.toHaveBeenCalled();
+    }
+  );
 });

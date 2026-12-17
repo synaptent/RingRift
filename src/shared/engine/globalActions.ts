@@ -411,6 +411,42 @@ export function enumerateForcedEliminationOptions(
 }
 
 /**
+ * R205–206. The phase flag alone cannot establish that a player is
+ * blocked or that the chosen stack can pay a full cap.
+ */
+export function isLegalForcedElimination(state: GameState, move: Move): boolean {
+  if (
+    state.currentPhase !== 'forced_elimination' ||
+    state.currentPlayer !== move.player ||
+    move.type !== 'forced_elimination' ||
+    !move.to ||
+    (move.eliminationContext != null && move.eliminationContext !== 'forced')
+  )
+    return false;
+  const target = positionToString(move.to);
+  const option = enumerateForcedEliminationOptions(state, move.player).find(
+    (item) => positionToString(item.position) === target
+  );
+  if (!option) return false;
+  const summary = move.eliminationFromStack;
+  if (
+    summary &&
+    (!summary.position ||
+      positionToString(summary.position) !== target ||
+      summary.capHeight !== option.capHeight ||
+      summary.totalHeight !== option.stackHeight)
+  )
+    return false;
+  const cost = move.eliminatedRings;
+  return (
+    cost == null ||
+    (cost.length === 1 &&
+      cost[0].player === move.player &&
+      cost[0].count === Math.max(1, option.capHeight))
+  );
+}
+
+/**
  * Canonical host-level forced-elimination operator aligned with RR-CANON-R205.
  *
  * This helper is intentionally small and purely functional so that:

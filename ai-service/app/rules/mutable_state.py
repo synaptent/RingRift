@@ -214,6 +214,49 @@ class MutablePlayerState:
 # =============================================================================
 
 
+_ABSENT = object()  # "this key did not exist before the move"
+
+
+class _FirstTouchDict(dict):
+    """Undo-record dict that also keeps each key's value from its first write.
+
+    make_move records changes in several dicts and sets, at many call sites,
+    in an order that depends on the move. Restoring dict by dict in a fixed
+    order went wrong when one key appeared in more than one record: a stack
+    created on an empty landing cell (added) and then modified by eliminating
+    its top ring (recorded as modified, with the post-move stack) came back as
+    a phantom stack on unmake, while the hash was restored to the old value.
+    The first record of a key is always taken before that key is changed, so
+    restoring every key to its first-recorded value is exact.
+    """
+
+    __slots__ = ("_originals",)
+
+    def __init__(self, originals: dict) -> None:
+        super().__init__()
+        self._originals = originals
+
+    def __setitem__(self, key, value) -> None:
+        if key not in self._originals:
+            self._originals[key] = value
+        super().__setitem__(key, value)
+
+
+class _FirstTouchSet(set):
+    """Undo-record set of added keys; a first touch records the key as absent."""
+
+    __slots__ = ("_originals",)
+
+    def __init__(self, originals: dict) -> None:
+        super().__init__()
+        self._originals = originals
+
+    def add(self, key) -> None:
+        if key not in self._originals:
+            self._originals[key] = _ABSENT
+        super().add(key)
+
+
 @dataclass
 class MoveUndo:
     """Token capturing all state changes for move reversal.
@@ -274,6 +317,7 @@ class MoveUndo:
     prev_phase: GamePhase | None = None
     prev_player: int = 0
     prev_chain_capture_state: ChainCaptureState | None = None
+    prev_pending_line_reward_elimination: bool = False
     prev_must_move_from_stack_key: str | None = None
     prev_game_status: GameStatus | None = None
     prev_winner: int | None = None
@@ -289,6 +333,21 @@ class MoveUndo:
 
     # === Optional for chain captures ===
     chain_capture_stack: list["MoveUndo"] | None = None
+
+    # === Value of each touched key before the move (see _FirstTouchDict) ===
+    original_stacks: dict = field(default_factory=dict)
+    original_markers: dict = field(default_factory=dict)
+    original_collapsed: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.removed_stacks = _FirstTouchDict(self.original_stacks)
+        self.modified_stacks = _FirstTouchDict(self.original_stacks)
+        self.added_stacks = _FirstTouchSet(self.original_stacks)
+        self.removed_markers = _FirstTouchDict(self.original_markers)
+        self.modified_markers = _FirstTouchDict(self.original_markers)
+        self.added_markers = _FirstTouchSet(self.original_markers)
+        self.removed_collapsed = _FirstTouchDict(self.original_collapsed)
+        self.added_collapsed = _FirstTouchSet(self.original_collapsed)
 
 
 # =============================================================================
@@ -329,6 +388,8 @@ class MutableGameState:
         self._phase: GamePhase = GamePhase.RING_PLACEMENT
         self._active_player: int = 1
         self._chain_capture_state: ChainCaptureState | None = None
+        self._pending_line_reward_elimination = False
+        self._rules_options: dict[str, object] | None = None
         self._must_move_from_stack_key: str | None = None
 
         # Aggregate tracking
@@ -353,6 +414,7 @@ class MutableGameState:
         self._winner: int | None = None
         self._victory_threshold: int = 6
         self._territory_victory_threshold: int = 20
+        self._territory_victory_minimum: int | None = None
         self._total_rings_in_play: int = 36
         self._time_control: TimeControl | None = None
         self._spectators: list[str] = []
@@ -375,6 +437,10 @@ class MutableGameState:
 
         NOTE: Copies dictionary contents for independent mutable state.
         """
+        # The simplified phase updater does not record territory no-ops or
+        # completed-round evidence. Refuse the conversion before losing it.
+        if (state.rules_options or {}).get("turnProtocol") == "explicit-v2":
+            raise ValueError("explicit-v2 requires immutable search with the full rules engine")
         mutable = cls()
 
         # Copy board state
@@ -396,6 +462,8 @@ class MutableGameState:
         mutable._phase = state.current_phase
         mutable._active_player = state.current_player
         mutable._chain_capture_state = state.chain_capture_state
+        mutable._pending_line_reward_elimination = state.pending_line_reward_elimination
+        mutable._rules_options = None if state.rules_options is None else dict(state.rules_options)
         mutable._must_move_from_stack_key = state.must_move_from_stack_key
 
         # Copy aggregate tracking
@@ -431,6 +499,7 @@ class MutableGameState:
         mutable._territory_victory_threshold = (
             state.territory_victory_threshold
         )
+        mutable._territory_victory_minimum = getattr(state, "territory_victory_minimum", None)
         mutable._total_rings_in_play = state.total_rings_in_play
         mutable._time_control = state.time_control
         mutable._spectators = list(state.spectators)
@@ -472,6 +541,8 @@ class MutableGameState:
         clone._phase = self._phase
         clone._active_player = self._active_player
         clone._chain_capture_state = self._chain_capture_state
+        clone._pending_line_reward_elimination = self._pending_line_reward_elimination
+        clone._rules_options = None if self._rules_options is None else dict(self._rules_options)
         clone._must_move_from_stack_key = self._must_move_from_stack_key
 
         # Copy aggregate tracking
@@ -496,6 +567,7 @@ class MutableGameState:
         clone._winner = self._winner
         clone._victory_threshold = self._victory_threshold
         clone._territory_victory_threshold = self._territory_victory_threshold
+        clone._territory_victory_minimum = self._territory_victory_minimum
         clone._total_rings_in_play = self._total_rings_in_play
         clone._time_control = self._time_control
         clone._spectators = list(self._spectators)
@@ -579,7 +651,10 @@ class MutableGameState:
             totalRingsEliminated=self._total_rings_eliminated,
             victoryThreshold=self._victory_threshold,
             territoryVictoryThreshold=self._territory_victory_threshold,
+            territoryVictoryMinimum=self._territory_victory_minimum,
             chainCaptureState=self._chain_capture_state,
+            pendingLineRewardElimination=self._pending_line_reward_elimination,
+            rulesOptions=self._rules_options,
             mustMoveFromStackKey=self._must_move_from_stack_key,
             zobristHash=self._zobrist_hash,
             lpsRoundIndex=self._lps_round_index,
@@ -820,6 +895,7 @@ class MutableGameState:
         undo.prev_phase = self._phase
         undo.prev_player = self._active_player
         undo.prev_chain_capture_state = self._chain_capture_state
+        undo.prev_pending_line_reward_elimination = self._pending_line_reward_elimination
         undo.prev_must_move_from_stack_key = self._must_move_from_stack_key
         undo.prev_total_rings_eliminated = self._total_rings_eliminated
         undo.prev_game_status = self._game_status
@@ -921,30 +997,22 @@ class MutableGameState:
         Args:
             undo: The MoveUndo token returned from make_move()
         """
-        # Restore stacks
-        for key, stack in undo.removed_stacks.items():
-            self._stacks[key] = stack.copy()
-        for key in undo.added_stacks:
-            if key in self._stacks:
-                del self._stacks[key]
-        for key, stack in undo.modified_stacks.items():
-            self._stacks[key] = stack.copy()
-
-        # Restore markers
-        for key, marker in undo.removed_markers.items():
-            self._markers[key] = marker.copy()
-        for key in undo.added_markers:
-            if key in self._markers:
-                del self._markers[key]
-        for key, marker in undo.modified_markers.items():
-            self._markers[key] = marker.copy()
-
-        # Restore collapsed spaces
-        for key, owner in undo.removed_collapsed.items():
-            self._collapsed[key] = owner
-        for key in undo.added_collapsed:
-            if key in self._collapsed:
-                del self._collapsed[key]
+        # Restore every touched cell to its value before the move.
+        for key, stack in undo.original_stacks.items():
+            if stack is _ABSENT:
+                self._stacks.pop(key, None)
+            else:
+                self._stacks[key] = stack.copy()
+        for key, marker in undo.original_markers.items():
+            if marker is _ABSENT:
+                self._markers.pop(key, None)
+            else:
+                self._markers[key] = marker.copy()
+        for key, owner in undo.original_collapsed.items():
+            if owner is _ABSENT:
+                self._collapsed.pop(key, None)
+            else:
+                self._collapsed[key] = owner
 
         # Restore player state
         for player_num, rings in undo.prev_rings_in_hand.items():
@@ -969,6 +1037,7 @@ class MutableGameState:
         self._phase = undo.prev_phase or GamePhase.RING_PLACEMENT
         self._active_player = undo.prev_player
         self._chain_capture_state = undo.prev_chain_capture_state
+        self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
         self._must_move_from_stack_key = undo.prev_must_move_from_stack_key
         self._game_status = undo.prev_game_status or GameStatus.ACTIVE
         self._winner = undo.prev_winner
@@ -1832,6 +1901,13 @@ class MutableGameState:
         if not stack or stack.cap_height <= 0:
             return
 
+        # A search started during a line payment must pay one ring
+        # even on a tall cap. Territory claims pay the full cap.
+        if move.elimination_context == "line":
+            self._make_eliminate_top_ring(move.to, move.player, undo)
+            self._pending_line_reward_elimination = False
+            return
+
         cap_height = stack.cap_height
         for _ in range(cap_height):
             self._make_eliminate_top_ring(move.to, move.player, undo)
@@ -1861,7 +1937,9 @@ class MutableGameState:
         if not from_key or not to_key:
             return
 
-        recovery_mode = getattr(move, 'recoveryMode', None)
+        # Pydantic fields are snake_case (recoveryMode etc. are only aliases;
+        # getattr on an alias name always returned the default).
+        recovery_mode = getattr(move, 'recovery_mode', None)
 
         # Handle stack-strike recovery: marker attacks adjacent stack
         if recovery_mode == "stack_strike":
@@ -1902,10 +1980,9 @@ class MutableGameState:
                             else:
                                 break
                         stack.cap_height = cap_height
-            return
 
-        # Move marker from from_pos to to_pos
-        if from_key in self._markers:
+        # Move marker from from_pos to to_pos (stack-strike sacrificed it above)
+        if recovery_mode != "stack_strike" and from_key in self._markers:
             marker = self._markers[from_key]
             undo.removed_markers[from_key] = marker.copy()
             marker_hash = self._zobrist.get_marker_hash(from_key, marker.player)
@@ -1920,8 +1997,8 @@ class MutableGameState:
             self._zobrist_hash ^= new_hash
 
         # For line recovery, collapse markers
-        if recovery_mode != "fallback":
-            collapse_positions = getattr(move, 'collapsePositions', None)
+        if recovery_mode not in ("fallback", "stack_strike"):
+            collapse_positions = getattr(move, 'collapse_positions', None)
             if collapse_positions:
                 for pos in collapse_positions:
                     pos_key = pos.to_key()
@@ -1946,11 +2023,11 @@ class MutableGameState:
                             self._players[player].territory_spaces += 1
 
         # Extract buried rings for cost (Option 1 = 1, Option 2 = 0)
-        recovery_option = getattr(move, 'recoveryOption', 1)
+        recovery_option = getattr(move, 'recovery_option', None) or 1
         cost = 1 if recovery_option == 1 else 0
 
-        # Fallback recovery always costs 1
-        if recovery_mode == "fallback":
+        # Fallback-class recovery always costs 1
+        if recovery_mode in ("fallback", "stack_strike"):
             cost = 1
 
         if cost > 0:
@@ -1959,7 +2036,10 @@ class MutableGameState:
                 for stack_key in extraction_stacks:
                     if stack_key in self._stacks:
                         stack = self._stacks[stack_key]
-                        undo.modified_stacks[stack_key] = stack.copy()
+                        # Keep the pre-move snapshot if a stack-strike already
+                        # touched this stack.
+                        if stack_key not in undo.modified_stacks:
+                            undo.modified_stacks[stack_key] = stack.copy()
                         # Find player's bottommost ring
                         try:
                             idx = stack.rings.index(player)

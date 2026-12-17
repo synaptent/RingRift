@@ -1501,6 +1501,8 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 ### 13.3 Last Player Standing
 
+> The private explicit-v2 replay study checks each possible starting seat for three completed rounds. A blocked player with buried rings remains in rotation. For this study the canonical definition of a round takes precedence over the reference to empty seats below. Permanently eliminated seats have no further turns. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
+
 • **Last-player-standing Victory:** Last Player Standing is a third victory condition, alongside Ring Elimination and Territory victories.
 
 • **Real actions vs forced elimination:** For Last Player Standing purposes, a player P has a **real action** on their own turn if they have at least one legal ring placement, non-capture movement, or overtaking capture available at the start of their action. **Recovery actions (Section 4.5) are NOT counted as real actions** for LPS purposes—this creates strategic tension where rings in hand act as a “survival budget” because ring placement is often the last remaining real action when stacks are blocked. Having only forced elimination or recovery available does **not** count as having a real action.

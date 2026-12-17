@@ -25,6 +25,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import type { GameState } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
+import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { getReplayService } from '../services/ReplayService';
 import { storeGameLocally, getPendingCount } from '../services/LocalGameStorage';
 import { GameSyncService, type SyncState } from '../services/GameSyncService';
@@ -92,6 +93,21 @@ export interface SandboxPersistenceState {
 // MAIN HOOK
 // ═══════════════════════════════════════════════════════════════════════════
 
+// Older browsers lack structuredClone. The plain game snapshot contains
+// collections and dates that a JSON round trip would erase or stringify.
+function cloneSnapshot(value: unknown): unknown {
+  if (value instanceof Date) return new Date(value.getTime());
+  if (value instanceof Map)
+    return new Map(Array.from(value, ([key, entry]) => [key, cloneSnapshot(entry)]));
+  if (value instanceof Set) return new Set(Array.from(value, cloneSnapshot));
+  if (Array.isArray(value)) return value.map(cloneSnapshot);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, cloneSnapshot(entry)])
+    );
+  return value;
+}
+
 /**
  * Hook for managing sandbox game persistence and sync.
  */
@@ -117,6 +133,11 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   // Refs for tracking saves
   const initialGameStateRef = useRef<GameState | null>(null);
   const gameSavedRef = useRef(false);
+  const recordingRef = useRef<{
+    engine: ClientSandboxEngine | null;
+    saving: boolean;
+    failed: boolean;
+  }>({ engine: null, saving: false, failed: false });
 
   // Clone initial game state utility - Safari-safe deep clone
   const cloneInitialGameState = useCallback((state: GameState): GameState => {
@@ -124,25 +145,19 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     if (typeof structuredClone === 'function') {
       return structuredClone(state) as GameState;
     }
-    return JSON.parse(JSON.stringify(state)) as GameState;
+    return cloneSnapshot(state) as GameState;
   }, []);
 
   // Capture initial game state when engine is created for game storage
   useEffect(() => {
-    if (!engine) {
-      // Reset refs when engine is destroyed
-      initialGameStateRef.current = null;
-      gameSavedRef.current = false;
-      setGameSaveStatus('idle');
-      return;
-    }
-    // Capture initial state only once per game (when moveHistory is empty)
-    const currentState = engine.getGameState();
-    if (currentState.moveHistory.length === 0 && !initialGameStateRef.current) {
-      initialGameStateRef.current = cloneInitialGameState(currentState);
-      gameSavedRef.current = false;
-      setGameSaveStatus('idle');
-    }
+    if (recordingRef.current.engine === engine) return;
+    // A direct rematch can replace the engine without a null render in between.
+    recordingRef.current = { engine, saving: false, failed: false };
+    const opening = engine?.getGameState();
+    initialGameStateRef.current =
+      opening?.moveHistory.length === 0 ? cloneInitialGameState(opening) : null;
+    gameSavedRef.current = false;
+    setGameSaveStatus('idle');
   }, [engine, cloneInitialGameState]);
 
   // Start game sync service and subscribe to state updates
@@ -166,9 +181,17 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
 
   // Auto-save completed games to replay database when victory is detected
   useEffect(() => {
-    if (!autoSaveGames || !victoryResult || gameSavedRef.current) {
+    const recording = recordingRef.current;
+    if (!autoSaveGames) {
+      // Turning auto-save back on explicitly retries a failed recording.
+      recording.failed = false;
       return;
     }
+    if (!victoryResult || gameSavedRef.current || recording.saving || recording.failed) return;
+
+    // An older game may still need its local fallback. Complete the write but
+    // never publish that result into the next game's controls or refs.
+    const isCurrent = () => recordingRef.current === recording;
 
     const saveCompletedGame = async () => {
       const finalState = engine?.getGameState();
@@ -179,21 +202,19 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         return;
       }
 
-      const hasHuman = playerTypes.slice(0, numPlayers).includes('human');
-      const hasAI = playerTypes.slice(0, numPlayers).includes('ai');
+      const seats = finalState.players
+        .map((player, i) => player.type ?? playerTypes[i])
+        .slice(0, numPlayers);
+      const hasHuman = seats.includes('human');
+      const hasAI = seats.includes('ai');
       const metadata = {
         source: hasHuman && hasAI ? 'human_vs_ai' : 'sandbox',
         submissionIntent: 'autosave',
         gameId: finalState.id,
         boardType: finalState.board.type,
         numPlayers: finalState.players.length,
-        playerTypes: playerTypes.slice(0, numPlayers),
-        players: finalState.players.map((player) => ({
-          playerNumber: player.playerNumber,
-          playerType: player.type,
-          aiType: player.aiProfile?.aiType,
-          aiDifficulty: player.aiProfile?.difficulty ?? player.aiDifficulty,
-        })),
+        playerTypes: seats,
+        players: finalState.players.map(sandboxReplayPlayer),
         victoryReason: victoryResult.reason,
         winnerPlayerNumber: victoryResult.winner,
       };
@@ -215,11 +236,13 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
                 }
           );
 
+          if (!isCurrent()) return;
           if (localResult.success) {
             gameSavedRef.current = true;
             setGameSaveStatus('saved-local');
-            const newCount = await getPendingCount();
-            setPendingLocalGames(newCount);
+            const newCount = await getPendingCount().catch(() => null);
+            if (!isCurrent()) return;
+            if (newCount !== null) setPendingLocalGames(newCount);
             toast.success(
               !localOnly
                 ? 'Game saved locally (will sync when server available)'
@@ -229,10 +252,13 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
               }
             );
           } else {
+            recording.failed = true;
             setGameSaveStatus('error');
             toast.error('Failed to save game');
           }
         } catch (localError) {
+          if (!isCurrent()) return;
+          recording.failed = true;
           console.error('[useSandboxPersistence] Local storage also failed:', localError);
           setGameSaveStatus('error');
           toast.error('Failed to save game (storage unavailable)');
@@ -257,6 +283,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         });
 
         if (result.success) {
+          if (!isCurrent()) return;
           gameSavedRef.current = true;
           setGameSaveStatus('saved');
           toast.success(`Game saved (${result.totalMoves ?? 0} moves)`);
@@ -277,7 +304,10 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       }
     };
 
-    saveCompletedGame();
+    recording.saving = true;
+    void saveCompletedGame().finally(() => {
+      recording.saving = false;
+    });
   }, [
     autoSaveGames,
     victoryResult,

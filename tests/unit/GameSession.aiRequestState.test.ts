@@ -1,8 +1,10 @@
+import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { GameSession } from '../../src/server/game/GameSession';
 import { globalAIEngine } from '../../src/server/game/ai/AIEngine';
 
 jest.mock('../../src/server/game/ai/AIEngine', () => ({
   globalAIEngine: {
+    clearGame: jest.fn(),
     getAIConfig: jest.fn(() => ({})),
     createAI: jest.fn(),
     createAIFromProfile: jest.fn(),
@@ -32,16 +34,16 @@ describe('GameSession AI request state modeling', () => {
 
     const session = new GameSession('game-1', io, pythonClient, new Map());
 
-    // Track call count to return different states
-    let callCount = 0;
-
     // Inject a minimal gameEngine and rulesFacade so maybePerformAITurn
     // can operate without hitting the real engine or database.
     (session as any).gameEngine = {
       getGameState: jest.fn(() => {
-        // After first call, return a state where it's not AI's turn (to prevent recursion)
-        callCount++;
-        if (callCount > 1) {
+        // Once a move has been applied, report the game as over so the
+        // follow-up AI turn does not recurse. (Not on every later read: the
+        // session re-reads the state to check its AI result is still current.)
+        const applied = ((session as any).rulesFacade?.applyMove as jest.Mock | undefined)?.mock
+          .calls.length;
+        if (applied) {
           return {
             ...initialState,
             currentPlayer: 1,
@@ -494,4 +496,98 @@ describe('GameSession AI request state modeling', () => {
     const finalState = session.getLastAIRequestStateForTesting();
     expect(finalState.kind).toBe('completed');
   });
+});
+
+describe('Hosted AI downgrade consent', () => {
+  beforeEach(() => {
+    jest.spyOn(GamePersistenceService, 'saveOpponentDecision').mockResolvedValue();
+  });
+  afterEach(() => jest.restoreAllMocks());
+  it('keeps an unsaved offer out of the room and retires the session', async () => {
+    const io = { to: jest.fn().mockReturnThis(), emit: jest.fn() };
+    const session = new GameSession('g', io as never, {} as never, new Map()) as any;
+    const state = {
+      currentPlayer: 2,
+      players: [{ id: 'bot', type: 'ai', playerNumber: 2 }],
+      moveHistory: [],
+    };
+    session.aiHostId = 'host';
+    session.broadcastUpdate = jest.fn();
+    session.terminate = jest.fn();
+    jest
+      .mocked(GamePersistenceService.saveOpponentDecision)
+      .mockRejectedValueOnce(new Error('write failure'));
+    await expect(session.offerLocalOpponent(state, 'timeout')).rejects.toThrow();
+    expect(session.needsReload).toBe(true);
+    expect(session.broadcastUpdate).not.toHaveBeenCalled();
+    expect(session.getAIFallbackMeta()).toBeNull();
+  });
+  it('keeps calibration games on the selected engine even if the host requests a downgrade', async () => {
+    const session = new GameSession('g', {} as any, {} as any, new Map()) as any;
+    const state = {
+      gameStatus: 'active',
+      moveHistory: [],
+      currentPlayer: 2,
+      players: [{ type: 'ai', id: 'bot', playerNumber: 2, aiDifficulty: 10 }],
+    };
+    session.gameEngine = { getGameState: () => state };
+    session.calibrationGame = true;
+    session.aiHostId = 'host';
+    session.broadcastUpdate = jest.fn();
+    session.maybePerformAITurn = jest.fn();
+    await session.offerLocalOpponent(state, 'timeout');
+    const offer = session.getAIFallbackMeta();
+    expect(offer.retryOnly).toBe(true);
+    expect(await session.respondToAIFallback('host', offer.offerId, 'local')).toBe(false);
+    expect(session.localOpponents.size).toBe(0);
+    expect(await session.respondToAIFallback('host', offer.offerId, 'retry')).toBe(true);
+  });
+
+  it.each(['local', 'retry'] as const)(
+    'waits for the host before %s and rejects stale responses',
+    async (action) => {
+      const session = new GameSession('g', {} as any, {} as any, new Map()) as any;
+      const state = {
+        id: 'g',
+        moveHistory: [],
+        gameStatus: 'active',
+        currentPhase: 'movement',
+        currentPlayer: 2,
+        players: [
+          { id: 'host', type: 'human', playerNumber: 1 },
+          { id: 'bot', type: 'ai', playerNumber: 2, aiDifficulty: 10 },
+        ],
+      };
+      session.aiHostId = 'host';
+      session.gameEngine = { getGameState: () => state, setLocalOpponent: jest.fn() };
+      session.rulesFacade = { applyMove: jest.fn() };
+      session.broadcastUpdate = jest.fn();
+      session.getAIMoveResultWithTimeout = jest.fn().mockResolvedValue({
+        move: { type: 'move_stack' },
+        telemetry: { fallbackUsed: true, fallbackReason: 'timeout' },
+      });
+      await session.maybePerformAITurn();
+      await session.maybePerformAITurn();
+      expect(session.getAIMoveResultWithTimeout).toHaveBeenCalledTimes(1);
+      expect(session.getAIMoveResultWithTimeout.mock.calls[0][2]).toBeGreaterThan(30000);
+      expect(session.rulesFacade.applyMove).not.toHaveBeenCalled();
+      const { offerId } = session.getAIFallbackMeta();
+      expect(GamePersistenceService.saveOpponentDecision).toHaveBeenCalledWith(
+        'g',
+        {
+          checkpoint: 0,
+          playerId: 'bot',
+          offer: session.getAIFallbackMeta(),
+        },
+        'offer'
+      );
+      expect(await session.respondToAIFallback('spectator', offerId, 'local')).toBe(false);
+      expect(await session.respondToAIFallback('host', 'old', 'local')).toBe(false);
+      session.maybePerformAITurn = jest.fn();
+      expect(await session.respondToAIFallback('host', offerId, action)).toBe(true);
+      expect(session.localOpponents.has('bot')).toBe(action === 'local');
+      expect(await session.respondToAIFallback('host', offerId, action)).toBe(false);
+      expect(session.maybePerformAITurn).toHaveBeenCalledTimes(1);
+    }
+  );
 });

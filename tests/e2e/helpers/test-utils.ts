@@ -563,7 +563,11 @@ export async function goToHome(page: Page): Promise<void> {
  * Checks if an error message is displayed on the page.
  */
 export async function assertErrorMessage(page: Page, errorPattern: RegExp): Promise<void> {
-  const errorElement = page.locator('.text-red-300, .text-red-400, [class*="error"]');
+  // Both the elimination score and the low clock use red text. Check the
+  // actual error surfaces, including accessible alerts and form errors.
+  const errorElement = page.locator(
+    '[role="alert"], [aria-invalid="true"], [data-testid*="error"], [class*="error"]'
+  );
   await expect(errorElement.filter({ hasText: errorPattern })).toBeVisible({ timeout: 10_000 });
 }
 

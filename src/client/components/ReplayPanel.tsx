@@ -71,7 +71,7 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
     gameId: summary.id,
     boardType: summary.boardType as BoardType,
     numPlayers,
-    winner: null, // Seat index is not cheaply available from the summary alone
+    winner: summary.winnerSeat ?? null,
     terminationReason,
     totalMoves: summary.moveCount,
     totalTurns: summary.moveCount,
@@ -148,7 +148,7 @@ function buildReplayMoveRecords(
       turnNumber: hist.moveNumber,
       player: rec.player ?? 0,
       phase,
-      moveType: hist.moveType,
+      moveType: rec.type,
       move: hist.moveData,
       timestamp: hist.timestamp ?? null,
       thinkTimeMs,
@@ -231,6 +231,13 @@ export function ReplayPanel({
 
   // Derived state
   const inReplayMode = record !== null;
+  const loadId = useRef(0);
+  useEffect(
+    () => () => {
+      loadId.current += 1;
+    },
+    []
+  );
   const totalMoves = record?.moves.length ?? 0;
   const canStepBack = currentMoveIndex > 0;
   const canStepForward = currentMoveIndex < totalMoves;
@@ -314,6 +321,7 @@ export function ReplayPanel({
   }, []);
 
   const exitReplay = useCallback(() => {
+    loadId.current += 1;
     clearPlaybackTimer();
 
     setRecord(null);
@@ -345,7 +353,12 @@ export function ReplayPanel({
 
       console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
       setCurrentState(null);
-      setReplayError('Failed to reconstruct game state for this replay.');
+      setIsPlaying(false);
+      setReplayError(
+        err instanceof Error && err.message.startsWith('Cannot replay move')
+          ? err.message
+          : 'Failed to reconstruct game state for this replay.'
+      );
     }
   }, []);
 
@@ -543,6 +556,7 @@ export function ReplayPanel({
     async (gameId: string) => {
       clearPlaybackTimer();
 
+      const request = ++loadId.current;
       setIsLoadingReplay(true);
       setReplayError(null);
 
@@ -552,6 +566,7 @@ export function ReplayPanel({
           gameApi.getGameDetails(gameId),
         ]);
 
+        if (request !== loadId.current) return;
         const { record: nextRecord, movesForDisplay: nextMoves } = adaptHistoryToGameRecord(
           history,
           details
@@ -570,6 +585,7 @@ export function ReplayPanel({
 
         onReplayModeChange(true);
       } catch (err) {
+        if (request !== loadId.current) return;
         const message =
           err instanceof Error ? err.message : 'Failed to load replay data for this game.';
         setReplayError(message);
@@ -580,7 +596,7 @@ export function ReplayPanel({
         onStateChange(null);
         onReplayModeChange(false);
       } finally {
-        setIsLoadingReplay(false);
+        if (request === loadId.current) setIsLoadingReplay(false);
       }
     },
     [
@@ -613,7 +629,7 @@ export function ReplayPanel({
 
   // Fork from current position into a new sandbox game.
   const handleFork = useCallback(() => {
-    if (currentState) {
+    if (currentState?.gameStatus === 'active' && currentState.currentPhase !== 'game_over') {
       onForkFromPosition(currentState);
     }
   }, [currentState, onForkFromPosition]);
@@ -685,6 +701,18 @@ export function ReplayPanel({
       {/* Content - collapsible */}
       {!isCollapsed && (
         <div className="px-3 pb-3 space-y-3">
+          {replayError && !isLoadingReplay && (
+            <InlineAlert
+              variant="error"
+              title="Replay unavailable"
+              className="text-xs"
+              role="alert"
+            >
+              {replayError}
+            </InlineAlert>
+          )}
+
+          {/* Playback controls */}
           {!inReplayMode ? (
             // Browse mode - user game list
             <>
@@ -728,7 +756,16 @@ export function ReplayPanel({
                     {record.boardType} • {record.numPlayers}p
                   </span>
                   <span className="mx-2">|</span>
-                  <span>{record.winner ? `P${record.winner} won` : 'draw'}</span>
+                  <span>
+                    {record.metadata?.tags?.includes('result_unavailable')
+                      ? 'Result unavailable'
+                      : [
+                          record.winner ? `P${record.winner} won` : '',
+                          record.outcome?.replace(/_/g, ' '),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'Result unavailable'}
+                  </span>
                   <span className="mx-2">|</span>
                   <span>{selectedGameSource ?? 'online_game'}</span>
                 </div>
@@ -741,18 +778,6 @@ export function ReplayPanel({
                 </div>
               )}
 
-              {replayError && !isLoadingReplay && (
-                <InlineAlert
-                  variant="error"
-                  title="Replay unavailable"
-                  className="text-xs"
-                  role="alert"
-                >
-                  {replayError}
-                </InlineAlert>
-              )}
-
-              {/* Playback controls */}
               {record && !isLoadingReplay && !replayError && (
                 <>
                   <PlaybackControls
@@ -794,10 +819,17 @@ export function ReplayPanel({
                     <Button
                       type="button"
                       onClick={handleFork}
-                      disabled={!currentState}
+                      disabled={
+                        currentState?.gameStatus !== 'active' ||
+                        currentState.currentPhase === 'game_over'
+                      }
                       size="sm"
                       className="flex-1 gap-1"
-                      title="Start playing from this position"
+                      title={
+                        currentState?.gameStatus === 'active'
+                          ? 'Start playing from this position'
+                          : 'Choose an earlier position to play from'
+                      }
                     >
                       <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
                         <path

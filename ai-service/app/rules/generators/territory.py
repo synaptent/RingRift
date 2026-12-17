@@ -21,7 +21,7 @@ from __future__ import annotations  # Enable Python 3.10+ type hints on 3.9
 
 from app.board_manager import BoardManager
 from app.models import GameState, Move, MoveType, Position, Territory
-from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
+from app.rules.elimination import EliminationContext, get_rings_to_eliminate, is_stack_eligible_for_elimination
 from app.rules.interfaces import Generator
 
 
@@ -124,6 +124,10 @@ class TerritoryGenerator(Generator):
                     player=player,
                     to=stack.position,
                     elimination_context=elimination_context,
+                    eliminated_rings=({
+                        "player": player,
+                        "count": get_rings_to_eliminate(stack.rings, EliminationContext(elimination_context)),
+                    },),
                     timestamp=state.last_move_at,
                     thinkTime=0,
                     moveNumber=move_number,
@@ -145,31 +149,11 @@ class TerritoryGenerator(Generator):
         board = state.board
         regions = BoardManager.find_disconnected_regions(board, player)
 
-        # Defensive filter: exclude non-marker-bordered regions with no stacks inside.
-        # Per TS territoryDetection.ts lines 160-167, non-marker-bordered regions
-        # require exactly 1 player represented. When there are no markers on the
-        # board, ALL detected regions must have stacks inside. This guards against
-        # detection bugs that might return empty regions.
-        def _has_stacks_inside(region: Territory) -> bool:
-            for space in region.spaces:
-                if BoardManager.get_stack(space, board) is not None:
-                    return True
-            return False
-
-        # Only apply the empty-region filter when no markers exist (all regions
-        # must be non-marker-bordered in that case). When markers exist, some
-        # empty regions may be valid (marker-bordered with controllingPlayer
-        # assigned to the border color).
-        has_markers = len(board.markers) > 0
-        if has_markers:
-            filtered_regions = regions or []
-        else:
-            filtered_regions = [r for r in (regions or []) if _has_stacks_inside(r)]
-
-        # Filter to eligible regions (self-elimination prerequisite)
+        # Empty physically isolated regions satisfy R142. Require the
+        # outside payment under R143 even if there are no markers left.
         eligible_regions = [
             region
-            for region in filtered_regions
+            for region in (regions or [])
             if self._can_process_region(state, region, player)
         ]
 
@@ -186,8 +170,6 @@ class TerritoryGenerator(Generator):
                     if region.controlling_player != 0
                     else player
                 )
-                # Mutate the region for downstream parity
-                region.controlling_player = controlling_player
 
                 safe_region = Territory(
                     spaces=region.spaces,

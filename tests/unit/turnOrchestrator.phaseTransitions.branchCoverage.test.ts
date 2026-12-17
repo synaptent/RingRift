@@ -1,3 +1,4 @@
+import { addCornerClaim } from '../helpers/territoryChoices';
 /**
  * Branch coverage tests for turnOrchestrator.ts - Phase Transitions and Victory Paths
  *
@@ -511,7 +512,7 @@ describe('TurnOrchestrator phase transitions branch coverage', () => {
         type: 'move_stack',
         player: 1,
         from: { x: 3, y: 3 },
-        to: { x: 4, y: 3 },
+        to: { x: 5, y: 3 },
         timestamp: Date.now(),
         moveNumber: 1,
       };
@@ -1144,6 +1145,7 @@ describe('TurnOrchestrator phase transitions branch coverage', () => {
         moveNumber: 1,
       };
 
+      addCornerClaim(state);
       const result = processTurn(state, move);
       expect(result.nextState).toBeDefined();
       // Player 1 has 35 territory spaces, should trigger victory if threshold is 33

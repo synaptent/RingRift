@@ -105,7 +105,7 @@ Staging is intended to look like a small production deployment while still livin
 - The `app` service runs:
 
   ```bash
-  npx prisma migrate deploy && node dist/server/index.js
+  npx prisma migrate deploy && node dist/server/server/index.js
   ```
 
   on startup (see [`docker-compose.staging.yml`](../../docker-compose.staging.yml)).

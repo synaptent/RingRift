@@ -8,7 +8,7 @@ function normalizePositions(positions: Position[]): string[] {
 }
 
 describe('territoryBorders.shared - square8 border markers', () => {
-  it('computes border markers for a 2x2 interior region with a rectangular marker ring', () => {
+  it('collapses only the orthogonal border of a 2x2 region, not the ring corners', () => {
     const board: BoardState = createTestBoard('square8');
     const movingPlayer = 1;
     const victimPlayer = 2;
@@ -32,19 +32,18 @@ describe('territoryBorders.shared - square8 border markers', () => {
       addMarker(board, pos(x, y), movingPlayer);
     }
 
+    // RR-CANON-R145: only the territory-adjacent (Von Neumann) border
+    // collapses. The four diagonal corner markers (1,1),(4,1),(1,4),(4,4)
+    // block no orthogonal path out of the region and stay as markers.
     const expectedCoords: Array<[number, number]> = [
-      [1, 1],
       [2, 1],
       [3, 1],
-      [4, 1],
       [1, 2],
       [4, 2],
       [1, 3],
       [4, 3],
-      [1, 4],
       [2, 4],
       [3, 4],
-      [4, 4],
     ];
     const expectedPositions = expectedCoords.map(([x, y]) => pos(x, y));
 
@@ -82,7 +81,7 @@ describe('territoryBorders.shared - hexagonal border markers', () => {
 });
 
 describe('territoryBorders.shared - edge-adjacent regions', () => {
-  it('handles a region touching the board edge and expands border markers correctly', () => {
+  it('handles a region touching the board edge and keeps diagonal markers', () => {
     const board: BoardState = createTestBoard('square8');
     const movingPlayer = 1;
 
@@ -101,7 +100,8 @@ describe('territoryBorders.shared - edge-adjacent regions', () => {
 
     const result = getBorderMarkerPositionsForRegion(board, regionSpaces);
     const actualStrings = normalizePositions(result);
-    const expectedStrings = normalizePositions(markerCoords.map(([x, y]) => pos(x, y)));
+    // (1,0) and (1,2) only touch the region diagonally: not border (R145).
+    const expectedStrings = normalizePositions([pos(1, 1), pos(0, 0), pos(0, 2)]);
 
     expect(actualStrings).toEqual(expectedStrings);
     for (const p of result) {

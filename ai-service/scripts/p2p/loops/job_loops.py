@@ -2327,7 +2327,7 @@ class OrphanProcessDetectionConfig:
 
     check_interval_seconds: float = 60.0  # Check every minute
     orphan_threshold_seconds: float = 900.0  # 15 minutes - process running this long without tracking = orphan
-    dry_run: bool = False  # If True, log but don't kill
+    dry_run: bool = True  # Untracked processes have no verified RingRift owner.
     max_kills_per_cycle: int = 50  # Safety limit
 
     # Patterns to search for

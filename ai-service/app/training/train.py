@@ -103,6 +103,7 @@ from app.training.model_factory import (
 from app.training.seed_utils import seed_all
 # December 2025: Modular training step/epoch logic
 # These modules extract core training logic for testability and reuse
+from app.training.game_split import weighted_value_loss
 from app.training.train_step import (
     BatchData,
     LossComponents,
@@ -977,6 +978,7 @@ def train_model(
     train_size = pipeline_context.train_size
     val_size = pipeline_context.val_size
     value_only_training = pipeline_context.value_only_training
+    value_weights_in_batch = bool(getattr(pipeline_context, "value_weights_in_batch", False))
     prepared_total_samples = pipeline_context.total_samples
     prepared_num_data_files = pipeline_context.num_data_files
 
@@ -1350,69 +1352,21 @@ def train_model(
                         logger.debug(f"Batch {i} skipped: circuit breaker open for batch_processing")
                     continue
 
-                # Handle streaming, streaming with multi-player, and legacy batch formats
-                batch_num_players = None  # Per-sample num_players or None
-                batch_heuristics = None  # Heuristic features for v5 (if available)
-                if use_streaming:
-                    if use_multi_player_loss and train_streaming_loader.has_multi_player_values:
-                        # Streaming with multi-player values
-                        (
-                            (features, globals_vec),
-                            (value_targets, policy_targets),
-                            values_mp_batch,
-                            batch_num_players,
-                        ) = batch_data
-                        # Use values_mp as the value targets for multi-player loss
-                        if values_mp_batch is not None:
-                            value_targets = values_mp_batch
-                    else:
-                        (
-                            (features, globals_vec),
-                            (value_targets, policy_targets),
-                        ) = batch_data
-                else:
-                    # Non-streaming mode: batch structure varies based on dataset config
-                    # 4 elems: (features, globals, value, policy)
-                    # 5 elems: (features, globals, value, policy, num_players) OR (... , heuristics)
-                    # 6 elems: (features, globals, value, policy, num_players, heuristics)
-                    batch_len = len(batch_data) if isinstance(batch_data, (list, tuple)) else 0
-                    if batch_len == 6:
-                        # Full: with num_players and heuristics
-                        (
-                            features,
-                            globals_vec,
-                            value_targets,
-                            policy_targets,
-                            batch_num_players,
-                            batch_heuristics,
-                        ) = batch_data
-                    elif batch_len == 5:
-                        # Check if 5th element is num_players (int/long tensor) or heuristics (float)
-                        fifth_elem = batch_data[4]
-                        if fifth_elem.dtype in (torch.int64, torch.int32, torch.long):
-                            (
-                                features,
-                                globals_vec,
-                                value_targets,
-                                policy_targets,
-                                batch_num_players,
-                            ) = batch_data
-                        else:
-                            # Heuristics without num_players
-                            (
-                                features,
-                                globals_vec,
-                                value_targets,
-                                policy_targets,
-                                batch_heuristics,
-                            ) = batch_data
-                    else:
-                        (
-                            features,
-                            globals_vec,
-                            value_targets,
-                            policy_targets,
-                        ) = batch_data
+                # Per-game value-loss weights travel as the last batch element
+                batch_value_weights = None
+                if value_weights_in_batch:
+                    batch_value_weights = batch_data[-1]
+                    batch_data = tuple(batch_data[:-1])
+
+                parsed = parse_batch(
+                    batch_data,
+                    is_streaming=use_streaming,
+                    has_mp_values=use_streaming and use_multi_player_loss and train_streaming_loader.has_multi_player_values,
+                )
+                features, globals_vec = parsed.features, parsed.globals_vec
+                value_targets, policy_targets = parsed.value_targets, parsed.policy_targets
+                batch_num_players, batch_heuristics = parsed.num_players, parsed.heuristics
+                del parsed
 
                 # Data quality metrics (every 500 batches to minimize GPU sync overhead)
                 if i % 500 == 0 and i > 0:
@@ -1688,6 +1642,18 @@ def train_model(
                             value_pred_scalar.reshape(-1),
                             value_targets.reshape(-1),
                         )
+                    if batch_value_weights is not None:
+                        # Each game contributes equally to the value loss
+                        value_loss = weighted_value_loss(
+                            value_pred,
+                            value_targets,
+                            batch_value_weights,
+                            multi_player=use_multi_player_loss,
+                            num_players=(
+                                batch_num_players if batch_num_players is not None
+                                else num_players
+                            ),
+                        )
 
                     policy_loss = masked_policy_kl(
                         policy_log_probs,
@@ -1780,7 +1746,10 @@ def train_model(
                                 per_sample_value_loss = ((value_pred - value_targets) ** 2).mean(dim=1)
                             else:
                                 per_sample_value_loss = (value_pred_scalar.reshape(-1) - value_targets.reshape(-1)) ** 2
-                            value_loss = (per_sample_value_loss * final_weights).mean()
+                            value_sample_weights = final_weights
+                            if batch_value_weights is not None:
+                                value_sample_weights = final_weights * batch_value_weights.reshape(-1).to(final_weights)
+                            value_loss = (per_sample_value_loss * value_sample_weights).mean()
 
                             # Track statistics
                             quality_trainer.quality_stats["mean_weight"] = final_weights.mean().item()
@@ -2171,11 +2140,16 @@ def train_model(
                     val_data_iter = val_streaming_loader.iter_with_mp()
                 else:
                     val_data_iter = iter(val_streaming_loader)
-                # Limit validation to ~20% of batches for streaming
-                max_val_batches = max(
-                    1,
-                    len(val_streaming_loader) // 5,
-                )
+                # Limit validation to ~20% of batches for streaming. When the
+                # val loader already holds only the held-out games, read all of
+                # it so the early-stopping loss sees the same games every epoch.
+                if getattr(val_streaming_loader, "holdout", None) == "val":
+                    max_val_batches = max(1, len(val_streaming_loader))
+                else:
+                    max_val_batches = max(
+                        1,
+                        len(val_streaming_loader) // 5,
+                    )
             else:
                 assert val_loader is not None
                 val_data_iter = iter(val_loader)
@@ -2186,61 +2160,20 @@ def train_model(
                     if val_batch_idx >= max_val_batches:
                         break
 
-                    # Handle streaming, streaming with multi-player, and legacy batch formats
-                    val_batch_num_players = None
-                    val_batch_heuristics = None
-                    if use_streaming:
-                        if use_multi_player_loss and val_streaming_loader.has_multi_player_values:
-                            (
-                                (features, globals_vec),
-                                (value_targets, policy_targets),
-                                values_mp_batch,
-                                val_batch_num_players,
-                            ) = val_batch
-                            if values_mp_batch is not None:
-                                value_targets = values_mp_batch
-                        else:
-                            (
-                                (features, globals_vec),
-                                (value_targets, policy_targets),
-                            ) = val_batch
-                    else:
-                        # Non-streaming: batch structure varies based on dataset config
-                        val_batch_len = len(val_batch) if isinstance(val_batch, (list, tuple)) else 0
-                        if val_batch_len == 6:
-                            (
-                                features,
-                                globals_vec,
-                                value_targets,
-                                policy_targets,
-                                val_batch_num_players,
-                                val_batch_heuristics,
-                            ) = val_batch
-                        elif val_batch_len == 5:
-                            fifth_elem = val_batch[4]
-                            if fifth_elem.dtype in (torch.int64, torch.int32, torch.long):
-                                (
-                                    features,
-                                    globals_vec,
-                                    value_targets,
-                                    policy_targets,
-                                    val_batch_num_players,
-                                ) = val_batch
-                            else:
-                                (
-                                    features,
-                                    globals_vec,
-                                    value_targets,
-                                    policy_targets,
-                                    val_batch_heuristics,
-                                ) = val_batch
-                        else:
-                            (
-                                features,
-                                globals_vec,
-                                value_targets,
-                                policy_targets,
-                            ) = val_batch
+                    val_value_weights = None
+                    if value_weights_in_batch:
+                        val_value_weights = val_batch[-1]
+                        val_batch = tuple(val_batch[:-1])
+
+                    parsed = parse_batch(
+                        val_batch,
+                        is_streaming=use_streaming,
+                        has_mp_values=use_streaming and use_multi_player_loss and val_streaming_loader.has_multi_player_values,
+                    )
+                    features, globals_vec = parsed.features, parsed.globals_vec
+                    value_targets, policy_targets = parsed.value_targets, parsed.policy_targets
+                    val_batch_num_players, val_batch_heuristics = parsed.num_players, parsed.heuristics
+                    del parsed
 
                     # Transfer to device if not already there (prefetch may have done this)
                     if features.device != device:
@@ -2308,6 +2241,17 @@ def train_model(
                             v_loss = value_criterion(
                                 value_pred_scalar.reshape(-1),
                                 value_targets.reshape(-1),
+                            )
+                        if val_value_weights is not None:
+                            v_loss = weighted_value_loss(
+                                value_pred,
+                                value_targets,
+                                val_value_weights,
+                                multi_player=use_multi_player_loss,
+                                num_players=(
+                                    val_batch_num_players if val_batch_num_players is not None
+                                    else num_players
+                                ),
                             )
                         p_loss = masked_policy_kl(
                             policy_log_probs, policy_targets

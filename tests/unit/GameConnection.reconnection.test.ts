@@ -15,8 +15,10 @@
  * @jest-environment jsdom
  */
 
+import axios from 'axios';
+import { refreshAccessToken } from '../../src/client/services/api';
 import { SocketGameConnection } from '../../src/client/services/GameConnection';
-import type { GameEventHandlers, ConnectionStatus } from '../../src/client/domain/GameAPI';
+import type { GameEventHandlers } from '../../src/client/domain/GameAPI';
 import type {
   GameStateUpdateMessage,
   GameOverMessage,
@@ -28,7 +30,11 @@ import type { PlayerChoice, Move } from '../../src/shared/types/game';
 const mockEmit = jest.fn();
 const mockOn = jest.fn();
 const mockDisconnect = jest.fn();
+const mockManager = { on: jest.fn(), off: jest.fn() };
 const mockSocket = {
+  io: mockManager,
+  connect: jest.fn(),
+  auth: {} as { token?: string },
   on: mockOn,
   emit: mockEmit,
   disconnect: mockDisconnect,
@@ -52,6 +58,7 @@ describe('GameConnection - Reconnection', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     eventListeners = new Map();
+    mockSocket.auth = {};
 
     // Capture event listeners registered via socket.on
     mockOn.mockImplementation((event: string, callback: (data: any) => void) => {
@@ -94,7 +101,7 @@ describe('GameConnection - Reconnection', () => {
     });
 
     it('should transition to connected on successful connection', async () => {
-      const connectPromise = connection.connect('game-1');
+      await connection.connect('game-1');
 
       // Simulate connection success
       const connectHandler = eventListeners.get('connect');
@@ -109,7 +116,7 @@ describe('GameConnection - Reconnection', () => {
     });
 
     it('should transition to disconnected on connection error', async () => {
-      const connectPromise = connection.connect('game-1');
+      await connection.connect('game-1');
 
       // Simulate connection error
       const errorHandler = eventListeners.get('connect_error');
@@ -133,10 +140,15 @@ describe('GameConnection - Reconnection', () => {
       }
 
       // Simulate reconnect attempt
-      const reconnectAttemptHandler = eventListeners.get('reconnect_attempt');
-      if (reconnectAttemptHandler) {
-        reconnectAttemptHandler(1);
-      }
+      expect(eventListeners.has('reconnect_attempt')).toBe(false);
+      localStorage.setItem('token', 'newer');
+      const attempt = mockManager.on.mock.calls.find(([name]) => name === 'reconnect_attempt')?.[1];
+      expect(attempt).toBeDefined();
+      attempt(1);
+      expect(mockSocket.auth.token).toBe('newer');
+      localStorage.removeItem('token');
+      connection.disconnect();
+      expect(mockManager.off).toHaveBeenCalledWith('reconnect_attempt', attempt);
 
       expect(handlers.onConnectionStatusChange).toHaveBeenCalledWith('reconnecting');
     });
@@ -156,12 +168,75 @@ describe('GameConnection - Reconnection', () => {
       }
 
       // Simulate reconnect
-      const reconnectHandler = eventListeners.get('reconnect');
-      if (reconnectHandler) {
-        reconnectHandler(1);
-      }
+      // Manager reconnect alone does not authenticate the namespace.
+      expect(eventListeners.has('reconnect')).toBe(false);
+      eventListeners.get('connect')!(undefined);
 
       expect(handlers.onConnectionStatusChange).toHaveBeenCalledWith('connected');
+    });
+  });
+
+  describe('Token recovery', () => {
+    afterEach(() => {
+      localStorage.removeItem('token');
+      jest.restoreAllMocks();
+    });
+    it('refreshes once, explicitly retries the rejected namespace and waits for connect to join', async () => {
+      localStorage.setItem('token', 'old');
+      mockSocket.auth = { token: 'old' };
+      const post = jest
+        .spyOn(axios, 'post')
+        .mockResolvedValue({ data: { data: { accessToken: 'fresh' } } });
+      await connection.connect('game-1');
+      const fail = eventListeners.get('connect_error')!;
+      await fail(new Error('Authentication failed'));
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(mockSocket.auth).toEqual({ token: 'fresh' });
+      expect(mockSocket.connect).toHaveBeenCalledTimes(1);
+      expect(mockEmit).not.toHaveBeenCalled();
+      expect(connection.status).toBe('reconnecting');
+      await fail(new Error('Authentication failed'));
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(connection.status).toBe('disconnected');
+      expect(handlers.onError).toHaveBeenCalledTimes(1);
+    });
+    it('shares a rotating cookie refresh with HTTP and releases every waiter on failure', async () => {
+      localStorage.setItem('token', 'first');
+      const post = jest
+        .spyOn(axios, 'post')
+        .mockRejectedValueOnce(new Error('expired'))
+        .mockResolvedValueOnce({ data: { data: { accessToken: 'second' } } });
+      await connection.connect('game-1');
+      const fail = eventListeners.get('connect_error')!;
+      const http = refreshAccessToken();
+      await Promise.all([
+        fail(new Error('Authentication failed')),
+        expect(http).resolves.toBeNull(),
+      ]);
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(handlers.onError).toHaveBeenCalledTimes(1);
+      expect(mockSocket.connect).not.toHaveBeenCalled();
+      await expect(refreshAccessToken()).resolves.toEqual('second');
+      expect(post).toHaveBeenCalledTimes(2);
+    });
+    it('does not reconnect or write credentials after a logout during refresh', async () => {
+      localStorage.setItem('token', 'expired');
+      let finish!: (value: unknown) => void;
+      jest.spyOn(axios, 'post').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+      );
+      await connection.connect('game-1');
+      const pending = eventListeners.get('connect_error')!(new Error('Authentication failed'));
+      localStorage.removeItem('token');
+      connection.disconnect();
+      finish({ data: { data: { accessToken: 'stale' } } });
+      await pending;
+      expect(mockSocket.connect).not.toHaveBeenCalled();
+      expect(localStorage.getItem('token')).toBeNull();
+      expect(handlers.onError).not.toHaveBeenCalled();
     });
   });
 
@@ -191,10 +266,9 @@ describe('GameConnection - Reconnection', () => {
       mockEmit.mockClear();
 
       // Simulate reconnect
-      const reconnectHandler = eventListeners.get('reconnect');
-      if (reconnectHandler) {
-        reconnectHandler(1);
-      }
+      // Manager reconnect alone does not authenticate the namespace.
+      expect(eventListeners.has('reconnect')).toBe(false);
+      eventListeners.get('connect')!(undefined);
 
       expect(mockEmit).toHaveBeenCalledWith('join_game', { gameId: 'game-1' });
     });
@@ -435,6 +509,25 @@ describe('GameConnection - Message Submission', () => {
   });
 
   describe('submitMove', () => {
+    it('sends the server recovery candidate ID instead of a lossy position pair', async () => {
+      await connection.connect('game-1');
+      eventListeners.get('connect')?.(undefined);
+      const move = {
+        type: 'recovery_slide',
+        id: 'recovery-line-3,2-3,3-23-free-1',
+        player: 1,
+        from: { x: 3, y: 2 },
+        to: { x: 3, y: 3 },
+        recoveryOption: 2,
+      } as Move;
+      connection.submitMove(move);
+      expect(mockEmit).toHaveBeenCalledWith('player_move_by_id', {
+        gameId: 'game-1',
+        moveId: move.id,
+      });
+      expect(mockEmit).not.toHaveBeenCalledWith('player_move', expect.anything());
+    });
+
     it('should emit player_move when connected', async () => {
       await connection.connect('game-1');
 

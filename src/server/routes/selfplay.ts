@@ -471,7 +471,19 @@ router.get('/games/:gameId/state', (req: Request, res: Response) => {
     res.json({
       success: true,
       moveNumber,
-      state,
+      state:
+        state.board?.stacks instanceof Map
+          ? {
+              ...state,
+              board: {
+                ...state.board,
+                stacks: Object.fromEntries(state.board.stacks),
+                markers: Object.fromEntries(state.board.markers),
+                collapsedSpaces: Object.fromEntries(state.board.collapsedSpaces),
+                territories: Object.fromEntries(state.board.territories),
+              },
+            }
+          : state,
     });
   } catch (error) {
     httpLogger.error(req, 'Failed to get state', { error, gameId, dbPath, moveNumber });

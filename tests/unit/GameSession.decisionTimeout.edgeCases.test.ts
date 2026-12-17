@@ -1,4 +1,5 @@
 import { Server as SocketIOServer } from 'socket.io';
+import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { GameSession } from '../../src/server/game/GameSession';
 import { PythonRulesClient } from '../../src/server/services/PythonRulesClient';
 
@@ -26,28 +27,12 @@ describe('GameSession edge-case branches', () => {
     return session;
   };
 
-  describe('replayMove error handling', () => {
-    it('logs and skips historical move with no destination', () => {
-      const session = createSession();
-
-      const move = {
-        id: 'm-1',
-        position: { from: { x: 0, y: 0 } },
-        moveType: 'move_stack',
-        playerId: '1',
-      } as any;
-
-      session.replayMove(move);
-
-      expect(session.gameEngine.makeMove).not.toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(
-        'Skipping historical move with no destination',
-        expect.objectContaining({
-          gameId: 'test-game',
-          moveId: 'm-1',
-        })
-      );
-    });
+  it('rejects a missing movement destination and keeps a coordinate-free skip', () => {
+    const row = { position: { from: { x: 0, y: 0 } }, moveType: 'move_stack' } as any;
+    expect(() => GamePersistenceService.deserializeMove(row)).toThrow('replay destination');
+    expect(GamePersistenceService.deserializeMove({ ...row, moveType: 'skip_capture' }).type).toBe(
+      'skip_capture'
+    );
   });
 
   describe('decision-phase timeout scheduling early returns', () => {

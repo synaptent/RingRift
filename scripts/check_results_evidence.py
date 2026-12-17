@@ -155,6 +155,17 @@ def main() -> int:
     if not headline:
         errors.append("results snapshot has no headline claims")
     _check_snapshot_age(snapshot, manifest, errors)
+    check = snapshot.get("replay_check", {})
+    if (not check or check != manifest.get("replay_check")
+            or check.get("date") != snapshot.get("as_of")):
+        errors.append("Missing or inconsistent replay evidence date")
+    if snapshot.get("training_as_of") != manifest.get("training_as_of") or not snapshot.get("training_as_of"):
+        errors.append("Missing or inconsistent training date")
+    for board in ("hex8", "square8"):
+        pair = _load_json(ROOT / f"tests/fixtures/search-qualification/pairs/{board}-empty-pair.json")
+        counts = [len(leg["steps"]) for leg in pair["legs"]]
+        if counts != check.get(f"{board}_steps") or len(counts) != 2:
+            errors.append(f"{board} replay evidence does not match recorded steps")
     _check_manifest_claims(headline, manifest, errors)
     _check_public_docs(headline, errors)
     _check_progression(snapshot, errors)

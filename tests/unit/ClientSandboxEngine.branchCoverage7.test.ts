@@ -764,7 +764,72 @@ describe('ClientSandboxEngine Branch Coverage 7', () => {
   // Additional applyCanonicalMoveForReplay edge cases
   // ============================================================================
   describe('applyCanonicalMoveForReplay additional cases', () => {
-    it('handles process_line move', async () => {
+    it.each([4, 5])(
+      'replays an actual %i-marker line one recorded choice at a time',
+      async (length) => {
+        const engine = new ClientSandboxEngine({
+          config: createConfig(2),
+          interactionHandler: new ConfigurableMockHandler(),
+          traceMode: true,
+        });
+        const state = engine.getGameState();
+        state.currentPhase = 'line_processing';
+        for (let x = 1; x <= length; x++)
+          state.board.markers.set(x + ',2', { position: { x, y: 2 }, player: 1, type: 'regular' });
+        state.board.stacks.set('0,0', {
+          position: { x: 0, y: 0 },
+          rings: [1],
+          capHeight: 1,
+          stackHeight: 1,
+          controllingPlayer: 1,
+        });
+        state.players[0].ringsInHand--;
+        (engine as any).gameState = state;
+        // A single overlength line already identifies its subject. Its reward
+        // is selected in one action (R122). Exact-length lines use process_line.
+        const choice = engine
+          .getValidMoves(1)
+          .find((m) =>
+            length === 4
+              ? m.type === 'process_line'
+              : m.type === 'choose_line_option' && m.collapsedMarkers?.length === 4
+          );
+        expect(choice).toBeDefined();
+        await engine.applyCanonicalMoveForReplay(choice!);
+        const after = engine.getGameState();
+        expect(after.board.collapsedSpaces.size).toBe(4);
+        expect(after.board.markers.size).toBe(length - 4);
+        expect(after.moveHistory.map((m) => m.type)).toEqual(
+          length === 5 ? ['choose_line_option'] : ['process_line']
+        );
+      }
+    );
+
+    it('allows a placement skip with a movable stack', async () => {
+      const engine = new ClientSandboxEngine({
+        config: createConfig(2),
+        interactionHandler: new ConfigurableMockHandler(),
+        traceMode: true,
+      });
+      const state = engine.getGameState();
+      state.board.stacks.set('0,0', {
+        position: { x: 0, y: 0 },
+        rings: [1],
+        capHeight: 1,
+        stackHeight: 1,
+        controllingPlayer: 1,
+      });
+      state.players[0].ringsInHand--;
+      (engine as any).gameState = state;
+      const skip = engine.getValidMoves(1).find((m) => m.type === 'skip_placement');
+      expect(skip).toBeDefined();
+      await engine.applyCanonicalMoveForReplay(skip!);
+      const after = engine.getGameState();
+      expect(after.currentPhase).toBe('movement');
+      expect(after.moveHistory.map((m) => m.type)).toEqual(['skip_placement']);
+    });
+
+    it('rejects a line without markers', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -795,12 +860,14 @@ describe('ClientSandboxEngine Branch Coverage 7', () => {
         moveNumber: 1,
       };
 
-      await engine.applyCanonicalMoveForReplay(move, null);
-
-      expect(engine.getGameState()).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(move, null)).rejects.toThrow(
+        'Invalid line decision'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
 
-    it('handles choose_line_option move', async () => {
+    it('rejects a line reward without any line', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -837,12 +904,14 @@ describe('ClientSandboxEngine Branch Coverage 7', () => {
         moveNumber: 1,
       };
 
-      await engine.applyCanonicalMoveForReplay(move, null);
-
-      expect(engine.getGameState()).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(move, null)).rejects.toThrow(
+        'Invalid line decision'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
 
-    it('handles choose_territory_option move', async () => {
+    it('rejects a region with no border', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -867,9 +936,11 @@ describe('ClientSandboxEngine Branch Coverage 7', () => {
         moveNumber: 1,
       };
 
-      await engine.applyCanonicalMoveForReplay(move, null);
-
-      expect(engine.getGameState()).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(move, null)).rejects.toThrow(
+        'Invalid territory decision'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
 
     it('handles eliminate_rings_from_stack move when elimination pending', async () => {
@@ -934,7 +1005,7 @@ describe('ClientSandboxEngine Branch Coverage 7', () => {
       expect(engine.getGameState()).toBeDefined();
     });
 
-    it('handles skip_placement move', async () => {
+    it('rejects a placement skip without a movable stack', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: new ConfigurableMockHandler(),
@@ -950,9 +1021,11 @@ describe('ClientSandboxEngine Branch Coverage 7', () => {
         moveNumber: 1,
       };
 
-      await engine.applyCanonicalMoveForReplay(move, null);
-
-      expect(engine.getGameState()).toBeDefined();
+      const before = engine.getGameState();
+      await expect(engine.applyCanonicalMoveForReplay(move, null)).rejects.toThrow(
+        'Cannot skip placement'
+      );
+      expect(engine.getGameState()).toEqual(before);
     });
 
     it('handles continue_capture_segment move', async () => {

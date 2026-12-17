@@ -1,3 +1,4 @@
+import type { RecordedRow } from '../../shared/replay/recordedActions';
 /**
  * @fileoverview Sandbox Scenario Type Definitions - TYPES ONLY, NOT CANONICAL
  *
@@ -160,6 +161,11 @@ export interface LoadableScenario extends ScenarioMetadata {
     gameId: string;
     /** Total moves reported by the recorder for this game. */
     totalMoves: number;
+    /** SQLite columns remain independent of the decoded action payload. */
+    rows?: RecordedRow[];
+    completed?: boolean;
+    winner?: number | null;
+
     /**
      * Optional canonical move sequence for this game.
      * When present, the sandbox host can:

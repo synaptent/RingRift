@@ -18,9 +18,13 @@
  * @see docs/architecture/FSM_MIGRATION_STATUS_2025_12.md
  */
 
+import { apiPath } from '../utils/apiBase';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getSandboxAIServiceAvailable } from '../utils/aiServiceAvailability';
-import { getSandboxAiDiagnostics } from '../sandbox/sandboxAiDiagnostics';
+import {
+  describeSandboxAiFallback,
+  getSandboxAiDiagnostics,
+} from '../sandbox/sandboxAiDiagnostics';
 
 /**
  * AI service connection status.
@@ -29,6 +33,7 @@ export type AIServiceStatus =
   | 'connected' // AI service is available and responding
   | 'unavailable' // AI service is not configured for this environment
   | 'fallback' // AI service was available but failed, using local heuristics
+  | 'degraded' // AI service answered, but without the engine this level should use
   | 'unknown'; // Status not yet determined
 
 /**
@@ -141,7 +146,18 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
           lastDiagnosticTimestampRef.current[playerNum] = entry.timestamp;
 
           // Update status based on decision source
-          if (entry.source === 'service') {
+          const downgrade = describeSandboxAiFallback(entry);
+          if (entry.source === 'service' && downgrade) {
+            // Service answered, but with a weaker engine than the level
+            // promises (e.g. its network failed to load). Tell the player.
+            setFailureCount(0);
+            setLastSuccessAt(entry.timestamp);
+            // Announce once per downgrade so Dismiss sticks for the game.
+            if (status !== 'degraded') {
+              setStatus('degraded');
+              setMessage(downgrade);
+            }
+          } else if (entry.source === 'service') {
             // Service call succeeded - update status
             setStatus('connected');
             setFailureCount(0);
@@ -154,7 +170,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
             setFailureCount((prev) => prev + 1);
             setLastFailureAt(entry.timestamp);
 
-            if (status === 'connected' || status === 'unknown') {
+            if (status === 'connected' || status === 'unknown' || status === 'degraded') {
               setStatus('fallback');
               const errorDetail = entry.error ? ` (${entry.error})` : '';
               setMessage(
@@ -205,7 +221,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
 
     try {
       // Quick health check to the AI service
-      const response = await fetch('/api/games/sandbox/ai/health', {
+      const response = await fetch(apiPath('/games/sandbox/ai/health'), {
         method: 'GET',
         signal: AbortSignal.timeout(5000),
       });

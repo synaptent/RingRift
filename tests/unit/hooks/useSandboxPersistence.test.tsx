@@ -655,6 +655,115 @@ describe('useSandboxPersistence', () => {
     });
   });
 
+  it.each(['server', 'local'])(
+    'owns a single unfinished %s save per game and isolates rematches',
+    async (target) => {
+      const first = createMockEngine({ gameState: { id: 'first' } });
+      const second = createMockEngine({ gameState: { id: 'second' } });
+      const save = target === 'local' ? mockStoreGameLocally : mockStoreGame;
+      let settle!: (result: unknown) => void;
+      save
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              settle = resolve;
+            })
+        )
+        .mockResolvedValue({ success: true });
+      mockGetPendingCount.mockResolvedValue(0);
+      const { result, rerender } = renderHook(
+        ({ engine, version }) =>
+          useSandboxPersistence({
+            engine,
+            stateVersion: version,
+            playerTypes: ['human', 'ai'],
+            numPlayers: 2,
+            serverPersistenceEnabled: target === 'server',
+          }),
+        { initialProps: { engine: first, version: 0 } }
+      );
+      const end = { reason: 'ring_elimination', winner: 2 };
+      (first.getVictoryResult as jest.Mock).mockReturnValue(end);
+      rerender({ engine: first, version: 1 });
+      rerender({ engine: first, version: 2 });
+      expect(save).toHaveBeenCalledTimes(1);
+      rerender({ engine: second, version: 0 });
+      expect(result.current.initialGameStateRef.current?.id).toBe('second');
+      await act(async () => settle({ success: true }));
+      expect(result.current.gameSaveStatus).toBe('idle');
+      expect(result.current.gameSavedRef.current).toBe(false);
+      (second.getVictoryResult as jest.Mock).mockReturnValue(end);
+      rerender({ engine: second, version: 1 });
+      await waitFor(() => expect(result.current.gameSavedRef.current).toBe(true));
+      expect(save).toHaveBeenCalledTimes(2);
+      const [payload] = save.mock.calls[1];
+      expect((target === 'local' ? payload : payload.initialState).id).toBe('second');
+    }
+  );
+
+  it('takes a fresh opening snapshot when one engine replaces another without unmounting', () => {
+    const first = createMockEngine({ gameState: { id: 'a' } });
+    const { result, rerender } = renderHook(
+      (engine) => useSandboxPersistence({ engine, playerTypes: ['human', 'human'], numPlayers: 2 }),
+      { initialProps: first }
+    );
+    rerender(createMockEngine({ gameState: { id: 'b' } }));
+    expect(result.current.initialGameStateRef.current?.id).toBe('b');
+  });
+
+  it('keeps Map and Set fields and nested rings in browsers without structuredClone', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'structuredClone');
+    Object.defineProperty(globalThis, 'structuredClone', { configurable: true, value: undefined });
+    try {
+      const stack = { rings: [1, 2] };
+      const state = { board: { stacks: new Map([['1,1', stack]]) }, visited: new Set(['1,1']) };
+      const { result } = renderHook(() =>
+        useSandboxPersistence({ engine: null, playerTypes: ['ai', 'ai'], numPlayers: 2 })
+      );
+      const copy = result.current.cloneInitialGameState(
+        state as unknown as GameState
+      ) as unknown as typeof state;
+      stack.rings.pop();
+      expect(copy.board.stacks.get('1,1')?.rings).toEqual([1, 2]);
+      expect(copy.visited.has('1,1')).toBe(true);
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'structuredClone', descriptor);
+      else Reflect.deleteProperty(globalThis, 'structuredClone');
+    }
+  });
+
+  it('exports actual final seats and local boundary even when the original setup differs', async () => {
+    const players = [
+      {
+        type: 'ai',
+        playerNumber: 1,
+        aiDifficulty: 9,
+        aiProfile: { mode: 'local_heuristic', difficulty: 9, localAfterMove: 0 },
+      },
+      { type: 'human', playerNumber: 2 },
+    ] as unknown as GameState['players'];
+    const engine = createMockEngine({
+      gameState: { id: 'swapped', players },
+      victoryResult: { winner: 2, reason: 'ring_elimination' },
+    });
+    mockStoreGame.mockResolvedValue({ success: true });
+    const { result } = renderHook(() =>
+      useSandboxPersistence({ engine, playerTypes: ['human', 'ai'], numPlayers: 2 })
+    );
+    await waitFor(() => expect(result.current.gameSavedRef.current).toBe(true));
+    const meta = mockStoreGame.mock.calls[0][0].metadata;
+    expect(meta.playerTypes).toEqual(['ai', 'human']);
+    expect(meta.players[0]).toEqual({
+      playerNumber: 1,
+      playerType: 'ai',
+      aiMode: 'local_heuristic',
+      requestedDifficulty: 9,
+      localAfterMove: 0,
+    });
+    expect(meta.players[0]).not.toHaveProperty('aiDifficulty');
+    expect(meta.players[1]).toEqual({ playerNumber: 2, playerType: 'human' });
+  });
+
   describe('cloneInitialGameState', () => {
     it('creates a deep clone of game state', () => {
       const { result } = renderHook(() =>

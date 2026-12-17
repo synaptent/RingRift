@@ -37,7 +37,7 @@ export interface UseSandboxMoveHandlersOptions {
   bumpSandboxTurn: () => void;
   setSandboxStateVersion: (fn: (v: number) => number) => void;
   maybeRunSandboxAiIfNeeded: () => void;
-  requestRecoveryChoice: () => Promise<'option1' | 'option2' | null>;
+  requestRecoveryChoice: (moves: Move[]) => Promise<Move | null>;
   analyzeInvalidMove: (
     state: GameState,
     pos: Position,
@@ -123,6 +123,28 @@ export function useSandboxMoveHandlers({
         }
       }
 
+      // Preserve stack selection and movement shortcuts. Reject a dead
+      // placement before entering the asynchronous click handler.
+      if (
+        !board.stacks.has(positionToString(pos)) &&
+        stateBefore.players.some(
+          (p) => p.playerNumber === stateBefore.currentPlayer && p.ringsInHand > 0
+        ) &&
+        engine.getLegalPlacementCounts(pos).length === 0
+      ) {
+        triggerInvalidMove(
+          pos,
+          analyzeInvalidMove(stateBefore, pos, {
+            isPlayer: true,
+            isMyTurn: true,
+            isConnected: true,
+            selectedPosition: selected ?? null,
+            validMoves: engine.getValidMoves(stateBefore.currentPlayer),
+          })
+        );
+        return;
+      }
+
       // Standard ring placement click
       void (async () => {
         await engine.handleHumanCellClick(pos);
@@ -142,6 +164,8 @@ export function useSandboxMoveHandlers({
       bumpSandboxTurn,
       setSandboxStateVersion,
       maybeRunSandboxAiIfNeeded,
+      triggerInvalidMove,
+      analyzeInvalidMove,
     ]
   );
 
@@ -291,9 +315,6 @@ export function useSandboxMoveHandlers({
       const sourcePos = selected;
       const validMoves = engine.getValidMoves(engine.getGameState().currentPlayer);
 
-      setSelected(undefined);
-      setValidTargets([]);
-
       void (async () => {
         // Check for recovery_slide moves
         const matchingRecoveryMoves = validMoves.filter(
@@ -305,54 +326,25 @@ export function useSandboxMoveHandlers({
             positionsEqual(m.to, pos)
         );
 
-        if (matchingRecoveryMoves.length > 0) {
-          let selectedMove = matchingRecoveryMoves[0];
-
-          if (matchingRecoveryMoves.length > 1) {
-            const option1Move = matchingRecoveryMoves.find((m: Move) => m.recoveryOption === 1);
-            const option2Move = matchingRecoveryMoves.find((m: Move) => m.recoveryOption === 2);
-            if (option1Move && option2Move) {
-              const choice = await requestRecoveryChoice();
-              if (choice === 'option2') selectedMove = option2Move;
-              else if (choice === 'option1') selectedMove = option1Move;
-              else {
-                setSelected(sourcePos);
-                const targets = engine.getValidLandingPositionsForCurrentPlayer(sourcePos);
-                setValidTargets(targets);
-                return;
-              }
-            }
-          }
-
-          await engine.applyCanonicalMove(selectedMove);
+        const slide =
+          matchingRecoveryMoves.length > 1
+            ? await requestRecoveryChoice(matchingRecoveryMoves)
+            : matchingRecoveryMoves[0];
+        if (slide === null) return;
+        setSelected(undefined);
+        setValidTargets([]);
+        if (slide) {
+          await engine.applyCanonicalMove(slide);
         } else {
           await engine.handleHumanCellClick(pos);
         }
 
         const after = engine.getGameState();
-        // DEBUG: Log post-move state for chain capture debugging
-        // eslint-disable-next-line no-console
-        console.log('[handleTargetClick] After move, checking for chain capture:', {
-          gameStatus: after.gameStatus,
-          currentPhase: after.currentPhase,
-          chainCapturePosition: after.chainCapturePosition,
-        });
-
         if (after.gameStatus === 'active' && after.currentPhase === 'chain_capture') {
           const ctx = engine.getChainCaptureContextForCurrentPlayer();
-          // DEBUG: Log context result
-          // eslint-disable-next-line no-console
-          console.log('[handleTargetClick] Chain capture context:', {
-            hasContext: !!ctx,
-            from: ctx?.from,
-            landingsLength: ctx?.landings?.length ?? 0,
-            landings: ctx?.landings,
-          });
           if (ctx) {
             setSelected(ctx.from);
             setValidTargets(ctx.landings);
-            // eslint-disable-next-line no-console
-            console.log('[handleTargetClick] Set validTargets to:', ctx.landings);
           }
         }
 

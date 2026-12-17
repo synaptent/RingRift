@@ -28,6 +28,7 @@ interface PublicProfile {
     id: string;
     boardType: string;
     winnerId: string | null;
+    winnerSeat?: number;
     endedAt: string | null;
     maxPlayers: number;
     player1: { id: string; username: string } | null;
@@ -163,7 +164,7 @@ export default function PlayerProfilePage() {
           <div className="divide-y divide-slate-700">
             {recentGames.map((game) => {
               const won = game.winnerId === userId;
-              const drew = !game.winnerId;
+              const drew = !game.winnerId && game.winnerSeat == null;
               const players = [game.player1, game.player2, game.player3, game.player4].filter(
                 Boolean
               );

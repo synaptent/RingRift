@@ -34,7 +34,11 @@ import type {
   PlayerChoiceType,
   RegionOrderChoice,
 } from '../../shared/types/game';
-import { positionToString, positionsEqual } from '../../shared/types/game';
+import { BOARD_CONFIGS, positionToString, positionsEqual } from '../../shared/types/game';
+import {
+  computeRingEliminationVictoryThreshold,
+  computeTerritoryVictoryMinimum,
+} from '../../shared/engine/core';
 import {
   formatPosition as sharedFormatPosition,
   type MoveNotationOptions,
@@ -111,6 +115,7 @@ export interface PlayerViewModel {
   ringStats: PlayerRingStatsViewModel;
   territorySpaces: number;
   timeRemaining?: number;
+  clockRunning?: boolean;
   aiInfo: AIInfoViewModel;
 }
 
@@ -652,6 +657,8 @@ function getAIDifficultyInfo(difficulty: number): {
 
 function getAITypeLabel(aiType?: string): string {
   switch (aiType) {
+    case 'local':
+      return 'Weaker local AI';
     case 'random':
       return 'Random AI';
     case 'heuristic':
@@ -675,7 +682,9 @@ function toAIInfoViewModel(player: Player): AIInfoViewModel {
   }
 
   const difficulty = player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5;
-  const aiType = player.aiProfile?.aiType ?? 'heuristic';
+  if (player.aiProfile?.mode === 'local_heuristic')
+    return { isAI: true, aiTypeLabel: getAITypeLabel('local') };
+  const aiType = player.aiProfile?.aiType;
   const diffInfo = getAIDifficultyInfo(difficulty);
 
   return {
@@ -736,7 +745,98 @@ function toPlayerViewModel(
     ringStats: calculateRingStats(player, gameState),
     territorySpaces: player.territorySpaces ?? 0,
     timeRemaining: player.timeRemaining,
+    clockRunning:
+      gameState.gameStatus === 'active' &&
+      player.playerNumber === gameState.currentPlayer &&
+      player.type !== 'ai',
     aiInfo: toAIInfoViewModel(player),
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Victory Progress
+// ═══════════════════════════════════════════════════════════════════════════
+
+const DEFAULT_LPS_ROUNDS_REQUIRED = 3;
+
+function getLpsRoundsRequired(gameState: GameState | undefined): number {
+  return (
+    gameState?.lpsRoundsRequired ??
+    gameState?.rulesOptions?.lpsRoundsRequired ??
+    DEFAULT_LPS_ROUNDS_REQUIRED
+  );
+}
+
+/**
+ * Progress toward the two threshold victories, using the game's own targets:
+ * - Ring elimination: GameState.victoryThreshold (RR-CANON-R061), e.g. 18 / 24 / 30
+ *   on square8 with 2 / 3 / 4 players.
+ * - Territory: GameState.territoryVictoryMinimum (RR-CANON-R062-v2), e.g. 33 on
+ *   square8 2-player. A territory win also needs more territory than all
+ *   opponents combined.
+ * Territory counts come from board.collapsedSpaces, as in the victory check.
+ */
+export function computeVictoryProgress(gameState: GameState): HUDViewModel['victoryProgress'] {
+  const players = gameState.players ?? [];
+  const numPlayers = players.length;
+  if (numPlayers === 0) return undefined;
+
+  const boardConfig = BOARD_CONFIGS[gameState.boardType];
+  const ringsPerPlayer =
+    gameState.rulesOptions?.ringsPerPlayer ?? boardConfig?.ringsPerPlayer ?? 18;
+  const ringThreshold =
+    typeof gameState.victoryThreshold === 'number' && gameState.victoryThreshold > 0
+      ? gameState.victoryThreshold
+      : computeRingEliminationVictoryThreshold(ringsPerPlayer, numPlayers);
+  const territoryThreshold =
+    gameState.territoryVictoryMinimum ??
+    computeTerritoryVictoryMinimum(boardConfig?.totalSpaces ?? 64, numPlayers);
+
+  const collapsed = gameState.board?.collapsedSpaces;
+  const territoryByPlayer = new Map<number, number>();
+  if (collapsed instanceof Map) {
+    for (const owner of collapsed.values()) {
+      if (typeof owner === 'number' && owner > 0) {
+        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
+      }
+    }
+  } else {
+    for (const p of players) territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
+  }
+
+  const pct = (value: number, target: number) =>
+    target > 0 ? Math.round((value / target) * 100) : 0;
+
+  let ringLeader: { playerNumber: number; percentage: number; eliminated: number } | undefined;
+  let territoryLeader: { playerNumber: number; percentage: number; spaces: number } | undefined;
+  for (const p of players) {
+    const eliminated = p.eliminatedRings ?? 0;
+    if (eliminated > 0 && (!ringLeader || eliminated > ringLeader.eliminated)) {
+      ringLeader = {
+        playerNumber: p.playerNumber,
+        eliminated,
+        percentage: pct(eliminated, ringThreshold),
+      };
+    }
+    const spaces = territoryByPlayer.get(p.playerNumber) ?? 0;
+    if (spaces > 0 && (!territoryLeader || spaces > territoryLeader.spaces)) {
+      territoryLeader = {
+        playerNumber: p.playerNumber,
+        spaces,
+        percentage: pct(spaces, territoryThreshold),
+      };
+    }
+  }
+
+  return {
+    ringElimination: {
+      ...(ringLeader ? { leader: ringLeader } : {}),
+      threshold: ringThreshold,
+    },
+    territory: {
+      ...(territoryLeader ? { leader: territoryLeader } : {}),
+      threshold: territoryThreshold,
+    },
   };
 }
 
@@ -786,6 +886,26 @@ export interface ToHUDViewModelOptions {
 }
 
 /**
+ * R075 records several actions per player turn, including forced steps.
+ * R180 changes identities but leaves seat 2 on the same turn. Count seat
+ * transitions, not history entries or cycles around the table.
+ */
+export function getTurnProgress(state: GameState) {
+  const moves = state.moveHistory;
+  const actors = moves?.length
+    ? moves.map((m) => m.player)
+    : (state.history ?? []).map((e) => e.actor);
+  let turnNumber = 0;
+  let previous: number | undefined;
+  for (const actor of actors) {
+    if (actor !== previous) turnNumber++;
+    previous = actor;
+  }
+  if (state.gameStatus === 'active' && previous !== state.currentPlayer) turnNumber++;
+  return { turnNumber, moveNumber: actors.length };
+}
+
+/**
  * Transform GameState into HUDViewModel
  */
 export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOptions): HUDViewModel {
@@ -818,9 +938,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   // styling and decision-phase metadata without duplicating mapping logic.
   const pendingChoiceVm = pendingChoice ? getChoiceViewModel(pendingChoice) : null;
 
-  const turnNumber = gameState.moveHistory.length;
-  const moveNumber =
-    gameState.history.length > 0 ? gameState.history[gameState.history.length - 1]?.moveNumber : 0;
+  const { turnNumber, moveNumber } = getTurnProgress(gameState);
 
   // Surface a short "pie rule used" summary for a few moves after a
   // swap_sides action so spectators understand any seat/colour changes.
@@ -1012,8 +1130,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
         type: 'last-player-standing',
         title: 'Last Player Standing',
         body: key.startsWith('game_end.lps.with_anm_fe')
-          ? 'Only one player could still make moves for a full round. Everyone else was blocked — the last player standing wins!'
-          : 'Only one player could still make moves for a full round of turns — they win!',
+          ? `Only one player could still make real moves for ${getLpsRoundsRequired(gameState)} consecutive full rounds. Everyone else was blocked — the last player standing wins!`
+          : `Only one player could still make real moves for ${getLpsRoundsRequired(gameState)} consecutive full rounds of turns — they win!`,
         tone: 'warning',
       };
     }
@@ -1097,8 +1215,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     decisionPhase,
     weirdState,
     lpsTracking: lpsTracking ?? gameState.lpsTracking,
-    lpsRoundsRequired:
-      gameState.lpsRoundsRequired ?? gameState.rulesOptions?.lpsRoundsRequired ?? 3,
+    lpsRoundsRequired: getLpsRoundsRequired(gameState),
+    victoryProgress: computeVictoryProgress(gameState),
   };
 }
 
@@ -1703,10 +1821,9 @@ function countRingsOnBoard(playerNumber: number, gameState: GameState): number {
 }
 
 function countPlayerMoves(playerNumber: number, gameState: GameState): number {
-  if (gameState.history && gameState.history.length > 0) {
-    return gameState.history.filter((entry) => entry.actor === playerNumber).length;
-  }
-  return gameState.moveHistory.filter((move) => move.player === playerNumber).length;
+  if (gameState.moveHistory?.length)
+    return gameState.moveHistory.filter((move) => move.player === playerNumber).length;
+  return (gameState.history ?? []).filter((entry) => entry.actor === playerNumber).length;
 }
 
 export interface ToVictoryViewModelOptions {
@@ -1763,7 +1880,8 @@ export function toVictoryViewModel(
     userWon,
     userLost,
     isDraw,
-    gameEndExplanation ?? null
+    gameEndExplanation ?? null,
+    getLpsRoundsRequired(gameState)
   );
 
   // Build final stats
@@ -1807,7 +1925,7 @@ export function toVictoryViewModel(
 
   const gameSummary = {
     boardType: gameState?.boardType ?? 'square8',
-    totalTurns: gameState?.history?.length || gameState?.moveHistory?.length || 0,
+    totalTurns: gameState ? getTurnProgress(gameState).turnNumber : 0,
     playerCount: players.length,
     isRated: gameState?.isRated ?? false,
   };
@@ -1832,7 +1950,8 @@ function getVictoryMessage(
   userWon: boolean,
   userLost: boolean,
   isDraw: boolean,
-  explanation: GameEndExplanation | null
+  explanation: GameEndExplanation | null,
+  lpsRoundsRequired: number = DEFAULT_LPS_ROUNDS_REQUIRED
 ): { title: string; description: string; titleColorClass: string } {
   const titleColorClass = userWon ? 'text-green-400' : userLost ? 'text-red-400' : 'text-slate-100';
 
@@ -1856,7 +1975,7 @@ function getVictoryMessage(
     const verb = userWon ? 'were' : 'was';
     return {
       title: '👑 Last Player Standing',
-      description: `${subject} ${verb} the only player able to make real moves (placements, movements, or captures) for a full round of turns. The other players either had no real moves or could only perform forced eliminations, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings.`,
+      description: `${subject} ${verb} the only player able to make real moves (placements, movements, or captures) for ${lpsRoundsRequired} consecutive full rounds of turns. The other players either had no real moves or could only perform forced eliminations, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings.`,
       titleColorClass,
     };
   }
@@ -1891,7 +2010,8 @@ function getVictoryMessage(
     case 'territory_control':
       return {
         title: `🏰 ${winnerName} Wins!`,
-        description: 'Victory by controlling the majority of territory.',
+        description:
+          'Victory by Territory Control: reached the territory target for this board and player count while holding more territory than all opponents combined.',
         titleColorClass,
       };
     case 'last_player_standing': {
@@ -1899,7 +2019,7 @@ function getVictoryMessage(
       const verb = userWon ? 'were' : 'was';
       return {
         title: '👑 Last Player Standing',
-        description: `${subject} ${verb} the only player able to make real moves (placements, movements, or captures) for a full round of turns. The other players either had no real moves or could only perform forced eliminations, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings.`,
+        description: `${subject} ${verb} the only player able to make real moves (placements, movements, or captures) for ${lpsRoundsRequired} consecutive full rounds of turns. The other players either had no real moves or could only perform forced eliminations, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings.`,
         titleColorClass,
       };
     }

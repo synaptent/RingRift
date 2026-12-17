@@ -45,8 +45,11 @@ import { forceEliminateCapOnBoard, ForcedEliminationResult } from './sandboxElim
  * src/shared/engine/territoryDetection.ts so that region geometry is
  * defined in exactly one place for backend and client engines.
  */
-export function findDisconnectedRegionsOnBoard(board: BoardState): Territory[] {
-  return findDisconnectedRegionsShared(board);
+export function findDisconnectedRegionsOnBoard(
+  board: BoardState,
+  movingPlayer?: number
+): Territory[] {
+  return findDisconnectedRegionsShared(board, movingPlayer);
 }
 
 /**
@@ -59,7 +62,7 @@ export function getBorderMarkerPositionsForRegion(
   board: BoardState,
   regionSpaces: Position[]
 ): Position[] {
-  return getSharedBorderMarkers(board, regionSpaces, { mode: 'rust_aligned' });
+  return getSharedBorderMarkers(board, regionSpaces);
 }
 
 /**

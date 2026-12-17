@@ -3,6 +3,7 @@
  * Delegates to Python AI microservice for move generation
  */
 
+import { servedModel } from '../../services/servedModel';
 import {
   GameState,
   Move,
@@ -14,23 +15,25 @@ import {
   RingEliminationChoice,
   RegionOrderChoice,
   CaptureDirectionChoice,
-  Position,
   positionToString,
 } from '../../../shared/types/game';
-import type { CancellationToken } from '../../../shared/utils/cancellation';
+import { throwIfAborted, type CancellationToken } from '../../../shared/utils/cancellation';
 import {
   getAIServiceClient,
   AIType as ServiceAIType,
   type PersonaId,
+  type AIServiceRequestOptions,
   type MoveResponse,
 } from '../../services/AIServiceClient';
 import { logger } from '../../utils/logger';
 import { BoardManager } from '../BoardManager';
 import { RuleEngine } from '../RuleEngine';
+import { getValidMoves as getSharedValidMoves } from '../../../shared/engine/orchestration/turnOrchestrator';
 import {
   chooseLocalMoveFromCandidates as chooseSharedLocalMoveFromCandidates,
   LocalAIRng,
 } from '../../../shared/engine/localAIMoveSelection';
+import { matchServiceMove } from '../../../shared/engine/serviceMove';
 import { SeededRNG } from '../../../shared/utils/rng';
 import {
   aiMoveLatencyHistogram,
@@ -57,6 +60,14 @@ export interface AIConfig {
   randomness?: number;
   /** Tactical engine chosen for this AI config. */
   aiType?: AIType;
+  /**
+   * True only when the caller chose aiType explicitly. Otherwise aiType is
+   * Node's generic preset, used for local fallback and labels, and is NOT
+   * sent to the Python service, which picks the engine from its own
+   * board-aware ladder. Sending the generic preset overrode that ladder
+   * (e.g. hex8 levels 3, 5 and 8 got another engine than the ladder's).
+   */
+  aiTypeExplicit?: boolean;
   /** How this AI makes decisions about moves/choices. */
   mode?: AIControlMode;
   /**
@@ -97,6 +108,7 @@ export interface AIMoveTelemetry {
   modelVersion: string | null;
   /** Served checkpoint/model path or identifier when the AI service reports one. */
   modelPath: string | null;
+  modelSha256?: string | null;
   /** Numeric difficulty tier requested for this move. */
   aiTier: number;
   /** End-to-end server-side selection latency for this move. */
@@ -190,14 +202,43 @@ export const AI_DIFFICULTY_PRESETS: Record<number, Partial<AIConfig> & { profile
 };
 
 export class AIEngine {
-  private aiConfigs: Map<number, AIConfig> = new Map();
+  /**
+   * AI configs keyed by `${gameId}#${playerNumber}` (or the bare player
+   * number for legacy callers that pass no game id). This engine is a
+   * process-wide singleton, so keying by seat alone let one game's AI
+   * settings overwrite another's (two games with an AI as player 2 shared
+   * one difficulty).
+   */
+  private aiConfigs: Map<string, AIConfig> = new Map();
 
   /**
    * Internal per-player diagnostics map keyed by playerNumber. This is kept
    * private to avoid accidental mutation; callers access a cloned snapshot
    * via getDiagnostics(...).
    */
-  private diagnostics: Map<number, AIDiagnostics> = new Map();
+  private diagnostics: Map<string, AIDiagnostics> = new Map();
+
+  private seatKey(playerNumber: number, gameId?: string | null): string {
+    return gameId ? `${gameId}#${playerNumber}` : String(playerNumber);
+  }
+
+  /**
+   * Key for a seat's state: game-scoped when this game configured the seat,
+   * else the legacy unscoped key (callers that created the AI without a
+   * game id keep working).
+   */
+  private resolvedSeatKey(playerNumber: number, gameId?: string | null): string {
+    const scoped = this.seatKey(playerNumber, gameId);
+    return gameId && this.aiConfigs.has(scoped) ? scoped : String(playerNumber);
+  }
+
+  /** Game-scoped config first, then a legacy unscoped one. */
+  private lookupConfig(playerNumber: number, gameId?: string | null): AIConfig | undefined {
+    return (
+      (gameId ? this.aiConfigs.get(this.seatKey(playerNumber, gameId)) : undefined) ??
+      this.aiConfigs.get(String(playerNumber))
+    );
+  }
 
   /**
    * Create/configure an AI player
@@ -205,7 +246,7 @@ export class AIEngine {
    * @param difficulty - Difficulty level (1-10)
    * @param type - AI type (optional, auto-selected based on difficulty if not provided)
    */
-  createAI(playerNumber: number, difficulty: number = 5, type?: AIType): void {
+  createAI(playerNumber: number, difficulty: number = 5, type?: AIType, gameId?: string): void {
     // Backwards-compatible wrapper around createAIFromProfile.
     const profile: AIProfile = {
       difficulty,
@@ -213,14 +254,14 @@ export class AIEngine {
       ...(type && { aiType: this.mapAITypeToTactic(type) }),
     };
 
-    this.createAIFromProfile(playerNumber, profile);
+    this.createAIFromProfile(playerNumber, profile, gameId);
   }
 
   /**
    * Configure an AI player from a rich AIProfile. This is the
    * preferred entry point for new code paths.
    */
-  createAIFromProfile(playerNumber: number, profile: AIProfile): void {
+  createAIFromProfile(playerNumber: number, profile: AIProfile, gameId?: string): void {
     const difficulty = profile.difficulty;
 
     // Validate difficulty
@@ -237,6 +278,7 @@ export class AIEngine {
     const config: AIConfig = {
       difficulty,
       aiType,
+      aiTypeExplicit: Boolean(profile.aiType),
       mode: profile.mode ?? 'service',
     };
 
@@ -257,7 +299,7 @@ export class AIEngine {
       config.personaId = normalizedPersona;
     }
 
-    this.aiConfigs.set(playerNumber, config);
+    this.aiConfigs.set(this.seatKey(playerNumber, gameId), config);
 
     logger.info('AI player configured from profile', {
       playerNumber,
@@ -284,15 +326,15 @@ export class AIEngine {
   /**
    * Get an AI config by player number
    */
-  getAIConfig(playerNumber: number): AIConfig | undefined {
-    return this.aiConfigs.get(playerNumber);
+  getAIConfig(playerNumber: number, gameId?: string): AIConfig | undefined {
+    return this.lookupConfig(playerNumber, gameId);
   }
 
   /**
    * Remove an AI player
    */
-  removeAI(playerNumber: number): boolean {
-    return this.aiConfigs.delete(playerNumber);
+  removeAI(playerNumber: number, gameId?: string): boolean {
+    return this.aiConfigs.delete(this.seatKey(playerNumber, gameId));
   }
 
   /**
@@ -311,7 +353,7 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState,
     rng?: LocalAIRng,
-    options?: { token?: CancellationToken }
+    options?: AIServiceRequestOptions
   ): Promise<Move | null> {
     const result = await this.getAIMoveWithTelemetry(playerNumber, gameState, rng, options);
     return result.move;
@@ -332,9 +374,10 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState,
     rng?: LocalAIRng,
-    options?: { token?: CancellationToken }
+    options?: AIServiceRequestOptions
   ): Promise<AIMoveResult> {
-    const config = this.aiConfigs.get(playerNumber);
+    throwIfAborted(options?.signal);
+    const config = this.lookupConfig(playerNumber, gameState.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
@@ -349,9 +392,10 @@ export class AIEngine {
     const configuredAiTypeLabel = String(configuredAiType);
 
     // Get valid moves for validation
-    const boardManager = new BoardManager(gameState.boardType);
-    const ruleEngine = new RuleEngine(boardManager, gameState.boardType);
-    let validMoves = ruleEngine.getValidMoves(gameState);
+    // The shared orchestrator's list is the one hosted games validate against;
+    // the older RuleEngine list had no skip_capture, so an AI that declined an
+    // optional capture was rejected and fell back to a weaker AI.
+    let validMoves = getSharedValidMoves(gameState);
 
     // Layer in the swap_sides meta-move (pie rule) for Player 2 when
     // enabled, mirroring backend GameEngine.shouldOfferSwapSidesMetaMove.
@@ -416,23 +460,24 @@ export class AIEngine {
     // Level 1: Try Python AI service (if mode is 'service')
     if (config.mode === 'service') {
       try {
-        const aiType = configuredAiType;
-        const serviceAIType = this.mapInternalTypeToServiceType(aiType);
+        const serviceAIType = this.serviceAITypeFor(config);
         const response = await getAIServiceClient().getAIMove(
           gameState,
           playerNumber,
           config.difficulty,
           serviceAIType,
           undefined,
-          options?.token ? { token: options.token } : undefined,
+          options,
           config.personaId
         );
 
+        throwIfAborted(options?.signal);
         const normalizedMove = this.normalizeServiceMove(response.move, gameState, playerNumber);
 
         // Validate that the AI service returned a move that's in the valid moves list
         if (normalizedMove) {
-          const isValid = this.validateMoveInList(normalizedMove, validMoves);
+          const matched = this.findMatchingValidMove(normalizedMove, validMoves);
+          const isValid = matched !== undefined;
 
           if (isValid) {
             logger.info('AI move generated via remote service', {
@@ -443,7 +488,7 @@ export class AIEngine {
               aiType: response.ai_type,
             });
             return {
-              move: normalizedMove,
+              move: matched,
               telemetry: this.buildServiceTelemetry(
                 response,
                 config,
@@ -474,6 +519,8 @@ export class AIEngine {
           getMetricsService().recordAIFallback('no_move_from_service');
         }
       } catch (error) {
+        // A superseded turn must not run a local fallback or count as an outage.
+        throwIfAborted(options?.signal);
         lastError = error as Error;
 
         // Classify the failure reason using the structured aiErrorType set by
@@ -523,7 +570,7 @@ export class AIEngine {
         });
 
         // Record the service failure for diagnostics
-        const diag = this.getOrCreateDiagnostics(playerNumber);
+        const diag = this.getOrCreateDiagnostics(playerNumber, gameState.id);
         diag.serviceFailureCount += 1;
       }
     }
@@ -540,7 +587,7 @@ export class AIEngine {
         metrics.recordAIRequest('fallback');
         metrics.recordAIRequestLatencyMs(totalDuration, 'fallback');
 
-        const diag = this.getOrCreateDiagnostics(playerNumber);
+        const diag = this.getOrCreateDiagnostics(playerNumber, gameState.id);
         diag.localFallbackCount += 1;
 
         logger.info('AI move selected via local heuristics (fallback)', {
@@ -597,22 +644,16 @@ export class AIEngine {
     requestStart: number,
     configuredAiTypeLabel: string
   ): AIMoveTelemetry {
-    const modelVersion = response.nn_model_version ?? response.model_version ?? null;
-    const modelPath =
-      response.nn_model_path ??
-      response.model_path ??
-      response.nn_checkpoint ??
-      response.nnue_checkpoint ??
-      response.model_id ??
-      null;
+    const { modelVersion, modelPath, modelSha256, fallbackReason } = servedModel(response);
 
     return {
       modelVersion,
       modelPath,
+      modelSha256,
       aiTier: config.difficulty,
       latencyMs: Math.round(performance.now() - requestStart),
-      fallbackUsed: false,
-      fallbackReason: null,
+      fallbackUsed: fallbackReason !== null || response.fallback_used === true,
+      fallbackReason,
       aiType: response.ai_type ?? configuredAiTypeLabel,
       source: 'python_service',
     };
@@ -719,53 +760,8 @@ export class AIEngine {
   /**
    * Validate that a move is in the list of valid moves
    */
-  private validateMoveInList(move: Move, validMoves: Move[]): boolean {
-    return validMoves.some((validMove) => this.movesEqual(validMove, move));
-  }
-
-  /**
-   * Deep equality check for Move objects
-   */
-  private movesEqual(m1: Move, m2: Move): boolean {
-    // Compare essential move properties
-    if (m1.type !== m2.type) return false;
-    if (m1.player !== m2.player) return false;
-
-    // Compare positions if they exist
-    if (m1.from || m2.from) {
-      if (!m1.from || !m2.from) return false;
-      if (!this.positionsEqual(m1.from, m2.from)) return false;
-    }
-
-    if (m1.to || m2.to) {
-      if (!m1.to || !m2.to) return false;
-      if (!this.positionsEqual(m1.to, m2.to)) return false;
-    }
-
-    // Compare capture target if exists
-    if (m1.captureTarget || m2.captureTarget) {
-      if (!m1.captureTarget || !m2.captureTarget) return false;
-      if (!this.positionsEqual(m1.captureTarget, m2.captureTarget)) return false;
-    }
-
-    // Compare placement count for place_ring moves
-    if (m1.type === 'place_ring' && m2.type === 'place_ring') {
-      if (m1.placementCount !== m2.placementCount) return false;
-    }
-
-    return true;
-  }
-
-  /**
-   * Compare two positions for equality
-   */
-  private positionsEqual(p1: Position, p2: Position): boolean {
-    if (p1.x !== p2.x || p1.y !== p2.y) return false;
-    // Handle hexagonal z coordinate
-    if (p1.z !== undefined || p2.z !== undefined) {
-      return p1.z === p2.z;
-    }
-    return true;
+  private findMatchingValidMove(move: Move, validMoves: Move[]): Move | undefined {
+    return matchServiceMove(move, validMoves);
   }
 
   /**
@@ -901,7 +897,7 @@ export class AIEngine {
     const move = this.getLocalAIMove(playerNumber, gameState, effectiveRng);
 
     if (move) {
-      const diag = this.getOrCreateDiagnostics(playerNumber);
+      const diag = this.getOrCreateDiagnostics(playerNumber, gameState.id);
       diag.localFallbackCount += 1;
 
       // Record that this move was generated via the explicit local fallback
@@ -912,7 +908,7 @@ export class AIEngine {
       // 'unknown' for every service_degraded fallback. Falls back to
       // 'unknown' only when the player has no configured AI (test harness
       // or unconfigured seat) so per-tier alerts stay accurate.
-      const cfg = this.aiConfigs.get(playerNumber);
+      const cfg = this.lookupConfig(playerNumber, gameState.id);
       const aiTypeLabel = cfg?.aiType ? String(cfg.aiType) : 'unknown';
       const difficultyLabel = cfg?.difficulty != null ? String(cfg.difficulty) : 'unknown';
       aiFallbackMovesCounter.labels('service_degraded', aiTypeLabel, difficultyLabel).inc();
@@ -951,20 +947,8 @@ export class AIEngine {
     return selectedMove;
   }
 
-  /**
-   * Normalise a move returned from the Python AI service so that it
-   * respects the backend placement semantics:
-   * - Use the canonical 'place_ring' type for ring placements.
-   * - On existing stacks, enforce exactly 1 ring per placement and set
-   *   placedOnStack=true.
-   * - On empty cells, allow small multi-ring placements by filling in
-   *   placementCount when the service omits it, clamped by the
-   *   player’s ringsInHand.
-   *
-   * This keeps the AI service relatively agnostic of RingRift’s
-   * evolving placement rules while ensuring GameEngine/RuleEngine see
-   * well-formed moves.
-   */
+  /** Accept the historical one-ring default. Never turn an explicit invalid
+   * count into a different move and report it as the requested search. */
   private normalizeServiceMove(
     move: Move | null,
     gameState: GameState,
@@ -995,62 +979,21 @@ export class AIEngine {
     const playerState = gameState.players.find((p) => p.playerNumber === playerNumber);
     const ringsInHand = playerState?.ringsInHand ?? 0;
 
-    if (!normalized.to || ringsInHand <= 0) {
-      // Let RuleEngine reject impossible placements; we only ensure the
-      // metadata is consistent when a placement is otherwise plausible.
-      return normalized;
-    }
-
-    const board = gameState.board;
-    const posKey = positionToString(normalized.to);
-    const stack = board.stacks.get(posKey);
-    const isOccupied = !!stack && stack.rings.length > 0;
-
-    if (isOccupied) {
-      // Canonical rule: at most one ring per placement onto an existing
-      // stack, and the placement is flagged as stacking.
-      normalized.placedOnStack = true;
-      normalized.placementCount = 1;
-      return normalized;
-    }
-
-    // Empty cell: allow small multi-ring placements. If the service
-    // already provided a placementCount, clamp it; otherwise fall back
-    // to a deterministic default of 1 ring. This avoids introducing any
-    // additional RNG at the AI–rules boundary while keeping older
-    // service versions (that omit placementCount) working.
-    const maxPerPlacement = ringsInHand;
-    if (maxPerPlacement <= 0) {
-      return normalized;
-    }
-
-    if (normalized.placementCount && normalized.placementCount > 0) {
-      const clamped = Math.min(Math.max(normalized.placementCount, 1), maxPerPlacement);
-      normalized.placementCount = clamped;
-      normalized.placedOnStack = false;
-      return normalized;
-    }
-
-    // If placementCount is missing for an otherwise valid empty-cell
-    // placement, record this so we can add metrics and tighten the
-    // contract in a future phase.
-    logger.warn('AI service omitted placementCount for empty-cell place_ring; defaulting to 1', {
-      playerNumber,
-      position: normalized.to && positionToString(normalized.to),
-      ringsInHand,
-    });
-
-    normalized.placementCount = 1;
-    normalized.placedOnStack = false;
-
-    return normalized;
+    if (!normalized.to) return null;
+    const occupied = Boolean(
+      gameState.board.stacks.get(positionToString(normalized.to))?.rings.length
+    );
+    const count = normalized.placementCount ?? 1;
+    if (!Number.isInteger(count) || count < 1 || count > Math.min(occupied ? 1 : 3, ringsInHand))
+      return null;
+    return { ...normalized, placedOnStack: occupied, placementCount: count };
   }
 
   /**
    * Evaluate a position from an AI's perspective via Python microservice
    */
   async evaluatePosition(playerNumber: number, gameState: GameState): Promise<number> {
-    const config = this.aiConfigs.get(playerNumber);
+    const config = this.lookupConfig(playerNumber, gameState.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
@@ -1083,17 +1026,17 @@ export class AIEngine {
   async getLineRewardChoice(
     playerNumber: number,
     gameState: GameState | null,
-    options: LineRewardChoice['options']
+    options: LineRewardChoice['options'],
+    gameId?: string
   ): Promise<LineRewardChoice['options'][number]> {
-    const config = this.aiConfigs.get(playerNumber);
+    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
     }
 
     try {
-      const aiType = config.aiType ?? this.selectAITypeForDifficulty(config.difficulty);
-      const serviceAIType = this.mapInternalTypeToServiceType(aiType);
+      const serviceAIType = this.serviceAITypeFor(config);
       const response = await getAIServiceClient().getLineRewardChoice(
         gameState,
         playerNumber,
@@ -1131,17 +1074,17 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState | null,
     options: RingEliminationChoice['options'],
-    requestOptions?: { token?: CancellationToken }
+    requestOptions?: { token?: CancellationToken },
+    gameId?: string
   ): Promise<RingEliminationChoice['options'][number]> {
-    const config = this.aiConfigs.get(playerNumber);
+    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
     }
 
     try {
-      const aiType = config.aiType ?? this.selectAITypeForDifficulty(config.difficulty);
-      const serviceAIType = this.mapInternalTypeToServiceType(aiType);
+      const serviceAIType = this.serviceAITypeFor(config);
       const response = await getAIServiceClient().getRingEliminationChoice(
         gameState,
         playerNumber,
@@ -1180,17 +1123,17 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState | null,
     options: RegionOrderChoice['options'],
-    requestOptions?: { token?: CancellationToken }
+    requestOptions?: { token?: CancellationToken },
+    gameId?: string
   ): Promise<RegionOrderChoice['options'][number]> {
-    const config = this.aiConfigs.get(playerNumber);
+    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
     }
 
     try {
-      const aiType = config.aiType ?? this.selectAITypeForDifficulty(config.difficulty);
-      const serviceAIType = this.mapInternalTypeToServiceType(aiType);
+      const serviceAIType = this.serviceAITypeFor(config);
       const response = await getAIServiceClient().getRegionOrderChoice(
         gameState,
         playerNumber,
@@ -1228,17 +1171,17 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState | null,
     options: LineOrderChoice['options'],
-    requestOptions?: { token?: CancellationToken }
+    requestOptions?: { token?: CancellationToken },
+    gameId?: string
   ): Promise<LineOrderChoice['options'][number]> {
-    const config = this.aiConfigs.get(playerNumber);
+    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
     }
 
     try {
-      const aiType = config.aiType ?? this.selectAITypeForDifficulty(config.difficulty);
-      const serviceAIType = this.mapInternalTypeToServiceType(aiType);
+      const serviceAIType = this.serviceAITypeFor(config);
       const response = await getAIServiceClient().getLineOrderChoice(
         gameState,
         playerNumber,
@@ -1276,17 +1219,17 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState | null,
     options: CaptureDirectionChoice['options'],
-    requestOptions?: { token?: CancellationToken }
+    requestOptions?: { token?: CancellationToken },
+    gameId?: string
   ): Promise<CaptureDirectionChoice['options'][number]> {
-    const config = this.aiConfigs.get(playerNumber);
+    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
       throw new Error(`No AI configuration found for player number ${playerNumber}`);
     }
 
     try {
-      const aiType = config.aiType ?? this.selectAITypeForDifficulty(config.difficulty);
-      const serviceAIType = this.mapInternalTypeToServiceType(aiType);
+      const serviceAIType = this.serviceAITypeFor(config);
       const response = await getAIServiceClient().getCaptureDirectionChoice(
         gameState,
         playerNumber,
@@ -1316,15 +1259,29 @@ export class AIEngine {
   /**
    * Check if a player is controlled by AI
    */
-  isAIPlayer(playerNumber: number): boolean {
-    return this.aiConfigs.has(playerNumber);
+  isAIPlayer(playerNumber: number, gameId?: string): boolean {
+    return this.lookupConfig(playerNumber, gameId) !== undefined;
   }
 
   /**
    * Get all AI player numbers
    */
-  getAllAIPlayerNumbers(): number[] {
-    return Array.from(this.aiConfigs.keys());
+  getAllAIPlayerNumbers(gameId?: string): number[] {
+    const prefix = gameId ? `${gameId}#` : null;
+    return Array.from(this.aiConfigs.keys())
+      .filter((key) => (prefix ? key.startsWith(prefix) : !key.includes('#')))
+      .map((key) => Number(key.slice(key.lastIndexOf('#') + 1)));
+  }
+
+  /** Forget every AI seat and diagnostic for one game (call when it ends). */
+  clearGame(gameId: string): void {
+    const prefix = `${gameId}#`;
+    for (const key of Array.from(this.aiConfigs.keys())) {
+      if (key.startsWith(prefix)) this.aiConfigs.delete(key);
+    }
+    for (const key of Array.from(this.diagnostics.keys())) {
+      if (key.startsWith(prefix)) this.diagnostics.delete(key);
+    }
   }
   /**
    * Clear all AI players
@@ -1339,8 +1296,8 @@ export class AIEngine {
    * returned object is a shallow clone so callers cannot mutate the
    * internal counters directly.
    */
-  getDiagnostics(playerNumber: number): AIDiagnostics | undefined {
-    const diag = this.diagnostics.get(playerNumber);
+  getDiagnostics(playerNumber: number, gameId?: string): AIDiagnostics | undefined {
+    const diag = this.diagnostics.get(this.resolvedSeatKey(playerNumber, gameId));
     return diag
       ? {
           serviceFailureCount: diag.serviceFailureCount,
@@ -1353,11 +1310,12 @@ export class AIEngine {
    * Internal helper: ensure a diagnostics record exists for the given
    * player and return it.
    */
-  private getOrCreateDiagnostics(playerNumber: number): AIDiagnostics {
-    let diag = this.diagnostics.get(playerNumber);
+  private getOrCreateDiagnostics(playerNumber: number, gameId?: string | null): AIDiagnostics {
+    const key = this.resolvedSeatKey(playerNumber, gameId);
+    let diag = this.diagnostics.get(key);
     if (!diag) {
       diag = { serviceFailureCount: 0, localFallbackCount: 0 };
-      this.diagnostics.set(playerNumber, diag);
+      this.diagnostics.set(key, diag);
     }
     return diag;
   }
@@ -1393,6 +1351,12 @@ export class AIEngine {
    * This is a thin wrapper over the canonical AI_DIFFICULTY_PRESETS table so
    * that both Python and TypeScript resolve difficulty→engine in the same way.
    */
+  private serviceAITypeFor(config: AIConfig) {
+    return config.aiTypeExplicit && config.aiType
+      ? this.mapInternalTypeToServiceType(config.aiType)
+      : undefined;
+  }
+
   private selectAITypeForDifficulty(difficulty: number): AIType {
     const clamped = difficulty < 1 ? 1 : difficulty > 10 ? 10 : difficulty;
     const preset = AI_DIFFICULTY_PRESETS[clamped];

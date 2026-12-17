@@ -18,7 +18,7 @@
  */
 
 import type { GameState, Move, Position, LineInfo, BoardType } from '../types/game';
-import { positionToString, BOARD_CONFIGS } from '../types/game';
+import { positionToString } from '../types/game';
 import { findAllLines } from './lineDetection';
 import { getEffectiveLineLengthThreshold } from './rulesConfig';
 import { computeNextMoveNumber } from './sharedDecisionHelpers';
@@ -319,7 +319,15 @@ export function enumerateProcessLineMoves(
   }
 
   const boardType = getEffectiveBoardType(state, options);
-  const minLineLength = BOARD_CONFIGS[boardType].lineLength;
+  // The effective threshold for this board and player count (RR-CANON-R120),
+  // as LineAggregate uses. The base BOARD_CONFIGS length is 3 on square8,
+  // which offered hosted 2-player games a 3-marker "line" that the rules
+  // engine then ignored.
+  const minLineLength = getEffectiveLineLengthThreshold(
+    boardType,
+    state.players.length,
+    state.rulesOptions
+  );
 
   const nextMoveNumber = computeNextMoveNumber(state);
   const moves: Move[] = [];
@@ -545,7 +553,10 @@ export function applyProcessLineDecision(
   const boardType = state.board.type as BoardType;
   const numPlayers = state.players.length;
   const requiredLength = getEffectiveLineLengthThreshold(boardType, numPlayers, state.rulesOptions);
-  const minLineLength = BOARD_CONFIGS[boardType].lineLength;
+  // Lines shorter than the effective threshold are not lines (RR-CANON-R120);
+  // the orchestrator treats them as a no-op, and so does this helper now. It
+  // used to collapse a 3-marker row in 2-player square8 to free territory.
+  const minLineLength = requiredLength;
 
   // Python's GameEngine treats any detected line (>= base lineLength) as a
   // valid PROCESS_LINE target, even when it is shorter than the effective

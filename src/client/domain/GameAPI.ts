@@ -85,6 +85,7 @@ export interface GameConnection {
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void;
 
   /** Send a chat message for the current game. */
+  respondToAIFallback(offerId: string, action: 'local' | 'retry'): void;
   sendChatMessage(text: string): void;
 
   /** Request a rematch for the current (completed) game. */

@@ -379,3 +379,30 @@ describe('territoryDetection branch coverage', () => {
     });
   });
 });
+
+it('offers a collapsed island once even if several marker colors exist elsewhere', () => {
+  const board = makeBoardState();
+  addStack(board, pos(0, 0), 1);
+  addStack(board, pos(5, 5), 2);
+  addCollapsed(board, pos(1, 0));
+  addCollapsed(board, pos(0, 1));
+  addMarker(board, pos(6, 5), 1);
+  addMarker(board, pos(5, 6), 2);
+  const islands = findDisconnectedRegions(board).filter(
+    (r) => r.spaces.length === 1 && positionToString(r.spaces[0]) === '0,0'
+  );
+  expect(islands).toHaveLength(1);
+});
+
+it('keeps the sole represented controller when a distant marker has a different color', () => {
+  const board = makeBoardState();
+  addStack(board, pos(0, 0), 2);
+  addStack(board, pos(5, 5), 1);
+  addCollapsed(board, pos(1, 0));
+  addCollapsed(board, pos(0, 1));
+  addMarker(board, pos(6, 5), 1);
+  const island = findDisconnectedRegions(board, 1).find(
+    (r) => r.spaces.length === 1 && positionToString(r.spaces[0]) === '0,0'
+  );
+  expect(island?.controllingPlayer).toBe(2);
+});

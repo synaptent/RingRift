@@ -225,6 +225,22 @@ def has_phase_local_interactive_move(
         moves = GameEngine._get_territory_processing_moves(state, player)
         return len(moves) > 0
 
+    # As in TS hasPhaseLocalInteractiveMove, a player out of rings still
+    # has an action after the mandatory no_placement_action. This predicate
+    # does not perform that move or advance the phase.
+    if phase == GamePhase.RING_PLACEMENT:
+        actor = next((p for p in state.players if p.player_number == player), None)
+        if actor and actor.rings_in_hand <= 0:
+            return any(
+                stack.controlling_player == player and stack.stack_height > 0
+                and (not state.must_move_from_stack_key
+                     or stack.position.to_key() == state.must_move_from_stack_key)
+                and GameEngine._has_any_legal_move_or_capture_from_on_board(
+                    state.board.type, stack.position, player, state.board
+                )
+                for stack in state.board.stacks.values()
+            )
+
     # For other phases, consult the canonical move generator. It returns only
     # interactive moves; bookkeeping no_* moves are surfaced via
     # get_phase_requirement / synthesize_bookkeeping_move instead.
@@ -297,12 +313,12 @@ def is_anm_state(state: GameState) -> bool:
     if not has_turn_material(state, player):
         return False
 
-    summary = global_legal_actions_summary(state, player)
-
-    return (
-        not summary.has_global_placement_action
-        and not summary.has_phase_local_interactive_move
-        and not summary.has_forced_elimination_action
+    # RR-CANON-R202 requires all three checks to be false. Stop at
+    # the first action to avoid generating moves at every search node.
+    return not (
+        has_global_placement_action(state, player)
+        or has_phase_local_interactive_move(state, player)
+        or has_forced_elimination_action(state, player)
     )
 
 

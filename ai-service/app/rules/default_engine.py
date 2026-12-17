@@ -29,6 +29,14 @@ from .validators.recovery import RecoveryValidator
 from .validators.territory import TerritoryValidator
 
 
+_NO_ACTION_REQUIREMENTS = {
+    MoveType.NO_PLACEMENT_ACTION: (GamePhase.RING_PLACEMENT, PhaseRequirementType.NO_PLACEMENT_ACTION_REQUIRED),
+    MoveType.NO_MOVEMENT_ACTION: (GamePhase.MOVEMENT, PhaseRequirementType.NO_MOVEMENT_ACTION_REQUIRED),
+    MoveType.NO_LINE_ACTION: (GamePhase.LINE_PROCESSING, PhaseRequirementType.NO_LINE_ACTION_REQUIRED),
+    MoveType.NO_TERRITORY_ACTION: (GamePhase.TERRITORY_PROCESSING, PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED),
+}
+
+
 class DefaultRulesEngine(RulesEngine):
     """RulesEngine backed by the existing GameEngine implementation.
 
@@ -67,7 +75,7 @@ class DefaultRulesEngine(RulesEngine):
             PlacementValidator(),
             MovementValidator(),
             CaptureValidator(),
-            LineValidator(),
+            LineValidator(allow_legacy_index=False),
             TerritoryValidator(),
             RecoveryValidator(),
         ]
@@ -130,10 +138,9 @@ class DefaultRulesEngine(RulesEngine):
                 "on",
             }
 
-        # Host-side bookkeeping enforcement (mirrors TS host behaviour).
-        # When enabled we will auto-apply required no_* bookkeeping moves for
-        # the **current actor** in line/territory phases immediately after the
-        # interactive move, so turn rotation cannot skip required phase visits.
+        # The strict host option verifies phase requirements even when
+        # interactive moves exist. It cannot override a payment or synthesize
+        # a no-action record without a matching core requirement.
         self._force_bookkeeping_moves = os.getenv(
             "RINGRIFT_FORCE_BOOKKEEPING_MOVES", ""
         ).lower() in {"1", "true", "yes", "on"}
@@ -156,138 +163,15 @@ class DefaultRulesEngine(RulesEngine):
         This mirrors the behaviour of the TS hosts and keeps the core
         rules layer free of auto-generated moves per RR-CANON-R076.
         """
-        from app.game_engine import GameEngine, PhaseRequirement
+        from app.game_engine import GameEngine
 
-        # Interactive moves from the core engine (no bookkeeping moves).
         moves = GameEngine.get_valid_moves(state, player)
-
-        # If forced bookkeeping is enabled, and we're in a decision phase with
-        # no interactive moves (or an explicit requirement), return exactly the
-        # synthesized no_* bookkeeping move for the current actor. Do NOT
-        # auto-apply it; the host must record it explicitly. Also, never surface
-        # other move types in these phases when forced bookkeeping is on.
-        # If we detect ANM (no moves, no requirement) for the current actor in
-        # these phases, synthesize the required no_* action to keep the turn
-        # canonical rather than aborting.
-        if self._force_bookkeeping_moves and (
-            state.current_player == player
-            and state.game_status == GameStatus.ACTIVE
-            and state.current_phase
-            in (GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING)
-        ):
+        requirement = None
+        if not moves or self._force_bookkeeping_moves:
             requirement = GameEngine.get_phase_requirement(state, player)
-            bookkeeping_move = None
-            if requirement and requirement.type in (
-                PhaseRequirementType.NO_LINE_ACTION_REQUIRED,
-                PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED,
-            ):
-                bookkeeping_move = GameEngine.synthesize_bookkeeping_move(
-                    requirement,
-                    state,
-                )
-            elif not moves:
-                req_type = (
-                    PhaseRequirementType.NO_LINE_ACTION_REQUIRED
-                    if state.current_phase == GamePhase.LINE_PROCESSING
-                    else PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED
-                )
-                req = PhaseRequirement(
-                    type=req_type,
-                    player=player,
-                    eligible_positions=[],
-                )
-                bookkeeping_move = GameEngine.synthesize_bookkeeping_move(
-                    req,
-                    state,
-                )
-            # ANM fallback: no moves and no explicit requirement from core,
-            # but forced bookkeeping is on — synthesize a no_* action to
-            # keep the turn canonical instead of aborting.
-            if bookkeeping_move is None and not moves:
-                req_type = (
-                    PhaseRequirementType.NO_LINE_ACTION_REQUIRED
-                    if state.current_phase == GamePhase.LINE_PROCESSING
-                    else PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED
-                )
-                req = PhaseRequirement(
-                    type=req_type,
-                    player=player,
-                    eligible_positions=[],
-                )
-                bookkeeping_move = GameEngine.synthesize_bookkeeping_move(
-                    req,
-                    state,
-                )
-            if bookkeeping_move is not None:
-                return [bookkeeping_move]
-            # If interactive decisions exist in these phases, keep them; but
-            # block anything else (e.g., elimination/placement) from leaking in.
-            moves = [
-                m
-                for m in moves
-                if (
-                    state.current_phase == GamePhase.LINE_PROCESSING
-                    and m.type
-                    in {
-                        MoveType.PROCESS_LINE,
-                        MoveType.CHOOSE_LINE_OPTION,
-                        MoveType.CHOOSE_LINE_REWARD,  # legacy alias
-                    }
-                )
-                or (
-                    state.current_phase == GamePhase.TERRITORY_PROCESSING
-                    and m.type in {
-                        MoveType.PROCESS_TERRITORY_REGION,
-                        MoveType.CHOOSE_TERRITORY_OPTION,
-                        MoveType.ELIMINATE_RINGS_FROM_STACK,
-                        MoveType.SKIP_TERRITORY_PROCESSING,
-                        MoveType.NO_TERRITORY_ACTION,
-                    }
-                )
-            ]
+            if requirement is not None and not moves:
+                moves = [GameEngine.synthesize_bookkeeping_move(requirement, state)]
 
-        # No interactive moves – only attempt to synthesize bookkeeping
-        # moves when this player is actually on turn in an ACTIVE game.
-        if not moves and state.current_player == player:
-            game_status = state.game_status
-            status_str = (
-                game_status.value
-                if hasattr(game_status, "value")
-                else str(game_status)
-            )
-            if status_str == GameStatus.ACTIVE.value:
-                    requirement = GameEngine.get_phase_requirement(
-                        state,
-                        player,
-                    )
-                    if requirement is not None:
-                        bookkeeping_move = GameEngine.synthesize_bookkeeping_move(
-                            requirement,
-                            state,
-                        )
-                        # Return a single canonical bookkeeping move.
-                        moves = [bookkeeping_move]
-                    # Defensive: if we're in territory_processing with no moves
-                    # and no requirement, synthesize NO_TERRITORY_ACTION when
-                    # forced bookkeeping is on to avoid leaving the recorder in
-                    # a mid-phase state.
-                    elif (
-                        self._force_bookkeeping_moves
-                        and state.current_phase == GamePhase.TERRITORY_PROCESSING
-                    ):
-                        req = PhaseRequirement(
-                            type=PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED,
-                            player=player,
-                            eligible_positions=[],
-                        )
-                        bookkeeping_move = GameEngine.synthesize_bookkeeping_move(
-                            req,
-                            state,
-                        )
-                        moves = [bookkeeping_move]
-
-        # Defensive phase/move invariant: ensure every move we surface is
-        # legal for the current phase, reusing the canonical engine guard.
         filtered_moves: list[Move] = []
         for move in moves:
             try:
@@ -303,7 +187,6 @@ class DefaultRulesEngine(RulesEngine):
         # Defensive phase-requirement consistency: if the core engine reports
         # a pending phase requirement, ensure we return exactly one matching
         # bookkeeping move.
-        requirement = GameEngine.get_phase_requirement(state, player)
         if requirement is not None:
             expected = GameEngine.synthesize_bookkeeping_move(
                 requirement,
@@ -347,6 +230,11 @@ class DefaultRulesEngine(RulesEngine):
                 for m in legal
             )
 
+        if move.type in (MoveType.RESIGN, MoveType.TIMEOUT):
+            from app.rules.recorded_departure import enabled, valid
+            if enabled(state):
+                return valid(state, move)
+
         # RESIGN and TIMEOUT are canonical TS/Python move types, but they are
         # host-level terminal moves rather than board mutations. Treat them as
         # valid for the active player in any active phase.
@@ -356,48 +244,30 @@ class DefaultRulesEngine(RulesEngine):
                 and state.game_status == GameStatus.ACTIVE
             )
 
-        # Forced no-op placement action is a bookkeeping move that appears in
-        # canonical recordings when a player enters RING_PLACEMENT but has no
-        # legal placement anywhere. Hosts synthesize it from phase
-        # requirements; treat it as valid without additional validation.
-        if move.type == MoveType.NO_PLACEMENT_ACTION:
-            return True
-
-        # Forced no-op line action is a bookkeeping move that appears in
-        # canonical recordings when a player enters LINE_PROCESSING with no
-        # lines to process. Under R076, it is synthesized by hosts based on
-        # phase requirements, not auto-generated by the core engine. Always
-        # treat it as valid when present in a canonical recording.
-        if move.type == MoveType.NO_LINE_ACTION:
-            return True
-
-        # Forced no-op movement action is a bookkeeping move that may appear
-        # in canonical recordings when a player enters MOVEMENT but has no
-        # legal movement or capture anywhere. Treat it as valid.
-        if move.type == MoveType.NO_MOVEMENT_ACTION:
-            return True
-
-        # Territory bookkeeping moves are synthesized by hosts based on phase
-        # requirements. Validate them against the current phase surface rather
-        # than the lower-level territory validator, which only handles
-        # interactive region/elimination decisions.
-        if move.type == MoveType.NO_TERRITORY_ACTION:
+        # RR-CANON-R075/076. A phase name alone is insufficient: a required
+        # action or available choice rules out a forced no-op.
+        expected = _NO_ACTION_REQUIREMENTS.get(move.type)
+        if expected is not None:
             from app.game_engine import GameEngine
 
-            if (
-                state.current_phase != GamePhase.TERRITORY_PROCESSING
-                or move.player != state.current_player
-            ):
+            if (move.player != state.current_player or state.game_status != GameStatus.ACTIVE
+                    or state.current_phase != expected[0]):
                 return False
             requirement = GameEngine.get_phase_requirement(state, move.player)
-            return (
-                requirement is not None
-                and requirement.type
-                == PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED
-            )
+            return requirement is not None and requirement.type == expected[1]
 
-        # Voluntary territory skip is only valid when the canonical move
-        # generator actually surfaces it for the current actor.
+        if move.type == MoveType.FORCED_ELIMINATION:
+            from app.game_engine import GameEngine
+
+            try:
+                GameEngine.validate_forced_elimination(state, move)
+            except ValueError:
+                return False
+            return True
+
+        if move.type == MoveType.ELIMINATE_RINGS_FROM_STACK and state.current_phase == GamePhase.LINE_PROCESSING:
+            return self.validators[3].validate(state, move)
+
         if move.type == MoveType.SKIP_TERRITORY_PROCESSING:
             from app.game_engine import GameEngine
 
@@ -452,16 +322,12 @@ class DefaultRulesEngine(RulesEngine):
             return self.validators[2].validate(state, move)
         if move.type in (
             MoveType.PROCESS_LINE,
-            MoveType.CHOOSE_LINE_REWARD,
-            MoveType.LINE_FORMATION,
             MoveType.CHOOSE_LINE_OPTION,
         ):
             # LineValidator
             return self.validators[3].validate(state, move)
         if move.type in (
-            MoveType.PROCESS_TERRITORY_REGION,
             MoveType.ELIMINATE_RINGS_FROM_STACK,
-            MoveType.TERRITORY_CLAIM,
             MoveType.CHOOSE_TERRITORY_OPTION,
         ):
             # TerritoryValidator

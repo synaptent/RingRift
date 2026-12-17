@@ -1,3 +1,4 @@
+import { addCornerClaim } from '../helpers/territoryChoices';
 /**
  * TurnOrchestrator core branch coverage tests
  *
@@ -235,11 +236,12 @@ describe('TurnOrchestrator core branch coverage', () => {
 
     describe('overtaking_capture move', () => {
       it('processes capture move with valid parameters', () => {
-        const state = createBaseState('capture');
+        const state = createBaseState('movement');
         // Set up attacker and target stacks
         state.board.stacks.set('3,3', {
           position: { x: 3, y: 3 },
           stackHeight: 2,
+          capHeight: 2,
           controllingPlayer: 1,
           composition: [{ player: 1, count: 2 }],
           rings: [1, 1],
@@ -247,6 +249,7 @@ describe('TurnOrchestrator core branch coverage', () => {
         state.board.stacks.set('4,3', {
           position: { x: 4, y: 3 },
           stackHeight: 1,
+          capHeight: 1,
           controllingPlayer: 2,
           composition: [{ player: 2, count: 1 }],
           rings: [2],
@@ -298,9 +301,11 @@ describe('TurnOrchestrator core branch coverage', () => {
     describe('continue_capture_segment move', () => {
       it('processes chain capture continuation', () => {
         const state = createBaseState('chain_capture');
+        state.chainCapturePosition = { x: 3, y: 3 };
         state.board.stacks.set('3,3', {
           position: { x: 3, y: 3 },
           stackHeight: 2,
+          capHeight: 2,
           controllingPlayer: 1,
           composition: [{ player: 1, count: 2 }],
           rings: [1, 1],
@@ -308,6 +313,7 @@ describe('TurnOrchestrator core branch coverage', () => {
         state.board.stacks.set('4,3', {
           position: { x: 4, y: 3 },
           stackHeight: 1,
+          capHeight: 1,
           controllingPlayer: 2,
           composition: [{ player: 2, count: 1 }],
           rings: [2],
@@ -364,21 +370,7 @@ describe('TurnOrchestrator core branch coverage', () => {
     describe('choose_territory_option move', () => {
       it('processes territory region', () => {
         const state = createBaseState('territory_processing');
-        const move = createMove(
-          'choose_territory_option',
-          1,
-          { x: 0, y: 0 },
-          {
-            disconnectedRegions: [
-              {
-                id: 'region-1',
-                spaces: [{ x: 0, y: 0 }],
-                player: 1,
-                isDisconnected: true,
-              },
-            ],
-          }
-        );
+        const move = addCornerClaim(state);
 
         const result = processTurn(state, move);
 
@@ -424,6 +416,7 @@ describe('TurnOrchestrator core branch coverage', () => {
     describe('skip_territory_processing move', () => {
       it('processes skip territory processing', () => {
         const state = createBaseState('territory_processing');
+        addCornerClaim(state);
         const move = createMove('skip_territory_processing', 1, { x: 0, y: 0 });
 
         const result = processTurn(state, move);
@@ -1065,7 +1058,7 @@ describe('TurnOrchestrator core branch coverage', () => {
     it('wraps player rotation in 2-player game', () => {
       const state = createBaseState('territory_processing');
       state.currentPlayer = 2;
-      const move = createMove('skip_territory_processing', 2, { x: 0, y: 0 });
+      const move = createMove('no_territory_action', 2, { x: 0, y: 0 });
 
       const result = processTurn(state, move);
 
@@ -1076,7 +1069,7 @@ describe('TurnOrchestrator core branch coverage', () => {
     it('rotates correctly in 3-player game', () => {
       const state = createBaseState('territory_processing', 3);
       state.currentPlayer = 3;
-      const move = createMove('skip_territory_processing', 3, { x: 0, y: 0 });
+      const move = createMove('no_territory_action', 3, { x: 0, y: 0 });
 
       const result = processTurn(state, move);
 
@@ -1165,7 +1158,7 @@ describe('TurnOrchestrator core branch coverage', () => {
       expect(['complete', 'awaiting_decision']).toContain(result.status);
     });
 
-    it('handles decision move that does not change state', () => {
+    it('rejects an empty claim and accepts the required no-action', () => {
       const state = createBaseState('territory_processing');
       const move = createMove(
         'choose_territory_option',
@@ -1176,7 +1169,8 @@ describe('TurnOrchestrator core branch coverage', () => {
         }
       );
 
-      const result = processTurn(state, move);
+      expect(() => processTurn(state, move)).toThrow(/territory/i);
+      const result = processTurn(state, createMove('no_territory_action', 1, { x: 0, y: 0 }));
 
       // Should complete without error
       expect(result.nextState.gameStatus).toBe('active');

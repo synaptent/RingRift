@@ -16,6 +16,7 @@ import gzip
 import json
 import logging
 import sqlite3
+import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -44,7 +45,7 @@ from app.db.replay_serialization import (
     _serialize_state,
     _simple_hash,
 )
-from app.db.replay_validation import ReplayValidationMixin
+from app.db.replay_validation import ReplayValidationMixin, closed_snapshot_path
 from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
 from app.utils.disk_utils import ensure_disk_space, is_enospc_error, handle_enospc_error
 
@@ -378,11 +379,16 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         snapshot_interval: int = DEFAULT_SNAPSHOT_INTERVAL,
         enforce_canonical_history: bool = True,
         journal_mode: str = "WAL",
+        *,
+        read_only_snapshot: bool = False,
     ):
         """Initialize database connection.
 
         Args:
             db_path: Path to SQLite database file
+            read_only_snapshot: Inspect a closed, immutable copy without migration,
+                WAL checkpoints or synthesizing a missing initial state. Never use
+                on a live database.
             snapshot_interval: Create snapshots every N moves
             enforce_canonical_history: Enforce canonical move history
             journal_mode: SQLite journal mode ("WAL" or "DELETE").
@@ -399,8 +405,11 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         # DELETE for NFS (avoids file locking issues)
         self._journal_mode = journal_mode.upper()
 
-        # Ensure parent directory exists
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._read_only_snapshot = read_only_snapshot
+        if read_only_snapshot:
+            self._db_path = closed_snapshot_path(self._db_path)
+        else:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Track whether database has been closed
         self._closed = False
@@ -411,7 +420,11 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         self._game_moves_columns: set[str] | None = None
 
         # Initialize schema
-        self._init_schema()
+        if read_only_snapshot:
+            with self._get_conn() as conn:
+                self._cache_table_columns(conn)
+        else:
+            self._init_schema()
 
     def __enter__(self) -> "GameReplayDB":
         """Context manager entry - returns self for use in with statements."""
@@ -437,7 +450,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             return
 
         # Checkpoint WAL before closing to prevent unbounded growth
-        if self._journal_mode == "WAL":
+        if not self._read_only_snapshot and self._journal_mode == "WAL":
             try:
                 pages_before, pages_remaining = self.checkpoint_wal()
                 if pages_before > 0:
@@ -456,7 +469,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         This is a safety net; prefer explicit close() or context manager usage.
         """
         try:
-            if not getattr(self, "_closed", True):
+            if not sys.is_finalizing() and not getattr(self, "_closed", True):
                 self.close()
         except (sqlite3.DatabaseError, OSError):
             # Suppress database and I/O errors during garbage collection
@@ -492,6 +505,11 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 This is converted from sqlite3.OperationalError for proper handling.
         """
         import time
+
+        if self._read_only_snapshot:
+            with self._snapshot_conn() as conn:
+                yield conn
+            return
 
         last_error: Exception | None = None
 
@@ -649,20 +667,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                         f"supported version {SCHEMA_VERSION}. Please upgrade the application."
                     )
 
-            # Cache the games table column names to avoid PRAGMA calls on every query
-            # This is safe because schema only changes during initialization
-            cursor = conn.execute("PRAGMA table_info(games)")
-            self._schema_columns = {row[1] for row in cursor.fetchall()}
-
-            # Cache game_moves columns for schema detection
-            has_game_moves = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-            ).fetchone()
-            if has_game_moves:
-                cursor = conn.execute("PRAGMA table_info(game_moves)")
-                self._game_moves_columns = {row[1] for row in cursor.fetchall()}
-            else:
-                self._game_moves_columns = set()
+            self._cache_table_columns(conn)
 
     def _get_schema_version(self, conn: sqlite3.Connection) -> int:
         """Get current schema version from database."""
@@ -1479,33 +1484,14 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
                 # Phase derivation: record the actual phase-at-move-time.
                 # This lets canonical history checks detect phase/move mismatches.
-                # Priority: use move.phase if provided (from JSONL import), else derive from state.
-                # IMPORTANT: When replaying games with trace_mode, the game engine coerces
-                # phases inside apply_move() via _coerce_phase_for_trace_mode(). We need to
-                # derive the canonical phase from move type to match what the coercion produces.
-                phase_hint: str | None = None
-                if hasattr(move, "phase") and move.phase is not None:
-                    # Phase explicitly provided on the move (e.g., from canonical JSONL export)
-                    phase_hint = move.phase if isinstance(move.phase, str) else str(move.phase)
-                else:
-                    # Derive phase from move type first (canonical mapping)
-                    # This handles cases where the state phase doesn't match the move type
-                    # (e.g., territory_processing state but no_placement_action move)
-                    move_type_str = move.type.value if hasattr(move.type, "value") else str(move.type)
-                    derived_phase = derive_phase_from_move_type(move_type_str)
-
-                    if derived_phase:
-                        # Use canonical phase for this move type
-                        phase_hint = derived_phase
-                    else:
-                        # Fall back to deriving from current state for unknown move types
-                        current_phase = getattr(prev_state, "current_phase", None)
-                        if current_phase is not None:
-                            phase_hint = (
-                                current_phase.value
-                                if hasattr(current_phase, "value")
-                                else str(current_phase)
-                            )
+                # A capture or payment can belong to more than one phase.
+                # Use the actual pre-action phase whenever tracking state.
+                phase_hint = move.phase
+                if phase_hint is None:
+                    phase_hint = (
+                        prev_state.current_phase.value if need_state_tracking
+                        else derive_phase_from_move_type(move.type.value)
+                    )
 
                 self._store_move_conn(
                     conn,
@@ -1643,7 +1629,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
             return dict(row)
 
-    def get_initial_state(self, game_id: str) -> GameState | None:
+    def get_initial_state(
+        self, game_id: str, *, allow_default: bool = True
+    ) -> GameState | None:
         """Get the initial game state.
 
         Falls back to generating a default initial state from game metadata
@@ -1666,6 +1654,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                     if row["compressed"]:
                         json_str = _decompress_json(json_str)
                     return _deserialize_state(json_str)
+
+            if self._read_only_snapshot or not allow_default:
+                return None
 
             # Fallback: generate initial state from game metadata
             game_meta = conn.execute(
@@ -3196,8 +3187,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
             if player.type == "ai":
                 ai_type = metadata.get(f"player_{player.player_number}_ai_type", "heuristic")
-                ai_difficulty = player.ai_difficulty
-                ai_profile_id = metadata.get(f"player_{player.player_number}_profile_id")
+                if metadata.get(f"player_{player.player_number}_ai_mode") == "local_heuristic":
+                    # Only the requested tier is retained in the per-seat metadata.
+                    ai_type = None
+                else:
+                    ai_difficulty = player.ai_difficulty
+                    ai_profile_id = metadata.get(f"player_{player.player_number}_profile_id")
 
             conn.execute(
                 """

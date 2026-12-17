@@ -1,3 +1,11 @@
+import {
+  startsNextTurn,
+  trackTurnStartLps,
+  hasRealActionAtTurnStart,
+} from '../../shared/engine/turnStartLps';
+import { isDeepStrictEqual } from 'node:util';
+import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
+import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import type {
   GameState,
   Move,
@@ -20,18 +28,10 @@ import {
   filterProcessableTerritoryRegions,
   replaceMapContents,
   replaceArrayContents,
-  enumerateProcessTerritoryRegionMoves,
   applyForcedEliminationForPlayer,
-  enumerateProcessLineMoves,
-  enumerateChooseLineRewardMoves,
-  findLinesForPlayer,
   // Capture aggregate helpers (global enumeration)
   enumerateAllCaptureMoves as enumerateAllCaptureMovesAggregate,
-  // Movement/placement aggregation helpers
-  enumerateSimpleMovesForPlayer,
-  enumeratePlacementPositions,
   // LPS helpers
-  hasAnyRealAction,
   createLpsTrackingState,
   type LpsTrackingState,
   LPS_DEFAULT_REQUIRED_ROUNDS,
@@ -46,12 +46,15 @@ import type {
   GameResult,
   RingEliminationChoice,
   RegionOrderChoice,
+  PlayerChoice,
   PlayerChoiceResponseFor,
 } from '../../shared/types/game';
+import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
+import { getValidMoves as getSharedValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BoardManager } from './BoardManager';
 import { RuleEngine } from './RuleEngine';
 import { PlayerInteractionManager } from './PlayerInteractionManager';
-import { ClockManager } from './managers/ClockManager';
+import { ClockManager, type ClockManagerConfig } from './managers/ClockManager';
 import {
   getChainCaptureContinuationInfo,
   ChainCaptureState,
@@ -108,6 +111,10 @@ function generateUUID(...parts: Array<string | number | undefined>): string {
     .map((part) => String(part))
     .join('|');
 }
+
+type DepartureResult =
+  | { success: false; gameResult?: never }
+  | { success: true; gameResult: GameResult };
 
 export class GameEngine {
   private gameState: GameState;
@@ -191,12 +198,16 @@ export class GameEngine {
    *   a recording.
    */
   private readonly replayMode: boolean;
+  private recovering = false;
 
   /**
    * Optional callback invoked when a player's clock expires.
    * GameSession uses this to broadcast the game end result to clients.
    */
-  private onTimeoutCallback?: (result: { success: boolean; gameResult?: GameResult }) => void;
+  private onTimeoutCallback?: (result: {
+    success: boolean;
+    gameResult?: GameResult;
+  }) => void | Promise<void>;
 
   constructor(
     gameId: string,
@@ -208,7 +219,8 @@ export class GameEngine {
     rngSeed?: number,
     rulesOptions?: GameState['rulesOptions'],
     replayMode: boolean = false,
-    onTimeout?: (result: { success: boolean; gameResult?: GameResult }) => void
+    onTimeout?: (result: { success: boolean; gameResult?: GameResult }) => void | Promise<void>,
+    withClockLock?: ClockManagerConfig['withLock']
   ) {
     this.replayMode = replayMode;
     if (onTimeout) {
@@ -220,12 +232,15 @@ export class GameEngine {
 
     // Initialize clock manager with forfeit callback
     this.clockManager = new ClockManager({
+      ...(withClockLock && { withLock: withClockLock }),
       onTimeout: (playerNumber) => {
+        if (
+          this.gameState.currentPlayer !== playerNumber ||
+          !this.gameState.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')
+        )
+          return;
         const result = this.forfeitGame(playerNumber.toString());
-        // Notify GameSession so it can broadcast the game end to clients
-        if (this.onTimeoutCallback) {
-          this.onTimeoutCallback(result);
-        }
+        if (result.success) return this.onTimeoutCallback?.(result);
       },
     });
 
@@ -353,6 +368,10 @@ export class GameEngine {
     // Swap has no geometric effect, but we still append a history entry so
     // that traces record the seat/colour transition.
     this.appendHistoryEntry(beforeStateForHistory, fullMove);
+    if (!this.recovering) {
+      this.clockManager.stopAllTimers();
+      this.startPlayerTimer(this.gameState.currentPlayer);
+    }
 
     return {
       success: true,
@@ -546,13 +565,18 @@ export class GameEngine {
         // PlayerChoice path so humans (and AI via the handler) can choose the
         // target stack explicitly. This covers both territory self-elimination
         // and forced-elimination cases emitted by the orchestrator.
-        if (decision.type === 'elimination_target' && this.interactionManager) {
+        if (
+          (decision.type === 'elimination_target' ||
+            decision.type === 'line_elimination_required') &&
+          this.interactionManager
+        ) {
           const interaction = this.requireInteractionManager();
 
           // Build a RingEliminationChoice whose options map 1:1 onto the
           // orchestrator's eliminate_rings_from_stack Moves via moveId.
           const eliminationMoves = decision.options.filter(
-            (m) => m.type === 'eliminate_rings_from_stack' && m.to
+            (m) =>
+              (m.type === 'eliminate_rings_from_stack' || m.type === 'forced_elimination') && m.to
           );
 
           if (eliminationMoves.length === 0) {
@@ -560,7 +584,11 @@ export class GameEngine {
           } else {
             // Derive eliminationContext from first move
             const firstMove = eliminationMoves[0];
-            const eliminationContext = firstMove?.eliminationContext || 'territory';
+            const eliminationContext =
+              firstMove?.type === 'forced_elimination'
+                ? 'forced'
+                : (firstMove?.eliminationContext ??
+                  (decision.type === 'line_elimination_required' ? 'line' : 'territory'));
 
             // Generate context-specific prompt
             let prompt: string;
@@ -589,7 +617,10 @@ export class GameEngine {
               ...(decision.intermediateState && { intermediateState: decision.intermediateState }),
               options: eliminationMoves.map((move) => {
                 const pos = move.to as Position;
-                const stack = this.boardManager.getStack(pos, this.gameState.board);
+                const stack = this.boardManager.getStack(
+                  pos,
+                  decision.intermediateState?.board ?? this.gameState.board
+                );
                 const capHeight =
                   (move.eliminationFromStack && move.eliminationFromStack.capHeight) ||
                   (stack ? stack.capHeight : 1);
@@ -626,8 +657,8 @@ export class GameEngine {
                   to.x === response.selectedOption.stackPosition.x &&
                   to.y === response.selectedOption.stackPosition.y
                 );
-              }) ??
-              eliminationMoves[0];
+              });
+            if (!chosen) throw new Error('Choice does not match any available move');
 
             debugLog(
               TRACE_DEBUG_ENABLED,
@@ -643,6 +674,34 @@ export class GameEngine {
           }
         }
 
+        // Line decisions go to the seat's player: which line first, then for an
+        // overlength line whether to collapse it all (and pay a ring) or one
+        // minimum segment (free). Auto-picking the first option collapsed every
+        // overlength line whole.
+        if (
+          decision.type === 'line_order' &&
+          this.interactionManager &&
+          decision.options.length > 1
+        ) {
+          const interaction = this.requireInteractionManager();
+          const gameId = this.gameState.id;
+          return chooseLineDecisionMove(
+            decision.options,
+            (choice) =>
+              interaction.requestChoice({
+                ...choice,
+                ...(decision.intermediateState && {
+                  intermediateState: decision.intermediateState,
+                }),
+              } as PlayerChoice),
+            {
+              gameId,
+              playerNumber: decision.player,
+              makeId: (kind) => generateUUID(kind, gameId, decision.player, Date.now()),
+            }
+          );
+        }
+
         // RR-FIX-2026-01-15: Route region_order decisions through the interaction
         // manager so human players can explicitly choose which territory to claim.
         // Without this, territory decisions were auto-selected even during chain
@@ -654,6 +713,9 @@ export class GameEngine {
           const territoryMoves = decision.options.filter(
             (m) => m.type === 'choose_territory_option' && m.disconnectedRegions?.length
           );
+
+          // Claiming territory is optional (RR-CANON-R075): offer the skip too.
+          const skipMove = decision.options.find((m) => m.type === 'skip_territory_processing');
 
           if (territoryMoves.length > 0) {
             const choice: RegionOrderChoice = {
@@ -683,10 +745,21 @@ export class GameEngine {
                 return option;
               }),
             };
+            if (skipMove) {
+              choice.options.push({
+                regionId: 'skip',
+                size: 0,
+                representativePosition: { x: 0, y: 0 },
+                moveId: skipMove.id,
+              });
+            }
 
             const response: PlayerChoiceResponseFor<RegionOrderChoice> =
               await interaction.requestChoice(choice);
             const selectedMoveId = response.selectedOption.moveId;
+            if (skipMove && selectedMoveId === skipMove.id) {
+              return skipMove;
+            }
 
             const chosen =
               territoryMoves.find((m) => m.id === selectedMoveId) ??
@@ -697,8 +770,8 @@ export class GameEngine {
                   to.x === response.selectedOption.representativePosition.x &&
                   to.y === response.selectedOption.representativePosition.y
                 );
-              }) ??
-              territoryMoves[0];
+              });
+            if (!chosen) throw new Error('Choice does not match any available move');
 
             debugLog(
               TRACE_DEBUG_ENABLED,
@@ -718,7 +791,7 @@ export class GameEngine {
         // For core move-driven decision types where the backend should behave
         // like an AI host in the absence of a real PlayerInteractionManager,
         // auto-select the first available option. This mirrors the
-        // TurnEngineAdapter.autoSelectForAI behaviour and preserves the
+        // the standalone deterministic handler and preserves the
         // semantics of the shared orchestrator while avoiding HOST_REJECTED_MOVE
         // errors in soak/diagnostic runs.
         // RR-FIX-2026-01-10: Added 'line_elimination_required' to auto-resolvable types.
@@ -818,7 +891,8 @@ export class GameEngine {
       decisionHandler,
       eventEmitter,
       ...(this.debugCheckpointHook ? { debugHook: this.debugCheckpointHook } : {}),
-      replayMode: this.replayMode,
+      replayMode: this.replayMode || this.recovering,
+      strictReplay: this.recovering,
     };
 
     return new TurnEngineAdapter(deps);
@@ -841,7 +915,7 @@ export class GameEngine {
     // Create the full move with generated fields
     const fullMove: Move = {
       ...move,
-      id: generateUUID(),
+      id: generateUUID('move', this.gameState.id, this.gameState.moveHistory.length + 1),
       timestamp: new Date(),
       thinkTime: 0,
       moveNumber: this.gameState.moveHistory.length + 1,
@@ -956,9 +1030,24 @@ export class GameEngine {
       // stays in movement/capture context). We detect chain continuation
       // by checking if the move was a capture and if further captures
       // are available from the landing position.
+      // Only while the capturing player's turn is still in a capture phase:
+      // if the orchestrator already ended the chain (and went on to line or
+      // territory processing, or passed the turn), asking about captures in
+      // that later position could "continue" a finished chain on the next
+      // player's turn (phase chain_capture for the wrong player, then every
+      // move rejected).
+      const stillCapturing =
+        this.gameState.currentPlayer === fullMove.player &&
+        (this.gameState.currentPhase === 'chain_capture' ||
+          this.gameState.currentPhase === 'capture' ||
+          this.gameState.currentPhase === 'movement');
+      if (!stillCapturing) {
+        this.chainCaptureState = undefined;
+      }
       if (
         (fullMove.type === 'overtaking_capture' || fullMove.type === 'continue_capture_segment') &&
-        fullMove.to
+        fullMove.to &&
+        stillCapturing
       ) {
         // Check if chain continuation is available from the landing position
         // using the shared CaptureAggregate which provides a cleaner interface
@@ -1002,9 +1091,36 @@ export class GameEngine {
         }
       }
 
+      // Last player standing (RR-CANON-R172). The orchestrator does not
+      // track rounds, so hosted games never ended this way (the sandbox and
+      // Python do). At the start of each new turn, record whether the new
+      // player has a real action, and end the game when one player alone has
+      // had real actions for the required number of full rounds.
+      if (startsNextTurn(this.gameState, fullMove)) {
+        const lpsWinner = this.lastPlayerStandingWinnerAtTurnStart();
+        if (lpsWinner !== undefined) {
+          const elapsed = this.recovering
+            ? 0
+            : this.clockManager.stopTimerAndGetElapsed(fullMove.player);
+          const mover = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
+          if (mover && elapsed > 0) {
+            const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
+            mover.timeRemaining = Math.max(0, mover.timeRemaining - elapsed + incrementMs);
+          }
+          const { gameResult } = this.endGame(lpsWinner, 'last_player_standing');
+          this._lpsState = createLpsTrackingState();
+          return {
+            success: true,
+            gameState: this.getGameState(),
+            gameResult,
+          };
+        }
+      }
+
       // Transition timer: stop previous player's timer (updating their time with increment),
       // then start the next player's timer
-      this.transitionPlayerTimer(fullMove.player, this.gameState.currentPlayer);
+      if (!this.recovering)
+        this.transitionPlayerTimer(fullMove.player, this.gameState.currentPlayer);
 
       return {
         success: true,
@@ -1025,7 +1141,7 @@ export class GameEngine {
     }
   }
 
-  getGameState(): GameState {
+  getGameState(options?: { liveClocks?: boolean }): GameState {
     const state = this.gameState;
 
     // Deep-clone the board and key collections so tests (especially the
@@ -1043,6 +1159,17 @@ export class GameEngine {
     };
 
     const clonedPlayers = state.players.map((p) => ({ ...p }));
+    // Only outgoing views include elapsed time. Internal snapshots, replay and
+    // persistence use the stored balance, settled once when this clock stops.
+    if (options?.liveClocks && state.gameStatus === 'active') {
+      const active = clonedPlayers.find((p) => p.playerNumber === state.currentPlayer);
+      if (active && active.type !== 'ai') {
+        active.timeRemaining = Math.max(
+          0,
+          active.timeRemaining - this.clockManager.elapsedMs(active.playerNumber)
+        );
+      }
+    }
 
     // Normalise totalRingsEliminated for external snapshots so that it
     // always reflects the sum of board.eliminatedRings. This keeps the
@@ -1066,63 +1193,53 @@ export class GameEngine {
       lpsTracking: this.getLpsTrackingSummary(),
       // RR-CANON-R093: Include must-move constraint for AI move generation
       // and client display. This ensures captures are only allowed from the
-      // stack that just moved/was placed upon.
-      mustMoveFromStackKey: this.mustMoveFromStackKey,
+      // stack that just moved/was placed upon. The orchestrator keeps the
+      // live value on the state; the engine field is only set on older paths,
+      // and reporting it alone dropped the constraint after every placement.
+      mustMoveFromStackKey: this.mustMoveFromStackKey ?? state.mustMoveFromStackKey,
     };
   }
 
-  /**
-   * Returns internal state needed for crash recovery.
-   * This includes decision-phase state that cannot be reconstructed
-   * from move history alone.
-   */
-  public getInternalStateForPersistence(): {
-    hasPlacedThisTurn: boolean;
-    mustMoveFromStackKey: string | undefined;
-    chainCaptureState: TsChainCaptureState | undefined;
-    pendingTerritorySelfElimination: boolean;
-    pendingLineRewardElimination: boolean;
-    swapSidesApplied: boolean;
-  } {
+  /** Only persist replay checks. Move caches and the live Set of visited
+   * positions are derived by replay and do not round-trip through JSON. */
+  public getInternalStateForPersistence() {
+    const chain = this.chainCaptureState;
     return {
       hasPlacedThisTurn: this.hasPlacedThisTurn,
       mustMoveFromStackKey: this.mustMoveFromStackKey,
-      chainCaptureState: this.chainCaptureState,
+      chainCaptureState: chain && {
+        playerNumber: chain.playerNumber,
+        startPosition: chain.startPosition,
+        currentPosition: chain.currentPosition,
+        segments: chain.segments,
+      },
       pendingTerritorySelfElimination: this.pendingTerritorySelfElimination,
       pendingLineRewardElimination: this.pendingLineRewardElimination,
       swapSidesApplied: this._swapSidesApplied,
     };
   }
 
-  /**
-   * Restore internal state from a saved snapshot.
-   * Used after move replay during session recovery.
-   */
-  public restoreInternalStateFromSnapshot(snapshot: {
-    hasPlacedThisTurn?: boolean;
-    mustMoveFromStackKey?: string;
-    chainCaptureState?: TsChainCaptureState;
-    pendingTerritorySelfElimination?: boolean;
-    pendingLineRewardElimination?: boolean;
-    swapSidesApplied?: boolean;
-  }): void {
-    if (snapshot.hasPlacedThisTurn !== undefined) {
-      this.hasPlacedThisTurn = snapshot.hasPlacedThisTurn;
-    }
-    if (snapshot.mustMoveFromStackKey !== undefined) {
-      this.mustMoveFromStackKey = snapshot.mustMoveFromStackKey;
-    }
-    if (snapshot.chainCaptureState !== undefined) {
-      this.chainCaptureState = snapshot.chainCaptureState;
-    }
-    if (snapshot.pendingTerritorySelfElimination !== undefined) {
-      this.pendingTerritorySelfElimination = snapshot.pendingTerritorySelfElimination;
-    }
-    if (snapshot.pendingLineRewardElimination !== undefined) {
-      this.pendingLineRewardElimination = snapshot.pendingLineRewardElimination;
-    }
-    if (snapshot.swapSidesApplied !== undefined) {
-      this._swapSidesApplied = snapshot.swapSidesApplied;
+  /** Older checkpoints omit some checks and include lossy JSON caches.
+   * Never replace validated engine state with the serialized object. */
+  public verifyInternalStateAfterReplay(
+    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>
+  ): void {
+    const actual = this.getInternalStateForPersistence();
+    for (const key of Object.keys(actual) as (keyof typeof actual)[]) {
+      if (snapshot[key] === undefined) continue;
+      let saved = snapshot[key];
+      if (key === 'chainCaptureState' && snapshot.chainCaptureState) {
+        const { playerNumber, startPosition, currentPosition, segments } =
+          snapshot.chainCaptureState;
+        saved = { playerNumber, startPosition, currentPosition, segments };
+      }
+      const expected = actual[key];
+      if (
+        expected === undefined ||
+        !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(expected)))
+      ) {
+        throw new Error('Checkpoint disagrees with replay for ' + key);
+      }
     }
   }
 
@@ -1137,6 +1254,97 @@ export class GameEngine {
       throw new Error('PlayerInteractionManager is required for player choice operations');
     }
     return this.interactionManager;
+  }
+
+  /** Rebuild from immutable move rows with clocks and choice handlers suspended. */
+  async recoverMoves(moves: Move[]): Promise<GameResult | undefined> {
+    let terminal: GameResult | undefined;
+    if (this.gameState.moveHistory.length) throw new Error('Recovery requires a fresh engine');
+    this.recovering = true;
+    this.gameState.gameStatus = 'active';
+    try {
+      for (const [index, move] of moves.entries()) {
+        if (
+          this.gameState.gameStatus !== 'active' ||
+          move.moveNumber !== index + 1 ||
+          move.player !== this.gameState.currentPlayer
+        )
+          throw new Error('Invalid replay sequence at move ' + (index + 1));
+        const result = await this.makeMove(move);
+        if (!result.success || this.gameState.moveHistory.length !== index + 1) {
+          throw new Error(
+            'Replay failed at move ' + (index + 1) + ' — ' + (result.error ?? 'extra decision')
+          );
+        }
+        terminal = result.gameResult;
+        this.gameState.moveHistory[index] = move;
+        this.gameState.lastMoveAt = move.timestamp;
+      }
+    } finally {
+      this.recovering = false;
+    }
+    return terminal;
+  }
+
+  /** Overlay only host decisions that are not moves. A rules win has
+   * to agree with the terminal board rebuilt from the move stream. */
+  restoreRecordedResult(
+    result: GameResult,
+    replayed: GameResult | undefined,
+    abandoned = false
+  ): void {
+    const s = this.gameState;
+    if (result.winner !== undefined && !s.players.some((p) => p.playerNumber === result.winner))
+      throw new Error('Invalid saved winner seat');
+    if (s.gameStatus === 'completed' || replayed) {
+      if (!replayed || replayed.reason !== result.reason)
+        throw new Error('Recorded result reason disagrees with replay');
+      if (s.winner !== result.winner || replayed.winner !== result.winner)
+        throw new Error('Recorded winner disagrees with replay');
+    } else {
+      if (!['timeout', 'resignation', 'abandonment'].includes(result.reason))
+        throw new Error('Recorded result requires a terminal replay');
+      if (result.reason !== 'abandonment' && result.winner === undefined)
+        throw new Error('Missing winner for host result');
+      if (
+        result.reason === 'timeout' &&
+        (!s.players.some((p) => p.playerNumber === s.currentPlayer && p.type === 'human') ||
+          result.winner !== winnerAfterDeparture(s, s.currentPlayer))
+      )
+        throw new Error('Timeout winner disagrees with running clock');
+    }
+    if (!matchesFinalScore(result.finalScore, replayed?.finalScore ?? scorePosition(s)))
+      throw new Error('Recorded score disagrees with replay');
+    this.stopClocks();
+    s.currentPhase = 'game_over';
+    s.gameStatus = abandoned ? 'abandoned' : 'completed';
+    s.winner = result.winner;
+  }
+
+  setLocalOpponent(id: string): void {
+    const player = this.gameState.players.find((p) => p.type === 'ai' && p.id === id);
+    if (!player) return;
+    player.username = 'Local AI (weaker)';
+    player.aiProfile = { difficulty: player.aiDifficulty ?? 5, mode: 'local_heuristic' };
+  }
+
+  restorePlayerClocks(
+    players: Pick<Player, 'id' | 'timeRemaining' | 'playerNumber' | 'type'>[]
+  ): void {
+    if (!Array.isArray(players) || players.length !== this.gameState.players.length)
+      throw new Error('Incomplete saved clocks');
+    for (const player of this.gameState.players) {
+      const saved = players.find((p) => p?.id === player.id);
+      if (
+        !saved ||
+        saved.type !== player.type ||
+        saved.playerNumber !== player.playerNumber ||
+        !Number.isFinite(saved.timeRemaining) ||
+        saved.timeRemaining < 0
+      )
+        throw new Error('Invalid saved player clock');
+      player.timeRemaining = saved.timeRemaining;
+    }
   }
 
   startGame(): boolean {
@@ -1166,8 +1374,6 @@ export class GameEngine {
     // These void-accesses mark the helpers as "used" from the compiler's
     // perspective without invoking them.
     // processLineFormations removed Feb 2026 (deprecation cleanup)
-    void this.getValidLineProcessingMoves;
-    void this.getValidTerritoryProcessingMoves;
 
     // Keep selected shared helpers and adapter types referenced so that
     // ts-node/TypeScript with noUnusedLocals can compile backend entry
@@ -1497,59 +1703,6 @@ export class GameEngine {
    * into a full chain-capture loop once the transport/UI flow is ready.
    */
 
-  /**
-   * Enumerate canonical line-processing decision moves for the given player.
-   *
-   * This is now a thin adapter over the shared line-decision helpers so that
-   * backend GameEngine, shared GameEngine, RuleEngine, and sandbox all share
-   * a single source of truth for which `process_line` / `choose_line_option`
-   * Moves exist in a given GameState.
-   *
-   * Semantics:
-   * - One `process_line` Move per player-owned line.
-   * - For each line index, {@link enumerateChooseLineRewardMoves} may expose:
-   *   - A collapse-all reward (with no `collapsedMarkers`), and
-   *   - Zero or more minimum-collapse contiguous-length-L segments for
-   *     overlength lines (each with `collapsedMarkers` populated).
-   */
-  private getValidLineProcessingMoves(playerNumber: number): Move[] {
-    // Base process_line decisions from the shared helper. For phase
-    // scheduling we rely on fresh geometry (detect_now) so that a stale
-    // formedLines cache can never cause the engine to enter
-    // `line_processing` when no canonical lines actually exist for the
-    // current player. The helper will still consult the cache internally
-    // when it is known to be valid.
-    const processMoves = enumerateProcessLineMoves(this.gameState, playerNumber, {
-      detectionMode: 'detect_now',
-    });
-
-    // Reward decisions are driven per line index using the same detection
-    // order as the shared geometry helper.
-    const playerLines = findLinesForPlayer(this.gameState.board, playerNumber);
-    const rewardMoves: Move[] = [];
-
-    playerLines.forEach((_line, index) => {
-      rewardMoves.push(...enumerateChooseLineRewardMoves(this.gameState, playerNumber, index));
-    });
-
-    return [...processMoves, ...rewardMoves];
-  }
-
-  /**
-   /**
-    * Enumerate canonical territory-processing decision moves for the
-    * current player. This now delegates to the shared
-    * {@link enumerateProcessTerritoryRegionMoves} helper so that backend
-    * GameEngine, RuleEngine, and sandbox all share a single source of
-    * truth for:
-    *
-    * - Disconnected-region detection.
-    * - Q23 self-elimination gating (must control a stack outside the region).
-    * - Move ID / payload conventions for choose_territory_option.
-    */
-  private getValidTerritoryProcessingMoves(playerNumber: number): Move[] {
-    return enumerateProcessTerritoryRegionMoves(this.gameState, playerNumber);
-  }
   // Deprecated line-processing methods (processLineFormations, processOneLine)
   // removed Feb 2026. Line processing now uses the shared orchestrator via
   // applyProcessLineDecision / applyChooseLineRewardDecision in
@@ -1664,6 +1817,12 @@ export class GameEngine {
    * 5. territory_processing (automatic)
    * 6. Next player's turn
    */
+  private lastPlayerStandingWinnerAtTurnStart(): number | undefined {
+    return trackTurnStartLps(this.gameState, this._lpsState, (pn) =>
+      this.hasAnyRealActionForPlayer(pn)
+    );
+  }
+
   private advanceGame(): void {
     const deps: TurnEngineDeps = {
       boardManager: this.boardManager,
@@ -1741,6 +1900,29 @@ export class GameEngine {
     }
   }
 
+  /** Take the balance before stopping the timer. No increment or action. */
+  runningHumanClock() {
+    const state = this.gameState;
+    if (state.gameStatus !== 'active' || !this.clockManager.hasActiveTimer(state.currentPlayer))
+      return;
+    const actor = state.players.find((p) => p.playerNumber === state.currentPlayer);
+    if (!actor || actor.type !== 'human') return;
+    return {
+      checkpoint: state.moveHistory.length,
+      playerId: actor.id,
+      playerNumber: actor.playerNumber,
+      timeRemaining: Math.max(
+        0,
+        actor.timeRemaining - this.clockManager.elapsedMs(actor.playerNumber)
+      ),
+    };
+  }
+
+  /** A retired session must never time out a player in its replacement. */
+  public stopClocks(): void {
+    this.clockManager.stopAllTimers();
+  }
+
   private startPlayerTimer(playerNumber: number): void {
     const player = this.gameState.players.find((p) => p.playerNumber === playerNumber);
     if (!player) return;
@@ -1763,8 +1945,12 @@ export class GameEngine {
     // Update the player's remaining time
     const player = this.gameState.players.find((p) => p.playerNumber === fromPlayer);
     if (player && elapsed > 0) {
-      // Deduct elapsed time and add increment (convert increment from seconds to ms)
-      const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
+      // Deduct elapsed time. The increment (seconds -> ms) is added once per
+      // turn, when play passes to another player: a placement followed by a
+      // movement or decision steps by the same player are one turn, and used
+      // to add the increment at every step.
+      const turnEnded = fromPlayer !== toPlayer;
+      const incrementMs = turnEnded ? (this.gameState.timeControl?.increment ?? 0) * 1000 : 0;
       player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
     }
 
@@ -1776,52 +1962,19 @@ export class GameEngine {
     winner?: number,
     reason?: string
   ): {
-    success: boolean;
+    success: true;
     gameResult: GameResult;
   } {
     this.gameState.gameStatus = 'completed';
     this.gameState.winner = winner;
 
-    // Normalise all terminal states so that callers never observe a completed
-    // game in an internal bookkeeping or interactive phase. The sandbox engine
-    // likewise reports terminal states with currentPhase === 'ring_placement',
-    // and parity tests compare snapshots after victory. Using a single canonical
-    // phase for completed games keeps backend vs sandbox victory snapshots
-    // aligned without affecting in-game phase transitions.
-    this.gameState.currentPhase = 'ring_placement';
-
-    // Clear all timers
-    this.clockManager.stopAllTimers();
-
-    // Calculate final scores
-    const finalScore: { [playerNumber: number]: number } = {};
-    for (const player of this.gameState.players) {
-      const playerStacks = this.boardManager.getPlayerStacks(
-        this.gameState.board,
-        player.playerNumber
-      );
-      const stackCount = playerStacks.reduce((sum, stack) => sum + stack.stackHeight, 0);
-
-      const territories = this.boardManager.findPlayerTerritories(
-        this.gameState.board,
-        player.playerNumber
-      );
-      const territorySize = territories.reduce(
-        (sum, territory) => sum + territory.spaces.length,
-        0
-      );
-
-      finalScore[player.playerNumber] = stackCount + territorySize;
-    }
+    this.gameState.currentPhase = 'game_over';
+    this.stopClocks();
 
     const gameResult: GameResult = {
       ...(winner !== undefined && { winner }),
       reason: (reason as GameResult['reason']) || 'game_completed',
-      finalScore: {
-        ringsEliminated: {},
-        territorySpaces: {},
-        ringsRemaining: finalScore,
-      },
+      finalScore: scorePosition(this.gameState),
     };
 
     // Update player ratings if this is a rated game
@@ -1898,9 +2051,13 @@ export class GameEngine {
     success: boolean;
     gameResult?: GameResult;
   } {
-    const winner = this.gameState.players.find(
-      (p) => p.playerNumber !== parseInt(playerNumber)
-    )?.playerNumber;
+    if (this.gameState.gameStatus !== 'active') return { success: false };
+    const loser =
+      this.gameState.players.find((p) => String(p.playerNumber) === playerNumber) ??
+      this.gameState.players.find((p) => p.id === playerNumber);
+    if (!loser) return { success: false };
+    loser.timeRemaining = 0;
+    const winner = winnerAfterDeparture(this.gameState, loser.playerNumber);
 
     // Move-clock expiry is treated as a timeout, distinct from an explicit
     // resignation. This keeps GameResult.reason semantics aligned with
@@ -1913,40 +2070,36 @@ export class GameEngine {
    * Clean resignation initiated by a specific player seat. This is used for
    * explicit resign flows (for example, HTTP /games/:id/leave when active).
    */
-  public resignPlayer(playerNumber: number): {
-    success: boolean;
-    gameResult: GameResult;
-  } {
-    const winner = this.gameState.players.find(
-      (p) => p.playerNumber !== playerNumber
-    )?.playerNumber;
+  public resignPlayer(playerNumber: number): DepartureResult {
+    return this.endAfterDeparture(playerNumber, 'resignation');
+  }
 
-    return this.endGame(winner, 'resignation');
+  private endAfterDeparture(
+    playerNumber: number,
+    reason: 'resignation' | 'abandonment'
+  ): DepartureResult {
+    if (
+      this.gameState.gameStatus !== 'active' ||
+      !this.gameState.players.some((seat) => seat.playerNumber === playerNumber)
+    )
+      return { success: false };
+    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason);
   }
 
   /**
    * Abandonment induced by a specific player's disconnect / expired reconnect
    * window in a rated game. This credits a remaining opponent as the winner.
    */
-  public abandonPlayer(playerNumber: number): {
-    success: boolean;
-    gameResult: GameResult;
-  } {
-    const winner = this.gameState.players.find(
-      (p) => p.playerNumber !== playerNumber
-    )?.playerNumber;
-
-    return this.endGame(winner, 'abandonment');
+  public abandonPlayer(playerNumber: number): DepartureResult {
+    return this.endAfterDeparture(playerNumber, 'abandonment');
   }
 
   /**
    * Abandonment without a specific winner (for example, unrated games or
    * scenarios where all human players have disconnected/expired).
    */
-  public abandonGameAsDraw(): {
-    success: boolean;
-    gameResult: GameResult;
-  } {
+  public abandonGameAsDraw(): DepartureResult {
+    if (this.gameState.gameStatus !== 'active') return { success: false };
     return this.endGame(undefined, 'abandonment');
   }
 
@@ -2032,122 +2185,23 @@ export class GameEngine {
       }));
     }
 
-    // For automatic bookkeeping phases, expose the canonical decision moves
-    // derived from the same helpers that drive line and territory
-    // processing. This keeps the unified Move/GamePhase model complete even
-    // though these phases are still usually resolved internally.
-    if (this.gameState.currentPhase === 'line_processing') {
-      const lineMoves = this.getValidLineProcessingMoves(playerNumber);
-
-      // When a line reward elimination is pending (exact-length line or
-      // Option 1 for overlength), surface explicit eliminate_rings_from_stack
-      // Moves instead of further process_line / choose_line_option decisions.
-      // We enumerate these directly from the current board rather than
-      // borrowing the territory_processing phase so that the decision surface
-      // matches the sandbox engine and shared move model.
-      if (this.pendingLineRewardElimination) {
-        const stacks = this.boardManager.getPlayerStacks(this.gameState.board, playerNumber);
-        const eliminationMoves: Move[] = [];
-
-        for (const stack of stacks) {
-          if (stack.capHeight <= 0) {
-            continue;
-          }
-
-          const posKey = positionToString(stack.position);
-
-          eliminationMoves.push({
-            id: `eliminate-${posKey}`,
-            type: 'eliminate_rings_from_stack',
-            player: playerNumber,
-            to: stack.position,
-            // RR-CANON-R022/R122: Line-reward eliminations remove exactly ONE ring
-            // from the top of the chosen stack (not the full cap).
-            eliminatedRings: [{ player: playerNumber, count: 1 }],
-            eliminationContext: 'line',
-            eliminationFromStack: {
-              position: stack.position,
-              capHeight: stack.capHeight,
-              totalHeight: stack.stackHeight,
-            },
-            timestamp: new Date(),
-            thinkTime: 0,
-            moveNumber: this.gameState.history.length + 1,
-          } as Move);
-        }
-
-        if (eliminationMoves.length > 0) {
-          return eliminationMoves;
-        }
-
-        // Defensive: if no eliminations can be generated (e.g. degenerate
-        // positions with no caps), fall back to the base line decisions so
-        // callers are never left without any legal actions.
-        return lineMoves;
-      }
-
-      return lineMoves;
+    // Use the same options as AIEngine and the sandbox. The shared engine
+    // derives pending costs from the line flag and the recorded region.
+    // Private legacy flags may be stale after a decision is deferred.
+    if (
+      this.gameState.currentPhase === 'line_processing' ||
+      this.gameState.currentPhase === 'territory_processing'
+    ) {
+      return getSharedValidMoves(this.gameState);
     }
 
-    if (this.gameState.currentPhase === 'territory_processing') {
-      const regionMoves = this.getValidTerritoryProcessingMoves(playerNumber);
-
-      if (regionMoves.length > 0) {
-        // When one or more regions are processable for this player and no
-        // self-elimination decision is currently outstanding in this
-        // territory_processing cycle, expose an explicit
-        // 'skip_territory_processing' meta-move alongside the region
-        // processing options. This lets humans and AI decline to process
-        // any further regions this turn while still recording that choice
-        // as a canonical Move.
-        if (!this.pendingTerritorySelfElimination) {
-          const moveNumber = this.gameState.history.length + 1;
-          const skipMove: Move = {
-            id: `skip-territory-${moveNumber}`,
-            type: 'skip_territory_processing',
-            player: playerNumber,
-            to: { x: 0, y: 0 },
-            timestamp: new Date(),
-            thinkTime: 0,
-            moveNumber,
-          } as Move;
-          return [...regionMoves, skipMove];
-        }
-
-        return regionMoves;
-      }
-
-      // When no region has been processed in the current
-      // territory_processing cycle, do not surface elimination moves.
-      // This prevents spurious "free" self-elimination from trivial
-      // territory_processing entries that arise after every move in
-      // move-driven mode.
-      if (!this.pendingTerritorySelfElimination) {
-        return [];
-      }
-
-      // In move-driven decision phases, once no eligible regions remain
-      // for the moving player *and* a region has actually been processed
-      // this cycle, surface explicit self-elimination decisions as
-      // eliminate_rings_from_stack Moves. We delegate to
-      // RuleEngine.getValidMoves so enumeration stays consistent with
-      // the rules-level view.
-      const tempTerritoryState: GameState = {
-        ...this.gameState,
-        currentPlayer: playerNumber,
-        currentPhase: 'territory_processing',
-      };
-
-      const eliminationMoves = this.ruleEngine
-        .getValidMoves(tempTerritoryState)
-        .filter((m) => m.type === 'eliminate_rings_from_stack');
-
-      return eliminationMoves;
-    }
-
-    // Base move generation comes from RuleEngine, which is responsible
-    // for phase-specific legality (placement vs movement vs capture).
-    let moves = this.ruleEngine.getValidMoves(this.gameState);
+    // Base move generation (placement, movement, capture, forced elimination)
+    // comes from the shared orchestrator: it is what validates and applies
+    // moves, so the list players see must match it. The older RuleEngine list
+    // never offered skip_capture (optional captures became forced), listed
+    // captures by stacks that had not just moved (rejected on apply), and
+    // missed recovery slides.
+    let moves = getSharedValidMoves(this.gameState);
 
     // When the game is active and we're in an interactive phase but the
     // rules-level move generator returns no legal actions, fall back to the
@@ -2377,11 +2431,7 @@ export class GameEngine {
    * Delegates to the shared hasAnyRealAction helper.
    */
   private hasAnyRealActionForPlayer(playerNumber: number): boolean {
-    return hasAnyRealAction(this.gameState, playerNumber, {
-      hasPlacement: (pn) => enumeratePlacementPositions(this.gameState, pn).length > 0,
-      hasMovement: (pn) => enumerateSimpleMovesForPlayer(this.gameState, pn).length > 0,
-      hasCapture: (pn) => enumerateAllCaptureMovesAggregate(this.gameState, pn).length > 0,
-    });
+    return hasRealActionAtTurnStart(this.gameState, playerNumber);
   }
 
   /**

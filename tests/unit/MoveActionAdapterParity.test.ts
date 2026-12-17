@@ -553,6 +553,22 @@ describe('Move↔GameAction adapter – integration parity with legacy GameEngin
     const legacyState1 = legacy.getGameState();
     const sharedState1 = shared.getGameState() as unknown as GameState;
     expect(paritySnapshot(sharedState1)).toEqual(paritySnapshot(legacyState1));
+    expect(shared.getGameState().mustMoveFromStackKey).toBe('0,0');
+    for (const action of [
+      { type: 'MOVE_STACK' as const, playerId: 1, from: { x: 1, y: 0 }, to: { x: 2, y: 0 } },
+      {
+        type: 'OVERTAKING_CAPTURE' as const,
+        playerId: 1,
+        from: { x: 1, y: 0 },
+        captureTarget: { x: 2, y: 0 },
+        to: { x: 3, y: 0 },
+      },
+    ])
+      expect(shared.processAction(action)).toMatchObject({
+        type: 'ERROR_OCCURRED',
+        payload: { code: 'MOVEMENT_MUST_MOVE_FROM_STACK' },
+      });
+    expect(shared.getGameState()).toBe(sharedState1);
   });
 
   it('place_ring + move_stack sequence via adapter keeps states and invariants aligned', async () => {
@@ -617,6 +633,7 @@ describe('Move↔GameAction adapter – integration parity with legacy GameEngin
     const legacyState2 = legacy.getGameState();
     const sharedState2 = shared.getGameState() as unknown as GameState;
     expect(paritySnapshot(sharedState2)).toEqual(paritySnapshot(legacyState2));
+    expect(shared.getGameState().mustMoveFromStackKey).toBeUndefined();
   });
 });
 describe('Move↔GameAction adapter – capture parity scenario', () => {

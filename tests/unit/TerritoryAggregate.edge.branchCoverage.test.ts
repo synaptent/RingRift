@@ -568,10 +568,10 @@ describe('TerritoryAggregate - Branch Coverage (Edge Cases)', () => {
   });
 
   // ==========================================================================
-  // getTerritoryNeighbors Moore fallback (lines 305-315)
+  // Square border is Von Neumann only (RR-CANON-R145)
   // ==========================================================================
-  describe('getTerritoryNeighbors Moore adjacency fallback', () => {
-    it('uses Moore adjacency for adjacency type other than hexagonal/von_neumann', () => {
+  describe('square border excludes diagonal markers', () => {
+    it('collapses only the orthogonal neighbour, not the diagonal one', () => {
       const state = createTestGameState();
       state.board.stacks.clear();
       state.board.markers.clear();
@@ -583,13 +583,9 @@ describe('TerritoryAggregate - Branch Coverage (Edge Cases)', () => {
       // Orthogonal marker
       addMarker(state.board, { x: 4, y: 3 }, 1);
 
-      // Use ts_legacy mode which uses Moore expansion
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }], {
-        mode: 'ts_legacy',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 3, y: 3 }]);
 
-      // Should include markers found via Moore adjacency
-      expect(borders.length).toBeGreaterThan(0);
+      expect(borders).toEqual([{ x: 4, y: 3 }]);
     });
   });
 
@@ -869,10 +865,10 @@ describe('TerritoryAggregate - Branch Coverage (Edge Cases)', () => {
   });
 
   // ==========================================================================
-  // getMooreNeighbors hexagonal early return (line 323)
+  // Hexagonal border is hex-adjacent markers only
   // ==========================================================================
-  describe('getMooreNeighbors hexagonal board handling', () => {
-    it('returns empty neighbors for hexagonal board when Moore expansion called', () => {
+  describe('hexagonal border handling', () => {
+    it('finds the adjacent hex marker and not the one behind it', () => {
       const state = createTestGameState({ boardType: 'hexagonal' });
       state.board.stacks.clear();
       state.board.markers.clear();
@@ -882,14 +878,9 @@ describe('TerritoryAggregate - Branch Coverage (Edge Cases)', () => {
       addMarker(state.board, { x: 1, y: 0, z: -1 }, 1);
       addMarker(state.board, { x: 2, y: 0, z: -2 }, 1);
 
-      // Use ts_legacy mode which attempts Moore expansion
-      // On hex boards, getMooreNeighbors returns empty (line 323)
-      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0, z: 0 }], {
-        mode: 'ts_legacy',
-      });
+      const borders = getBorderMarkerPositionsForRegion(state.board, [{ x: 0, y: 0, z: 0 }]);
 
-      // Should still find seed markers via hex adjacency
-      expect(borders.length).toBeGreaterThanOrEqual(1);
+      expect(borders).toEqual([{ x: 1, y: 0, z: -1 }]);
     });
   });
 

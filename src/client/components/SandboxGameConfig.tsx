@@ -1,9 +1,11 @@
+import { AILevelAvailability } from './AILevelAvailability';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BoardType } from '../../shared/types/game';
 import { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import { AIDifficultySelector, AIDifficultyBadge } from './AIDifficultySelector';
 import { getDifficultyDescriptor } from '../utils/difficultyUx';
+import { GuestReplays } from './GuestReplays';
 import { InlineAlert } from './ui/InlineAlert';
 
 /**
@@ -54,9 +56,9 @@ const BOARD_TYPE_ROW_HEADERS: Record<BoardType, string> = {
 };
 
 const BEGINNER_RULES_PRIMER = [
-  'Place rings to build stacks. A taller stack can move farther.',
-  'Jump over adjacent stacks to capture, then keep chaining if another capture exists.',
-  'Completed lines and sealed regions turn into territory. Most points or last player standing wins.',
+  'Place rings to build stacks. A stack must move in a straight line at least as many spaces as it is tall.',
+  'Capture by jumping in a straight line over a stack (it need not be adjacent; your own stacks count too), then keep chaining while another capture exists.',
+  'Completed lines and sealed regions turn into territory. Win by eliminating enough rings, by controlling enough territory, or by being the last player able to move.',
 ];
 
 /**
@@ -82,7 +84,7 @@ const PLAYER_TYPE_META: Record<
   },
   ai: {
     label: 'Computer',
-    description: 'Local heuristic AI',
+    description: 'Computer opponent',
     accent: 'border-sky-500 text-sky-200',
     chip: 'bg-sky-900/40 text-sky-200',
   },
@@ -522,7 +524,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
     }
     const difficulty = config.aiDifficulties[i];
     const descriptor = getDifficultyDescriptor(difficulty);
-    return descriptor ? descriptor.name : `D${difficulty}`;
+    return descriptor ? `D${difficulty} ${descriptor.name}` : `D${difficulty}`;
   })
     .filter((value): value is string => value !== null)
     .join(', ');
@@ -548,10 +550,11 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
             <span>RingRift – Start a Game (Sandbox)</span>
           </h1>
           <p className="text-sm text-slate-400">
-            This mode runs entirely in the browser using a local board. To view or play a real
-            server-backed game, navigate to a URL with a game ID (e.g.
-            <code className="ml-1 text-xs text-slate-300">/game/:gameId</code>).
+            {isLoggedIn
+              ? 'Play on a local board or start a hosted game with a clock.'
+              : 'Play in this browser. Guest games with auto-save enabled are stored on this device.'}
           </p>
+          {!isLoggedIn && <GuestReplays />}
         </div>
         {/* Beginner/Debug Mode Toggle */}
         <div className="flex items-center gap-3">
@@ -668,6 +671,9 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         </div>
       </section>
 
+      {setupAiSeatCount > 0 && (
+        <AILevelAvailability board={config.boardType} players={config.numPlayers} />
+      )}
       {/* Show/Hide Advanced Options Toggle */}
       <button
         type="button"
@@ -947,6 +953,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                     <input
                       type="checkbox"
                       className="sr-only peer"
+                      aria-label="Use game clock"
                       checked={clockEnabled}
                       onChange={(e) => {
                         onClockEnabledChange(e.target.checked);
@@ -974,9 +981,9 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                       </span>
                     </div>
                     <p className="text-[10px] text-slate-500">
-                      Each player starts with {Math.round(timeControl.initialTimeMs / 60000)}{' '}
+                      Each human player starts with {Math.round(timeControl.initialTimeMs / 60000)}{' '}
                       minutes and gains {Math.round(timeControl.incrementMs / 1000)} seconds after
-                      each move.
+                      each turn. Computer opponents are off the clock.
                     </p>
                   </div>
                 )}
@@ -984,9 +991,11 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
               <div className="space-y-2">
                 <p className="text-xs text-slate-400">
-                  {isLoggedIn
-                    ? 'We first attempt to stand up a backend game with these settings. If that fails, we fall back to a purely client-local sandbox so you can still test moves offline.'
-                    : 'No account required. This starts a local sandbox game instantly in your browser.'}
+                  {!clockEnabled
+                    ? 'Untimed games run on a local board and are not saved to your account.'
+                    : isLoggedIn
+                      ? 'With a human in the first seat and computers in the other seats, we try to save this game to your account. Other setups and offline games run on a local board.'
+                      : 'No account required. This starts a local sandbox game instantly in your browser.'}
                 </p>
                 <button
                   type="button"

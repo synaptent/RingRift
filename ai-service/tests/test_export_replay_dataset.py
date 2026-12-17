@@ -67,12 +67,21 @@ class TestHumanSandboxTrainingGate:
         }
         assert _human_or_sandbox_game_is_training_ready(meta, {}) is False
 
-    def test_validated_human_game_is_training_ready(self):
-        meta = {
-            "source": "human_vs_ai",
-            "parity_status": "canonical_history_ok",
-        }
-        assert _human_or_sandbox_game_is_training_ready(meta, {}) is True
+    def test_human_reviews_stay_out_of_training_even_after_replay(self):
+        for status in ("canonical_history_ok", "passed"):
+            meta = {"source": "human_vs_ai", "parity_status": status}
+            assert _human_or_sandbox_game_is_training_ready(meta, {}) is False
+
+    def test_sandbox_requires_independent_parity_and_no_exclusion(self):
+        check = _human_or_sandbox_game_is_training_ready
+        meta = {"source": "sandbox"}
+        assert not check(meta, {"parity_status": "passed"})
+        assert not check(dict(meta, parity_status="canonical_history_ok"), {})
+        verified = dict(meta, parity_status="passed")
+        assert not check(verified, {"excluded_from_training": True})
+        assert not check(verified, {"playerTypes": ["human", "ai"]})
+        assert not check(dict(verified, excluded_from_training=1), {})
+        assert check(verified, {"playerTypes": ["ai", "ai"]})
 
     def test_selfplay_game_is_training_ready_without_human_gate(self):
         meta = {"source": "selfplay", "parity_status": "pending"}

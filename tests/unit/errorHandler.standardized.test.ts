@@ -62,6 +62,19 @@ describe('Standardized Error Response Format', () => {
   let jsonMock: jest.Mock;
   let statusMock: jest.Mock;
 
+  it.each([
+    ['GAME_SEATS_CHANGED', 409],
+    ['GAME_NOT_ACTIVE', 409],
+    ['INVITE_REQUIRED', 403],
+  ] as const)('keeps %s actionable on real game routes', (code, status) => {
+    const err = createError('Please check the game.', status, code);
+    errorHandler(err, mockRequest as Request, mockResponse as Response, mockNext);
+    expect(statusMock).toHaveBeenCalledWith(status);
+    expect(jsonMock).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.objectContaining({ code }) })
+    );
+  });
+
   beforeEach(() => {
     jsonMock = jest.fn();
     statusMock = jest.fn().mockReturnValue({ json: jsonMock });

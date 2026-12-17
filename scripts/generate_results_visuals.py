@@ -77,7 +77,7 @@ def _headline_svg(snapshot: dict) -> str:
     RingRift headline results
   </text>
   <text x="{margin_left}" y="44" font-family="Arial, sans-serif" font-size="13" fill="#52606d">
-    Snapshot as of {snapshot["as_of"]}. Higher bars indicate stronger best reported Elo.
+    Training through {snapshot.get("training_as_of", snapshot["as_of"])}. Historical estimates within each ladder.
   </text>
   {''.join(y_ticks)}
   <line x1="{margin_left}" y1="{margin_top + chart_h:.1f}" x2="{width - margin_right}" y2="{margin_top + chart_h:.1f}" stroke="#7b8794" stroke-width="2" />

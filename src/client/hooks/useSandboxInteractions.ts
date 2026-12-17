@@ -62,6 +62,7 @@ export function useSandboxInteractions({
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
     recoveryChoicePromptOpen,
+    recoveryChoices,
     resolveRecoveryChoice,
     requestRecoveryChoice,
     handleDecisionClick,
@@ -160,6 +161,12 @@ export function useSandboxInteractions({
     // Chain-capture phase
     if (phaseBefore === 'chain_capture') {
       handleChainCaptureClick(pos);
+      return;
+    }
+
+    // A repeated click adjusts this turn's single placement before movement.
+    if (phaseBefore === 'movement' && engine.canAdjustPlacement?.(pos)) {
+      handleRingPlacementClick(pos);
       return;
     }
 
@@ -374,6 +381,7 @@ export function useSandboxInteractions({
     closeRingPlacementCountPrompt,
     confirmRingPlacementCountPrompt,
     recoveryChoicePromptOpen,
+    recoveryChoices,
     resolveRecoveryChoice,
     territoryRegionPrompt,
     closeTerritoryRegionPrompt,

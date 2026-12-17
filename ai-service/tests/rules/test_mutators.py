@@ -2,6 +2,8 @@ import os
 import sys
 from datetime import datetime
 
+import pytest
+
 # Ensure `app.*` imports resolve when running pytest from ai-service/
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
@@ -10,25 +12,21 @@ if ROOT not in sys.path:
 from app.board_manager import BoardManager
 from app.game_engine import GameEngine
 from app.models import (
-    BoardState,
     BoardType,
     GamePhase,
-    GameState,
-    LineInfo,
     MarkerInfo,
     Move,
     MoveType,
-    Player,
     Position,
     RingStack,
     Territory,
-    TimeControl,
 )
 from app.rules.mutators.capture import CaptureMutator
 from app.rules.mutators.line import LineMutator
 from app.rules.mutators.movement import MovementMutator
 from app.rules.mutators.placement import PlacementMutator
 from app.rules.mutators.territory import TerritoryMutator
+from app.training.initial_state import create_initial_state
 from tests.rules.helpers import (
     _make_base_game_state,
     _make_place_ring_move,
@@ -308,59 +306,47 @@ def test_capture_mutator_matches_game_engine_for_overtaking_capture(
     assert mutator_state.players == engine_next.players
 
 
+@pytest.mark.parametrize("board", [BoardType.SQUARE8, BoardType.HEX8, BoardType.SQUARE19, BoardType.HEXAGONAL])
+@pytest.mark.parametrize("players", [2, 3, 4])
 def test_line_mutator_matches_game_engine_for_process_line_board_and_players(
+    board, players
 ) -> None:
-    """LineMutator semantics match GameEngine._apply_line_formation.
-
-    We use a synthetic line via BoardManager monkeypatching, mirroring
-    tests/parity/test_line_and_territory_scenario_parity.py, and verify
-    that LineMutator and GameEngine.apply_move agree on board + players.
-    """
-    state = _make_base_game_state()
+    """An exact line must collapse and require an explicit reward payment."""
+    state = create_initial_state(board, num_players=players)
     state.current_phase = GamePhase.LINE_PROCESSING
+    small = board in (BoardType.SQUARE8, BoardType.HEX8)
+    required = 3 if small and players > 2 else 4
+    hex_board = board in (BoardType.HEX8, BoardType.HEXAGONAL)
 
-    required_len = 3 if state.board.type == BoardType.SQUARE8 else 4
-    line_positions = [Position(x=i, y=0) for i in range(required_len)]
-
-    synthetic_line = LineInfo(
-        positions=line_positions,
-        player=1,
-        length=len(line_positions),
-        direction=Position(x=1, y=0),
+    stack = Position(x=0, y=1, z=-1 if hex_board else None)
+    state.board.stacks[stack.to_key()] = RingStack(
+        position=stack, rings=[1], stackHeight=1, capHeight=1, controllingPlayer=1
     )
+    state.players[0].rings_in_hand -= 1
+    for i in range(required):
+        pos = Position(x=i, y=0, z=-i if hex_board else None)
+        state.board.markers[pos.to_key()] = MarkerInfo(position=pos, player=1, type="regular")
+        if i + 1 < required:
+            assert not GameEngine._get_line_processing_moves(state, 1)
 
-    orig_find_all_lines = BoardManager.find_all_lines
+    (move,) = GameEngine._get_line_processing_moves(state, 1)
+    assert move.type == MoveType.PROCESS_LINE
+    mutator_state = state.model_copy(deep=True)
+    engine_next = GameEngine.apply_move(state, move)
+    LineMutator().apply(mutator_state, move)
 
-    try:
-        BoardManager.find_all_lines = staticmethod(  # type: ignore[assignment]
-            lambda board, num_players=3: [synthetic_line]
-        )
-
-        line_moves = GameEngine._get_line_processing_moves(state, 1)
-        assert line_moves, "Expected at least one line-processing move"
-        move = line_moves[0]
-
-        engine_next = GameEngine.apply_move(state, move)
-        mutator_state = state.model_copy(deep=True)
-        LineMutator().apply(mutator_state, move)
-
-        # Board-level equivalence
-        assert mutator_state.board.stacks == engine_next.board.stacks
-        assert mutator_state.board.markers == engine_next.board.markers
-        assert (
-            mutator_state.board.collapsed_spaces
-            == engine_next.board.collapsed_spaces
-        )
-        assert (
-            mutator_state.board.eliminated_rings
-            == engine_next.board.eliminated_rings
-        )
-
-        # Player metadata equivalence
-        assert mutator_state.players == engine_next.players
-
-    finally:
-        BoardManager.find_all_lines = orig_find_all_lines  # type: ignore[assignment]
+    assert mutator_state.board.stacks == engine_next.board.stacks
+    assert mutator_state.board.markers == engine_next.board.markers == {}
+    assert mutator_state.board.collapsed_spaces == engine_next.board.collapsed_spaces
+    assert len(engine_next.board.collapsed_spaces) == required
+    assert mutator_state.board.eliminated_rings == engine_next.board.eliminated_rings
+    assert mutator_state.players == engine_next.players
+    assert engine_next.players[0].territory_spaces == required
+    assert mutator_state.pending_line_reward_elimination
+    assert engine_next.pending_line_reward_elimination
+    (payment,) = GameEngine._get_line_processing_moves(engine_next, 1)
+    assert payment.type == MoveType.ELIMINATE_RINGS_FROM_STACK
+    assert payment.move_number == move.move_number + 1
 
 
 def test_territory_mutator_matches_game_engine_for_process_region_board_and_players(

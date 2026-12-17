@@ -5,7 +5,7 @@ import { AuthenticatedRequest, getAuthUserId } from '../../middleware/auth';
 import { createError, asyncHandler } from '../../middleware/errorHandler';
 import { GameIdParamSchema } from '../../../shared/validation/schemas';
 import { validateParams } from '../../middleware/validateRequest';
-import { RatingService, RatingUpdateResult } from '../../services/RatingService';
+import { readGameSnapshot } from '../../services/replayMetadata';
 import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
 import { assertUserIsGameParticipant } from './accessControl';
@@ -19,13 +19,15 @@ import { assertUserIsGameParticipant } from './accessControl';
  *       Leaves a waiting game or resigns from an active game.
  *
  *       If the game is **waiting**:
- *       - User is removed from their player slot
+ *       - Remaining players keep their relative order. The first remaining player hosts.
  *       - If no players remain, the game is cancelled
  *
  *       If the game is **active**:
  *       - This counts as a resignation
  *       - The game ends immediately
  *       - Rating changes are applied (if rated)
+ *
+ *       Leaving an ended game is a no-op. A paused game keeps its seats.
  *     tags: [Games]
  *     security:
  *       - bearerAuth: []
@@ -37,6 +39,16 @@ import { assertUserIsGameParticipant } from './accessControl';
  *           type: string
  *           format: uuid
  *         description: Game ID to leave
+ *     requestBody:
+ *       description: Send the observed status so a delayed action cannot turn into a different action.
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               expectedStatus:
+ *                 type: string
+ *                 enum: [waiting, active]
  *     responses:
  *       200:
  *         description: Left/resigned from game successfully
@@ -77,6 +89,8 @@ import { assertUserIsGameParticipant } from './accessControl';
  *                 message: Access denied
  *       404:
  *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Game already changed or paused. The requested action was not applied. Refresh before retrying.
  *       503:
  *         $ref: '#/components/responses/ServiceUnavailable'
  */
@@ -108,134 +122,125 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         player4Id: game.player4Id,
       });
 
+      // Legacy callers can leave either state. A lobby click must never become
+      // a resignation if another player starts the game while it is in flight.
+      const expectedStatus: unknown = req.body?.expectedStatus;
+      if (expectedStatus !== undefined) {
+        if (expectedStatus !== 'waiting' && expectedStatus !== 'active') {
+          throw createError(
+            'Expected game status must be waiting or active.',
+            400,
+            'VALIDATION_ERROR'
+          );
+        }
+        if (expectedStatus !== game.status) {
+          throw createError(
+            game.status === 'active'
+              ? 'This game has started. You are still playing.'
+              : 'The game status changed. Refresh the game before leaving.',
+            409,
+            'GAME_STATUS_CHANGED'
+          );
+        }
+      }
       const wsServer = context.getWebSocketServer();
 
       if (game.status === PrismaGameStatus.active) {
-        let handledViaSession = false;
-        if (wsServer && typeof wsServer.handlePlayerResignFromHttp === 'function') {
-          try {
-            await wsServer.handlePlayerResignFromHttp(gameId, userId);
-            handledViaSession = true;
-          } catch (err) {
+        // A timeout can mean the durable result already committed. Never
+        // choose a second winner or apply ratings outside the locked session.
+        if (!wsServer?.handlePlayerResignFromHttp) {
+          throw createError(
+            'The game host is unavailable. Reconnect to resign.',
+            503,
+            'SERVER_SERVICE_UNAVAILABLE'
+          );
+        }
+        const accepted = await wsServer
+          .handlePlayerResignFromHttp(gameId, userId)
+          .catch((err: unknown) => {
             logger.error('Failed to route resignation through GameSession', {
               gameId,
               userId,
               error: err instanceof Error ? err.message : String(err),
             });
-          }
-        }
-
-        let winnerId: string | null = null;
-        let ratingUpdates: RatingUpdateResult[] | undefined;
-
-        if (!handledViaSession) {
-          const playerIds = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-            (id): id is string => id !== null
-          );
-
-          const remainingPlayerIds = playerIds.filter((id) => id !== userId);
-          winnerId =
-            remainingPlayerIds.length === 1
-              ? remainingPlayerIds[0]
-              : (remainingPlayerIds[0] ?? null);
-
-          if (game.isRated && winnerId) {
-            try {
-              ratingUpdates = await RatingService.processGameResult(gameId, winnerId, playerIds);
-              logger.info('Rating updates applied for resignation', {
-                gameId,
-                resigningPlayer: userId,
-                winnerId,
-                ratingUpdates: ratingUpdates.map((ratingUpdate) => ({
-                  playerId: ratingUpdate.playerId,
-                  change: ratingUpdate.change,
-                })),
-              });
-            } catch (err) {
-              logger.error('Failed to process ratings for resignation', {
-                gameId,
-                error: err instanceof Error ? err.message : String(err),
-              });
-            }
-          }
-
-          await prisma.game.update({
-            where: { id: gameId },
-            data: {
-              status: PrismaGameStatus.completed,
-              winnerId,
-              endedAt: new Date(),
-              updatedAt: new Date(),
-            },
+            throw createError(
+              'Could not confirm resignation. Reconnect to check the game.',
+              503,
+              'SERVER_SERVICE_UNAVAILABLE'
+            );
           });
-        } else {
-          const updated = await prisma.game.findUnique({
-            where: { id: gameId },
-            select: { winnerId: true },
-          });
-          winnerId = updated?.winnerId ?? null;
-        }
-
-        if (wsServer) {
-          wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
-        }
-
-        httpLogger.info(req, 'Player resigned from game', {
-          gameId,
-          userId,
-          winnerId,
-          ratingChangesApplied: !!ratingUpdates && ratingUpdates.length > 0,
+        if (!accepted)
+          throw createError('Game changed. Refresh to see the result.', 409, 'GAME_NOT_ACTIVE');
+        const updated = await prisma.game.findUnique({
+          where: { id: gameId },
+          select: { winnerId: true },
         });
-
-        res.json({
-          success: true,
-          message: 'Resigned from game',
-          data: {
-            winnerId,
-            ratingChanges: ratingUpdates && ratingUpdates.length > 0 ? ratingUpdates : undefined,
-          },
-        });
+        const winnerId = updated?.winnerId ?? null;
+        if (game.allowSpectators) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
+        httpLogger.info(req, 'Player resigned from game', { gameId, userId, winnerId });
+        res.json({ success: true, message: 'Resigned from game', data: { winnerId } });
         return;
       }
 
-      const updateData = { updatedAt: new Date() };
-
-      if (game.player1Id === userId) {
-        Object.assign(updateData, { player1: { disconnect: true } });
-      } else if (game.player2Id === userId) {
-        Object.assign(updateData, { player2: { disconnect: true } });
-      } else if (game.player3Id === userId) {
-        Object.assign(updateData, { player3: { disconnect: true } });
-      } else if (game.player4Id === userId) {
-        Object.assign(updateData, { player4: { disconnect: true } });
+      if (game.status === PrismaGameStatus.paused) {
+        throw createError(
+          'A paused game keeps its players. Resume before resigning.',
+          409,
+          'GAME_NOT_ACTIVE'
+        );
+      }
+      if (game.status !== PrismaGameStatus.waiting) {
+        // Seats on a completed record establish replay identity and private access.
+        res.json({ success: true, message: 'Left game successfully' });
+        return;
       }
 
-      const updatedGame = await prisma.game.update({
-        where: { id: gameId },
-        data: updateData,
-      });
-
-      const remainingPlayers = [
-        updatedGame.player1Id,
-        updatedGame.player2Id,
-        updatedGame.player3Id,
-        updatedGame.player4Id,
-      ].filter(Boolean);
-
-      if (remainingPlayers.length === 0) {
-        await prisma.game.update({
-          where: { id: gameId },
-          data: { status: PrismaGameStatus.abandoned, endedAt: new Date(), updatedAt: new Date() },
+      const remaining = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
+        (id): id is string => !!id && id !== userId
+      );
+      const empty = remaining.length === 0;
+      const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
+      const reserved = ai?.count ?? 0;
+      // Close gaps only before play begins. A leaving host must not strand
+      // the lobby with an empty first seat or move a bot into a human seat.
+      await prisma.game
+        .update({
+          where: {
+            id: gameId,
+            status: PrismaGameStatus.waiting,
+            player1Id: game.player1Id,
+            player2Id: game.player2Id,
+            player3Id: game.player3Id,
+            player4Id: game.player4Id,
+          },
+          data: {
+            player1Id: remaining[0] ?? null,
+            player2Id: remaining[1] ?? null,
+            player3Id: remaining[2] ?? null,
+            player4Id: null,
+            updatedAt: new Date(),
+            ...(empty && { status: PrismaGameStatus.abandoned, endedAt: new Date() }),
+          },
+        })
+        .catch((error: unknown) => {
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
+            throw createError(
+              'The seats changed. Refresh the game and try again.',
+              409,
+              'GAME_SEATS_CHANGED'
+            );
+          }
+          throw error;
         });
-
-        if (wsServer) {
-          wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
-        }
-      } else if (wsServer) {
-        wsServer.broadcastLobbyEvent('lobby:game_joined', {
-          gameId,
-          playerCount: remainingPlayers.length,
-        });
+      await wsServer?.refreshSeatsAfterLeave?.(gameId, userId, empty);
+      if (wsServer && !game.allowSpectators) wsServer.notifyLobbyPlayers([...remaining, userId]);
+      if (wsServer && game.allowSpectators) {
+        if (empty) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
+        else
+          wsServer.broadcastLobbyEvent('lobby:game_joined', {
+            gameId,
+            playerCount: remaining.length + reserved,
+          });
       }
 
       httpLogger.info(req, 'Player left game', { gameId, userId });

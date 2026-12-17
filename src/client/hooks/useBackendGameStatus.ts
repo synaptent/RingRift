@@ -177,7 +177,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
         });
       }
 
-      await gameApi.leaveGame(gameId);
+      await gameApi.leaveGame(gameId, 'active');
       toast.success('You have resigned from the game.');
       // The server will broadcast victory/game over state via WebSocket
     } catch (err) {

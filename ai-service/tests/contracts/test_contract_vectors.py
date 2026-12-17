@@ -51,41 +51,6 @@ VECTORS_DIR = (
 
 # Legacy category list (retained for documentation; loader now glob-scans
 # all bundles under VECTORS_DIR).
-# Known-failing vectors that need fixture updates (phase/player tracking changes)
-# These vectors have stale JSON fixtures that diverge from current engine behavior.
-# The remaining vectors are multi-step territory sequences where the intermediate step
-# has inconsistent phase tracking between TS and Python.
-KNOWN_FAILING_VECTORS = {
-    # Hex chain capture: TS produces different phase after segment1 than square boards.
-    # Fixture has segment2 starting from line_processing but using continue_capture_segment
-    # which Python correctly rejects.
-    "chain_capture.depth3.segment2.hexagonal",
-    # Territory processing: multi-step sequences where step2 has phase/player tracking
-    # differences. Step1 passes (creates first region), step2 involves processing second
-    # region with different current_player expectations.
-    "territory.square_two_regions_then_elim.step2_regionA",
-    "territory.square19_two_regions_then_elim.step2_regionA",
-    "territory.hex_two_regions_then_elim.step2_regionA",
-    # Non-canonical fixture: lines must be formed by markers, not stacks (RR-CANON-R120)
-    "territory_line.overlong_line.step1.square8",
-    # Hex territory region collapse: Python engine produces stackCount=4, collapsedCount=0
-    # but fixture expects stackCount=1, collapsedCount=3. Territory collapse logic differs.
-    "territory.hex_region_then_elim.step1_region",
-    # Recovery vector: All players start with ringsInHand=0, so after P1's recovery
-    # extracts their only buried ring (cost=1), P1 is permanently eliminated. P3 has
-    # no rings anywhere, so P2 wins by "last player standing" (RR-CANON-R175).
-    # The vector expects gameStatus='active' but should be 'completed' with winner=2.
-    # Vector fixture needs update: P2/P3 should have rings to prevent early victory.
-    "recovery.exact_length_option1",
-    # Territory forced-elimination: Player tracking mismatch. Fixture has move.player=1
-    # but engine expects currentPlayer=2 after territory processing completes.
-    # These need regeneration with proper player rotation tracking.
-    "territory.forced_elimination.simple_square8",
-    "territory.forced_elimination.simple_hexagonal",
-    "territory.hex_region_then_elim.step2_elim",
-    "territory.square_region_then_elim.step2_elim",
-}
-
 VECTOR_CATEGORIES = [
     "placement",
     "movement",
@@ -146,21 +111,13 @@ def _vector_skip_reason(vector: TestVector) -> str | None:
     if vector.skip:
         return vector.skip
 
-    if "multi_phase" in vector.tags:
+    if "multi_phase" in vector.tags and "explicit_payment" not in vector.tags:
         return "requires orchestrator execution (multi_phase)"
-
-    if (
-        vector.category == "territory_processing"
-        and "orchestrator" in vector.tags
-    ):
-        return "requires orchestrator execution (territory_processing)"
 
     skip_tags = [tag for tag in vector.tags if tag.startswith("skip:")]
     if skip_tags:
         return skip_tags[0]
 
-    if vector.id in KNOWN_FAILING_VECTORS:
-        return "fixture needs update (phase/player tracking changed)"
 
     return None
 
@@ -266,6 +223,22 @@ def validate_assertions(
             validation.add_failure(
                 f"gameStatus: expected '{expected}', got '{actual}'"
             )
+
+    if assertions.check_winner and result_state.winner != assertions.victory_winner:
+        validation.add_failure(
+            f"victoryWinner: expected {assertions.victory_winner}, got {result_state.winner}"
+        )
+
+    seats = {p.player_number: p for p in result_state.players}
+    for (number, suffix, field), expected in assertions.player_counters.items():
+        actual = getattr(seats.get(number), field, "missing seat")
+        if actual != expected:
+            validation.add_failure(f"player{number}{suffix}: expected {expected}, got {actual}")
+
+    if assertions.s_invariant_value is not None:
+        actual = compute_s_invariant(result_state)
+        if actual != assertions.s_invariant_value:
+            validation.add_failure(f"sInvariantValue: expected {assertions.s_invariant_value}, got {actual}")
 
     # Stack count assertion
     if assertions.stack_count is not None:
@@ -564,18 +537,16 @@ class TestContractVectors:
         for bundle_path in bundle_paths:
             with bundle_path.open("r", encoding="utf-8") as f:
                 data = json.load(f)
+            assert data["count"] == len(data["vectors"]), bundle_path
             bundle = TestVectorBundle(data)
             assert isinstance(bundle, TestVectorBundle)
 
     def test_vector_count(self):
         """Verify expected number of test vectors."""
         vectors = load_all_vectors()
-        # Phase 3 created 12 vectors (3 placement, 3 movement,
-        # 2 capture, 2 line_detection, 2 territory). Extended bundles
-        # may add more, so we only assert a lower bound here.
-        assert len(vectors) >= 12, (
-            f"Expected at least 12 vectors, found {len(vectors)}"
-        )
+        assert len({v.id for v in vectors}) == len(vectors)
+        assert len(get_runnable_vector_ids()) >= 152
+        assert not [v.id for v in vectors if v.skip]
 
     def test_near_victory_territory_vectors_present(self):
         """Ensure near_victory_territory vectors are included in the bundle set.
@@ -608,6 +579,77 @@ class TestContractVectors:
         ), "Expected chain_capture.5_plus_targets.extended_path vector to be present"
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("player1RingsInHand", 18),
+    ("player1EliminatedRings", 1),
+    ("player2RingsInHand", 17),
+    ("player2EliminatedRings", 1),
+    ("player2TerritorySpaces", 1),
+    ("player3RingsInHand", 18),
+    ("victoryWinner", 2),
+])
+def test_corrupted_seat_or_winner_fails_even_when_board_counts_agree(key, value):
+    data = json.loads((VECTORS_DIR / "meta_moves.vectors.json").read_text())["vectors"][0]
+    data["expectedOutput"]["assertions"][key] = value
+    result = execute_vector(TestVector(data))
+    assert not result.passed
+    assert any(key in failure for failure in result.failures)
+
+
+def test_explicit_no_winner_is_checked():
+    data = json.loads((VECTORS_DIR / "meta_moves.vectors.json").read_text())["vectors"][0]
+    data["expectedOutput"]["assertions"] = {"victoryWinner": None}
+    vector = TestVector(data)
+    state = vector.input_state.model_copy(update={"winner": 1})
+    assert not validate_assertions(vector, state, compute_s_invariant(state)).passed
+
+
+def test_own_marker_landing_costs_one_ring_and_leaves_no_line():
+    vector = get_vector_by_id("multi_phase.placement_capture_line")
+    initial = vector.input_state
+    first = GameEngine.apply_move(initial, vector.input_move)
+    second = next(
+        m for m in GameEngine.get_valid_moves(first, 1)
+        if m.type == MoveType.CONTINUE_CAPTURE_SEGMENT
+        and m.capture_target.to_key() == "3,3" and m.to.to_key() == "4,3"
+    )
+    landing = GameEngine.apply_move(first, second)
+    final = complete_turn_phases(landing)
+    assert [compute_s_invariant(s) for s in (initial, first, landing, final)] == [3, 4, 5, 5]
+    assert set(final.board.markers) == {"0,3", "2,3", "5,3", "6,3"}
+    assert [m.type for m in final.move_history[-2:]] == [MoveType.NO_LINE_ACTION, MoveType.NO_TERRITORY_ACTION]
+    assert validate_assertions(vector, final, compute_s_invariant(initial)).failures == []
+
+
+def test_overlong_line_requires_an_explicit_legal_choice():
+    old = json.loads((VECTORS_DIR / "rejected_overlong.reference.json").read_text())["vectors"][0]
+    vector = TestVector(old)
+    with pytest.raises(ValueError, match="Invalid line"):
+        GameEngine.apply_move(vector.input_state, vector.input_move)
+    choices = [v.input_move for v in load_all_vectors() if v.id.startswith("territory_line.overlong_line.")]
+    assert {tuple(p.x for p in choice.collapsed_markers) for choice in choices} == {
+        (0, 1, 2, 3, 4, 5), (0, 1, 2, 3), (1, 2, 3, 4), (2, 3, 4, 5),
+    }
+
+
+def test_recovery_through_bookkeeping_checks_real_winner():
+    cases = json.loads((VECTORS_DIR / "recovery_action.vectors.json").read_text())["vectors"]
+    assert len(cases) == 4
+    for data in cases:
+        vector = TestVector(data)
+        first = GameEngine.apply_move(vector.input_state, vector.input_move)
+        assert first.current_phase == GamePhase.LINE_PROCESSING and first.winner is None
+        end = complete_turn_phases(first)
+        assert [m.type for m in end.move_history] == [
+            MoveType.RECOVERY_SLIDE, MoveType.NO_LINE_ACTION, MoveType.NO_TERRITORY_ACTION,
+        ]
+        expected = data["afterBookkeeping"]
+        assert end.game_status.value == expected["gameStatus"]
+        assert end.current_phase.value == expected["currentPhase"]
+        assert end.current_player == expected["currentPlayer"]
+        assert end.winner == expected["victoryWinner"]
+
+
 # Parametrized test for all vectors
 @pytest.fixture(params=get_runnable_vector_ids(), ids=lambda x: x)
 def vector(request) -> TestVector:
@@ -634,6 +676,15 @@ def test_contract_vector(vector: TestVector):
     )
 
     GameEngine.clear_cache()
+    move = vector.input_move
+    if move.type in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT):
+        # The event type and target alone cannot prove the origin and landing.
+        options = GameEngine.get_valid_moves(vector.input_state, move.player)
+        assert any(
+            (m.type, m.player, m.from_pos, m.capture_target, m.to)
+            == (move.type, move.player, move.from_pos, move.capture_target, move.to)
+            for m in options
+        ), f"Unreachable capture in {vector.id}"
     result = execute_vector(vector)
 
     if not result.passed:
@@ -642,6 +693,200 @@ def test_contract_vector(vector: TestVector):
         pytest.fail(
             f"Contract vector {vector.id} failed:\n{failure_details}"
         )
+
+
+_REJECTED_TERRITORY = json.loads(
+    (VECTORS_DIR / "rejected_territory.reference.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("data", _REJECTED_TERRITORY, ids=lambda raw: raw["id"])
+def test_invalid_legacy_territory_input(data):
+    vector = TestVector(data)
+    with pytest.raises(
+        (ValueError, RuntimeError),
+        match="Invalid territory decision|does not match current player|Phase/move invariant",
+    ):
+        GameEngine.apply_move(vector.input_state, vector.input_move)
+
+
+@pytest.mark.parametrize(
+    "data",
+    json.loads((VECTORS_DIR / "rejected_multi_region.reference.json").read_text())["vectors"],
+    ids=lambda data: data["id"],
+)
+def test_reject_obsolete_multi_region(data):
+    vector = TestVector(data)
+    with pytest.raises(ValueError, match="Invalid territory decision|Invalid line decision"):
+        GameEngine.apply_move(vector.input_state, vector.input_move)
+
+
+@pytest.mark.parametrize(
+    "data",
+    json.loads((VECTORS_DIR / "rejected_orchestrator.reference.json").read_text()),
+    ids=lambda data: data["id"],
+)
+def test_reject_obsolete_orchestrator_action(data):
+    vector = TestVector(data)
+    with pytest.raises(
+        (ValueError, RuntimeError),
+        match="Invalid territory decision|Invalid forced elimination|Phase/move invariant",
+    ):
+        GameEngine.apply_move(vector.input_state, vector.input_move)
+
+
+@pytest.mark.parametrize(("kind", "seat"), [("retain_buried", 2), ("skip_eliminated", 3)])
+def test_rotation_depends_on_remaining_rings(kind, seat):
+    steps = [
+        v for v in load_all_vectors()
+        if v.id.startswith(f"forced_elimination.rotation.{kind}.square8")
+    ]
+    assert len(steps) == 4
+    state = steps[0].input_state
+    assert state.players[1].rings_in_hand == 0
+    for step in steps:
+        assert state.current_player == 1
+        assert state.board.stacks == step.input_state.board.stacks
+        assert state.current_phase == step.input_state.current_phase
+        state = GameEngine.apply_move(state, step.input_move)
+    assert state.current_player == seat
+    assert state.current_phase == GamePhase.RING_PLACEMENT
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_rules_adapter_offers_and_accepts_the_replay_actions(monkeypatch, force):
+    from app.rules.default_engine import DefaultRulesEngine
+
+    monkeypatch.setenv("RINGRIFT_FORCE_BOOKKEEPING_MOVES", "1" if force else "0")
+    adapter = DefaultRulesEngine()
+    rejected, hidden, forged = [], [], []
+    for v in load_all_vectors():
+        state, move = v.input_state, v.input_move
+        if move is None:
+            continue
+        if not adapter.validate_move(state, move):
+            rejected.append(v.id)
+        if not any(m.type == move.type for m in adapter.get_valid_moves(state, move.player)):
+            hidden.append(v.id)
+        for kind in (
+            MoveType.NO_PLACEMENT_ACTION, MoveType.NO_MOVEMENT_ACTION,
+            MoveType.NO_LINE_ACTION, MoveType.NO_TERRITORY_ACTION,
+        ):
+            if kind != move.type and adapter.validate_move(state, move.model_copy(update={"type": kind})):
+                forged.append((v.id, kind.value))
+        if move.type in (MoveType.FORCED_ELIMINATION, MoveType.ELIMINATE_RINGS_FROM_STACK):
+            wrong = move.model_copy(update={"eliminated_rings": ({"player": move.player, "count": 99},)})
+            assert not adapter.validate_move(state, wrong), v.id
+    assert not (rejected or hidden or forged), (rejected, hidden, forged[:3])
+
+
+def test_blocked_seats_pay_only_on_their_recorded_forced_action():
+    steps = [v for v in load_all_vectors() if "blocked_rotation" in v.tags]
+    assert len(steps) == 12
+    state = steps[0].input_state
+    actions = (
+        MoveType.NO_PLACEMENT_ACTION, MoveType.NO_MOVEMENT_ACTION,
+        MoveType.NO_LINE_ACTION, MoveType.FORCED_ELIMINATION,
+    )
+    for index, step in enumerate(steps):
+        assert state.board.stacks == step.input_state.board.stacks
+        assert state.current_player == step.input_state.current_player == 1 + index // 4
+        assert state.current_phase == step.input_state.current_phase
+        assert step.input_move.type == actions[index % 4]
+        state = GameEngine.apply_move(state, step.input_move)
+        assert state.total_rings_eliminated == 40 + 8 * ((index + 1) // 4)
+        assert state.winner == (4 if index == 11 else None)
+
+
+@pytest.mark.parametrize(
+    ("board", "minimum"), [("square8", 33), ("square19", 181), ("hex8", 31), ("hexagonal", 235)]
+)
+def test_territory_win_at_the_real_minimum_after_capture_and_line(board, minimum):
+    steps = [
+        v for v in load_all_vectors()
+        if "capture_to_victory" in v.tags and v.input_state.board_type.value == board
+    ]
+    assert [v.input_move.type for v in steps] == [
+        MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT, MoveType.PROCESS_LINE,
+        MoveType.ELIMINATE_RINGS_FROM_STACK, MoveType.NO_LINE_ACTION,
+        MoveType.CHOOSE_TERRITORY_OPTION, MoveType.ELIMINATE_RINGS_FROM_STACK,
+    ]
+    state = steps[0].input_state
+    for index, step in enumerate(steps):
+        assert state.current_phase == step.input_state.current_phase
+        assert state.current_player == step.input_state.current_player == 1
+        assert state.board.stacks == step.input_state.board.stacks
+        assert state.board.markers == step.input_state.board.markers
+        assert state.board.collapsed_spaces == step.input_state.board.collapsed_spaces
+        if state.current_phase == GamePhase.CHAIN_CAPTURE:
+            assert state.chain_capture_state is not None
+            assert step.input_state.chain_capture_state is not None
+            assert state.chain_capture_state.current_position == step.input_state.chain_capture_state.current_position
+        else:
+            assert state.chain_capture_state is step.input_state.chain_capture_state is None
+        assert state.pending_line_reward_elimination == step.input_state.pending_line_reward_elimination
+        state = GameEngine.apply_move(state, step.input_move)
+        assert state.players[0].eliminated_rings == [0, 0, 0, 1, 1, 2, 4][index]
+        if index < 5:
+            assert state.players[0].territory_spaces < minimum
+        else:
+            assert state.players[0].territory_spaces == minimum
+        assert state.winner == (1 if index == 6 else None)
+
+
+def test_territory_sequences_from_first_claim_through_payment():
+    """Carry the same board through each step, independent of stored checkpoints."""
+    sequences = {}
+    for vector in load_all_vectors():
+        if "explicit_payment" in vector.tags:
+            name = next(t for t in vector.tags if t.startswith("sequence:"))
+            sequences.setdefault(name, []).append(vector)
+    assert len(sequences) >= 16
+    boards = set()
+    for name, steps in sequences.items():
+        state = steps[0].input_state
+        with_line = name.startswith("sequence:turn.line_then_territory.multi_region.")
+        actions = []
+        if with_line:
+            boards.add(state.board_type.value)
+            assert len(steps) == 7
+            actions.extend([
+                MoveType.PROCESS_LINE, MoveType.ELIMINATE_RINGS_FROM_STACK, MoveType.NO_LINE_ACTION
+            ])
+        actions.extend([MoveType.CHOOSE_TERRITORY_OPTION, MoveType.ELIMINATE_RINGS_FROM_STACK] * (
+            (len(steps) - len(actions)) // 2
+        ))
+        assert [step.input_move.type for step in steps] == actions
+        for index, step in enumerate(steps):
+            expected = step.input_state
+            assert state.current_player == expected.current_player == 1
+            assert state.current_phase == expected.current_phase == (
+                GamePhase.LINE_PROCESSING if with_line and index < 3 else GamePhase.TERRITORY_PROCESSING
+            )
+            assert state.pending_line_reward_elimination == expected.pending_line_reward_elimination
+            assert state.pending_line_reward_elimination == (with_line and index == 1)
+            assert state.board.stacks == expected.board.stacks, step.id
+            assert state.board.markers == expected.board.markers, step.id
+            assert state.board.collapsed_spaces == expected.board.collapsed_spaces, step.id
+            state = GameEngine.apply_move(state, step.input_move)
+        if "corner_pair" in steps[0].tags:
+            outside = [s for s in steps[0].input_state.board.stacks.values() if s.controlling_player == 1]
+            assert len(outside) == 1
+            assert state.players[0].eliminated_rings == 1 + outside[0].cap_height
+            if "single_point_swing" in name:
+                assert state.players[0].territory_spaces == 181 and state.winner == 1
+            else:
+                assert state.current_player == 2
+        elif "two_cell" in steps[0].tags:
+            assert state.players[0].territory_spaces == 5
+            assert state.players[0].eliminated_rings == 1
+            assert state.current_player == 2
+        elif name.startswith("sequence:near_victory_territory"):
+            assert state.winner == 1
+        else:
+            assert state.current_player == 2
+            assert state.players[0].eliminated_rings == (6 if with_line else 5 if len(steps) == 4 else 3)
+    assert boards == {"hex8", "hexagonal", "square8", "square19"}
 
 
 # ============================================================================

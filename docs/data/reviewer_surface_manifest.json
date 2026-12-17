@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "2026-07-17",
+  "as_of": "2026-12-15",
   "purpose": "Machine-readable map of the supported RingRift review surface. This keeps outside-reviewer entrypoints focused on the product, canonical rules, parity, and minimal training proof path.",
   "reviewer_entrypoint": "docs/REVIEWER_GUIDE.md",
   "must_read": [
@@ -86,7 +86,12 @@
     {
       "id": "result_refresh_dry_run",
       "command": "npm run results:refresh -- --dry-run",
-      "purpose": "Verify checked-in result snapshots can be regenerated from available local metrics."
+      "purpose": "Inspect which metrics files can be resolved. A missing source preserves the old snapshot value."
+    },
+    {
+      "id": "result_evidence",
+      "command": "python3 scripts/check_results_evidence.py",
+      "purpose": "Check public claim consistency and freshness independently of packet generation."
     }
   ],
   "claim_boundaries": [

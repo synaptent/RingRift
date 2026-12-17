@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional, Union
+from typing import Annotated, Any, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 
 class BoardType(str, Enum):
@@ -431,6 +431,85 @@ class GameState(BaseModel):
     """Complete game state"""
     model_config = ConfigDict(populate_by_name=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _chain_from_wire_position(cls, data: Any) -> Any:
+        """Rebuild the chain state from the TS wire field.
+
+        The TypeScript server sends a mid-chain position as
+        ``chainCapturePosition`` (no ``chainCaptureState``). The model had no
+        such field and dropped it, so in the chain_capture phase the rules
+        listed every capture on the board instead of continuations from the
+        chain's stack, and the AI could choose one the server rejects.
+        ``rules.serialization.deserialize_game_state`` already did this; the
+        /ai/move request body is parsed by this model directly.
+        """
+        if not isinstance(data, dict):
+            return data
+        pos = data.get("chainCapturePosition")
+        phase = data.get("currentPhase", data.get("current_phase"))
+        if (
+            pos
+            and str(getattr(phase, "value", phase)) == "chain_capture"
+            and not data.get("chainCaptureState")
+            and not data.get("chain_capture_state")
+        ):
+            data = dict(data)
+            data["chainCaptureState"] = {
+                "playerNumber": data.get("currentPlayer", data.get("current_player", 1)),
+                "startPosition": pos,
+                "currentPosition": pos,
+                "segments": [],
+                "availableMoves": [],
+                "visitedPositions": [],
+            }
+        return data
+
+    @model_validator(mode="after")
+    def _check_turn_evidence(self):
+        """Check the versioned snapshot shape. Full replay still verifies its history."""
+        options = self.rules_options or {}
+        rows = self.turn_evidence
+        error = "Invalid turn evidence in saved game"
+        if "departureProtocol" in options and (
+            options["departureProtocol"] != "r185-v1" or options.get("turnProtocol") != "explicit-v2"
+        ):
+            raise ValueError(error)
+        if "turnProtocol" not in options:
+            if rows is not None:
+                raise ValueError(error)
+            return self
+        if options["turnProtocol"] != "explicit-v2":
+            raise ValueError(error)
+        required = self.lps_rounds_required
+        if required < 1 or required != options.get("lpsRoundsRequired", required):
+            raise ValueError("Invalid LPS round count in saved game")
+        active = self.game_status == GameStatus.ACTIVE
+        pending = active and self.current_phase != GamePhase.RING_PLACEMENT
+        if not rows:
+            departed = (options.get("departureProtocol") == "r185-v1" and self.move_history
+                        and self.move_history[-1].type in (MoveType.RESIGN, MoveType.TIMEOUT))
+            if pending or (active and self.move_history and not departed and self.move_history[-1].type != MoveType.SWAP_SIDES):
+                raise ValueError(error)
+            return self
+        if len(rows) > len(self.players) * required + int(pending or not active):
+            raise ValueError(error)
+        mask = (1 << len(self.players)) - 1
+        for i, (actor, start, available, acted, end, following) in enumerate(rows):
+            if (not 1 <= actor <= len(self.players) or not 1 <= start <= mask or not start & (1 << (actor - 1))
+                    or available & ~start or acted not in (0, 1)):
+                raise ValueError(error)
+            if i and rows[i - 1][4:] != (start, available):
+                raise ValueError(error)
+            if end == -1:
+                if following != -1 or i != len(rows)-1 or (active and (not pending or actor != self.current_player)):
+                    raise ValueError(error)
+            elif end & ~start or following & ~end:
+                raise ValueError(error)
+        if pending and rows[-1][4] != -1:
+            raise ValueError(error)
+        return self
+
     id: str
     board_type: BoardType = Field(alias="boardType")
     rng_seed: Optional[int] = Field(None, alias="rngSeed")
@@ -495,6 +574,10 @@ class GameState(BaseModel):
         None,
         alias="lpsConsecutiveExclusivePlayer",
     )
+    # RR-CANON-R172 evidence, present only in explicit-v2 recordings.
+    turn_evidence: Optional[list[tuple[StrictInt, StrictInt, StrictInt, StrictInt, StrictInt, StrictInt]]] = Field(
+        None, alias="turnEvidence"
+    )
     # Optional per-game rules configuration (e.g., swap rule / pie rule).
     # Mirrors the RulesOptions bag in src/shared/types/game.ts; callers
     # currently use this primarily for swapRuleEnabled in 2-player games.
@@ -509,6 +592,30 @@ class GameState(BaseModel):
         default=False,
         alias="pendingLineRewardElimination",
     )
+
+
+def _check_wire_stacks(state: GameState) -> GameState:
+    """Reject contradictory live requests without guessing a stack's direction.
+
+    The server converts TS stacks exactly once. Flipping on an owner mismatch
+    would miss stacks with the same colour at both ends. Leave the separate
+    legacy replay reader free to inspect malformed historical positions.
+    """
+    from ..rules.core import calculate_cap_height
+
+    for key, stack in state.board.stacks.items():
+        rings = stack.rings
+        if (
+            not rings
+            or len(rings) != stack.stack_height
+            or rings[-1] != stack.controlling_player
+            or calculate_cap_height(rings) != stack.cap_height
+        ):
+            raise ValueError(f"Inconsistent stack at {key}: expected bottom-to-top rings and matching heights")
+    return state
+
+
+WireGameState = Annotated[GameState, AfterValidator(_check_wire_stacks)]
 
 
 class AIConfig(BaseModel):
@@ -604,11 +711,15 @@ class AIConfig(BaseModel):
             "enabled subject to model availability and environment flags."
         ),
     )
-    use_incremental_search: bool = Field(
-        default=True,
-        description="When True (default), MinimaxAI uses make/unmake on "
-        "MutableGameState for 10-50x faster search. When False, falls back "
-        "to legacy immutable state cloning via apply_move()."
+    use_incremental_search: Optional[bool] = Field(
+        default=None,
+        description="True: search with make/unmake on MutableGameState "
+        "(fast, but its phase model is simplified: a move ends the turn, so "
+        "chain captures, lines, territory and their costs are not searched). "
+        "False: search with apply_move() (slower, real rules). None: each AI's "
+        "default - minimax, descent and MCTS use apply_move (equal-time wins "
+        "against make/unmake, Dec 2026: level 4 76-44, level 6 15-6, level 7 "
+        "36-21)."
     )
     training_move_sample_limit: Optional[int] = Field(
         default=None,
@@ -945,7 +1056,7 @@ class LineRewardChoiceRequest(BaseModel):
     """
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[GameState] = Field(None, alias="gameState")
+    game_state: Optional[WireGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -982,7 +1093,7 @@ class RingEliminationChoiceRequest(BaseModel):
     """
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[GameState] = Field(None, alias="gameState")
+    game_state: Optional[WireGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1028,7 +1139,7 @@ class RegionOrderChoiceRequest(BaseModel):
     """Request model for AI-backed region order choices."""
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[GameState] = Field(None, alias="gameState")
+    game_state: Optional[WireGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1065,7 +1176,7 @@ class LineOrderChoiceRequest(BaseModel):
     """
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[GameState] = Field(None, alias="gameState")
+    game_state: Optional[WireGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
@@ -1098,7 +1209,7 @@ class CaptureDirectionChoiceRequest(BaseModel):
     """Request model for AI-backed capture direction choices."""
     model_config = ConfigDict(populate_by_name=True)
 
-    game_state: Optional[GameState] = Field(None, alias="gameState")
+    game_state: Optional[WireGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
     difficulty: int = Field(ge=1, le=10, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")

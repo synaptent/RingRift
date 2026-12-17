@@ -1,0 +1,175 @@
+import { prepareRecordedPlayback } from '../../src/client/sandbox/recordedPlayback';
+import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
+import type { LoadableScenario } from '../../src/client/sandbox/scenarioTypes';
+import {
+  buildTestFixtureFromGameState,
+  importScenarioFromFile,
+} from '../../src/client/sandbox/statePersistence';
+import { RecordingError } from '../../src/shared/replay/recordedActions';
+import { reconstructStateAtMove } from '../../src/shared/engine/replayHelpers';
+import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
+import type { BoardType, Move } from '../../src/shared/types/game';
+import { games, toRecord } from '../utils/differentialRecords';
+import { digest } from '../utils/pythonBoardDigest';
+
+function recording(boardType: BoardType) {
+  const game = games.find((g) => g.players === 2 && g.board === boardType)!;
+  const record = toRecord(game);
+  const state = serializeGameState({ ...reconstructStateAtMove(record, 0), gameStatus: 'active' });
+  const scenario: LoadableScenario = {
+    state,
+    boardType,
+    playerCount: 2,
+    source: 'custom',
+    category: 'custom',
+    name: 'Playback',
+    id: 'probe',
+    tags: [],
+    createdAt: '2026-01-01',
+    description: '',
+    selfPlayMeta: {
+      gameId: 'probe',
+      dbPath: 'fixture',
+      totalMoves: game.moves.length,
+      completed: true,
+      winner: record.winner!,
+      rows: game.moves.map((m, i) => ({
+        moveNumber: i,
+        phase: String(m.phase),
+        player: Number(m.player),
+        moveType: String(m.type),
+      })),
+      moves: JSON.parse(JSON.stringify(game.moves)) as Move[],
+    },
+  };
+  return { scenario, game };
+}
+
+it.each(['square8', 'hex8'] as const)(
+  'preserves every %s recorded position and both forced eliminations',
+  (board) => {
+    const { scenario, game } = recording(board);
+    const handler = { requestChoice: jest.fn() };
+    const engine = new ClientSandboxEngine({
+      config: { numPlayers: 2, boardType: board, playerKinds: ['human', 'human'] },
+      interactionHandler: handler,
+    });
+    const timeline = prepareRecordedPlayback(scenario)!;
+    engine.initFromSerializedState(
+      scenario.state,
+      ['human', 'human'],
+      handler,
+      undefined,
+      timeline
+    );
+    expect(engine.getStateAtMoveIndex(0)?.board.stacks.size).toBe(0);
+    for (let i = 0; i < game.moves.length; i++) {
+      const state = engine.getStateAtMoveIndex(i + 1)!;
+      expect(state.moveHistory.length).toBe(i + 1);
+      expect(state.history.length).toBe(i + 1);
+      expect(state.history[i].action.type).toBe(game.moves[i].type);
+      expect([
+        state.currentPlayer,
+        state.currentPhase,
+        state.gameStatus,
+        state.winner ?? null,
+        digest(state),
+      ]).toEqual(game.states[i]);
+    }
+    expect(
+      engine.getGameState().moveHistory.filter((m) => m.type === 'forced_elimination')
+    ).toHaveLength(2);
+    expect(handler.requestChoice).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  'row',
+  'number',
+  'actor',
+  'phase',
+  'type',
+  'payload',
+  'winner',
+  'missing',
+  'extra',
+  'after-end',
+])('rejects %s conflicts before exposing any frames', (kind) => {
+  const { scenario } = recording('hex8');
+  const meta = scenario.selfPlayMeta!;
+  const row = meta.rows![3];
+  const action = meta.moves![3];
+  switch (kind) {
+    case 'row':
+      row.moveNumber++;
+      break;
+    case 'number':
+      action.moveNumber++;
+      break;
+    case 'actor':
+      row.player = 7;
+      break;
+    case 'phase':
+      row.phase = 'movement';
+      break;
+    case 'type':
+      row.moveType = 'forced_elimination';
+      break;
+    case 'payload':
+      meta.moves![0].to = { x: 42, y: 42 };
+      break;
+    case 'winner':
+      meta.winner = 2;
+      break;
+    case 'missing':
+      meta.moves!.pop();
+      break;
+    case 'extra':
+      meta.totalMoves--;
+      break;
+    case 'after-end':
+      meta.rows!.push({ ...row, moveNumber: meta.totalMoves });
+      meta.moves!.push({ ...action, moveNumber: ++meta.totalMoves });
+      break;
+  }
+  expect(() => prepareRecordedPlayback(scenario)).toThrow(RecordingError);
+});
+
+it('keeps an imported mid-turn fixture at its saved position without replaying its own prefix', async () => {
+  const { scenario } = recording('hex8');
+  const after = prepareRecordedPlayback(scenario)!.snapshots[0];
+  const fixture = buildTestFixtureFromGameState(after);
+  const file = { text: async () => JSON.stringify(fixture) } as File;
+  const loaded = await importScenarioFromFile(file);
+  expect(prepareRecordedPlayback(loaded)).toBeUndefined();
+  expect(loaded.state.moveHistory).toHaveLength(1);
+  expect(loaded.state.currentPhase).toBe('movement');
+  expect(loaded.state.mustMoveFromStackKey).toEqual(after.mustMoveFromStackKey);
+});
+
+it.each(['square8', 'hex8'] as const)(
+  'reimports %s recordings with Python optional fields, recovery and forced elimination intact',
+  async (board) => {
+    const { scenario } = recording(board);
+    for (const action of scenario.selfPlayMeta!.moves!) {
+      Object.assign(action, { actualDistance: null, collapsedMarkers: null, formation: null });
+      if (action.to.z === undefined) Object.assign(action.to, { z: null });
+    }
+    const timeline = prepareRecordedPlayback(scenario)!;
+    const fixture = buildTestFixtureFromGameState(timeline.final);
+    const loaded = await importScenarioFromFile({
+      text: async () => JSON.stringify(fixture),
+    } as File);
+    const result = loaded.state;
+    expect(result.moveHistory).toHaveLength(timeline.snapshots.length);
+    expect(result.moveHistory.filter((m) => m.type === 'forced_elimination')).toHaveLength(2);
+    if (board === 'square8') {
+      const recovery = timeline.final.moveHistory.find((m) => m.type === 'recovery_slide')!;
+      expect(result.moveHistory[recovery.moveNumber - 1]).toMatchObject({
+        recoveryMode: recovery.recoveryMode,
+        extractionStacks: recovery.extractionStacks,
+      });
+    }
+    expect(result.winner).toBe(timeline.final.winner);
+  }
+);

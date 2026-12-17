@@ -265,8 +265,10 @@ def parse_batch(
             )
 
     else:
-        # 4-tuple
-        (features, globals_vec, value_targets, policy_targets) = raw_batch[:4]
+        # Extra fields can include value weights. Never silently discard them.
+        if batch_len != 4:
+            raise ValueError(f"Expected 4, 5 or 6 batch fields after removing weights, got {batch_len}")
+        (features, globals_vec, value_targets, policy_targets) = raw_batch
         return BatchData(
             features=features,
             globals_vec=globals_vec,

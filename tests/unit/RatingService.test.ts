@@ -1,3 +1,4 @@
+import { pendingRating } from '../fixtures/pendingRating';
 import { RatingService } from '../../src/server/services/RatingService';
 import { RATING_CONSTANTS } from '../../src/shared/types/user';
 import { getDatabaseClient } from '../../src/server/database/connection';
@@ -342,7 +343,8 @@ describe('RatingService', () => {
           findMany: jest.fn(),
           count: jest.fn(),
         },
-        $transaction: jest.fn(),
+        gameRatingJob: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        $transaction: jest.fn((callback) => callback(mockPrisma)),
       };
       (getDatabaseClient as jest.Mock).mockReturnValue(mockPrisma);
     });
@@ -372,6 +374,20 @@ describe('RatingService', () => {
       );
     });
 
+    it('retries only definite serializable rollbacks including at adapter commit', async () => {
+      mockPrisma.$transaction
+        .mockRejectedValueOnce({
+          name: 'DriverAdapterError',
+          cause: { kind: 'TransactionWriteConflict' },
+        })
+        .mockRejectedValueOnce({ code: 'P2034' });
+      mockPrisma.game.findUnique.mockResolvedValue({ isRated: false });
+      await expect(
+        RatingService.processGameResult('game1', 'player1', ['player1', 'player2'])
+      ).resolves.toEqual([]);
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(3);
+    });
+
     it('should skip unrated games', async () => {
       mockPrisma.game.findUnique.mockResolvedValue({ isRated: false });
 
@@ -388,12 +404,11 @@ describe('RatingService', () => {
     });
 
     it('should update ratings for 2-player win', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult('game1', 'player1', [
         'player1',
@@ -408,12 +423,11 @@ describe('RatingService', () => {
     });
 
     it('should update ratings for 2-player draw', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating(null, 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult('game1', null, ['player1', 'player2']);
 
@@ -424,12 +438,11 @@ describe('RatingService', () => {
     });
 
     it('should filter out null/undefined player IDs', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult('game1', 'player1', [
         'player1',
@@ -442,13 +455,12 @@ describe('RatingService', () => {
     });
 
     it('should handle multiplayer games', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 3));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
         { id: 'player3', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}, {}]);
 
       const results = await RatingService.processGameResult('game1', 'player1', [
         'player1',
@@ -463,7 +475,7 @@ describe('RatingService', () => {
     });
 
     it('should log error and throw on database failure', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockRejectedValue(new Error('Database error'));
 
       await expect(
@@ -492,7 +504,7 @@ describe('RatingService', () => {
     });
 
     it('should warn when some players not found but still process', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       // Only return one player when two are expected
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
@@ -515,7 +527,7 @@ describe('RatingService', () => {
     });
 
     it('should return empty array when neither player found in 2-player game', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockResolvedValue([]);
 
       const results = await RatingService.processGameResult('game1', 'player1', [
@@ -531,12 +543,11 @@ describe('RatingService', () => {
     });
 
     it('should update ratings when player2 wins 2-player game', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player2', 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       const results = await RatingService.processGameResult('game1', 'player2', [
         'player1',
@@ -553,13 +564,12 @@ describe('RatingService', () => {
     });
 
     it('should handle multiplayer with no clear winner (null winnerId)', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating(null, 3));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
         { id: 'player3', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}, {}]);
 
       const results = await RatingService.processGameResult('game1', null, [
         'player1',
@@ -572,7 +582,7 @@ describe('RatingService', () => {
     });
 
     it('should handle non-Error thrown in processGameResult catch block', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       mockPrisma.user.findMany.mockRejectedValue('String error thrown');
 
       await expect(
@@ -991,18 +1001,18 @@ describe('RatingService', () => {
           findMany: jest.fn(),
           count: jest.fn(),
         },
-        $transaction: jest.fn(),
+        gameRatingJob: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        $transaction: jest.fn((callback) => callback(mockPrisma)),
       };
       (getDatabaseClient as jest.Mock).mockReturnValue(mockPrisma);
     });
 
     it('should update ratings when player2 wins (covers else branch)', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player2', 2));
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
       ]);
-      mockPrisma.$transaction.mockResolvedValue([{}, {}]);
 
       // player2 wins (winnerId is player2, not player1)
       const results = await RatingService.processGameResult('game1', 'player2', [
@@ -1020,7 +1030,7 @@ describe('RatingService', () => {
     });
 
     it('should warn when some players not found', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       // Return only 1 player when 2 expected
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },
@@ -1043,7 +1053,7 @@ describe('RatingService', () => {
     });
 
     it('should return empty array when player1 not found in 2-player game', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       // Return player2 but not player1
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player2', rating: 1200, gamesPlayed: 10 },
@@ -1064,7 +1074,7 @@ describe('RatingService', () => {
     });
 
     it('should return empty array when player2 not found in 2-player game', async () => {
-      mockPrisma.game.findUnique.mockResolvedValue({ isRated: true });
+      mockPrisma.game.findUnique.mockResolvedValue(pendingRating('player1', 2));
       // Return player1 but not player2
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'player1', rating: 1200, gamesPlayed: 10 },

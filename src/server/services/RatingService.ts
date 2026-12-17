@@ -1,3 +1,7 @@
+import { serializableWrite } from '../database/serializableWrite';
+import type { GameResult } from '../../shared/types/game';
+import { readGameSnapshot } from './replayMetadata';
+import { ratedParticipants, ratingSeats } from './ratingEligibility';
 import { RATING_CONSTANTS } from '../../shared/types/user';
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
@@ -196,15 +200,7 @@ export class RatingService {
     winnerId: string | null,
     playerIds: string[]
   ): Promise<RatingUpdateResult[]> {
-    const prisma = getDatabaseClient();
-    if (!prisma) {
-      logger.warn('Database not available for rating update', { gameId });
-      return [];
-    }
-
-    // Filter out null/undefined player IDs
-    const validPlayerIds = playerIds.filter((id): id is string => !!id);
-
+    const validPlayerIds = playerIds.filter(Boolean);
     if (validPlayerIds.length < 2) {
       logger.warn('Not enough players for rating update', {
         gameId,
@@ -212,225 +208,138 @@ export class RatingService {
       });
       return [];
     }
+    return this.consumeJob(gameId, { winnerId, playerIds: validPlayerIds });
+  }
 
-    try {
-      // Check if game is rated
-      const game = await prisma.game.findUnique({
-        where: { id: gameId },
-        select: { isRated: true },
-      });
-
-      if (!game?.isRated) {
-        logger.info('Skipping rating update for unrated game', { gameId });
-        return [];
-      }
-
-      // Fetch current ratings for all players
-      const players = await prisma.user.findMany({
-        where: { id: { in: validPlayerIds } },
-        select: { id: true, rating: true, gamesPlayed: true },
-      });
-
-      if (players.length !== validPlayerIds.length) {
-        logger.warn('Some players not found for rating update', {
+  /** Retry one bounded batch on startup and periodically. A broken record
+   * must not monopolise the front of the queue. Multiple hosts may race. */
+  static async retryPendingRatings(): Promise<number> {
+    const db = getDatabaseClient();
+    if (!db) return 0;
+    const jobs = await db.gameRatingJob.findMany({
+      where: { availableAt: { lte: new Date() } },
+      orderBy: [{ availableAt: 'asc' }, { gameId: 'asc' }],
+      take: 25,
+      select: { gameId: true },
+    });
+    let count = 0;
+    for (const { gameId } of jobs) {
+      try {
+        if ((await this.consumeJob(gameId)).length) {
+          count++;
+          continue;
+        }
+      } catch (error) {
+        logger.error('Pending rating attempt failed', {
           gameId,
-          expected: validPlayerIds.length,
-          found: players.length,
+          error: error instanceof Error ? error.message : String(error),
         });
       }
+      // No-op if another host already committed this game.
+      await db.gameRatingJob.updateMany({
+        where: { gameId },
+        data: { availableAt: new Date(Date.now() + 60000) },
+      });
+    }
+    return count;
+  }
 
-      const results: RatingUpdateResult[] = [];
-
-      if (validPlayerIds.length === 2) {
-        // 2-player game: direct head-to-head calculation
-        const [player1Id, player2Id] = validPlayerIds;
-        const player1 = players.find((p) => p.id === player1Id);
-        const player2 = players.find((p) => p.id === player2Id);
-
-        if (!player1 || !player2) {
-          logger.error('Players not found for rating update', { gameId, player1Id, player2Id });
+  private static async consumeJob(
+    gameId: string,
+    expected?: { winnerId: string | null; playerIds: string[] }
+  ): Promise<RatingUpdateResult[]> {
+    const db = getDatabaseClient();
+    if (!db) {
+      logger.warn('Database not available for rating update', { gameId });
+      return [];
+    }
+    try {
+      return await serializableWrite(db, async (tx) => {
+        const game = await tx.game.findUnique({
+          where: { id: gameId },
+          select: {
+            ...ratingSeats,
+            status: true,
+            winnerId: true,
+            gameState: true,
+            ratingJob: { select: { gameId: true } },
+          },
+        });
+        if (!game?.isRated) {
+          logger.info('Skipping rating update for unrated game', { gameId });
           return [];
         }
-
-        // Determine scores
-        let player1Score: number;
-        let player2Score: number;
-
-        if (winnerId === null) {
-          // Draw
-          player1Score = 0.5;
-          player2Score = 0.5;
-        } else if (winnerId === player1Id) {
-          player1Score = 1;
-          player2Score = 0;
-        } else {
-          player1Score = 0;
-          player2Score = 1;
-        }
-
-        // Calculate new ratings
-        const k1 = this.getKFactor(player1.gamesPlayed);
-        const k2 = this.getKFactor(player2.gamesPlayed);
-
-        const expected1 = this.calculateExpectedScore(player1.rating, player2.rating);
-        const expected2 = this.calculateExpectedScore(player2.rating, player1.rating);
-
-        const newRating1 = this.calculateNewRating(player1.rating, expected1, player1Score, k1);
-        const newRating2 = this.calculateNewRating(player2.rating, expected2, player2Score, k2);
-
-        // Update players in database
-        const player1Data: {
-          rating: number;
-          gamesPlayed: { increment: number };
-          gamesWon?: { increment: number };
-        } = {
-          rating: newRating1,
-          gamesPlayed: { increment: 1 },
-        };
-        if (winnerId === player1Id) {
-          player1Data.gamesWon = { increment: 1 };
-        }
-
-        const player2Data: {
-          rating: number;
-          gamesPlayed: { increment: number };
-          gamesWon?: { increment: number };
-        } = {
-          rating: newRating2,
-          gamesPlayed: { increment: 1 },
-        };
-        if (winnerId === player2Id) {
-          player2Data.gamesWon = { increment: 1 };
-        }
-
-        await prisma.$transaction([
-          prisma.user.update({
-            where: { id: player1Id },
-            data: player1Data,
-          }),
-          prisma.user.update({
-            where: { id: player2Id },
-            data: player2Data,
-          }),
-          // Create rating history entries
-          prisma.ratingHistory.create({
-            data: {
-              userId: player1Id,
-              gameId: gameId,
-              oldRating: player1.rating,
-              newRating: newRating1,
-              change: newRating1 - player1.rating,
-            },
-          }),
-          prisma.ratingHistory.create({
-            data: {
-              userId: player2Id,
-              gameId: gameId,
-              oldRating: player2.rating,
-              newRating: newRating2,
-              change: newRating2 - player2.rating,
-            },
-          }),
-        ]);
-
-        results.push(
-          {
-            playerId: player1Id,
-            oldRating: player1.rating,
-            newRating: newRating1,
-            change: newRating1 - player1.rating,
-          },
-          {
-            playerId: player2Id,
-            oldRating: player2.rating,
-            newRating: newRating2,
-            change: newRating2 - player2.rating,
-          }
-        );
-
-        logger.info('Ratings updated for 2-player game', {
-          gameId,
-          player1: {
-            id: player1Id,
-            old: player1.rating,
-            new: newRating1,
-            change: newRating1 - player1.rating,
-          },
-          player2: {
-            id: player2Id,
-            old: player2.rating,
-            new: newRating2,
-            change: newRating2 - player2.rating,
-          },
-        });
-      } else {
-        // Multiplayer game (3-4 players): use multiplayer rating calculation
-        // Assign ranks based on winner
-        const playersWithRanks = players.map((p) => ({
-          id: p.id,
-          rating: p.rating,
-          gamesPlayed: p.gamesPlayed,
-          rank: p.id === winnerId ? 1 : 2, // Winner gets rank 1, all others rank 2
-        }));
-
-        const newRatings = this.calculateMultiplayerRatings(playersWithRanks);
-
-        // Build update transactions for users
-        const userUpdates = players.map((player) => {
-          const newRating = newRatings.get(player.id) ?? player.rating;
-          const updateData: {
-            rating: number;
-            gamesPlayed: { increment: number };
-            gamesWon?: { increment: number };
-          } = {
-            rating: newRating,
-            gamesPlayed: { increment: 1 },
-          };
-          if (player.id === winnerId) {
-            updateData.gamesWon = { increment: 1 };
-          }
-          return prisma.user.update({
-            where: { id: player.id },
-            data: updateData,
-          });
-        });
-
-        // Build rating history entries
-        const historyCreates = players.map((player) => {
-          const newRating = newRatings.get(player.id) ?? player.rating;
-          return prisma.ratingHistory.create({
-            data: {
-              userId: player.id,
-              gameId: gameId,
-              oldRating: player.rating,
-              newRating: newRating,
-              change: newRating - player.rating,
-            },
-          });
-        });
-
-        await prisma.$transaction([...userUpdates, ...historyCreates]);
-
-        // Build results
-        for (const player of players) {
-          const newRating = newRatings.get(player.id) ?? player.rating;
-          results.push({
-            playerId: player.id,
-            oldRating: player.rating,
-            newRating,
-            change: newRating - player.rating,
-          });
-        }
-
-        logger.info('Ratings updated for multiplayer game', {
-          gameId,
-          playerCount: players.length,
+        if (game.status !== 'completed' || !game.ratingJob) return [];
+        const { winnerId } = game;
+        const snapshot = readGameSnapshot(game.gameState);
+        const ids = ratedParticipants(
+          game,
           winnerId,
-          updates: results,
+          snapshot,
+          snapshot.result as GameResult | undefined
+        );
+        if (
+          !ids ||
+          (expected &&
+            (expected.winnerId !== winnerId ||
+              expected.playerIds.length !== ids.length ||
+              !ids.every((id) => expected.playerIds.includes(id))))
+        ) {
+          logger.error('Invalid rating roster or outcome', { gameId });
+          return [];
+        }
+        if (await tx.ratingHistory.count({ where: { gameId } })) {
+          logger.error('Unexpected pre-existing history on pending rating', { gameId });
+          return [];
+        }
+        const players = await tx.user.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, rating: true, gamesPlayed: true },
+          orderBy: { id: 'asc' },
         });
-      }
-
-      return results;
+        if (players.length !== ids.length) {
+          logger.warn('Some players not found for rating update', {
+            gameId,
+            expected: ids.length,
+            found: players.length,
+          });
+          logger.error('Players not found for rating update', { gameId });
+          return [];
+        }
+        // Claim and write in the same serializable transaction. If any
+        // write fails the job remains visible, with no partial counters.
+        const claim = await tx.gameRatingJob.deleteMany({ where: { gameId } });
+        if (claim.count !== 1) return [];
+        // With two players the pairwise Elo sum contains one opponent
+        // and divides K by one, exactly the direct formula.
+        const next = this.calculateMultiplayerRatings(
+          players.map((player) => ({ ...player, rank: player.id === winnerId ? 1 : 2 }))
+        );
+        const results: RatingUpdateResult[] = [];
+        for (const player of players) {
+          const newRating = next.get(player.id)!;
+          const change = newRating - player.rating;
+          await tx.user.update({
+            where: { id: player.id },
+            data: {
+              rating: newRating,
+              gamesPlayed: { increment: 1 },
+              ...(winnerId === player.id && { gamesWon: { increment: 1 } }),
+            },
+          });
+          await tx.ratingHistory.create({
+            data: {
+              gameId,
+              userId: player.id,
+              oldRating: player.rating,
+              newRating,
+              change,
+            },
+          });
+          results.push({ playerId: player.id, oldRating: player.rating, newRating, change });
+        }
+        return results.sort((a, b) => ids.indexOf(a.playerId) - ids.indexOf(b.playerId));
+      });
     } catch (error) {
       logger.error('Failed to process game result for ratings', {
         gameId,

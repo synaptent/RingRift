@@ -397,8 +397,9 @@ describe('GameHUD', () => {
     // Elimination tooltip
     fireEvent.mouseEnter(eliminationTrigger);
     let tooltip = screen.getByRole('tooltip');
-    expect(tooltip).toHaveTextContent(/How to eliminate rings/i);
-    expect(tooltip).toHaveTextContent(/Move onto a marker/i);
+    expect(tooltip).toHaveTextContent(/How rings get eliminated/i);
+    expect(tooltip).toHaveTextContent(/Landing on a marker eliminates the top ring/i);
+    expect(tooltip).toHaveTextContent(/whatever its colour/i);
     expect(tooltip).toHaveTextContent(/Forced elimination/i);
     fireEvent.mouseLeave(eliminationTrigger);
     expect(screen.queryByRole('tooltip')).toBeNull();

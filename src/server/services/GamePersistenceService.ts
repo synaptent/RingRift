@@ -1,3 +1,4 @@
+import { serializableWrite } from '../database/serializableWrite';
 import {
   Prisma,
   Game as PrismaGame,
@@ -6,25 +7,91 @@ import {
   GameStatus as PrismaGameStatus,
   BoardType as PrismaBoardType,
 } from '@prisma/client';
+import type { AIFallbackMeta } from '../../shared/types/websocket';
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
+import { matchesCheckpoint } from './checkpointHash';
+import { hashGameStateSHA256 } from '../../shared/engine/core';
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
 import {
   Move,
   MoveType,
   GameState,
-  Position,
   BoardType,
   TimeControl,
   GameResult,
   GameStatus,
-  RingStack,
-  CaptureType,
-  LineInfo,
-  Territory,
 } from '../../shared/types/game';
+import { ratedParticipants, ratingSeats } from './ratingEligibility';
 import { RatingService, RatingUpdateResult } from './RatingService';
 import { getDisplayUsername, isDeletedUserUsername } from '../routes/user';
+
+import { buildGameRecordFields } from './GameRecordRepository';
+
+export interface RestartClock {
+  checkpoint: number;
+  playerId: string;
+  playerNumber: number;
+  timeRemaining: number;
+}
+
+// A host may still have the same moves but a balance from before a restart.
+function assertRestartClock(saved: unknown, expected: RestartClock | undefined): void {
+  if (!isDeepStrictEqual(saved, expected)) throw new Error('Stale restart clock');
+}
+
+export interface PendingOpponentDecision {
+  checkpoint: number;
+  playerId: string;
+  offer: AIFallbackMeta & { offerId: string; hostId: string };
+}
+
+// A stale host can still have the right action count but a different
+// prefix. Modern checkpoints carry the exact moves as well as a board hash.
+// Compare JSON values so Date and absent optional properties round-trip.
+function assertCurrentPrefix(
+  saved: { _checkpoint?: unknown; moveHistory?: unknown },
+  history: readonly Move[] | undefined
+): void {
+  if (saved._checkpoint === undefined) return;
+  if (
+    !history ||
+    saved._checkpoint !== history.length ||
+    (saved.moveHistory !== undefined &&
+      !isDeepStrictEqual(saved.moveHistory, JSON.parse(JSON.stringify(history))))
+  ) {
+    throw new Error('Stale game history at checkpoint');
+  }
+}
+
+// Human games are evaluation holdouts, including wins. Completion must
+// never feed the same moves back to the online training endpoint.
+function completedRecord(state: GameState, result: GameResult) {
+  const human = state.players.find((p) => p.type === 'human');
+  const ai = state.players.find((p) => p.type === 'ai');
+  const hasLocal = state.players.some(
+    (p) => p.type === 'ai' && p.aiProfile?.mode === 'local_heuristic'
+  );
+  const aiDifficulty = ai?.aiDifficulty ?? ai?.aiProfile?.difficulty;
+  return buildGameRecordFields(
+    state,
+    result.reason === 'game_completed' ? 'draw' : result.reason,
+    result.finalScore,
+    {
+      source: human && ai ? 'human_vs_ai' : 'online_game',
+      tags: [state.isRated ? 'rated' : 'unrated', ...(hasLocal ? ['local_opponent'] : [])],
+      ...((human || hasLocal) && { eligibleForTraining: false }),
+      ...(human &&
+        ai && {
+          humanPlayer: human.playerNumber,
+          humanWon: result.winner === human.playerNumber,
+          ...(!hasLocal && aiDifficulty != null && { aiDifficulty }),
+          ...(!hasLocal && ai.aiProfile?.aiType && { aiType: ai.aiProfile.aiType }),
+        }),
+    }
+  );
+}
 
 /**
  * Configuration for creating a new game in the database
@@ -111,11 +178,140 @@ export interface SaveMoveData {
  * - Rich move data is stored in the moveData JSON field
  */
 export class GamePersistenceService {
+  /** Preserve elapsed time at a clean stop, without appending a move or
+   * overwriting the immutable last-move snapshot. The next move consumes it. */
+  static async saveRestartClock(
+    gameId: string,
+    state: GameState,
+    clock: RestartClock,
+    previous?: RestartClock
+  ): Promise<void> {
+    const prisma = getDatabaseClient();
+    if (!prisma) throw new Error('Database not available');
+    const actor = state.players.find((p) => p.playerNumber === state.currentPlayer);
+    if (
+      !actor ||
+      actor.type !== 'human' ||
+      actor.id !== clock.playerId ||
+      actor.playerNumber !== clock.playerNumber ||
+      state.gameStatus !== 'active' ||
+      state.moveHistory.length !== clock.checkpoint ||
+      !Number.isFinite(clock.timeRemaining) ||
+      clock.timeRemaining < 0 ||
+      clock.timeRemaining > actor.timeRemaining
+    )
+      throw new Error('Invalid clock at shutdown');
+    await serializableWrite(prisma, async (tx) => {
+      const game = await tx.game.findUniqueOrThrow({
+        where: { id: gameId },
+        select: {
+          status: true,
+          gameState: true,
+          player1Id: true,
+          player2Id: true,
+          player3Id: true,
+          player4Id: true,
+        },
+      });
+      const saved =
+        typeof game.gameState === 'string' ? JSON.parse(game.gameState) : (game.gameState ?? {});
+      const last = await tx.move.findFirst({
+        where: { gameId },
+        orderBy: { moveNumber: 'desc' },
+        select: { moveNumber: true },
+      });
+      if (
+        game.status !== 'active' ||
+        saved._pendingAI ||
+        saved.result ||
+        (last?.moveNumber ?? 0) !== clock.checkpoint ||
+        ![game.player1Id, game.player2Id, game.player3Id, game.player4Id].includes(clock.playerId)
+      ) {
+        throw new Error('Stale game at clock save');
+      }
+      assertCurrentPrefix(saved, state.moveHistory);
+      if (isDeepStrictEqual(saved._restartClock, clock)) return;
+      assertRestartClock(saved._restartClock, previous);
+      await tx.game.update({
+        where: {
+          id: gameId,
+          status: 'active',
+          gameState: { equals: game.gameState ?? Prisma.JsonNull },
+        },
+        data: { gameState: JSON.stringify({ ...saved, _restartClock: clock }) },
+      });
+    });
+  }
+
+  /** An opponent choice is not a rules move. Save it at the existing move
+   * boundary so a restart can neither retry nor substitute on the host's behalf. */
+  static async saveOpponentDecision(
+    gameId: string,
+    pending: PendingOpponentDecision,
+    action: 'offer' | 'retry' | 'local'
+  ): Promise<void> {
+    const prisma = getDatabaseClient();
+    if (!prisma) throw new Error('Database not available');
+    const { checkpoint, playerId, offer } = pending;
+    await serializableWrite(prisma, async (tx) => {
+      const game = await tx.game.findUniqueOrThrow({
+        where: { id: gameId },
+        select: { status: true, player1Id: true, gameState: true },
+      });
+      const metadata =
+        typeof game.gameState === 'string' ? JSON.parse(game.gameState) : (game.gameState ?? {});
+      const last = await tx.move.findFirst({
+        where: { gameId },
+        orderBy: { moveNumber: 'desc' },
+        select: { moveNumber: true },
+      });
+      const calibration = metadata.calibration?.isCalibrationGame === true;
+      if (
+        game.status !== 'active' ||
+        !game.player1Id ||
+        game.player1Id !== offer.hostId ||
+        (last?.moveNumber ?? 0) !== checkpoint ||
+        (metadata._checkpoint !== undefined && metadata._checkpoint !== checkpoint) ||
+        metadata._localOpponents?.includes(playerId) ||
+        Boolean(offer.retryOnly) !== calibration ||
+        (calibration && action === 'local') ||
+        (action === 'offer'
+          ? metadata._pendingAI !== undefined
+          : !isDeepStrictEqual(metadata._pendingAI, pending))
+      ) {
+        throw new Error('Stale or invalid opponent decision');
+      }
+      const updated = { ...metadata };
+      if (action === 'offer') updated._pendingAI = pending;
+      else delete updated._pendingAI;
+      if (action === 'local') {
+        updated._localOpponents = [...(metadata._localOpponents ?? []), playerId];
+        updated._opponentChanges = [
+          ...(metadata._opponentChanges ?? []),
+          {
+            afterMove: checkpoint,
+            playerId,
+            playerNumber: offer.playerNumber,
+            aiTier: offer.aiTier,
+            reason: offer.reason,
+          },
+        ];
+      }
+      await tx.game.update({
+        where: { id: gameId, status: 'active' },
+        data: { gameState: JSON.stringify(updated) },
+      });
+    });
+  }
+
   /**
    * Create a new game record in the database
    */
-  static async createGame(config: CreateGameConfig): Promise<string> {
-    const prisma = getDatabaseClient();
+  static async createGame(
+    config: CreateGameConfig,
+    transaction?: Prisma.TransactionClient
+  ): Promise<string> {
+    const prisma = transaction ?? getDatabaseClient();
     if (!prisma) {
       throw new Error('Database not available');
     }
@@ -154,6 +350,142 @@ export class GamePersistenceService {
       });
       throw error;
     }
+  }
+
+  private static moveRows(gameId: string, moves: SaveMoveData[], start: number) {
+    return moves.map(({ playerId, move, moveNumber }, i) => {
+      if (moveNumber !== start + i + 1 || move.moveNumber !== moveNumber) {
+        throw new Error('Non-contiguous move sequence');
+      }
+      return {
+        gameId,
+        playerId,
+        moveNumber,
+        timestamp: move.timestamp,
+        moveType: this.mapMoveType(move.type),
+        position: JSON.parse(JSON.stringify({ from: move.from, to: move.to })),
+        moveData: JSON.parse(JSON.stringify(this.serializeMoveData(move))),
+      };
+    });
+  }
+
+  static async insertReplayMoves(
+    tx: Prisma.TransactionClient,
+    gameId: string,
+    playerId: string,
+    history: Move[]
+  ): Promise<void> {
+    const moves = history.map((move) => ({ gameId, playerId, moveNumber: move.moveNumber, move }));
+    const { count } = await tx.move.createMany({ data: this.moveRows(gameId, moves, 0) });
+    if (count !== history.length) throw new Error('Incomplete replay import');
+  }
+
+  /** Commit the entire engine transition, including decisions and forced actions.
+   * A retry may repeat the identical batch, never overwrite a different history.
+   */
+  static async commitTurn(
+    gameId: string,
+    moves: SaveMoveData[],
+    state: GameState,
+    internalState: unknown,
+    localOpponents: string[],
+    result?: GameResult,
+    restartClock?: RestartClock
+  ): Promise<void> {
+    const prisma = getDatabaseClient();
+    if (!prisma) throw new Error('Database not available');
+    if (!moves.length) throw new Error('Empty turn');
+    const start = state.moveHistory.length - moves.length;
+    const rows = this.moveRows(gameId, moves, start);
+    const snapshot = JSON.parse(this.serializeGameState(state));
+    const winnerId =
+      state.players.find((p) => p.type === 'human' && p.playerNumber === result?.winner)?.id ??
+      null;
+    const committed = await serializableWrite(prisma, async (tx) => {
+      const existing = await tx.game.findUniqueOrThrow({
+        where: { id: gameId },
+        select: {
+          gameState: true,
+          status: true,
+          ...ratingSeats,
+          winnerId: true,
+          ratingJob: { select: { gameId: true } },
+        },
+      });
+      const metadata =
+        typeof existing.gameState === 'string'
+          ? JSON.parse(existing.gameState)
+          : (existing.gameState ?? {});
+      const participants = result
+        ? ratedParticipants(existing, winnerId, metadata, result, state)
+        : undefined;
+      const last = await tx.move.findFirst({
+        where: { gameId },
+        orderBy: { moveNumber: 'desc' },
+      });
+      const cursor = last?.moveNumber ?? 0;
+      if (cursor === state.moveHistory.length) {
+        const saved = await tx.move.findMany({
+          where: { gameId, moveNumber: { gt: start } },
+          orderBy: { moveNumber: 'asc' },
+        });
+        if (
+          saved.length === rows.length &&
+          rows.every(
+            (row, i) =>
+              saved[i].playerId === row.playerId &&
+              isDeepStrictEqual(saved[i].moveData, row.moveData)
+          ) &&
+          matchesCheckpoint(metadata, state) &&
+          metadata._checkpoint === cursor &&
+          existing.status === (result ? 'completed' : 'active') &&
+          (!result || existing.winnerId === winnerId) &&
+          isDeepStrictEqual(
+            metadata.result,
+            result ? JSON.parse(JSON.stringify(result)) : undefined
+          )
+        )
+          return existing.ratingJob ? participants : undefined;
+        throw new Error('Conflicting turn retry');
+      }
+      if (cursor !== start || existing.status !== 'active') throw new Error('Stale turn');
+      assertCurrentPrefix(metadata, state.moveHistory.slice(0, start));
+      assertRestartClock(metadata._restartClock, restartClock);
+      if (
+        metadata._pendingAI ||
+        metadata._localOpponents?.some((id: string) => !localOpponents.includes(id))
+      ) {
+        throw new Error('Opponent choice changed before turn commit');
+      }
+      const { count } = await tx.move.createMany({ data: rows });
+      if (count !== rows.length) throw new Error('Incomplete turn');
+      await tx.game.update({
+        where: { id: gameId },
+        data: {
+          gameState: JSON.stringify({
+            ...snapshot,
+            aiOpponents: metadata.aiOpponents,
+            calibration: metadata.calibration,
+            rulesOptions: metadata.rulesOptions ?? snapshot.rulesOptions,
+            _internalState: internalState,
+            _stateHashVersion: 2,
+            _stateHash: hashGameStateSHA256(state),
+            _checkpoint: state.moveHistory.length,
+            _localOpponents: localOpponents,
+            _opponentChanges: metadata._opponentChanges,
+            result,
+          }),
+          ...(result && {
+            status: 'completed',
+            ...completedRecord(state, result),
+            winnerId,
+            ...(participants && { ratingJob: { create: {} } }),
+          }),
+        },
+      });
+      return participants;
+    });
+    if (committed) await this.applyRatings(gameId, winnerId, committed);
   }
 
   /**
@@ -353,7 +685,8 @@ export class GamePersistenceService {
     gameId: string,
     winnerId: string | null,
     finalState?: GameState,
-    result?: GameResult
+    result?: GameResult,
+    restartClock?: RestartClock
   ): Promise<{ ratingUpdates?: RatingUpdateResult[] }> {
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -361,16 +694,14 @@ export class GamePersistenceService {
     }
 
     try {
-      // First fetch the game to get player IDs and rated status
       const existingGame = await prisma.game.findUnique({
         where: { id: gameId },
         select: {
-          player1Id: true,
-          player2Id: true,
-          player3Id: true,
-          player4Id: true,
-          isRated: true,
+          ...ratingSeats,
           gameState: true,
+          status: true,
+          winnerId: true,
+          ratingJob: { select: { gameId: true } },
         },
       });
 
@@ -378,27 +709,61 @@ export class GamePersistenceService {
         throw new Error(`Game not found: ${gameId}`);
       }
 
+      const parsedState =
+        typeof existingGame.gameState === 'string'
+          ? JSON.parse(existingGame.gameState)
+          : (existingGame.gameState ?? {});
+      const participants = ratedParticipants(
+        existingGame,
+        winnerId,
+        parsedState,
+        result,
+        finalState
+      );
+      if (existingGame.status === 'completed') {
+        if (
+          existingGame.winnerId === winnerId &&
+          isDeepStrictEqual(
+            parsedState.result,
+            result ? JSON.parse(JSON.stringify(result)) : undefined
+          )
+        )
+          return existingGame.ratingJob && participants
+            ? this.applyRatings(gameId, winnerId, participants)
+            : {};
+        throw new Error('Conflicting game completion');
+      }
+
+      assertCurrentPrefix(parsedState, finalState?.moveHistory);
+      assertRestartClock(parsedState._restartClock, restartClock);
       const updateData: Prisma.GameUpdateInput = {
         status: 'completed' as PrismaGameStatus,
         ...(winnerId && { winner: { connect: { id: winnerId } } }),
+        ...(participants && { ratingJob: { create: {} } }),
         endedAt: new Date(),
         updatedAt: new Date(),
       };
 
-      if (finalState) {
+      if (finalState && result) {
+        Object.assign(updateData, completedRecord(finalState, result));
+      } else if (finalState) {
         updateData.finalState = this.serializeGameState(finalState);
       }
-
-      if (result) {
-        // gameState is a Prisma Json field - it's already deserialized to an object
-        const existingState = existingGame?.gameState;
-        const parsedState =
-          typeof existingState === 'string' ? JSON.parse(existingState) : existingState || {};
-        updateData.gameState = JSON.stringify({ ...parsedState, result });
-      }
-
+      if (result)
+        updateData.gameState = JSON.stringify({
+          ...parsedState,
+          _pendingAI: undefined,
+          _restartClock: undefined,
+          result,
+        });
       await prisma.game.update({
-        where: { id: gameId },
+        // Include the exact stored JSON in the update. Even a consent
+        // change without a new move must invalidate this read.
+        where: {
+          id: gameId,
+          status: 'active',
+          gameState: { equals: existingGame.gameState ?? Prisma.JsonNull },
+        },
         data: updateData,
       });
 
@@ -409,57 +774,32 @@ export class GamePersistenceService {
         isRated: existingGame.isRated,
       });
 
-      // Process rating updates for rated games. Abandonment-without-winner in
-      // rated games is treated as a non-competitive termination and MUST NOT
-      // change ratings (P18.3-1 §4.3), even though the game row itself may
-      // still be marked isRated=true for auditing.
-      let ratingUpdates: RatingUpdateResult[] | undefined;
-      if (existingGame.isRated) {
-        const reason = result?.reason;
-        const skipForAbandonmentDraw = reason === 'abandonment' && !winnerId;
-
-        if (!skipForAbandonmentDraw) {
-          const playerIds = [
-            existingGame.player1Id,
-            existingGame.player2Id,
-            existingGame.player3Id,
-            existingGame.player4Id,
-          ].filter((id): id is string => !!id);
-
-          if (playerIds.length >= 2) {
-            try {
-              ratingUpdates = await RatingService.processGameResult(gameId, winnerId, playerIds);
-              logger.info('Ratings updated after game completion', {
-                gameId,
-                updates: ratingUpdates,
-              });
-            } catch (ratingError) {
-              // Log but don't fail the game completion if rating update fails
-              logger.error('Failed to update ratings after game completion', {
-                gameId,
-                error: ratingError instanceof Error ? ratingError.message : String(ratingError),
-              });
-            }
-          }
-        } else {
-          logger.info('Skipping rating update for abandonment without winner', {
-            gameId,
-            reason,
-          });
-        }
-      }
-
-      // Only include ratingUpdates in result if defined
-      if (ratingUpdates) {
-        return { ratingUpdates };
-      }
-      return {};
+      return participants ? this.applyRatings(gameId, winnerId, participants) : {};
     } catch (error) {
       logger.error('Failed to finish game', {
         gameId,
         error: error instanceof Error ? error.message : String(error),
       });
       throw error;
+    }
+  }
+
+  // Enqueue in the same write as the result. A worker can recover after
+  // any failure here, including a process exit before the first attempt.
+  private static async applyRatings(
+    gameId: string,
+    winnerId: string | null,
+    playerIds: string[]
+  ): Promise<{ ratingUpdates?: RatingUpdateResult[] }> {
+    try {
+      const ratingUpdates = await RatingService.processGameResult(gameId, winnerId, playerIds);
+      return ratingUpdates?.length ? { ratingUpdates } : {};
+    } catch (error) {
+      logger.error('Failed to update ratings after game completion', {
+        gameId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return {};
     }
   }
 
@@ -754,120 +1094,48 @@ export class GamePersistenceService {
    * Serialize a Move to rich moveData JSON
    */
   private static serializeMoveData(move: Move): Record<string, unknown> {
-    // Include all relevant move properties for replay
-    const base: Record<string, unknown> = {
-      id: move.id,
-      type: move.type,
-      player: move.player,
-      from: move.from,
-      to: move.to,
-      thinkTime: move.thinkTime,
-      moveNumber: move.moveNumber,
-      // Optional fields
-      ...(move.buildAmount !== undefined && { buildAmount: move.buildAmount }),
-      ...(move.placedOnStack !== undefined && { placedOnStack: move.placedOnStack }),
-      ...(move.placementCount !== undefined && { placementCount: move.placementCount }),
-      ...(move.stackMoved && { stackMoved: move.stackMoved }),
-      ...(move.minimumDistance !== undefined && { minimumDistance: move.minimumDistance }),
-      ...(move.actualDistance !== undefined && { actualDistance: move.actualDistance }),
-      ...(move.markerLeft && { markerLeft: move.markerLeft }),
-      ...(move.captureType && { captureType: move.captureType }),
-      ...(move.captureTarget && { captureTarget: move.captureTarget }),
-      ...(move.capturedStacks && { capturedStacks: move.capturedStacks }),
-      ...(move.captureChain && { captureChain: move.captureChain }),
-      ...(move.overtakenRings && { overtakenRings: move.overtakenRings }),
-      ...(move.formedLines && { formedLines: move.formedLines }),
-      ...(move.collapsedMarkers && { collapsedMarkers: move.collapsedMarkers }),
-      ...(move.claimedTerritory && { claimedTerritory: move.claimedTerritory }),
-      ...(move.disconnectedRegions && { disconnectedRegions: move.disconnectedRegions }),
-      ...(move.eliminatedRings && { eliminatedRings: move.eliminatedRings }),
-      ...(move.eliminationFromStack && { eliminationFromStack: move.eliminationFromStack }),
-    };
-
-    // Persist any attached decision auto-resolve metadata when present.
-    // This is used by the /games/:gameId/history HTTP route to surface
-    // autoResolved badges in the history UI without requiring a schema
-    // migration (the data lives entirely inside moveData JSON).
-    const moveWithMeta = move as Move & { decisionAutoResolved?: unknown };
-    if (moveWithMeta.decisionAutoResolved) {
-      base.decisionAutoResolved = moveWithMeta.decisionAutoResolved;
-    }
-
-    return base;
+    // Keep canonical decision fields, including future optional move metadata.
+    return { ...move };
   }
 
   /**
    * Deserialize a database move record to domain Move
    */
-  private static deserializeMove(dbMove: PrismaMove): Move {
-    const moveData = (dbMove as { moveData?: unknown }).moveData as Record<string, unknown> | null;
-    const position = dbMove.position as { from?: Position; to?: Position } | null;
-
-    // If we have rich moveData, use it
-    if (moveData && typeof moveData === 'object') {
-      const result: Move = {
-        id: (moveData.id as string) || dbMove.id,
-        type: (moveData.type as MoveType) || (dbMove.moveType as MoveType),
-        player: moveData.player as number,
-        to: (moveData.to as Position) || position?.to || { x: 0, y: 0 },
-        timestamp: dbMove.timestamp,
-        thinkTime: (moveData.thinkTime as number) || 0,
-        moveNumber: dbMove.moveNumber,
-      };
-
-      // Add optional fields only if they exist
-      if (moveData.from) result.from = moveData.from as Position;
-      if (moveData.buildAmount !== undefined) result.buildAmount = moveData.buildAmount as number;
-      if (moveData.placedOnStack !== undefined)
-        result.placedOnStack = moveData.placedOnStack as boolean;
-      if (moveData.placementCount !== undefined)
-        result.placementCount = moveData.placementCount as number;
-      if (moveData.stackMoved) result.stackMoved = moveData.stackMoved as RingStack;
-      if (moveData.minimumDistance !== undefined)
-        result.minimumDistance = moveData.minimumDistance as number;
-      if (moveData.actualDistance !== undefined)
-        result.actualDistance = moveData.actualDistance as number;
-      if (moveData.markerLeft) result.markerLeft = moveData.markerLeft as Position;
-      if (moveData.captureType) result.captureType = moveData.captureType as CaptureType;
-      if (moveData.captureTarget) result.captureTarget = moveData.captureTarget as Position;
-      if (moveData.capturedStacks) result.capturedStacks = moveData.capturedStacks as RingStack[];
-      if (moveData.captureChain) result.captureChain = moveData.captureChain as Position[];
-      if (moveData.overtakenRings) result.overtakenRings = moveData.overtakenRings as number[];
-      if (moveData.formedLines) result.formedLines = moveData.formedLines as LineInfo[];
-      if (moveData.collapsedMarkers)
-        result.collapsedMarkers = moveData.collapsedMarkers as Position[];
-      if (moveData.claimedTerritory)
-        result.claimedTerritory = moveData.claimedTerritory as Territory[];
-      if (moveData.disconnectedRegions)
-        result.disconnectedRegions = moveData.disconnectedRegions as Territory[];
-      if (moveData.eliminatedRings)
-        result.eliminatedRings = moveData.eliminatedRings as { player: number; count: number }[];
-      if (moveData.eliminationFromStack)
-        result.eliminationFromStack = moveData.eliminationFromStack as {
-          position: Position;
-          capHeight: number;
-          totalHeight: number;
-        };
-
-      return result;
+  static deserializeMove(dbMove: PrismaMove): Move {
+    const data =
+      typeof dbMove.moveData === 'string' ? JSON.parse(dbMove.moveData) : dbMove.moveData;
+    const position =
+      typeof dbMove.position === 'string' ? JSON.parse(dbMove.position) : dbMove.position;
+    const to = data?.to ?? position?.to ?? (position?.x !== undefined ? position : undefined);
+    const from = data?.from ?? position?.from;
+    const type = data?.type ?? dbMove.moveType;
+    if (
+      [
+        'place_ring',
+        'move_stack',
+        'overtaking_capture',
+        'continue_capture_segment',
+        'forced_elimination',
+        'eliminate_rings_from_stack',
+        'recovery_slide',
+      ].includes(type) &&
+      (!Number.isInteger(to?.x) || !Number.isInteger(to?.y))
+    ) {
+      throw new Error('Missing or invalid replay destination');
     }
-
-    // Fallback: reconstruct from minimal data
-    const fallbackResult: Move = {
-      id: dbMove.id,
-      type: dbMove.moveType as MoveType,
-      player: 0, // Will need to be inferred from playerId
-      to: position?.to || { x: 0, y: 0 },
-      timestamp: dbMove.timestamp,
-      thinkTime: 0,
+    return {
+      ...data,
+      // Historical hosts issued empty IDs. Substituting the database key
+      // on reload would change a committed prefix at the next save.
+      id: data?.id ?? dbMove.id,
+      type: data?.type || dbMove.moveType,
+      player: data?.player ?? 0,
+      ...(from && { from }),
+      to: to ?? { x: 0, y: 0 },
       moveNumber: dbMove.moveNumber,
+      timestamp: dbMove.timestamp,
+      thinkTime: data?.thinkTime ?? 0,
     };
-
-    if (position?.from) {
-      fallbackResult.from = position.from;
-    }
-
-    return fallbackResult;
   }
 
   /**

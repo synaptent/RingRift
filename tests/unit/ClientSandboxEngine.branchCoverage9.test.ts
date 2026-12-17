@@ -181,7 +181,7 @@ describe('ClientSandboxEngine Branch Coverage 9', () => {
       engine.initFromSerializedState(serialized, ['human', 'human'], handler);
 
       // Should have normalized the state
-      expect(engine.getGameState().currentPhase).toBe('ring_placement');
+      expect(engine.getGameState().currentPhase).toBe('game_over');
     });
 
     it('clears stale chainCapturePosition for active games', () => {

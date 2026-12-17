@@ -223,14 +223,22 @@ def validate_puzzle(puzzle: dict[str, Any]) -> tuple[bool, str]:
     if best_score - second_score < 1:
         return False, "best move is not unique"
 
-    stored_first = sol["moves"][0]
-    recomputed_first = _move_to_dict(best_move)
-    for key in ("type", "from", "to", "captureTarget"):
-        if stored_first.get(key) != recomputed_first.get(key):
-            return False, (
-                f"solution first move mismatch on {key!r}: "
-                f"{stored_first.get(key)} != {recomputed_first.get(key)}"
-            )
+    if sol.get("margin") != best_score - second_score or len(sol.get("moves", [])) != best_score:
+        return False, "margin or chain length mismatch"
+    # Accept alternate optimal continuations. Check each segment against
+    # its own live state so an invalid tail cannot pass on the first move.
+    for index, stored in enumerate(sol["moves"]):
+        legal = [best_move] if index == 0 else GameEngine.get_valid_moves(state, state.current_player)
+        def matches(move):
+            fields = _move_to_dict(move)
+            return all(fields.get(key) == stored.get(key)
+                       for key in ("type", "player", "from", "to", "captureTarget"))
+        selected = next((move for move in legal if matches(move)), None)
+        if selected is None or (index and selected.type != MoveType.CONTINUE_CAPTURE_SEGMENT):
+            return False, f"illegal solution segment {index + 1}"
+        state = GameEngine.apply_move(state, selected, trace_mode=True)
+    if state.current_phase == GamePhase.CHAIN_CAPTURE and state.game_status == GameStatus.ACTIVE:
+        return False, "incomplete chain"
     return True, "ok"
 
 

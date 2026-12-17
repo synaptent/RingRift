@@ -61,20 +61,6 @@ from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
 
-_skip_selfplay = os.getenv("RINGRIFT_SKIP_SELFPLAY_CONFIG", "").strip().lower()
-if _skip_selfplay in ("1", "true", "yes", "on"):
-    HAS_SELFPLAY_CONFIG = False
-    SelfplayConfig = None  # type: ignore[assignment]
-    create_argument_parser = None  # type: ignore[assignment]
-else:
-    try:
-        from app.training.selfplay_config import SelfplayConfig, create_argument_parser
-        HAS_SELFPLAY_CONFIG = True
-    except BaseException:  # pragma: no cover - optional for minimal envs
-        HAS_SELFPLAY_CONFIG = False
-        SelfplayConfig = None  # type: ignore[assignment]
-        create_argument_parser = None  # type: ignore[assignment]
-
 try:
     from app.utils.resource_guard import can_proceed, wait_for_resources
     HAS_RESOURCE_GUARD = True
@@ -797,8 +783,16 @@ def run_anm_invariants(board_type: str) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if HAS_SELFPLAY_CONFIG and create_argument_parser is not None:
-        parser = create_argument_parser(
+    # Parity-only callers import this module without starting a self-play
+    # worker. Load CLI dependencies here so they do not initialize training.
+    selfplay_cli = None
+    if os.getenv("RINGRIFT_SKIP_SELFPLAY_CONFIG", "").strip().lower() not in ("1", "true", "yes", "on"):
+        try:
+            from app.training import selfplay_config as selfplay_cli
+        except ImportError:  # Optional in minimal parity environments.
+            pass
+    if selfplay_cli is not None:
+        parser = selfplay_cli.create_argument_parser(
             description=(
                 "Generate a canonical self-play GameReplayDB for a board type and "
                 "gate it on TS↔Python parity plus canonical history constraints."
@@ -945,8 +939,8 @@ def main(argv: list[str] | None = None) -> int:
         "min_recorded_games": parsed.min_recorded_games,
         "max_soak_attempts": parsed.max_soak_attempts,
     }
-    if HAS_SELFPLAY_CONFIG and SelfplayConfig is not None:
-        selfplay_config = SelfplayConfig(
+    if selfplay_cli is not None:
+        selfplay_config = selfplay_cli.SelfplayConfig(
             board_type=parsed.board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
@@ -1207,8 +1201,15 @@ def main(argv: list[str] | None = None) -> int:
     meets_min_recorded_games = (
         min_recorded_games <= 0 or games_total >= min_recorded_games
     )
+    from app.training.canonical_sources import stable_database_digest
+    db_digest = stable_database_digest(db_path) if base_ok else None
+    replay_summary = parity_summary.get("parity_summary", parity_summary)
     canonical_ok = (
         base_ok
+        and bool(db_digest)
+        and games_total == games_checked == canonical_config.get("games_checked")
+        and games_total == replay_summary.get("total_games_checked")
+        and games_total == db_stats.get("games_completed")
         and config_non_canonical == 0
         and games_checked > 0
         and non_canonical == 0
@@ -1235,6 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
         "fe_territory_fixtures_ok": bool(fe_territory_fixtures_ok),
         "anm_invariants": anm_invariants,
         "anm_ok": bool(anm_ok),
+        "db_sha256": db_digest,
         "canonical_ok": bool(canonical_ok),
     }
 

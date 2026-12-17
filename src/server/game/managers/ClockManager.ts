@@ -15,12 +15,16 @@
  */
 
 import { isJestRuntime } from '../../../shared/utils/envFlags';
+import { logger } from '../../utils/logger';
+import { config } from '../../config';
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 export interface ClockManagerConfig {
   /** Called when a player's time expires */
-  onTimeout: (playerNumber: number) => void;
+  onTimeout: (playerNumber: number) => void | Promise<void>;
+  /** Host lock shared by moves, resignations and terminal writes. */
+  withLock?: (run: () => Promise<void>) => Promise<void>;
   /** If true, timers are disabled (for test environments) */
   disableTimers?: boolean;
 }
@@ -64,11 +68,38 @@ export class ClockManager {
     // Clear any existing timer for this player
     this.stopTimer(player.playerNumber);
 
-    const timer = setTimeout(() => {
-      this.config.onTimeout(player.playerNumber);
-    }, player.timeRemaining);
+    // AI seats are not on the clock: their think time is bounded by the AI
+    // service, and running the clock let strong (slow) levels forfeit on
+    // time in sandbox games (600 s, no increment). `isAI` was previously
+    // ignored.
+    if (player.isAI) {
+      return;
+    }
 
-    this.timers.set(player.playerNumber, timer);
+    const seat = player.playerNumber;
+    const schedule = (delay: number) => {
+      const timer = setTimeout(() => {
+        const expire = async () => {
+          // Waiting for the game lock can outlive the turn, the session,
+          // or even a second clock belonging to the same seat.
+          if (this.timers.get(seat) !== timer) return;
+          this.stopTimer(seat);
+          await this.config.onTimeout(seat);
+        };
+        const execute = this.config.withLock ?? ((run: () => Promise<void>) => run());
+        void execute(expire).catch((error) => {
+          logger.error('Clock expiration failed', {
+            playerNumber: seat,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          // A failure to acquire the lock leaves the old timer current.
+          // A failed save after expiration must be handled by session recovery.
+          if (this.timers.get(seat) === timer) schedule(1000);
+        });
+      }, delay);
+      this.timers.set(seat, timer);
+    };
+    schedule(player.timeRemaining);
     this.turnStartTimes.set(player.playerNumber, Date.now());
   }
 
@@ -86,6 +117,12 @@ export class ClockManager {
     this.turnStartTimes.delete(playerNumber);
   }
 
+  /** Read only. Projecting a clock must not move its authoritative start. */
+  elapsedMs(playerNumber: number): number {
+    const started = this.turnStartTimes.get(playerNumber);
+    return started === undefined ? 0 : Math.max(0, Date.now() - started);
+  }
+
   /**
    * Stop the timer and return the elapsed time in milliseconds.
    * Returns 0 if the timer was not running or in disabled mode.
@@ -94,8 +131,7 @@ export class ClockManager {
    * @returns Elapsed time in milliseconds
    */
   stopTimerAndGetElapsed(playerNumber: number): number {
-    const startTime = this.turnStartTimes.get(playerNumber);
-    const elapsed = startTime ? Date.now() - startTime : 0;
+    const elapsed = this.elapsedMs(playerNumber);
     this.stopTimer(playerNumber);
     return elapsed;
   }

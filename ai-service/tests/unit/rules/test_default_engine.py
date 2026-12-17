@@ -31,6 +31,7 @@ from app.rules.mutators.territory import TerritoryMutator
 from app.rules.mutators.turn import TurnMutator
 from app.models import GamePhase, GameState, GameStatus, Move, MoveType
 from app.game_engine.phase_requirements import PhaseRequirement, PhaseRequirementType
+from app.training.initial_state import create_initial_state
 
 
 class TestDefaultRulesEngineInitialization:
@@ -167,41 +168,42 @@ class TestValidateMoveMethods:
         assert hasattr(engine, "validate_move")
         assert callable(engine.validate_move)
 
-    def test_no_placement_action_always_valid(self):
-        """Test NO_PLACEMENT_ACTION is always valid (bookkeeping move)."""
+    @pytest.mark.parametrize(
+        ("kind", "phase", "needed"),
+        [
+            (MoveType.NO_PLACEMENT_ACTION, GamePhase.RING_PLACEMENT,
+             PhaseRequirementType.NO_PLACEMENT_ACTION_REQUIRED),
+            (MoveType.NO_MOVEMENT_ACTION, GamePhase.MOVEMENT,
+             PhaseRequirementType.NO_MOVEMENT_ACTION_REQUIRED),
+            (MoveType.NO_LINE_ACTION, GamePhase.LINE_PROCESSING,
+             PhaseRequirementType.NO_LINE_ACTION_REQUIRED),
+        ],
+    )
+    def test_no_action_requires_a_matching_requirement(self, kind, phase, needed):
         engine = DefaultRulesEngine()
-        mock_state = MagicMock(spec=GameState)
-        mock_move = MagicMock(spec=Move)
-        mock_move.type = MoveType.NO_PLACEMENT_ACTION
-
-        result = engine.validate_move(mock_state, mock_move)
-        assert result is True
-
-    def test_no_line_action_always_valid(self):
-        """Test NO_LINE_ACTION is always valid (bookkeeping move)."""
-        engine = DefaultRulesEngine()
-        mock_state = MagicMock(spec=GameState)
-        mock_move = MagicMock(spec=Move)
-        mock_move.type = MoveType.NO_LINE_ACTION
-
-        result = engine.validate_move(mock_state, mock_move)
-        assert result is True
-
-    def test_no_movement_action_always_valid(self):
-        """Test NO_MOVEMENT_ACTION is always valid (bookkeeping move)."""
-        engine = DefaultRulesEngine()
-        mock_state = MagicMock(spec=GameState)
-        mock_move = MagicMock(spec=Move)
-        mock_move.type = MoveType.NO_MOVEMENT_ACTION
-
-        result = engine.validate_move(mock_state, mock_move)
-        assert result is True
+        state = MagicMock(spec=GameState)
+        state.current_player = 1
+        state.current_phase = phase
+        state.game_status = GameStatus.ACTIVE
+        move = MagicMock(spec=Move)
+        move.type, move.player = kind, 1
+        with patch("app.game_engine.GameEngine.get_phase_requirement") as query:
+            query.return_value = None
+            assert not engine.validate_move(state, move)
+            query.return_value = PhaseRequirement(type=needed, player=1, eligible_positions=[])
+            assert engine.validate_move(state, move)
+            move.player = 2
+            assert not engine.validate_move(state, move)
+            move.player = 1
+            state.game_status = GameStatus.COMPLETED
+            assert not engine.validate_move(state, move)
 
     def test_no_territory_action_requires_matching_phase_requirement(self):
         """Test NO_TERRITORY_ACTION is validated against the core requirement."""
         engine = DefaultRulesEngine()
         mock_state = MagicMock(spec=GameState)
         mock_state.current_phase = GamePhase.TERRITORY_PROCESSING
+        mock_state.game_status = GameStatus.ACTIVE
         mock_state.current_player = 1
 
         mock_move = MagicMock(spec=Move)
@@ -268,31 +270,29 @@ class TestValidateMoveMethods:
     def test_resign_valid_for_active_current_player(self):
         """Test RESIGN is accepted as a canonical terminal move."""
         engine = DefaultRulesEngine()
-        mock_state = MagicMock(spec=GameState)
-        mock_state.current_phase = GamePhase.MOVEMENT
-        mock_state.current_player = 1
-        mock_state.game_status = GameStatus.ACTIVE
+        state = create_initial_state()
+        state.current_phase = GamePhase.MOVEMENT
+        assert state.current_player == 1 and "departureProtocol" not in (state.rules_options or {})
 
         mock_move = MagicMock(spec=Move)
         mock_move.type = MoveType.RESIGN
         mock_move.player = 1
 
-        result = engine.validate_move(mock_state, mock_move)
+        result = engine.validate_move(state, mock_move)
         assert result is True
 
     def test_timeout_invalid_for_non_current_player(self):
         """Test TIMEOUT remains invalid for non-current players."""
         engine = DefaultRulesEngine()
-        mock_state = MagicMock(spec=GameState)
-        mock_state.current_phase = GamePhase.CAPTURE
-        mock_state.current_player = 1
-        mock_state.game_status = GameStatus.ACTIVE
+        state = create_initial_state()
+        state.current_phase = GamePhase.CAPTURE
+        assert state.current_player == 1 and "departureProtocol" not in (state.rules_options or {})
 
         mock_move = MagicMock(spec=Move)
         mock_move.type = MoveType.TIMEOUT
         mock_move.player = 2
 
-        result = engine.validate_move(mock_state, mock_move)
+        result = engine.validate_move(state, mock_move)
         assert result is False
 
     def test_skip_capture_valid_in_capture_phase(self):
@@ -707,17 +707,28 @@ class TestValidatorDispatch:
             mock_validate.assert_called_once_with(mock_state, mock_move)
             assert result is True
 
-    def test_territory_claim_uses_territory_validator(self):
-        """Test TERRITORY_CLAIM dispatches to TerritoryValidator (index 4)."""
+    def test_canonical_territory_choice_uses_territory_validator(self):
+        """Test CHOOSE_TERRITORY_OPTION dispatches to TerritoryValidator (index 4)."""
         engine = DefaultRulesEngine()
         mock_state = MagicMock(spec=GameState)
         mock_move = MagicMock(spec=Move)
-        mock_move.type = MoveType.TERRITORY_CLAIM
+        mock_move.type = MoveType.CHOOSE_TERRITORY_OPTION
 
         with patch.object(engine.validators[4], 'validate', return_value=True) as mock_validate:
             result = engine.validate_move(mock_state, mock_move)
             mock_validate.assert_called_once_with(mock_state, mock_move)
             assert result is True
+
+
+    @pytest.mark.parametrize("kind", [
+        MoveType.CHOOSE_LINE_REWARD, MoveType.LINE_FORMATION,
+        MoveType.TERRITORY_CLAIM, MoveType.PROCESS_TERRITORY_REGION,
+    ])
+    def test_replay_only_aliases_do_not_enter_live_validation(self, kind):
+        engine = DefaultRulesEngine()
+        mock_move = MagicMock(spec=Move)
+        mock_move.type = kind
+        assert not engine.validate_move(MagicMock(spec=GameState), mock_move)
 
 
 class TestSwapSidesValidation:

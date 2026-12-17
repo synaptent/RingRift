@@ -2,7 +2,18 @@
 
 This document summarizes the current research evidence from the RingRift self-play training project.
 
-Status is current as of May 12, 2026 (fv3 reference frontier evidence mirrored after iter 47).
+The training table is historical. Its last source update was May 12, 2026
+(fv3 reference frontier evidence mirrored after iteration 47). These ratings
+cannot establish the strength of a current playable level.
+
+## Replay check on December 17, 2026
+
+The [paired replay test](../tests/unit/verifySearchPair.test.ts) reproduced
+all 466 recorded continuation states across four games from an empty board.
+Hex8 took 140 and 148 actions and square8 took 90 and 88, with seats reversed
+on each board. This checks historical legacy-v1 fingerprints. Those fingerprints
+omit ring order, so new evidence also requires ordered state verification.
+The snapshot date covers this check. The training date remains separate.
 
 For claim provenance, see
 [`docs/data/results_evidence_manifest.json`](/docs/data/results_evidence_manifest.json).
@@ -13,7 +24,7 @@ operator-reported results that are not yet published here.
 
 | Config       | Start Elo | Best Reported Elo | Promotions | Status                                                                                                      |
 | ------------ | --------: | ----------------: | ---------: | ----------------------------------------------------------------------------------------------------------- |
-| `hex8_2p`    |    `1500` |          `2583.9` |       `19` | Current frontier; v5-heavy + fv3 `gh200-14` reference lane promoted at `66.0%` over `50` games in iter `47` |
+| `hex8_2p`    |    `1500` |          `2583.9` |       `19` | May frontier; v5-heavy + fv3 `gh200-14` reference lane promoted at `66.0%` over `50` games in iter `47` |
 | `square8_2p` |    `1500` |          `1782.0` |        `5` | Strongest recent mover; iterations `34` and `35` both promoted at `62%`                                     |
 | `square8_3p` |    `1500` |          `1534.9` |        `1` | Multiplayer still weak; iteration `21` rejected at `30%`                                                    |
 | `hex8_3p`    |    `1500` |          `1500.0` |        `0` | First completed hex multiplayer eval rejected at `35%`                                                      |
@@ -250,7 +261,7 @@ These changes are part of why the `hex8_2p` and `square8_2p` results should be t
 
 The fv3 replication study surfaced four additional silent-failure modes that did not crash, corrupt artifacts, or produce loss-curve anomalies, but did invalidate the scientific interpretation of individual iterations or whole iterations of compute. Each was reproducer'd, fixed, and tested before the cluster moved on.
 
-- **Quality-gate critical override on partial sample after eval resume.** `staged_evaluate()` checkpointed only per-game outcomes for resume; when an evaluation resumed near the end of a stage, `QualityGateTracker._openings` had move-level data from at most one post-resume game, so its `MODE_COLLAPSE` check fired `(1/1 games)` automatically. The CRITICAL verdict overrode an SPRT promote decision and silently rejected a real `72%` win-rate iteration. Fix `4e1b7e20e fix(coordination): persist quality-gate tracker state across eval resume` adds tracker state to the eval checkpoint and adds a "partial sample" detection so resumed evaluations can no longer trigger CRITICAL overrides on degenerate denominators. Reproducer and full root-cause writeup: [`FV3 quality-gate resume note`](research/FV3_QUALITY_GATE_RESUME_NOTE_2026-04-29.md). The reference lane's iter `13`/`14`/`15` promotions are direct validation that this fix does not regress legitimate promotions.
+- **Quality-gate critical override on partial sample after eval resume.** `staged_evaluate()` checkpointed only per-game outcomes for resume; when an evaluation resumed near the end of a stage, `QualityGateTracker._openings` had move-level data from at most one post-resume game, so its `MODE_COLLAPSE` check fired `(1/1 games)` automatically. The CRITICAL verdict overrode an SPRT promote decision and silently rejected a real `72%` win-rate iteration. Fix `4e1b7e20e fix(coordination): persist quality-gate tracker state across eval resume` adds tracker state to the eval checkpoint and adds a "partial sample" detection so resumed evaluations can no longer trigger CRITICAL overrides on degenerate denominators. The [resume analysis and recorded metrics](research/FV3_QUALITY_GATE_RESUME_NOTE_2026-04-29.md) document the partial sample. The reference lane's iter `13`/`14`/`15` promotions are direct validation that this fix does not regress legitimate promotions.
 - **Hex multiplayer fixed-seat metadata mismatch.** v4 hex multi-player heads were widening 3-player heads to 4-player, so a strict-resized 3-player checkpoint reported `model.num_players=4` against `target_values.shape=(B, 3)` and aborted training every iteration. Fix `fe3497e8d fix(training): keep hex multiplayer heads fixed-seat`. Tests cover 3p hex v4 construction, 3p transfer metadata + tensor shapes, and the no-next-selfplay failure guard.
 - **Padded multiplayer value targets.** `multi_player_value_loss` expected pred_values and target_values to share the same shape; 3-player fixed-seat models received 4-slot `values_mp` NPZ data and aborted training. Fix `3a482e0bd fix(training): mask padded slots in multiplayer value/rank targets` masks inactive padding so 3-player models can train against 4-slot encoded targets.
 - **Master-loop silent advance past failed training.** Pre-fix, `minimal_alphazero_loop.py` would log a training failure but bump the iter counter and start the next selfplay against unchanged `best.pth`, accumulating hours of selfplay against a frozen model with no candidate ever produced. Fix shipped alongside `fe3497e8d`: the loop now halts on training failure before starting the next selfplay iteration.

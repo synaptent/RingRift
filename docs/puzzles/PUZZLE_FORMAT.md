@@ -17,22 +17,22 @@ tracking: [#104](https://github.com/synaptent/RingRift/issues/104).
 
 ## Puzzle object
 
-| Field                        | Type   | Meaning                                                                                                           |
-| ---------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------- |
-| `id`                         | string | `{board}_{N}p_{gameIdPrefix}_{ply}` — stable, unique within a file                                                |
-| `schema_version`             | int    | currently `1`                                                                                                     |
-| `theme`                      | string | currently only `"chain_capture"`                                                                                  |
-| `board_type`                 | string | `square8` \| `square19` \| `hex8` \| `hexagonal`                                                                  |
-| `num_players`                | int    | 2–4                                                                                                               |
-| `player_to_move`             | int    | player number whose turn it is (the solver's seat)                                                                |
-| `state`                      | object | full canonical `GameState` (camelCase, same serialization the TS engine consumes); always in the `movement` phase |
-| `solution.moves`             | Move[] | principal variation: the initiating `overtaking_capture` followed by the forced `continue_capture_segment` moves  |
-| `solution.score`             | int    | rings captured by the solution chain                                                                              |
-| `solution.second_best_score` | int    | best chain available to any _other_ first move                                                                    |
-| `solution.margin`            | int    | `score - second_best_score` (≥ the miner's `--min-margin`; ≥1 guarantees a unique best first move)                |
-| `source.db`                  | string | replay DB file the position came from                                                                             |
-| `source.game_id`             | string | source game                                                                                                       |
-| `source.ply`                 | int    | move index within the source game                                                                                 |
+| Field                        | Type   | Meaning                                                                                                          |
+| ---------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------- |
+| `id`                         | string | `{board}_{N}p_{gameIdPrefix}_{ply}` — stable, unique within a file                                               |
+| `schema_version`             | int    | currently `1`                                                                                                    |
+| `theme`                      | string | currently only `"chain_capture"`                                                                                 |
+| `board_type`                 | string | `square8` \| `square19` \| `hex8` \| `hexagonal`                                                                 |
+| `num_players`                | int    | 2–4                                                                                                              |
+| `player_to_move`             | int    | player number whose turn it is (the solver's seat)                                                               |
+| `state`                      | object | Python GameState in movement phase with camelCase fields and bottom-first rings                                  |
+| `solution.moves`             | Move[] | principal variation: the initiating `overtaking_capture` followed by the forced `continue_capture_segment` moves |
+| `solution.score`             | int    | rings captured by the solution chain                                                                             |
+| `solution.second_best_score` | int    | best chain available to any _other_ first move                                                                   |
+| `solution.margin`            | int    | `score - second_best_score` (≥ the miner's `--min-margin`; ≥1 guarantees a unique best first move)               |
+| `source.db`                  | string | replay DB file the position came from                                                                            |
+| `source.game_id`             | string | source game                                                                                                      |
+| `source.ply`                 | int    | move index within the source game                                                                                |
 
 ## Semantics and validation contract
 
@@ -48,9 +48,20 @@ tracking: [#104](https://github.com/synaptent/RingRift/issues/104).
 - **Scoring metric** is structural (rings captured in the mandatory chain,
   RR-CANON-R103) — independent of any neural network, so puzzles remain
   valid across model generations.
-- **State fidelity**: `state` deserializes with
-  `GameState.model_validate` (Python) and matches the shared TS
-  `GameState` type; a client can load it directly into the sandbox board.
+- **State fidelity**. Schema v1 uses Python stack order with the top ring last. At the TypeScript boundary
+  reverse each stack exactly once before deserialization. Keep the stored JSON unchanged.
+  The validator checks the full solution, the score and the margin. The browser accepts
+  any equally long legal continuation after the first capture.
+
+## Browser copy
+
+The full 60-puzzle source lives in `src/shared/puzzles/hex8_2p_chain_capture.json`.
+Vite serves a projection at the original URL `/puzzles/hex8_2p_chain_capture.json`
+in development and in the installed client. The puzzle ID, starting position,
+allowed source stack, target, margin and solution cells are unchanged. The
+browser starts at action zero and needs no previous moves, player identities,
+timestamps or database provenance. Its JSON is for play only. Run the Python
+validator against the source file, which retains all v1 fields.
 
 ## Mining
 
@@ -59,7 +70,7 @@ cd ai-service
 PYTHONPATH=. python scripts/mine_chain_capture_puzzles.py \
   --db data/games/canonical_hex8_2p.db --copy-to-temp \
   --min-chain 3 --min-margin 2 --max-puzzles 60 \
-  --output ../src/client/public/puzzles/hex8_2p_chain_capture.json
+  --output ../src/shared/puzzles/hex8_2p_chain_capture.json
 
 # Re-validate any puzzle file
 PYTHONPATH=. python scripts/mine_chain_capture_puzzles.py --validate <file>

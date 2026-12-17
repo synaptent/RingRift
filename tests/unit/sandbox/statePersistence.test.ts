@@ -305,10 +305,27 @@ describe('statePersistence', () => {
       category: 'custom',
       boardType: 'square8',
       state: {
-        board: { cells: [] },
-        players: [{ id: 1 }, { id: 2 }],
+        board: {
+          type: 'square8',
+          size: 8,
+          stacks: {},
+          markers: {},
+          collapsedSpaces: {},
+          eliminatedRings: {},
+        },
+        players: [1, 2].map((playerNumber) => ({
+          playerNumber,
+          ringsInHand: 18,
+          eliminatedRings: 0,
+          territorySpaces: 0,
+        })),
         currentPlayer: 1,
         currentPhase: 'ring_placement',
+        gameStatus: 'active',
+        moveHistory: [],
+        turnNumber: 1,
+        victoryThreshold: 18,
+        territoryVictoryThreshold: 33,
       },
     };
 

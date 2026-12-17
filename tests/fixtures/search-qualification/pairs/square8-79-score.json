@@ -1,0 +1,26 @@
+{
+  "expected_pairs": 1,
+  "attempted_legs": 2,
+  "complete": false,
+  "work_by_arm": {},
+  "valid_pairs": 0,
+  "excluded_pairs": [
+    {
+      "index": 0,
+      "errors": [
+        {
+          "seat": 1,
+          "reason": "TimeoutError: whole-turn search budget exhausted"
+        }
+      ]
+    }
+  ],
+  "by_initial_candidate_seat": {
+    "1": {},
+    "2": {}
+  },
+  "score": null,
+  "paired_bootstrap_95": null,
+  "replay": "Python only",
+  "promotion": false
+}

@@ -12,6 +12,12 @@ jest.mock('../../src/server/utils/logger');
 let mockRuleEngineValidMoves: Move[] = [];
 
 // Mock RuleEngine so we can control the valid move set seen by AIEngine.
+// AIEngine takes its legal-move list from the shared orchestrator.
+jest.mock('../../src/shared/engine/orchestration/turnOrchestrator', () => ({
+  ...jest.requireActual('../../src/shared/engine/orchestration/turnOrchestrator'),
+  getValidMoves: () => mockRuleEngineValidMoves,
+}));
+
 jest.mock('../../src/server/game/RuleEngine', () => {
   return {
     RuleEngine: jest.fn().mockImplementation(() => ({
@@ -276,6 +282,29 @@ describe('AIEngine Fallback Handling', () => {
         expect.stringContaining('invalid move'),
         expect.any(Object)
       );
+    });
+
+    it('keeps the local move identity and coordinates when the service emits nulls', async () => {
+      const move = {
+        ...mockValidMoves[0],
+        id: '',
+        from: null,
+        to: { x: 0, y: 0, z: null },
+        formedLines: null,
+      };
+      mockAIServiceClient.getAIMove.mockResolvedValue({
+        move,
+        evaluation: 0.5,
+        thinking_time_ms: 100,
+        ai_type: 'heuristic',
+        difficulty: 5,
+      });
+      aiEngine.createAIFromProfile(2, { difficulty: 5, mode: 'service' });
+      const selected = await aiEngine.getAIMove(2, mockGameState);
+      expect(selected?.id).toBe(mockValidMoves[0].id);
+      expect(selected?.to).toStrictEqual({ x: 0, y: 0 });
+      expect(selected).not.toHaveProperty('formedLines');
+      expect(selected?.placementCount).toBe(1);
     });
 
     it('should validate move is in valid moves list', async () => {

@@ -162,9 +162,9 @@ def derive_victory_type(
     opponent_territory = sum(
         tc for pid, tc in territory_counts.items() if pid != winner
     )
-    territory_threshold = getattr(game_state, "territory_victory_minimum", None)
-    if not isinstance(territory_threshold, int):
-        territory_threshold = game_state.territory_victory_threshold
+    from app.rules.core import get_state_territory_victory_minimum
+
+    territory_threshold = get_state_territory_victory_minimum(game_state)
 
     if winner_territory >= territory_threshold and winner_territory > opponent_territory:
         return ("territory", None)

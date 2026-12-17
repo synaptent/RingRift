@@ -12,6 +12,7 @@ Mirrors TypeScript types from src/shared/types/gameRecord.ts
 from __future__ import annotations
 
 
+import re
 from datetime import datetime
 from enum import Enum
 from typing import Literal
@@ -43,6 +44,7 @@ class GameOutcome(str, Enum):
 class RecordSource(str, Enum):
     """Where the game record originated."""
     ONLINE_GAME = "online_game"
+    HUMAN_VS_AI = "human_vs_ai"
     SELF_PLAY = "self_play"
     CMAES_OPTIMIZATION = "cmaes_optimization"
     TOURNAMENT = "tournament"
@@ -52,6 +54,7 @@ class RecordSource(str, Enum):
 
 class PlayerRecordInfo(BaseModel):
     """Player information as recorded in a game record."""
+    id: str | None = None
     player_number: int = Field(alias="playerNumber")
     username: str
     player_type: Literal["human", "ai"] = Field(alias="playerType")
@@ -59,6 +62,9 @@ class PlayerRecordInfo(BaseModel):
     rating_after: int | None = Field(None, alias="ratingAfter")
     ai_difficulty: int | None = Field(None, alias="aiDifficulty")
     ai_type: str | None = Field(None, alias="aiType")
+    ai_mode: Literal["local_heuristic", "service"] | None = Field(None, alias="aiMode")
+    requested_difficulty: int | None = Field(None, alias="requestedDifficulty")
+    local_after_move: int | None = Field(None, ge=0, alias="localAfterMove")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -81,6 +87,8 @@ class MoveRecord(BaseModel):
     capture_target: Position | None = Field(None, alias="captureTarget")
 
     # Placement metadata
+    recovery_option: int | None = Field(None, alias="recoveryOption")
+    recovery_mode: str | None = Field(None, alias="recoveryMode")
     placement_count: int | None = Field(None, alias="placementCount")
     placed_on_stack: bool | None = Field(None, alias="placedOnStack")
 
@@ -89,6 +97,10 @@ class MoveRecord(BaseModel):
     collapsed_markers: tuple[Position, ...] | None = Field(None, alias="collapsedMarkers")
     disconnected_regions: tuple[Territory, ...] | None = Field(None, alias="disconnectedRegions")
     eliminated_rings: tuple[dict[str, int], ...] | None = Field(None, alias="eliminatedRings")
+
+    elimination_context: str | None = Field(None, alias="eliminationContext")
+    collapse_positions: tuple[Position, ...] | None = Field(None, alias="collapsePositions")
+    extraction_stacks: tuple[str, ...] | None = Field(None, alias="extractionStacks")
 
     # Timing
     think_time_ms: int = Field(alias="thinkTimeMs")
@@ -114,11 +126,16 @@ class MoveRecord(BaseModel):
             "to": move.to,
             "captureTarget": move.capture_target,
             "placementCount": move.placement_count,
+            "recoveryOption": move.recovery_option,
+            "recoveryMode": move.recovery_mode,
             "placedOnStack": move.placed_on_stack,
             "formedLines": move.formed_lines,
             "collapsedMarkers": move.collapsed_markers,
             "disconnectedRegions": move.disconnected_regions,
             "eliminatedRings": move.eliminated_rings,
+            "eliminationContext": move.elimination_context,
+            "collapsePositions": move.collapse_positions,
+            "extractionStacks": move.extraction_stacks,
             "thinkTimeMs": move.think_time,
         })
 
@@ -132,6 +149,11 @@ class GameRecordMetadata(BaseModel):
     generation: int | None = None  # For evolutionary algorithms
     candidate_id: int | None = Field(None, alias="candidateId")
     tags: list[str] = Field(default_factory=list)
+    human_player: int | None = Field(None, alias="humanPlayer")
+    human_won: bool | None = Field(None, alias="humanWon")
+    ai_difficulty: int | None = Field(None, alias="aiDifficulty")
+    ai_type: str | None = Field(None, alias="aiType")
+    eligible_for_training: bool | None = Field(None, alias="eligibleForTraining")
     # FSM validation status (Phase 7: Data Pipeline)
     # - True: All moves validated against FSM orchestrator
     # - False: One or more moves failed FSM validation
@@ -173,6 +195,7 @@ class GameRecord(BaseModel):
     num_players: int = Field(alias="numPlayers")
     rng_seed: int | None = Field(None, alias="rngSeed")
     is_rated: bool = Field(alias="isRated")
+    rules_options: dict[str, object] | None = Field(None, alias="rulesOptions")
 
     # Players
     players: list[PlayerRecordInfo]
@@ -206,7 +229,9 @@ class GameRecord(BaseModel):
     def to_jsonl_line(self) -> str:
         """Serialize to a single JSONL line for training data pipelines."""
         import json
-        return json.dumps(self.model_dump(by_alias=True, mode="json"))
+        # Absent fields in the TS record are optional. Adding z=null to a
+        # 2-D coordinate changes its wire representation on a round trip.
+        return json.dumps(self.model_dump(by_alias=True, mode="json", exclude_none=True))
 
     @classmethod
     def from_jsonl_line(cls, line: str) -> "GameRecord":
@@ -347,7 +372,7 @@ def _generate_rrn(record: MoveRecord, board_type: BoardType) -> str:
             return f"L{pos_to_str(first_pos)}"
         return "L?"
 
-    elif t == MoveType.CHOOSE_LINE_REWARD:
+    elif t in (MoveType.CHOOSE_LINE_OPTION, MoveType.CHOOSE_LINE_REWARD):
         # O1 for option 1 (collapse all), O2 for option 2 (minimum collapse)
         # Determine from collapsed_markers count vs formed_line length
         if record.formed_lines and record.collapsed_markers:
@@ -359,7 +384,7 @@ def _generate_rrn(record: MoveRecord, board_type: BoardType) -> str:
                 return "O2"  # Option 2: minimum collapse
         return "O?"
 
-    elif t == MoveType.PROCESS_TERRITORY_REGION:
+    elif t in (MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION):
         # Use representative position from disconnected region
         if record.disconnected_regions and len(record.disconnected_regions) > 0:
             rep_pos = record.disconnected_regions[0].spaces[0]
@@ -368,6 +393,9 @@ def _generate_rrn(record: MoveRecord, board_type: BoardType) -> str:
 
     elif t == MoveType.ELIMINATE_RINGS_FROM_STACK:
         return f"E{pos_to_str(record.to)}"
+
+    elif t == MoveType.FORCED_ELIMINATION:
+        return f"F{pos_to_str(record.to)}"
 
     elif t == MoveType.RECOVERY_SLIDE:
         # Recovery slide: R{from}-{to} optionally with option indicator
@@ -378,7 +406,7 @@ def _generate_rrn(record: MoveRecord, board_type: BoardType) -> str:
 
     else:
         # Fallback for legacy/unknown move types
-        return f"?{t}"
+        return f"?{t.value}"
 
 
 def parse_rrn_move(notation: str, board_type: BoardType) -> tuple[MoveType, Position | None, Position | None]:
@@ -396,11 +424,20 @@ def parse_rrn_move(notation: str, board_type: BoardType) -> tuple[MoveType, Posi
     if notation == "S":
         return (MoveType.SWAP_SIDES, None, None)
 
+    if notation.startswith("?") and notation[1:] in {
+        "skip_recovery", "skip_capture", "skip_territory_processing", "no_line_action",
+        "no_movement_action", "no_placement_action", "no_territory_action",
+    }:
+        return (MoveType(notation[1:]), None, None)
+    if notation.startswith("F"):
+        return (MoveType.FORCED_ELIMINATION, None, RRNCoordinate.parse(notation[1:], board_type))
     if notation.startswith("P"):
         # Placement: P{coord} or P{coord}x{count}
         rest = notation[1:]
         if "x" in rest:
-            coord_part = rest.split("x")[0]
+            coord_part, count = rest.split("x")
+            if count not in {"1", "2", "3"}:
+                raise ValueError("Invalid placement count")
         else:
             coord_part = rest
         pos = RRNCoordinate.parse(coord_part, board_type)
@@ -414,7 +451,7 @@ def parse_rrn_move(notation: str, board_type: BoardType) -> tuple[MoveType, Posi
     if notation.startswith("T"):
         # Territory processing
         pos = RRNCoordinate.parse(notation[1:], board_type)
-        return (MoveType.PROCESS_TERRITORY_REGION, None, pos)
+        return (MoveType.CHOOSE_TERRITORY_OPTION, None, pos)
 
     if notation.startswith("E"):
         # Ring elimination
@@ -422,39 +459,24 @@ def parse_rrn_move(notation: str, board_type: BoardType) -> tuple[MoveType, Posi
         return (MoveType.ELIMINATE_RINGS_FROM_STACK, None, pos)
 
     if notation in ("O1", "O2"):
-        return (MoveType.CHOOSE_LINE_REWARD, None, None)
+        return (MoveType.CHOOSE_LINE_OPTION, None, None)
 
-    if notation.startswith("R"):
-        # Recovery slide: R{from}-{to} or R{from}-{to}/2
-        rest = notation[1:].replace("/2", "")  # Strip option indicator
-        parts = rest.split("-")
-        from_pos = RRNCoordinate.parse(parts[0], board_type)
-        to_pos = RRNCoordinate.parse(parts[1], board_type)
-        return (MoveType.RECOVERY_SLIDE, from_pos, to_pos)
-
-    # Movement or capture: {from}-{to} or {from}x{target}-{to}
-    if "x" in notation:
-        # Capture
-        parts = notation.replace("+", "").split("x")
-        from_str = parts[0]
-        rest = parts[1]
-        target_to = rest.split("-")
-        # target = target_to[0]  # We don't return target separately
-        to_str = target_to[1] if len(target_to) > 1 else target_to[0]
-
-        from_pos = RRNCoordinate.parse(from_str, board_type)
-        to_pos = RRNCoordinate.parse(to_str, board_type)
-
-        if notation.endswith("+"):
-            return (MoveType.CONTINUE_CAPTURE_SEGMENT, from_pos, to_pos)
-        return (MoveType.OVERTAKING_CAPTURE, from_pos, to_pos)
-
-    if "-" in notation:
-        # Movement
-        parts = notation.split("-")
-        from_pos = RRNCoordinate.parse(parts[0], board_type)
-        to_pos = RRNCoordinate.parse(parts[1], board_type)
-        return (MoveType.MOVE_STACK, from_pos, to_pos)
+    # Only a minus between coordinates is a separator on a hex board.
+    recovery = notation.startswith("R")
+    chain = notation.endswith("+")
+    text = notation[1:].removesuffix("/2") if recovery else notation.removesuffix("+")
+    endpoints = re.split(r"(?<=[\d)])-(?=[a-z(])", text)
+    if len(endpoints) == 2:
+        start, end = endpoints
+        dest = RRNCoordinate.parse(end, board_type)
+        if "x" in start and not recovery:
+            source, target = start.split("x")
+            RRNCoordinate.parse(target, board_type)
+            kind = MoveType.CONTINUE_CAPTURE_SEGMENT if chain else MoveType.OVERTAKING_CAPTURE
+            return kind, RRNCoordinate.parse(source, board_type), dest
+        if not chain:
+            kind = MoveType.RECOVERY_SLIDE if recovery else MoveType.MOVE_STACK
+            return kind, RRNCoordinate.parse(start, board_type), dest
 
     if ">" in notation:
         # Build stack

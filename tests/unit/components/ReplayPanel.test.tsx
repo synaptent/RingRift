@@ -547,4 +547,14 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       expect(screen.getByLabelText('Play')).toBeInTheDocument();
     });
   });
+
+  it('reports a corrupt history at its first bad move even when no record could be loaded', async () => {
+    mockAdaptHistoryToGameRecord.mockImplementationOnce(() => {
+      throw new Error('Missing move 7.');
+    });
+    render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+    await waitFor(() => expect(mockGameListProps).toHaveBeenCalled());
+    act(() => mockGameListProps.mock.calls.at(-1)[0].onSelectGame('game-1'));
+    expect(await screen.findByText('Missing move 7.')).toBeInTheDocument();
+  });
 });

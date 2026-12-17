@@ -55,6 +55,26 @@ describe('redis connection lifecycle', () => {
     });
   });
 
+  it('in development, gives up on a Redis that never connected so startup can continue', async () => {
+    const { config } = require('../../src/server/config');
+    config.isDevelopment = true;
+    try {
+      await connectRedis();
+      const options = mockCreateClient.mock.calls[0][0] as {
+        socket: { reconnectStrategy: (retries: number) => number | Error };
+      };
+      expect(options.socket.reconnectStrategy(1)).toBe(100);
+      expect(options.socket.reconnectStrategy(3)).toBeInstanceOf(Error);
+
+      // Once Redis has been reachable, keep retrying through outages.
+      const onReady = mockOn.mock.calls.find((c) => c[0] === 'ready')?.[1] as () => void;
+      onReady();
+      expect(options.socket.reconnectStrategy(3)).toBe(300);
+    } finally {
+      delete config.isDevelopment;
+    }
+  });
+
   it('connectRedis configures client with URL, password, and reconnect strategy, and initializes rate limiters', async () => {
     const client = await connectRedis();
 

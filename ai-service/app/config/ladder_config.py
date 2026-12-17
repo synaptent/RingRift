@@ -830,7 +830,11 @@ def _build_default_square8_three_player_configs() -> dict[
             use_neural_net=False,
             notes="Lower-mid square8 3p tier using minimax (non-neural).",
         ),
-        # D4 – mid minimax on square8, 3-player (neural/NNUE).
+        # D4 – mid minimax on square8, 3-player (hand-written evaluation).
+        # 15 Dec 2026 match, one NNUE seat vs hand-evaluation seats at this tier's
+        # settings: the NNUE seat won 30% of 60 games (fair share 33%),
+        # so this tier uses the hand-written evaluation until a better
+        # 3-player NNUE exists. Set use_neural_net=True to restore it.
         (4, BoardType.SQUARE8, 3): LadderTierConfig(
             difficulty=4,
             board_type=BoardType.SQUARE8,
@@ -840,8 +844,8 @@ def _build_default_square8_three_player_configs() -> dict[
             heuristic_profile_id="heuristic_v1_sq8_3p",
             randomness=0.08,
             think_time_ms=3200,
-            use_neural_net=True,
-            notes="Mid square8 3p tier using minimax with NNUE.",
+            use_neural_net=False,
+            notes="Mid square8 3p tier using minimax with the hand-written evaluation.",
         ),
         # D5 – upper-mid MCTS on square8, 3-player (non-neural).
         (5, BoardType.SQUARE8, 3): LadderTierConfig(
@@ -972,7 +976,11 @@ def _build_default_square8_four_player_configs() -> dict[
             use_neural_net=False,
             notes="Lower-mid square8 4p tier using minimax (non-neural).",
         ),
-        # D4 – mid minimax on square8, 4-player (neural/NNUE).
+        # D4 – mid minimax on square8, 4-player (hand-written evaluation).
+        # 15 Dec 2026 match, one NNUE seat vs hand-evaluation seats at this tier's
+        # settings: the NNUE seat won 14% of 80 games (fair share 25%),
+        # so this tier uses the hand-written evaluation until a better
+        # 4-player NNUE exists. Set use_neural_net=True to restore it.
         (4, BoardType.SQUARE8, 4): LadderTierConfig(
             difficulty=4,
             board_type=BoardType.SQUARE8,
@@ -982,8 +990,8 @@ def _build_default_square8_four_player_configs() -> dict[
             heuristic_profile_id="heuristic_v1_sq8_4p",
             randomness=0.08,
             think_time_ms=3500,
-            use_neural_net=True,
-            notes="Mid square8 4p tier using minimax with NNUE.",
+            use_neural_net=False,
+            notes="Mid square8 4p tier using minimax with the hand-written evaluation.",
         ),
         # D5 – upper-mid MCTS on square8, 4-player (non-neural).
         (5, BoardType.SQUARE8, 4): LadderTierConfig(
@@ -1107,14 +1115,14 @@ def _build_hex8_two_player_configs() -> dict[LadderKey, LadderTierConfig]:
         ),
         (4, BoardType.HEX8, 2): LadderTierConfig(
             difficulty=4, board_type=BoardType.HEX8, num_players=2,
-            ai_type=AIType.MINIMAX, model_id="canonical_hex8_2p",
+            ai_type=AIType.MINIMAX, model_id="nnue_hex8_2p",
             heuristic_profile_id=None,
             randomness=0.05, think_time_ms=3000, use_neural_net=True,
             notes="Minimax with neural eval for hex8 2p.",
         ),
         (5, BoardType.HEX8, 2): LadderTierConfig(
             difficulty=5, board_type=BoardType.HEX8, num_players=2,
-            ai_type=AIType.MINIMAX, model_id="canonical_hex8_2p",
+            ai_type=AIType.MINIMAX, model_id="nnue_hex8_2p",
             heuristic_profile_id=None,
             randomness=0.02, think_time_ms=5000, use_neural_net=True,
             notes="Strong minimax with neural eval for hex8 2p.",
@@ -1157,11 +1165,122 @@ def _build_hex8_two_player_configs() -> dict[LadderKey, LadderTierConfig]:
     }
 
 
+def _build_hex8_multiplayer_configs(
+    num_players: int,
+    think_time_by_difficulty: dict[int, int],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Ladder assignments for hex8 3-player and 4-player tiers.
+
+    Modelled on the square8 3p/4p ladders (hex8 has 61 cells, square8 64).
+    Before these entries existed hex8 3-4p fell through to the generic
+    difficulty profiles in ``app.main``, so level 4 ran minimax with the
+    3-4p NNUE, an evaluation the square8 3-4p ladder dropped on 15 Dec 2026
+    because it lost to the hand-written evaluation (NNUE seat won 30% of
+    3p games, fair 33%; 14% of 4p games, fair 25%). D4 therefore uses the
+    hand-written evaluation here too. The network tiers use
+    ``canonical_hex8_{n}p`` (the same weights as ``ringrift_best_hex8_{n}p``).
+    """
+    if num_players not in (3, 4):  # pragma: no cover - defensive
+        raise ValueError("hex8 multiplayer ladder is for 3 or 4 players")
+
+    board = BoardType.HEX8
+    profile = f"heuristic_v1_hex8_{num_players}p"
+    nn_model = f"canonical_hex8_{num_players}p"
+    nnue_model = f"nnue_hex8_{num_players}p"
+    tag = f"hex8 {num_players}p"
+
+    def _tier(
+        difficulty: int,
+        ai_type: AIType,
+        model_id: str | None,
+        randomness: float,
+        use_neural_net: bool,
+        notes: str,
+    ) -> LadderTierConfig:
+        return LadderTierConfig(
+            difficulty=difficulty,
+            board_type=board,
+            num_players=num_players,
+            ai_type=ai_type,
+            model_id=model_id,
+            heuristic_profile_id=profile,
+            randomness=randomness,
+            think_time_ms=think_time_by_difficulty[difficulty],
+            use_neural_net=use_neural_net,
+            notes=notes,
+        )
+
+    return {
+        (2, board, num_players): _tier(
+            2, AIType.HEURISTIC, profile, 0.3, False,
+            f"Easy {tag} tier using heuristic evaluation.",
+        ),
+        (3, board, num_players): _tier(
+            3, AIType.MINIMAX, None, 0.15, False,
+            f"Lower-mid {tag} tier using minimax (non-neural).",
+        ),
+        # D4 – hand-written evaluation, not the 3-4p NNUE (see docstring).
+        # Set use_neural_net=True to try the NNUE again once one beats it.
+        (4, board, num_players): _tier(
+            4, AIType.MINIMAX, nnue_model, 0.08, False,
+            f"Mid {tag} tier using minimax with the hand-written evaluation.",
+        ),
+        (5, board, num_players): _tier(
+            5, AIType.MCTS, None, 0.05, False,
+            f"Upper-mid {tag} tier using MCTS (non-neural).",
+        ),
+        (6, board, num_players): _tier(
+            6, AIType.MCTS, nn_model, 0.02, True,
+            f"High {tag} tier using MCTS with neural guidance.",
+        ),
+        (7, board, num_players): _tier(
+            7, AIType.MCTS, None, 0.0, False,
+            f"Expert {tag} tier using heuristic-only MCTS.",
+        ),
+        (8, board, num_players): _tier(
+            8, AIType.MCTS, nn_model, 0.0, True,
+            f"Strong expert {tag} tier using MCTS with neural.",
+        ),
+        (9, board, num_players): _tier(
+            9, AIType.DESCENT, nn_model, 0.0, True,
+            f"Master {tag} tier using Descent with neural.",
+        ),
+        (10, board, num_players): _tier(
+            10, AIType.DESCENT, nn_model, 0.0, True,
+            f"Grandmaster {tag} tier using strongest Descent.",
+        ),
+    }
+
+
+def _build_hex8_three_player_configs() -> dict[LadderKey, LadderTierConfig]:
+    """hex8 3-player tiers; think times match square8 3p."""
+    return _build_hex8_multiplayer_configs(
+        num_players=3,
+        think_time_by_difficulty={
+            2: 250, 3: 2000, 4: 3200, 5: 4500, 6: 6000,
+            7: 8500, 8: 11000, 9: 14000, 10: 18000,
+        },
+    )
+
+
+def _build_hex8_four_player_configs() -> dict[LadderKey, LadderTierConfig]:
+    """hex8 4-player tiers; think times match square8 4p."""
+    return _build_hex8_multiplayer_configs(
+        num_players=4,
+        think_time_by_difficulty={
+            2: 300, 3: 2200, 4: 3500, 5: 5000, 6: 6500,
+            7: 9000, 8: 12000, 9: 15000, 10: 20000,
+        },
+    )
+
+
 _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = {
     **_build_default_square8_two_player_configs(),
     **_build_default_square19_two_player_configs(),
     **_build_default_hex_two_player_configs(),
     **_build_hex8_two_player_configs(),
+    **_build_hex8_three_player_configs(),
+    **_build_hex8_four_player_configs(),
     **_build_default_square19_three_player_configs(),
     **_build_default_square19_four_player_configs(),
     **_build_default_hex_three_player_configs(),

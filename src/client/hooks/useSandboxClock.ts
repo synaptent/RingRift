@@ -11,6 +11,7 @@
  * - Initializes player times when clock is enabled
  * - Applies time increment when turns change
  * - Decrements the active player's clock each second
+ * - Reports the player to move once their clock reaches zero
  *
  * DO NOT add rules logic here - it belongs in `src/shared/engine/`.
  *
@@ -55,6 +56,8 @@ export interface UseSandboxClockReturn {
   playerTimes: Record<number, number>;
   /** Reset all player times (e.g., when starting a new game) */
   resetPlayerTimes: () => void;
+  /** The player to move whose clock has reached zero, or null. */
+  flaggedPlayer: number | null;
 }
 
 /**
@@ -91,6 +94,28 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
     prevCurrentPlayerRef.current = null;
   }, []);
 
+  // A new game (or a reset to an earlier position) starts the clocks again.
+  // Times used to carry over from the previous sandbox game.
+  const prevHistoryLenRef = useRef<number>(0);
+  const prevGameIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!gameState) {
+      return;
+    }
+    const historyLen = gameState.moveHistory?.length ?? 0;
+    const gameId = gameState.id ?? null;
+    const isNewGame =
+      historyLen < prevHistoryLenRef.current ||
+      (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current);
+    prevHistoryLenRef.current = historyLen;
+    prevGameIdRef.current = gameId;
+    if (isNewGame) {
+      setPlayerTimes({});
+      turnStartTimeRef.current = null;
+      prevCurrentPlayerRef.current = null;
+    }
+  }, [gameState]);
+
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
     if (!clockEnabled || !gameState) {
@@ -122,15 +147,17 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
 
     // Detect turn change
     if (prevPlayer !== null && prevPlayer !== currentPlayer && gameState.gameStatus === 'active') {
-      // Apply increment to the player who just finished their turn
-      setPlayerTimes((prev) => {
-        const prevTime = prev[prevPlayer] ?? timeControl.initialTimeMs;
-        // Deduct time spent on this turn before adding increment
-        const elapsed = turnStartTimeRef.current ? Date.now() - turnStartTimeRef.current : 0;
-        const timeAfterMove = Math.max(0, prevTime - elapsed);
-        const timeWithIncrement = timeAfterMove + timeControl.incrementMs;
-        return { ...prev, [prevPlayer]: timeWithIncrement };
-      });
+      // Capture elapsed time before resetting the reference. React may
+      // invoke the state updater later. AI seats receive no increment.
+      const elapsed = turnStartTimeRef.current === null ? 0 : Date.now() - turnStartTimeRef.current;
+      if (!gameState.players.some((p) => p.playerNumber === prevPlayer && p.type === 'ai'))
+        setPlayerTimes((prev) => {
+          const prevTime = prev[prevPlayer] ?? timeControl.initialTimeMs;
+          // Deduct time spent on this turn before adding increment
+          const timeAfterMove = Math.max(0, prevTime - elapsed);
+          const timeWithIncrement = timeAfterMove + timeControl.incrementMs;
+          return { ...prev, [prevPlayer]: timeWithIncrement };
+        });
 
       // Reset turn start time for the new player
       turnStartTimeRef.current = Date.now();
@@ -138,37 +165,6 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
 
     prevCurrentPlayerRef.current = currentPlayer;
   }, [clockEnabled, gameState, timeControl.incrementMs, timeControl.initialTimeMs]);
-
-  // Track base time at start of current turn (before elapsed deduction)
-  const turnBaseTimeRef = useRef<number | null>(null);
-
-  // Store base time when turn starts
-  useEffect(() => {
-    if (!clockEnabled || !gameState) {
-      return;
-    }
-
-    const currentPlayer = gameState.currentPlayer;
-    // When turn changes or game starts, capture the base time for this turn
-    if (turnBaseTimeRef.current === null && playerTimes[currentPlayer] !== undefined) {
-      turnBaseTimeRef.current = playerTimes[currentPlayer];
-    }
-  }, [clockEnabled, gameState, playerTimes]);
-
-  // Reset base time ref when turn changes
-  useEffect(() => {
-    if (!clockEnabled || !gameState) {
-      return;
-    }
-
-    const currentPlayer = gameState.currentPlayer;
-    const prevPlayer = prevCurrentPlayerRef.current;
-
-    if (prevPlayer !== null && prevPlayer !== currentPlayer) {
-      // Turn changed - reset base time ref for next turn
-      turnBaseTimeRef.current = null;
-    }
-  }, [clockEnabled, gameState]);
 
   // Force re-render every second to update display (without modifying playerTimes)
   const [, setTick] = useState(0);
@@ -195,15 +191,37 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
         playerTimes[player.playerNumber] ?? timeControl.initialTimeMs;
     }
 
-    // For the current player during active game, compute elapsed time
-    if (gameState.gameStatus === 'active' && turnStartTimeRef.current !== null) {
+    // For the current player during active game, compute elapsed time.
+    // playerTimes holds each player's time at the start of their current
+    // turn (it is only written when the turn passes), so the display is that
+    // value minus the time since the turn started. A separate cached "turn
+    // base" was never cleared (its reset effect ran after the turn-change
+    // effect had already updated the previous-player ref) and made the
+    // display jump between moves.
+    if (
+      gameState.gameStatus === 'active' &&
+      turnStartTimeRef.current !== null &&
+      prevCurrentPlayerRef.current === gameState.currentPlayer &&
+      !gameState.players.some((p) => p.playerNumber === gameState.currentPlayer && p.type === 'ai')
+    ) {
       const currentPlayer = gameState.currentPlayer;
-      const baseTime =
-        turnBaseTimeRef.current ?? playerTimes[currentPlayer] ?? timeControl.initialTimeMs;
+      const baseTime = playerTimes[currentPlayer] ?? timeControl.initialTimeMs;
       const elapsed = Date.now() - turnStartTimeRef.current;
       displayPlayerTimes[currentPlayer] = Math.max(0, baseTime - elapsed);
     }
   }
+
+  // The player to move has run out of time (the host ends the game).
+  const flaggedPlayer =
+    clockEnabled &&
+    gameState &&
+    gameState.gameStatus === 'active' &&
+    turnStartTimeRef.current !== null &&
+    prevCurrentPlayerRef.current === gameState.currentPlayer &&
+    !gameState.players.some((p) => p.playerNumber === gameState.currentPlayer && p.type === 'ai') &&
+    displayPlayerTimes[gameState.currentPlayer] === 0
+      ? gameState.currentPlayer
+      : null;
 
   return {
     clockEnabled,
@@ -212,6 +230,7 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
     setTimeControl,
     playerTimes: displayPlayerTimes,
     resetPlayerTimes,
+    flaggedPlayer,
   };
 }
 

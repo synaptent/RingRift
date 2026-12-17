@@ -39,10 +39,12 @@ function getAdjacencyGraph(boardType: string): Map<string, string[]> {
 }
 
 /**
- * Find all disconnected regions on the board
+ * Find all disconnected regions on the board. Pass the moving player
+ * when constructing decisions. A board-only scan can return an unattributed
+ * (0) island until the actor is known. Never record that placeholder.
  * Rule Reference: Section 12.2 - Territory Disconnection
  */
-export function findDisconnectedRegions(board: BoardState): Territory[] {
+export function findDisconnectedRegions(board: BoardState, movingPlayer = 0): Territory[] {
   const disconnectedRegions: Territory[] = [];
 
   // RR-CANON-R142: ActiveColors = ALL players with ANY ring on board (including buried)
@@ -77,10 +79,27 @@ export function findDisconnectedRegions(board: BoardState): Territory[] {
   }
 
   // Also check for regions surrounded by only collapsed spaces and edges (no marker borders)
-  const regionsWithoutMarkerBorder = findRegionsWithoutMarkerBorder(board, activePlayers);
+  const regionsWithoutMarkerBorder = findRegionsWithoutMarkerBorder(
+    board,
+    activePlayers,
+    movingPlayer
+  );
   disconnectedRegions.push(...regionsWithoutMarkerBorder);
 
-  return disconnectedRegions;
+  // An island behind collapsed cells is discovered once for every unrelated
+  // marker color, then again without a marker border. R144 offers one choice
+  // per set of cells. Keep discovery order and distinct overlapping regions.
+  if (disconnectedRegions.length < 2) return disconnectedRegions;
+  // Keep the first cell order, but prefer the final collapsed-only
+  // attribution. Unrelated markers elsewhere cannot own this island.
+  const distinct = new Map<string, Territory>();
+  for (const region of disconnectedRegions) {
+    const key = region.spaces.map(positionToString).sort().join('|');
+    const prior = distinct.get(key);
+    if (prior) prior.controllingPlayer = region.controllingPlayer;
+    else distinct.set(key, region);
+  }
+  return [...distinct.values()];
 }
 
 function findRegionsWithBorderColor(
@@ -132,7 +151,8 @@ function findRegionsWithBorderColor(
 
 function findRegionsWithoutMarkerBorder(
   board: BoardState,
-  activePlayers: Set<number>
+  activePlayers: Set<number>,
+  movingPlayer: number
 ): Territory[] {
   const disconnectedRegions: Territory[] = [];
   const visited = new Set<string>();
@@ -159,16 +179,16 @@ function findRegionsWithoutMarkerBorder(
     const representedPlayers = getRepresentedPlayers(region, board);
 
     if (representedPlayers.size < activePlayers.size) {
-      // If exactly one player is represented inside, attribute control to that player.
-      // Otherwise skip this ambiguous region to avoid non-canonical neutral territories.
-      if (representedPlayers.size === 1) {
-        const [solePlayer] = Array.from(representedPlayers);
-        disconnectedRegions.push({
-          spaces: region,
-          controllingPlayer: solePlayer,
-          isDisconnected: true,
-        });
-      }
+      // R142 uses a strict subset, including zero or multiple represented
+      // players. With no marker border, tag the claim with the moving
+      // player unless there is a single represented color. R143 separately
+      // checks that the actor can pay from outside this region.
+      const [solePlayer] = representedPlayers;
+      disconnectedRegions.push({
+        spaces: region,
+        controllingPlayer: representedPlayers.size === 1 ? solePlayer : movingPlayer,
+        isDisconnected: true,
+      });
     }
   }
 
@@ -256,6 +276,25 @@ function exploreRegionWithoutMarkerBorder(
   }
 
   return region;
+}
+
+/**
+ * Before deduplication a collapsed-only component was also returned by a
+ * flood fill for each marker colour elsewhere on the board. That fill
+ * could only have returned these exact cells if none contained its colour.
+ * Caller first checks that the region is a legal, payable R143 option.
+ */
+export function matchesLegacyIslandLabel(
+  board: BoardState,
+  cells: Position[],
+  label: number
+): boolean {
+  return (
+    label > 0 &&
+    [...board.markers.values()].some((m) => m.player === label) &&
+    !cells.some((p) => getMarker(p, board) === label) &&
+    isRegionBorderedByCollapsedOnly(cells, board)
+  );
 }
 
 function isRegionBorderedByCollapsedOnly(regionSpaces: Position[], board: BoardState): boolean {

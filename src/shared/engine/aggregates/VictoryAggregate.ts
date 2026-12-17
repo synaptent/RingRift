@@ -339,6 +339,22 @@ function countTerritoryByPlayer(state: GameState): Map<number, number> {
 // Query Functions
 // ═══════════════════════════════════════════════════════════════════════════
 
+function eligiblePlayers(state: GameState): Player[] {
+  // R185 keeps all territory and original thresholds but never awards
+  // a threshold or stalemate victory to a player who left.
+  const departed =
+    state.rulesOptions?.departureProtocol === 'r185-v1'
+      ? new Set(
+          state.moveHistory
+            .filter((m) => m.type === 'resign' || m.type === 'timeout')
+            .map((m) => m.player)
+        )
+      : undefined;
+  return departed?.size
+    ? state.players.filter((p) => !departed.has(p.playerNumber))
+    : state.players;
+}
+
 /**
  * Canonical, side-effect-free victory evaluator for RingRift.
  *
@@ -364,8 +380,7 @@ function countTerritoryByPlayer(state: GameState): Map<number, number> {
  * @returns Victory result indicating if game is over and why
  */
 export function evaluateVictory(state: GameState): VictoryResult {
-  const players = state.players;
-
+  const players = eligiblePlayers(state);
   if (!players || players.length === 0) {
     return { isGameOver: false };
   }
@@ -398,7 +413,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
   const territoryMinimum =
     state.territoryVictoryMinimum ??
     state.territoryVictoryThreshold ??
-    computeTerritoryVictoryMinimum(totalSpaces, players.length);
+    computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
 
   // Check each player for territory victory
   for (const player of players) {
@@ -410,7 +425,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
     }
 
     // Check condition 2: more territory than all opponents combined
-    const opponentTerritory = players
+    const opponentTerritory = state.players
       .filter((p) => p.playerNumber !== player.playerNumber)
       .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
 
@@ -521,17 +536,19 @@ export function evaluateVictory(state: GameState): VictoryResult {
     };
   }
 
+  // Each later tie-breaker only compares the players still tied after the
+  // earlier ones (a lexicographic ranking, as in the Python engine). It used
+  // to rank all players at every step, so a player who lost the territory
+  // comparison could still win on eliminated rings, markers or as last actor.
+
   // Second tie-breaker: eliminated rings, including rings remaining in hand
   // when we are in a global-stalemate case.
-  const eliminationScores = players.map(
-    (p) => p.eliminatedRings + (treatHandAsEliminated ? p.ringsInHand : 0)
-  );
-  const maxEliminated = Math.max(...eliminationScores);
-  const eliminationLeaders = players.filter((_player, idx) => {
-    return eliminationScores[idx] === maxEliminated;
-  });
+  const eliminationScore = (p: (typeof players)[number]) =>
+    p.eliminatedRings + (treatHandAsEliminated ? p.ringsInHand : 0);
+  const maxEliminated = Math.max(...territoryLeaders.map(eliminationScore));
+  const eliminationLeaders = territoryLeaders.filter((p) => eliminationScore(p) === maxEliminated);
 
-  if (eliminationLeaders.length === 1 && maxEliminated > 0) {
+  if (eliminationLeaders.length === 1) {
     return {
       isGameOver: true,
       winner: eliminationLeaders[0].playerNumber,
@@ -552,13 +569,14 @@ export function evaluateVictory(state: GameState): VictoryResult {
     }
   }
 
-  const markerCounts = players.map((p) => markerCountsByPlayer[p.playerNumber] ?? 0);
-  const maxMarkers = Math.max(...markerCounts);
-  const markerLeaders = players.filter(
+  const maxMarkers = Math.max(
+    ...eliminationLeaders.map((p) => markerCountsByPlayer[p.playerNumber] ?? 0)
+  );
+  const markerLeaders = eliminationLeaders.filter(
     (p) => (markerCountsByPlayer[p.playerNumber] ?? 0) === maxMarkers
   );
 
-  if (markerLeaders.length === 1 && maxMarkers > 0) {
+  if (markerLeaders.length === 1) {
     return {
       isGameOver: true,
       winner: markerLeaders[0].playerNumber,
@@ -567,9 +585,10 @@ export function evaluateVictory(state: GameState): VictoryResult {
     };
   }
 
-  // Final tie-breaker: last player to complete a valid turn action.
+  // Final tie-breaker: last player to complete a valid turn action, if that
+  // player is still among the tied players.
   const lastActor = getLastActor(state);
-  if (lastActor !== undefined) {
+  if (lastActor !== undefined && markerLeaders.some((p) => p.playerNumber === lastActor)) {
     return {
       isGameOver: true,
       winner: lastActor,
@@ -578,11 +597,10 @@ export function evaluateVictory(state: GameState): VictoryResult {
     };
   }
 
-  // Deterministic final tiebreaker: lowest player number wins.
+  // Deterministic final tiebreaker: lowest player number among the tied players.
   // This ensures games ALWAYS have a winner - draws are not allowed.
   // Per RR-CANON: The game must always produce a winner.
-  const allPlayerNumbers = players.map((p) => p.playerNumber);
-  const lowestPlayer = Math.min(...allPlayerNumbers);
+  const lowestPlayer = Math.min(...markerLeaders.map((p) => p.playerNumber));
 
   return {
     isGameOver: true,
@@ -599,7 +617,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
  * @returns Victory result if last player standing condition met, null otherwise
  */
 export function checkLastPlayerStanding(state: GameState): VictoryResult | null {
-  const players = state.players;
+  const players = eligiblePlayers(state);
   if (!players || players.length < 2) {
     return null;
   }
@@ -635,7 +653,7 @@ export function checkLastPlayerStanding(state: GameState): VictoryResult | null 
  * @returns Victory result if score threshold met, null otherwise
  */
 export function checkScoreThreshold(state: GameState): VictoryResult | null {
-  const players = state.players;
+  const players = eligiblePlayers(state);
   if (!players || players.length === 0) {
     return null;
   }
@@ -658,14 +676,14 @@ export function checkScoreThreshold(state: GameState): VictoryResult | null {
   const territoryMinimum =
     state.territoryVictoryMinimum ??
     state.territoryVictoryThreshold ??
-    computeTerritoryVictoryMinimum(totalSpaces, players.length);
+    computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
 
   for (const player of players) {
     const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
     if (playerTerritory < territoryMinimum) {
       continue;
     }
-    const opponentTerritory = players
+    const opponentTerritory = state.players
       .filter((p) => p.playerNumber !== player.playerNumber)
       .reduce((sum, p) => sum + (territoryCounts.get(p.playerNumber) ?? 0), 0);
     if (playerTerritory > opponentTerritory) {

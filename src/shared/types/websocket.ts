@@ -84,6 +84,8 @@ export interface WebSocketErrorPayload {
  * contains { gameId, text }.
  */
 export interface ChatMessageServerPayload {
+  /** Present for a persisted line also sent via the legacy event. */
+  id?: string;
   sender: string;
   text: string;
   timestamp: string;
@@ -146,6 +148,18 @@ export interface DecisionAutoResolvedMeta {
  * Consumed by:
  * - GameContext on the client
  */
+/** Player-facing summary of an AI engine downgrade. */
+export interface AIFallbackMeta {
+  playerNumber: number;
+  /** Difficulty level the AI seat was configured for. */
+  aiTier: number;
+  /** Machine reason, e.g. 'timeout' or 'requested_neural_net_unavailable'. */
+  reason: string;
+  offerId?: string;
+  hostId?: string;
+  retryOnly?: boolean;
+}
+
 export interface GameStateUpdateMessage {
   type: 'game_update';
   data: {
@@ -169,6 +183,12 @@ export interface GameStateUpdateMessage {
          */
         decisionAutoResolved?: DecisionAutoResolvedMeta;
       };
+      /**
+       * Present while the most recent AI move came from a weaker engine
+       * than its difficulty level promises (service failure, or the service
+       * answering without its neural network). Absent when it did not.
+       */
+      aiFallback?: AIFallbackMeta;
     };
   };
   /** ISO-8601 timestamp produced on the server. */
@@ -195,7 +215,7 @@ export interface GameOverMessage {
  * Per-player evaluation summary used for analysis/inspection views.
  *
  * totalEval is a zero-sum margin where positive values favour the player.
- * territoryEval and ringEval are optional decompositions of that margin.
+ * territoryEval and ringEval are two optional contributions to the margin.
  */
 export interface PositionEvaluationByPlayer {
   totalEval: number;
@@ -208,7 +228,7 @@ export interface PositionEvaluationByPlayer {
  * Payload for streaming AI position evaluations over WebSocket.
  *
  * Emitted when analysis mode is enabled and a fresh GameState snapshot has
- * been evaluated by the strongest available engine.
+ * been evaluated by the profile identified in engineProfile.
  */
 export interface PositionEvaluationPayload {
   type: 'position_evaluation';
@@ -479,6 +499,7 @@ export interface ServerToClientEvents {
   'diagnostic:pong': (payload: DiagnosticPongPayload) => void;
 
   // Lobby broadcasts
+  'lobby:my_games_changed': () => void;
   'lobby:game_created': (payload: LobbyGameCreatedPayload) => void;
   'lobby:game_joined': (payload: LobbyGameJoinedPayload) => void;
   'lobby:game_started': (payload: LobbyGameStartedPayload) => void;
@@ -506,6 +527,11 @@ export interface ClientToServerEvents {
   leave_game: (payload: LeaveGamePayload) => void;
 
   // Move submission
+  ai_fallback_response: (payload: {
+    gameId: string;
+    offerId: string;
+    action: 'retry' | 'local';
+  }) => void;
   player_move: (payload: PlayerMovePayload) => void;
   player_move_by_id: (payload: PlayerMoveByIdPayload) => void;
 

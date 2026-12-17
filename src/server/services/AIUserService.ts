@@ -5,6 +5,13 @@ const AI_USER_EMAIL = 'ai@ringrift.internal';
 const AI_USERNAME = 'RingRift AI';
 const AI_PASSWORD_PLACEHOLDER = 'AI_USER_NO_LOGIN';
 
+/** History verification must never create an account while reading. */
+export async function findAIUserId(): Promise<string | undefined> {
+  const db = getDatabaseClient();
+  if (!db) throw new Error('Database not available');
+  return (await db.user.findUnique({ where: { email: AI_USER_EMAIL }, select: { id: true } }))?.id;
+}
+
 /**
  * Ensure there is a dedicated User row representing the system AI.
  *
@@ -30,8 +37,8 @@ export async function getOrCreateAIUser() {
       role: 'USER',
       rating: 1500,
       isActive: true,
-      emailVerified: true
-    }
+      emailVerified: true,
+    },
   });
 
   logger.info('AI system user created', { userId: user.id, email: AI_USER_EMAIL });

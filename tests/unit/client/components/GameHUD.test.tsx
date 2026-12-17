@@ -1265,14 +1265,16 @@ describe('VictoryConditionsPanel', () => {
     render(<VictoryConditionsPanel />);
 
     expect(screen.getByText('Ring Elimination')).toBeInTheDocument();
-    expect(screen.getByText(/Eliminate enough opponent rings/)).toBeInTheDocument();
+    expect(screen.getByText(/Eliminate enough rings \(any colour counts\)/)).toBeInTheDocument();
   });
 
   it('displays Territory Control victory condition', () => {
     render(<VictoryConditionsPanel />);
 
     expect(screen.getByText('Territory Control')).toBeInTheDocument();
-    expect(screen.getByText(/Dominate the board/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/more than your share of the board and more than all opponents combined/)
+    ).toBeInTheDocument();
   });
 
   it('displays Last Player Standing victory condition', () => {

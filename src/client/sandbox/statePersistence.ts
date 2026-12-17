@@ -16,6 +16,9 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { getSerializedState } from './sandboxStateManager';
+import { scenarioPositionError } from './scenarioValidation';
+import { BOARD_CONFIGS } from '../../shared/types/game';
 import type {
   GameState,
   BoardType,
@@ -25,10 +28,7 @@ import type {
   Move,
 } from '../../shared/types/game';
 import type { LoadableScenario, ScenarioCategory } from './scenarioTypes';
-import {
-  serializeGameState,
-  type SerializedGameState,
-} from '../../shared/engine/contracts/serialization';
+import { type SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { computeGlobalLegalActionsSummary, evaluateVictory, isANMState } from '../../shared/engine';
 import { saveCustomScenario } from './scenarioLoader';
 import { createInitialGameState } from '../../shared/engine/initialState';
@@ -116,7 +116,7 @@ export function saveCurrentGameState(
   gameState: GameState,
   metadata: SavedGameMetadata
 ): LoadableScenario {
-  const serializedState = serializeGameState(gameState);
+  const serializedState = getSerializedState(gameState);
   const id = generateScenarioId();
 
   const turnNumber = (gameState.moveHistory?.length ?? 0) + 1;
@@ -185,7 +185,11 @@ export function exportGameStateToFile(gameState: GameState, name: string): void 
  * via the sandbox UI can be reproduced as scripted fixtures.
  */
 export function buildTestFixtureFromGameState(gameState: GameState): unknown {
-  const serializedState = serializeGameState(gameState);
+  // Only the diagnostic copy command accepts a position without a history.
+  // Ordinary game saves must never silently manufacture an empty prefix.
+  const serializedState = getSerializedState(
+    gameState.moveHistory === undefined ? { ...gameState, moveHistory: [] } : gameState
+  );
 
   // Global legal-actions summary per player (placements, moves, forced
   // elimination) and ANM state are extremely helpful when debugging
@@ -260,10 +264,8 @@ function validateScenario(data: unknown): ScenarioValidationResult {
   // Support importing sandbox test fixtures (`ringrift_sandbox_fixture_v1`)
   // directly as scenarios. These are the objects produced by
   // buildTestFixtureFromGameState and copied via the "Copy test fixture"
-  // control in the sandbox UI. For these fixtures we also attach a synthetic
-  // selfPlayMeta.moves array so the sandbox host can reconstruct full history
-  // snapshots by replaying the canonical move sequence from an inferred
-  // initial state.
+  // control in the sandbox UI. A supplied snapshot already includes these
+  // actions. Only moves-only fixtures need replay from an inferred start.
   if (obj.kind === 'ringrift_sandbox_fixture_v1') {
     const fixture = obj as unknown as SandboxFixtureImport;
     const fixtureState = fixture.state;
@@ -310,19 +312,23 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       });
     }
 
-    if (!boardType) {
+    if (!boardType || !Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, boardType)) {
       return { valid: false, errors: ['Invalid fixture: missing boardType'] };
     }
 
+    if (serializedState) {
+      const problem = scenarioPositionError(serializedState, boardType, playerCount);
+      if (problem) return { valid: false, errors: [problem] };
+    }
     const initialState = createInitialGameState(
       baseId,
       boardType,
       players,
       timeControl,
       false,
-      (fixture.rngSeed as number | undefined) || undefined
+      fixture.rngSeed
     );
-    const initialSerializedState = serializeGameState(initialState);
+    const initialSerializedState = getSerializedState({ ...initialState, gameStatus: 'active' });
 
     const tags =
       Array.isArray(fixture.tags) && fixture.tags.length > 0
@@ -344,9 +350,14 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     // Use the fixture's actual state if present, otherwise fall back to initial state.
     // The fixture's state contains the current game position (e.g., mid-chain-capture),
     // while initialSerializedState is a blank starting position.
-    const stateToUse = serializedState
-      ? (serializedState as LoadableScenario['state'])
-      : (initialSerializedState as LoadableScenario['state']);
+    const stateToUse = serializedState ?? initialSerializedState;
+    if (
+      stateToUse.rngSeed === undefined &&
+      typeof fixture.rngSeed === 'number' &&
+      Number.isSafeInteger(fixture.rngSeed)
+    ) {
+      stateToUse.rngSeed = fixture.rngSeed;
+    }
 
     const scenario: LoadableScenario = {
       id: `imported_${Date.now()}_${baseId}`,
@@ -363,7 +374,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
         dbPath: 'sandbox_fixture',
         gameId: baseId,
         totalMoves: fixtureMoves.length,
-        moves: fixtureMoves as Move[],
+        ...(serializedState ? {} : { moves: fixtureMoves as Move[] }),
       },
     };
 
@@ -405,6 +416,12 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     return { valid: false, errors };
   }
 
+  const state = obj.state as LoadableScenario['state'];
+  const playerCount = obj.playerCount === undefined ? state.players.length : obj.playerCount;
+  if (typeof playerCount !== 'number') return { valid: false, errors: ['Invalid player count'] };
+  const problem = scenarioPositionError(state, obj.boardType as BoardType, playerCount);
+  if (problem) return { valid: false, errors: [problem] };
+
   // Construct validated scenario
   const scenario: LoadableScenario = {
     id: `imported_${Date.now()}_${String(obj.id)}`,
@@ -414,7 +431,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     difficulty: obj.difficulty as LoadableScenario['difficulty'],
     tags: Array.isArray(obj.tags) ? obj.tags.map(String) : [],
     boardType: obj.boardType as BoardType,
-    playerCount: typeof obj.playerCount === 'number' ? obj.playerCount : 2,
+    playerCount,
     createdAt: new Date().toISOString(),
     source: 'custom',
     state: obj.state as LoadableScenario['state'],

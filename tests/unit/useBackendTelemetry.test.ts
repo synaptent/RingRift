@@ -48,13 +48,18 @@ jest.mock('../../src/client/utils/difficultyCalibrationTelemetry', () => ({
 // Helper to create minimal game state
 const createGameState = (overrides: Partial<GameState> = {}): GameState =>
   ({
-    id: 'test-game',
+    id: 'game-123',
     boardType: 'square8',
     currentPlayer: 1,
     currentPhase: 'movement',
     players: [
       { playerNumber: 1, type: 'human' as const },
-      { playerNumber: 2, type: 'ai' as const },
+      {
+        playerNumber: 2,
+        type: 'ai' as const,
+        aiDifficulty: 5,
+        aiProfile: { difficulty: 5, mode: 'service' as const },
+      },
     ],
     board: {
       stacks: new Map(),
@@ -218,6 +223,53 @@ describe('useBackendTelemetry', () => {
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });
 
+    it('keeps a new session when the prior game is still mounted', () => {
+      mockGetDifficultyCalibrationSession.mockReturnValue({
+        isCalibrationOptIn: true,
+        boardType: 'square8',
+        numPlayers: 2,
+        difficulty: 5,
+      });
+      renderHook(() => useBackendTelemetry(createGameState(), createVictoryState(), 'new-game'));
+      expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+      expect(mockClearDifficultyCalibrationSession).not.toHaveBeenCalled();
+    });
+    it('reports once per game when a host switches between two opted-in sessions', () => {
+      mockGetDifficultyCalibrationSession.mockReturnValue({
+        isCalibrationOptIn: true,
+        boardType: 'square8',
+        numPlayers: 2,
+        difficulty: 5,
+      });
+      const { rerender } = renderHook(
+        (id: string) => useBackendTelemetry(createGameState({ id }), createVictoryState(), id),
+        { initialProps: 'game-123' }
+      );
+      rerender('game-123');
+      rerender('next-game');
+      rerender('next-game');
+      expect(mockSendDifficultyCalibrationEvent).toHaveBeenCalledTimes(2);
+      expect(mockClearDifficultyCalibrationSession).toHaveBeenLastCalledWith('next-game');
+    });
+    it.each(['different tier', 'weaker AI', 'different board', 'different size', 'no AI'])(
+      'does not attribute a completion with %s to the selected opponent',
+      (kind) => {
+        const state = createGameState();
+        if (kind === 'different tier')
+          state.players[1].aiProfile = { difficulty: 2, mode: 'service' };
+        if (kind === 'weaker AI')
+          state.players[1].aiProfile = { difficulty: 5, mode: 'local_heuristic' };
+        if (kind === 'no AI') state.players[1].type = 'human';
+        mockGetDifficultyCalibrationSession.mockReturnValue({
+          isCalibrationOptIn: true,
+          boardType: kind === 'different board' ? 'hex8' : 'square8',
+          numPlayers: kind === 'different size' ? 3 : 2,
+          difficulty: 5,
+        });
+        renderHook(() => useBackendTelemetry(state, createVictoryState(), 'game-123'));
+        expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
+      }
+    );
     it('should emit calibration event on victory with calibration session', async () => {
       const gameState = createGameState({
         moveHistory: [{}, {}, {}] as any[], // 3 moves

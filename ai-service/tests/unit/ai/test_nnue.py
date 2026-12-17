@@ -1206,3 +1206,41 @@ class TestMultiPlayerNNUESaveLoad:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_hex8_minimax_tiers_use_nnue_model_ids():
+    from app.config.ladder_config import get_ladder_tier_config
+    from app.models import BoardType
+
+    for difficulty in (4, 5):
+        cfg = get_ladder_tier_config(difficulty, BoardType.HEX8, 2)
+        assert cfg.model_id == "nnue_hex8_2p"
+
+
+def test_load_nnue_model_falls_back_when_explicit_id_missing(tmp_path, monkeypatch):
+    """The ladder passed ``canonical_hex8_2p`` (a full-network checkpoint
+    name) as the NNUE id. That file never exists under models/nnue, so the
+    minimax tiers silently ran plain heuristic search. The loader must fall
+    back to the board's default NNUE checkpoint instead."""
+    import torch
+    from app.ai import nnue as nnue_mod
+    from app.models import BoardType
+
+    default = tmp_path / "nnue_hex8_2p.pt"
+    model = nnue_mod.RingRiftNNUE(board_type=BoardType.HEX8)
+    torch.save(
+        {"model_state_dict": model.state_dict(),
+         "architecture_version": nnue_mod.RingRiftNNUE.ARCHITECTURE_VERSION},
+        default,
+    )
+
+    def fake_path(board_type, num_players=2, model_id=None):
+        return tmp_path / (f"{model_id}.pt" if model_id else "nnue_hex8_2p.pt")
+
+    monkeypatch.setattr(nnue_mod, "get_nnue_model_path", fake_path)
+    nnue_mod.clear_nnue_cache()
+    loaded = nnue_mod.load_nnue_model(
+        BoardType.HEX8, 2, model_id="canonical_hex8_2p", device="cpu", allow_fresh=False
+    )
+    nnue_mod.clear_nnue_cache()
+    assert loaded is not None

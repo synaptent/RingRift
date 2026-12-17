@@ -11,6 +11,7 @@ import { ConnectionStatus } from '../contexts/GameContext';
 import { Button } from './ui/Button';
 import { Tooltip } from './ui/Tooltip';
 import { getCountdownSeverity } from '../utils/countdown';
+import { getTurnProgress } from '../adapters/gameViewModels';
 import type {
   HUDViewModel,
   PhaseViewModel,
@@ -222,7 +223,7 @@ function getPhaseInfo(phase: GamePhase): PhaseInfo {
     case 'ring_placement':
       return {
         label: 'Ring Placement',
-        description: 'Place a ring on an empty space or on top of one of your own stacks.',
+        description: 'Place rings on an empty space, or one ring on top of any stack.',
         color: 'bg-blue-500',
         icon: '🎯',
       };
@@ -236,7 +237,8 @@ function getPhaseInfo(phase: GamePhase): PhaseInfo {
     case 'capture':
       return {
         label: 'Capture Phase',
-        description: 'Overtake an adjacent stack by jumping over it to a legal landing space.',
+        description:
+          'Overtake a stack by jumping over it in a straight line (it need not be adjacent) to a legal landing space.',
         color: 'bg-orange-500',
         icon: '⚔️',
       };
@@ -763,9 +765,7 @@ function TerritoryStats({ player }: { player: Player }) {
  * Game progress display (turn/move counter)
  */
 function GameProgress({ gameState }: { gameState: GameState }) {
-  const turnNumber = gameState.moveHistory.length;
-  const moveNumber =
-    gameState.history.length > 0 ? gameState.history[gameState.history.length - 1]?.moveNumber : 0;
+  const { turnNumber, moveNumber } = getTurnProgress(gameState);
 
   return (
     <div className="text-center py-2 bg-slate-800/60 border border-slate-700 rounded">
@@ -846,6 +846,8 @@ function getAIDifficultyInfo(difficulty: number): {
  */
 function getAITypeLabel(aiType?: string): string {
   switch (aiType) {
+    case 'local':
+      return 'Weaker local AI';
     case 'random':
       return 'Random AI';
     case 'heuristic':
@@ -994,7 +996,9 @@ function PlayerCardFromVM({
         {timeControl && player.timeRemaining !== undefined && (
           <PlayerTimerFromVM
             timeRemaining={player.timeRemaining}
-            isActive={player.isCurrentPlayer}
+            // AI seats are not on the clock (the server never charges them),
+            // so their time must not count down here.
+            isActive={isPlayerClockRunning(player)}
             playerName={player.username}
           />
         )}
@@ -1002,11 +1006,13 @@ function PlayerCardFromVM({
 
       {player.aiInfo.isAI && (
         <div className="flex flex-wrap gap-1.5 mb-2">
-          <span
-            className={`text-[10px] px-2 py-1 rounded-md ${player.aiInfo.difficultyBgColor} ${player.aiInfo.difficultyColor} font-semibold shadow-sm`}
-          >
-            {player.aiInfo.difficultyLabel} · D{player.aiInfo.difficulty}
-          </span>
+          {player.aiInfo.difficulty !== undefined && (
+            <span
+              className={`text-[10px] px-2 py-1 rounded-md ${player.aiInfo.difficultyBgColor} ${player.aiInfo.difficultyColor} font-semibold shadow-sm`}
+            >
+              {player.aiInfo.difficultyLabel} · D{player.aiInfo.difficulty}
+            </span>
+          )}
           <span className="text-[10px] px-2 py-1 rounded-md bg-slate-700/80 text-slate-300 font-medium">
             {player.aiInfo.aiTypeLabel}
           </span>
@@ -1112,6 +1118,28 @@ function PlayerTimerFromVM({
   );
 }
 
+function isPlayerClockRunning(player: PlayerViewModel): boolean {
+  return player.isCurrentPlayer && !player.aiInfo.isAI && player.clockRunning !== false;
+}
+
+export function PlayerClockRow({ players }: { players: PlayerViewModel[] }) {
+  if (!players.some((p) => p.timeRemaining !== undefined)) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+      {players.map((p) =>
+        p.timeRemaining === undefined ? null : (
+          <CompactPlayerTimer
+            key={p.playerNumber}
+            playerNumber={p.playerNumber}
+            timeRemaining={p.timeRemaining}
+            isActive={isPlayerClockRunning(p)}
+          />
+        )
+      )}
+    </div>
+  );
+}
+
 /**
  * Compact timer display for the header row (P1: 9:58, P2: 9:34)
  * Uses countdown logic when it's this player's turn.
@@ -1180,7 +1208,7 @@ function CompactPlayerTimer({
             : isLow
               ? 'text-amber-400 font-bold'
               : 'text-slate-100 font-semibold'
-          : 'text-slate-500 text-[10px]'
+          : 'text-slate-300'
       }`}
       title={`Player ${playerNumber}${isActive ? ' (current turn)' : ''}`}
     >
@@ -1269,7 +1297,7 @@ function LegacyPlayerCard({
         {gameState.timeControl && (
           <PlayerTimer
             player={player}
-            isActive={isCurrentPlayer}
+            isActive={gameState.gameStatus === 'active' && isCurrentPlayer && player.type !== 'ai'}
             timeControl={gameState.timeControl}
           />
         )}
@@ -1279,7 +1307,10 @@ function LegacyPlayerCard({
         <div className="flex flex-col gap-1 mb-2">
           {(() => {
             const difficulty = player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5;
-            const aiType = player.aiProfile?.aiType ?? 'heuristic';
+            if (player.aiProfile?.mode === 'local_heuristic') {
+              return <span className="text-xs text-amber-200">{getAITypeLabel('local')}</span>;
+            }
+            const aiType = player.aiProfile?.aiType;
             const diffInfo = getAIDifficultyInfo(difficulty);
             return (
               <>
@@ -1362,7 +1393,17 @@ export function GameHUD(props: GameHUDProps) {
   /**
    * Standalone Victory conditions panel - can be rendered outside the HUD
    */
-export function VictoryConditionsPanel({ className = '' }: { className?: string }) {
+export function VictoryConditionsPanel({
+  className = '',
+  ringThreshold,
+  territoryMinimum,
+}: {
+  className?: string;
+  /** Rings needed for an elimination win in this game (GameState.victoryThreshold). */
+  ringThreshold?: number | undefined;
+  /** Minimum territory for a territory win in this game (territoryVictoryMinimum). */
+  territoryMinimum?: number | undefined;
+}) {
   return (
     <div
       className={`px-4 py-3 bg-gradient-to-br from-slate-800/80 to-slate-900/80 border border-slate-700/80 rounded-xl text-[11px] text-slate-300 leading-snug shadow-sm ${className}`}
@@ -1381,7 +1422,7 @@ export function VictoryConditionsPanel({ className = '' }: { className?: string 
               <span className="font-medium text-rose-200">Ring Elimination</span>
               <Tooltip
                 content={
-                  'How to eliminate rings:\n• Move onto a marker to remove it as a ring\n• Choose "full bonus" when you score a line\n• Claim territory (costs the cap from an eligible stack)\n• Forced elimination when you have no moves\n\nThe number of rings you need depends on player count. Check your progress in the Score Summary above!'
+                  'Every ring you eliminate counts toward your total, whatever its colour – including your own rings spent on costs.\n\nHow rings get eliminated:\n• Landing on a marker eliminates the top ring of your stack\n• Processing a line costs one ring from a stack you control (the shorter option on an overlength line is free)\n• Claiming a region eliminates the rings inside it, plus the cap of one of your stacks outside it\n• Forced elimination when you have no moves\n\nThe target depends on board and player count (18 on 8×8 2-player, 24 with 3 players, 30 with 4). Check your progress in the Score Summary above!'
                 }
               >
                 <span
@@ -1394,7 +1435,9 @@ export function VictoryConditionsPanel({ className = '' }: { className?: string 
               </Tooltip>
             </div>
             <div className="text-[10px] text-rose-300/70 mt-0.5">
-              Eliminate enough opponent rings
+              {ringThreshold
+                ? `Eliminate ${ringThreshold} rings (any colour counts)`
+                : 'Eliminate enough rings (any colour counts)'}
             </div>
           </div>
         </div>
@@ -1406,7 +1449,7 @@ export function VictoryConditionsPanel({ className = '' }: { className?: string 
               <span className="font-medium text-emerald-200">Territory Control</span>
               <Tooltip
                 content={
-                  'Territory = spaces you permanently control.\n\nTo claim a region:\n1. Isolate a group of spaces by surrounding them\n2. Spend the cap from an eligible stack outside the region\n   (multicolor stacks or stacks taller than 1 ring)\n\nWin by controlling at least your fair share (1/N of board) AND more territory than all opponents combined!'
+                  'Territory = spaces you permanently control.\n\nTo claim a region:\n1. Isolate a group of spaces by surrounding them\n2. Spend the whole cap of any stack you control outside the region\n   (a single ring counts)\n\nWin by controlling more than your fair share of the board (more than 1/N of the spaces) AND more territory than all opponents combined!'
                 }
               >
                 <span
@@ -1419,7 +1462,9 @@ export function VictoryConditionsPanel({ className = '' }: { className?: string 
               </Tooltip>
             </div>
             <div className="text-[10px] text-emerald-300/70 mt-0.5">
-              Dominate the board with your territory
+              {territoryMinimum
+                ? `Hold ${territoryMinimum}+ spaces and more than all opponents combined`
+                : 'Hold more than your share of the board and more than all opponents combined'}
             </div>
           </div>
         </div>
@@ -1458,13 +1503,29 @@ export function VictoryConditionsPanel({ className = '' }: { className?: string 
  * Uses the shared PlayerViewModel so backend and sandbox hosts share the same
  * representation.
  */
-function CompactScoreSummary({ players }: { players: PlayerViewModel[] }) {
+function CompactScoreSummary({
+  players,
+  ringThreshold,
+  territoryMinimum,
+}: {
+  players: PlayerViewModel[];
+  /** Rings needed for an elimination win (GameState.victoryThreshold). */
+  ringThreshold?: number | undefined;
+  /** Minimum territory spaces for a territory win (territoryVictoryMinimum). */
+  territoryMinimum?: number | undefined;
+}) {
   if (!players || players.length === 0) return null;
 
   // Build aria-label summarizing all player scores
   const scoreSummaryParts = players.map((player) => {
     const name = player.isUserPlayer ? 'You' : player.username;
-    return `${name}: ${player.ringStats.eliminated} rings eliminated, ${player.territorySpaces} territory`;
+    const ringPart = ringThreshold
+      ? `${player.ringStats.eliminated} of ${ringThreshold} rings eliminated`
+      : `${player.ringStats.eliminated} rings eliminated`;
+    const territoryPart = territoryMinimum
+      ? `${player.territorySpaces} of ${territoryMinimum} territory`
+      : `${player.territorySpaces} territory`;
+    return `${name}: ${ringPart}, ${territoryPart}`;
   });
   const scoreSummaryAriaLabel = `Score summary. ${scoreSummaryParts.join('. ')}`;
 
@@ -1511,14 +1572,32 @@ function CompactScoreSummary({ players }: { players: PlayerViewModel[] }) {
             <div className="flex items-center gap-3 text-[10px]">
               <span className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-rose-950/40 border border-rose-800/30">
                 <span className="text-rose-400">⚔</span>
-                <span className="font-mono font-medium text-rose-200">
-                  {player.ringStats.eliminated}/{player.ringStats.total}
+                <span
+                  className="font-mono font-medium text-rose-200"
+                  data-testid="hud-score-rings"
+                  title={
+                    ringThreshold
+                      ? `Rings eliminated / rings needed to win (${ringThreshold})`
+                      : 'Rings eliminated'
+                  }
+                >
+                  {player.ringStats.eliminated}/{ringThreshold ?? player.ringStats.total}
                 </span>
               </span>
               <span className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-950/40 border border-emerald-800/30">
                 <span className="text-emerald-400">🏰</span>
-                <span className="font-mono font-medium text-emerald-200">
-                  {player.territorySpaces}
+                <span
+                  className="font-mono font-medium text-emerald-200"
+                  data-testid="hud-score-territory"
+                  title={
+                    territoryMinimum
+                      ? `Territory spaces / minimum for a territory win (${territoryMinimum}, and more than all opponents combined)`
+                      : 'Territory spaces'
+                  }
+                >
+                  {territoryMinimum
+                    ? `${player.territorySpaces}/${territoryMinimum}`
+                    : player.territorySpaces}
                 </span>
               </span>
             </div>
@@ -2051,22 +2130,7 @@ function GameHUDFromViewModel({
                 </span>
               </span>
             </div>
-            {/* Player times row - uses countdown for active player */}
-            {players.some((p) => p.timeRemaining !== undefined) && (
-              <div className="mt-1 flex items-center gap-2 text-[11px]">
-                {players.map((p) => {
-                  if (p.timeRemaining === undefined) return null;
-                  return (
-                    <CompactPlayerTimer
-                      key={p.playerNumber}
-                      playerNumber={p.playerNumber}
-                      timeRemaining={p.timeRemaining}
-                      isActive={p.isCurrentPlayer}
-                    />
-                  );
-                })}
-              </div>
-            )}
+            <PlayerClockRow players={players} />
           </>
         )}
         {!timeControlSummary && isLocalSandboxOnly && (
@@ -2188,7 +2252,7 @@ function GameHUDFromViewModel({
           <div className="text-3xl font-bold text-slate-100 tracking-tight">{turnNumber}</div>
           <Tooltip
             content={
-              'Turn counts completed full cycles around the table.\nMove # counts individual actions within those turns.'
+              'Each player takes one turn at a time.\nMove # counts all recorded actions, including automatic steps.'
             }
           >
             <span className="inline-flex items-center justify-center gap-1.5 text-xs text-slate-400 mt-0.5">
@@ -2213,7 +2277,11 @@ function GameHUDFromViewModel({
       </div>
 
       {/* Score summary */}
-      <CompactScoreSummary players={players} />
+      <CompactScoreSummary
+        players={players}
+        ringThreshold={victoryProgress?.ringElimination.threshold}
+        territoryMinimum={victoryProgress?.territory.threshold}
+      />
 
       {/* Instruction Banner */}
       {instruction && (
@@ -2226,7 +2294,13 @@ function GameHUDFromViewModel({
       {decisionPhase && decisionPhase.isActive && <DecisionPhaseBanner vm={decisionPhase} />}
 
       {/* Victory Conditions Helper - can be hidden when rendered elsewhere */}
-      {!hideVictoryConditions && <VictoryConditionsPanel className="mt-3" />}
+      {!hideVictoryConditions && (
+        <VictoryConditionsPanel
+          className="mt-3"
+          ringThreshold={victoryProgress?.ringElimination.threshold}
+          territoryMinimum={victoryProgress?.territory.threshold}
+        />
+      )}
 
       {/* Player Cards */}
       <div className="mt-4 space-y-3">
@@ -2243,6 +2317,8 @@ function GameHUDFromViewModel({
           onClose={hideTopic}
           position="bottom-right"
           weirdStateOverlayContext={teachingWeirdStateContextRef.current}
+          boardType={rulesUxBoardType}
+          numPlayers={rulesUxBoardType ? rulesUxNumPlayers : undefined}
         />
       )}
     </div>

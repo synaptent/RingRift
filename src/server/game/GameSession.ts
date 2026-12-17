@@ -1,5 +1,9 @@
+import { notifyPersonalLobbies } from '../websocket/personalLobby';
+import { verifyHostedHistory } from '../services/hostedHistory';
+import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { readGameSnapshot } from '../services/replayMetadata';
+import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
-import type { Move as PrismaMove } from '@prisma/client';
 import { GameEngine } from './GameEngine';
 import { RulesBackendFacade, RulesResult } from './RulesBackendFacade';
 import { PlayerInteractionManager } from './PlayerInteractionManager';
@@ -15,9 +19,12 @@ import {
 } from './ai/AIEngine';
 import { getOrCreateAIUser } from '../services/AIUserService';
 import { PythonRulesClient } from '../services/PythonRulesClient';
-import { GamePersistenceService } from '../services/GamePersistenceService';
-import { gameRecordRepository } from '../services/GameRecordRepository';
-import { GameOutcome, FinalScore } from '../../shared/types/gameRecord';
+import { GameSaveError } from './GameSaveError';
+import {
+  GamePersistenceService,
+  type PendingOpponentDecision,
+  type RestartClock,
+} from '../services/GamePersistenceService';
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
 import { getMetricsService } from '../services/MetricsService';
@@ -35,6 +42,7 @@ import {
   Position,
   AIProfile,
   BOARD_CONFIGS,
+  positionsEqual,
   TimeControl,
   GameResult,
   GamePhase,
@@ -51,8 +59,11 @@ import type {
   DecisionPhaseTimeoutWarningPayload,
   DecisionPhaseTimedOutPayload,
 } from '../../shared/types/websocket';
-import type { PositionEvaluationPayload } from '../../shared/types/websocket';
+import { randomUUID } from 'node:crypto';
+import type { AIFallbackMeta, PositionEvaluationPayload } from '../../shared/types/websocket';
+import { toAIFallbackMeta } from '../../shared/utils/aiFallbackText';
 import type { LocalAIRng } from '../../shared/engine';
+import { matchesCheckpoint, type CheckpointHash } from '../services/checkpointHash';
 import { serializeBoardState } from '../../shared/engine/contracts/serialization';
 import { SeededRNG } from '../../shared/utils/rng';
 import { GameSessionStatus, deriveGameSessionStatus } from '../../shared/stateMachines/gameSession';
@@ -71,8 +82,8 @@ import {
   AIRequestCancelReason,
 } from '../../shared/stateMachines/aiRequest';
 import { runWithTimeout } from '../../shared/utils/timeout';
-import { createCancellationSource, type CancellationToken } from '../../shared/utils/cancellation';
-import { getAIServiceClient } from '../services/AIServiceClient';
+import { createCancellationSource } from '../../shared/utils/cancellation';
+import { getAIServiceClient, type AIServiceRequestOptions } from '../services/AIServiceClient';
 
 /**
  * Aggregated AI quality diagnostics for a session
@@ -99,6 +110,7 @@ export interface SessionAIMoveTelemetry {
   aiType: string;
   modelVersion: string | null;
   modelPath: string | null;
+  modelSha256?: string | null;
   latencyMs: number;
   fallbackUsed: boolean;
   fallbackReason: string | null;
@@ -130,20 +142,20 @@ interface PlayerMoveData {
 /**
  * Shape of internal engine state persisted for crash recovery.
  */
-interface PersistedInternalState {
-  hasPlacedThisTurn?: boolean;
-  mustMoveFromStackKey?: string;
-  chainCaptureState?: unknown; // Type is opaque for persistence (validated at restore time)
-  pendingTerritorySelfElimination?: boolean;
-  pendingLineRewardElimination?: boolean;
-  swapSidesApplied?: boolean;
-}
+type PersistedInternalState = Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>;
 
 /**
  * Deserialized structure of the game.gameState JSON field.
  * This represents configuration stored at game creation time.
  */
-interface PersistedGameStateSnapshot {
+interface PersistedGameStateSnapshot extends CheckpointHash {
+  result?: GameResult;
+  calibration?: { isCalibrationGame: boolean };
+  _checkpoint?: number;
+  _localOpponents?: string[];
+  _pendingAI?: PendingOpponentDecision;
+  _restartClock?: RestartClock;
+  players?: Player[];
   aiOpponents?: {
     count: number;
     difficulty: number[];
@@ -186,6 +198,38 @@ export class GameSession {
   private sessionStatus: GameSessionStatus | null = null;
 
   // AI request state machine for current/last AI turn
+  private persistedMoveCount = 0;
+  private restartClock: RestartClock | undefined;
+  private finalResult?: GameResult;
+
+  public getFinalResult(): GameResult | undefined {
+    return this.finalResult;
+  }
+
+  private persistenceFailed = false;
+
+  public get needsReload(): boolean {
+    return this.persistenceFailed;
+  }
+
+  private failSave(error: unknown): never {
+    if (!this.persistenceFailed) {
+      this.persistenceFailed = true;
+      this.terminate('session_cleanup');
+      logger.error('Discarding a session after a failed save', { gameId: this.gameId, error });
+      this.io.to(this.gameId).emit('error', {
+        type: 'error',
+        code: 'INTERNAL_ERROR',
+        message: new GameSaveError().message,
+      });
+    }
+    throw new GameSaveError();
+  }
+  private aiHostId?: string;
+  private calibrationGame = false;
+  private pendingAI: PendingOpponentDecision | null = null;
+  private savingOpponentDecision = false;
+  private localOpponents = new Set<string>();
   private aiRequestState: AIRequestState = idleAIRequest;
 
   // AbortController for canceling in-flight AI requests
@@ -207,6 +251,9 @@ export class GameSession {
   };
 
   // Decision phase timeout tracking (per-session, per-active decision)
+  // Same seat and phase can recur while an expired callback waits for the lock.
+  private decisionTimeoutGeneration = 0;
+  private decisionTimeoutMoveCount: number | undefined;
   private decisionTimeoutDeadlineMs: number | null = null;
   private decisionTimeoutPhase: GamePhase | null = null;
   private decisionTimeoutPlayer: number | null = null;
@@ -278,7 +325,15 @@ export class GameSession {
       typeof rawGameState === 'string'
         ? (JSON.parse(rawGameState) as PersistedGameStateSnapshot)
         : ((rawGameState || {}) as PersistedGameStateSnapshot);
+    await verifyHostedHistory(game, game.moves);
     const aiOpponents = gameStateSnapshot.aiOpponents;
+    this.calibrationGame = gameStateSnapshot.calibration?.isCalibrationGame === true;
+    if (
+      this.calibrationGame &&
+      (aiOpponents?.mode === 'local_heuristic' || gameStateSnapshot._localOpponents?.length)
+    ) {
+      throw new Error('Calibration game has a substituted opponent');
+    }
     const rulesOptions = gameStateSnapshot.rulesOptions;
 
     // Create players array
@@ -291,6 +346,7 @@ export class GameSession {
         : 600000;
 
     if (game.player1) {
+      this.aiHostId = game.player1.id;
       players.push(this.createPlayer(game.player1, 1, effectiveRingsPerPlayer, initialTimeMs));
       this.playerIdToNumber.set(game.player1.id, 1);
     }
@@ -329,7 +385,8 @@ export class GameSession {
 
         players.push({
           id: `ai-${this.gameId}-${playerNumber}`,
-          username: `AI (Level ${difficulty})`,
+          username:
+            aiProfile.mode === 'local_heuristic' ? 'Local AI (weaker)' : `AI (Level ${difficulty})`,
           playerNumber,
           type: 'ai',
           isReady: true,
@@ -342,7 +399,7 @@ export class GameSession {
         });
 
         try {
-          globalAIEngine.createAIFromProfile(playerNumber, aiProfile);
+          globalAIEngine.createAIFromProfile(playerNumber, aiProfile, this.gameId);
         } catch (err) {
           logger.error('Failed to configure AI player', {
             gameId: this.gameId,
@@ -354,6 +411,9 @@ export class GameSession {
       }
     }
 
+    for (const player of players) {
+      if (player.aiProfile?.mode === 'local_heuristic') this.localOpponents.add(player.id);
+    }
     // Create time control
     let timeControl: TimeControl;
     if (typeof game.timeControl === 'string') {
@@ -366,16 +426,27 @@ export class GameSession {
 
     // Setup interaction handlers
     const getTargetForPlayer = (playerNumber: number): string | undefined => {
-      const player = players.find((p) => p.playerNumber === playerNumber);
-      if (!player) return undefined;
-      return this.userSockets.get(player.id);
+      const player = (this.gameEngine?.getGameState().players ?? players).find(
+        (p) => p.playerNumber === playerNumber
+      );
+      if (!player || player.type !== 'human') return undefined;
+      // The per-user default may point at a different game in another tab.
+      // Only send the prompt to this seat's socket in this game's room.
+      const room = this.io.sockets.adapter.rooms.get(this.gameId);
+      if (!room) return undefined;
+      const preferred = this.userSockets.get(player.id);
+      const belongs = (id: string) =>
+        (this.io.sockets.sockets.get(id) as AuthenticatedSocket | undefined)?.userId === player.id;
+      if (preferred && room.has(preferred) && belongs(preferred)) return preferred;
+      return Array.from(room).find(belongs);
     };
 
     this.wsHandler = new WebSocketInteractionHandler(
       this.io,
       this.gameId,
       getTargetForPlayer,
-      30_000
+      30_000,
+      'announced'
     );
 
     // RR-FIX-2026-01-18: Broadcast intermediate game state before showing choice UI.
@@ -441,7 +512,9 @@ export class GameSession {
       this.wsHandler,
       aiHandler,
       (playerNumber: number) => {
-        const player = players.find((p) => p.playerNumber === playerNumber);
+        const player = (this.gameEngine?.getGameState().players ?? players).find(
+          (p) => p.playerNumber === playerNumber
+        );
         return player?.type ?? 'human';
       }
     );
@@ -466,15 +539,10 @@ export class GameSession {
       rngSeed,
       rulesOptions,
       false, // replayMode
-      // onTimeout callback - handles clock expiration by ending game and notifying clients
-      (result) => {
-        if (result.gameResult) {
-          const updatedState = this.gameEngine.getGameState();
-          // Fire-and-forget async operations - timeout callback must be synchronous
-          // but we need to persist and broadcast the result
-          void this.handleTimeoutResult(updatedState, result);
-        }
-      }
+      // Keep the timer check, terminal write and notification in the same
+      // critical section as ordinary moves and resignations.
+      (result) => this.handleTimeoutResult(this.gameEngine.getGameState(), result),
+      this.withLock
     );
 
     // Decide which engine path to use for this session based on
@@ -483,31 +551,112 @@ export class GameSession {
 
     this.gameEngine.enableMoveDrivenDecisionPhases();
 
-    // Replay moves
-    for (const move of game.moves) {
-      this.replayMove(move);
+    let replayedResult: GameResult | undefined;
+    // Rebuild before starting clocks or allowing players to submit new moves.
+    if (game.moves.length) {
+      const history = game.moves.map((row) => {
+        const move = GamePersistenceService.deserializeMove(row);
+        if (!move.player) move.player = this.playerIdToNumber.get(row.playerId) ?? 0;
+        return move;
+      });
+      replayedResult = await this.gameEngine.recoverMoves(history);
+      this.persistedMoveCount = history.length;
+      const state = this.gameEngine.getGameState();
+      if (gameStateSnapshot._checkpoint !== undefined) {
+        if (
+          gameStateSnapshot._checkpoint !== history.length ||
+          !matchesCheckpoint(gameStateSnapshot, state)
+        ) {
+          throw new Error('Checkpoint does not match replay');
+        }
+        if (gameStateSnapshot._internalState) {
+          this.gameEngine.verifyInternalStateAfterReplay(gameStateSnapshot._internalState);
+        }
+        this.gameEngine.restorePlayerClocks(gameStateSnapshot.players ?? []);
+      }
+    } else if (gameStateSnapshot._checkpoint) {
+      throw new Error('Checkpoint is missing move history');
     }
 
-    // Restore internal engine state from saved snapshot (crash recovery).
-    // This ensures decision-phase flags like hasPlacedThisTurn and mustMoveFromStackKey
-    // are correctly restored after a server restart.
-    const savedInternalState = gameStateSnapshot._internalState;
-    if (savedInternalState) {
-      // Cast chainCaptureState from unknown when passing to engine (it validates internally)
-      this.gameEngine.restoreInternalStateFromSnapshot({
-        ...savedInternalState,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        chainCaptureState: savedInternalState.chainCaptureState as any,
-      });
-      logger.info('Restored internal engine state from snapshot', {
-        gameId: this.gameId,
-        hasPlacedThisTurn: savedInternalState.hasPlacedThisTurn,
-        mustMoveFromStackKey: savedInternalState.mustMoveFromStackKey,
-        hasChainCaptureState: !!savedInternalState.chainCaptureState,
-        pendingTerritorySelfElimination: savedInternalState.pendingTerritorySelfElimination,
-        pendingLineRewardElimination: savedInternalState.pendingLineRewardElimination,
-        swapSidesApplied: savedInternalState.swapSidesApplied,
-      });
+    const recovered = this.gameEngine.getGameState();
+    const clock = gameStateSnapshot._restartClock;
+    if (clock !== undefined && game.status === 'active') {
+      const actor = recovered.players.find((p) => p.playerNumber === recovered.currentPlayer);
+      if (
+        !clock ||
+        !actor ||
+        actor.type !== 'human' ||
+        clock.checkpoint !== game.moves.length ||
+        clock.playerNumber !== actor.playerNumber ||
+        clock.playerId !== actor.id ||
+        !Number.isFinite(clock.timeRemaining) ||
+        clock.timeRemaining < 0 ||
+        clock.timeRemaining > actor.timeRemaining
+      ) {
+        throw new Error('Invalid saved running clock');
+      }
+      actor.timeRemaining = clock.timeRemaining;
+      this.gameEngine.restorePlayerClocks(recovered.players);
+      this.restartClock = clock;
+    }
+    for (const id of gameStateSnapshot._localOpponents ?? []) {
+      if (!recovered.players.some((p) => p.id === id && p.type === 'ai'))
+        throw new Error('Invalid saved local opponent');
+      this.localOpponents.add(id);
+      this.gameEngine.setLocalOpponent(id);
+    }
+    if (game.moves.length || gameStateSnapshot._localOpponents?.length) {
+      this.refreshAISeats(this.gameEngine.getGameState());
+    }
+    if (game.status === 'active' && gameStateSnapshot._pendingAI !== undefined) {
+      const pending = gameStateSnapshot._pendingAI;
+      const offer = pending?.offer;
+      const player = recovered.players.find((p) => p.playerNumber === recovered.currentPlayer);
+      if (
+        !offer ||
+        !this.aiHostId ||
+        offer.hostId !== this.aiHostId ||
+        typeof offer.offerId !== 'string' ||
+        !offer.offerId ||
+        typeof offer.reason !== 'string' ||
+        pending.checkpoint !== this.persistedMoveCount ||
+        player?.type !== 'ai' ||
+        player.id !== pending.playerId ||
+        this.localOpponents.has(player.id) ||
+        offer.playerNumber !== player.playerNumber ||
+        offer.aiTier !== (player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5) ||
+        Boolean(offer.retryOnly) !== this.calibrationGame
+      ) {
+        throw new Error('Saved opponent offer does not match replay');
+      }
+      this.pendingAI = pending;
+    }
+    const result = gameStateSnapshot.result ?? replayedResult;
+    if (result) {
+      if (!['completed', 'abandoned', 'finished'].includes(game.status))
+        throw new Error('Terminal result in a live game');
+      this.gameEngine.restoreRecordedResult(result, replayedResult, game.status === 'abandoned');
+      const final = readGameSnapshot(game.finalState);
+      const winnerId =
+        recovered.players.find((p) => p.type === 'human' && p.playerNumber === result.winner)?.id ??
+        null;
+      if (
+        (game.winnerId !== undefined && game.winnerId !== winnerId) ||
+        ('winner' in final && final.winner !== result.winner)
+      )
+        throw new Error('Saved winner disagrees with terminal result');
+      if (
+        game.outcome &&
+        game.outcome !== (result.reason === 'game_completed' ? 'draw' : result.reason)
+      )
+        throw new Error('Saved outcome disagrees with terminal result');
+      if (game.finalScore != null && !matchesFinalScore(game.finalScore, result.finalScore))
+        throw new Error('Saved score disagrees with terminal result');
+      // External results can occur before any action. The last move
+      // checkpoint necessarily predates the clock stopping in that case.
+      if (final.players !== undefined)
+        this.gameEngine.restorePlayerClocks(final.players as Player[]);
+      this.finalResult = result;
     }
 
     // In non-production environments, apply any configured decision-phase
@@ -528,7 +677,8 @@ export class GameSession {
     // AI games are created with status 'active' (see game.ts), but still need startGame() and AI turn
     const hasAIPlayers = players.some((p) => p.type === 'ai');
     const needsInitialization =
-      game.status === 'waiting' || (game.status === 'active' && hasAIPlayers);
+      (game.status === 'waiting' || game.status === 'active') &&
+      this.gameEngine.getGameState().gameStatus !== 'completed';
 
     // Diagnostic: log auto-start decision factors
     logger.info('Auto-start check', {
@@ -548,7 +698,14 @@ export class GameSession {
           // Only update DB status if transitioning from waiting (AI games are already active)
           if (game.status === 'waiting') {
             await prisma.game.update({
-              where: { id: this.gameId },
+              where: {
+                id: this.gameId,
+                status: 'waiting',
+                player1Id: game.player1?.id ?? null,
+                player2Id: game.player2?.id ?? null,
+                player3Id: game.player3?.id ?? null,
+                player4Id: game.player4?.id ?? null,
+              },
               data: {
                 status: 'active' as PrismaGameStatus,
                 startedAt: new Date(),
@@ -557,6 +714,12 @@ export class GameSession {
           }
           const startGameResult = this.gameEngine.startGame();
           const afterStartState = this.gameEngine.getGameState();
+          if (game.status === 'waiting' && afterStartState.gameStatus === 'active') {
+            notifyPersonalLobbies(
+              this.io,
+              players.filter((p) => p.type === 'human').map((p) => p.id)
+            );
+          }
           logger.info('Game started during init', {
             gameId: this.gameId,
             startGameResult,
@@ -565,13 +728,16 @@ export class GameSession {
             currentPhase: afterStartState.currentPhase,
           });
 
-          // Trigger AI turn if the first player is AI
-          await this.maybePerformAITurn();
+          // The socket join sends the durable snapshot first and triggers
+          // any AI turn after the player is actually in the room.
         } catch (err) {
           logger.error('Failed to auto-start game', {
             gameId: this.gameId,
             error: (err as Error).message,
           });
+          // Never publish a session built from seats that changed during initialization.
+          this.terminate('session_cleanup');
+          throw err;
         }
       }
     }
@@ -583,7 +749,8 @@ export class GameSession {
     // the reconstructed game state. This ensures that games resumed in a
     // decision phase – including test fixtures – get appropriate timeout
     // handling even before any new moves are made.
-    this.scheduleDecisionPhaseTimeout(this.gameEngine.getGameState());
+    if (this.finalResult) return;
+    if (!this.pendingAI) this.scheduleDecisionPhaseTimeout(this.gameEngine.getGameState());
 
     // Start AI watchdog to detect and recover from stalled AI turns
     this.startAIWatchdog();
@@ -651,97 +818,28 @@ export class GameSession {
     });
   }
 
-  private replayMove(move: PrismaMove): void {
-    let from: Position | undefined;
-    let to: Position | undefined;
-
-    const rawPosition = move.position as unknown;
-    if (typeof rawPosition === 'string') {
-      try {
-        const parsed = JSON.parse(rawPosition) as { from?: Position; to?: Position } | Position;
-        if ('from' in parsed || 'to' in parsed) {
-          const posObj = parsed as { from?: Position; to?: Position };
-          from = posObj.from;
-          to = posObj.to;
-        } else {
-          to = parsed as Position;
-        }
-      } catch (err) {
-        logger.warn('Failed to parse persisted move.position string', {
-          gameId: this.gameId,
-          moveId: move.id,
-          rawPosition,
-          error: (err as Error).message,
-        });
+  private refreshAISeats(state: GameState): void {
+    globalAIEngine.clearGame(this.gameId);
+    for (const player of state.players) {
+      if (player.type === 'ai' && player.aiProfile) {
+        globalAIEngine.createAIFromProfile(
+          player.playerNumber,
+          {
+            ...player.aiProfile,
+            ...(this.localOpponents.has(player.id) && { mode: 'local_heuristic' as const }),
+          },
+          this.gameId
+        );
       }
-    } else if (rawPosition && typeof rawPosition === 'object') {
-      const parsed = rawPosition as { from?: Position; to?: Position } | Position;
-      if ('from' in parsed || 'to' in parsed) {
-        const posObj = parsed as { from?: Position; to?: Position };
-        from = posObj.from;
-        to = posObj.to;
-      } else {
-        to = parsed as Position;
-      }
-    }
-
-    if (!to) {
-      logger.warn('Skipping historical move with no destination', {
-        gameId: this.gameId,
-        moveId: move.id,
-        rawPosition,
-      });
-      return;
-    }
-
-    // Map playerId (UUID) to playerNumber using the mapping built during initialization.
-    // For AI moves, fall back to moveData.player since AI moves use a shared AI user ID
-    // that isn't in the playerIdToNumber map (AI players use synthetic IDs).
-    let playerNumber = this.playerIdToNumber.get(move.playerId);
-    if (playerNumber === undefined) {
-      // Try to extract player number from moveData (works for AI moves)
-      const moveData = move.moveData as Record<string, unknown> | null;
-      if (moveData && typeof moveData.player === 'number') {
-        playerNumber = moveData.player;
-        logger.info('Using moveData.player for move replay (likely AI move)', {
-          gameId: this.gameId,
-          moveId: move.id,
-          playerId: move.playerId,
-          playerNumber,
-        });
-      } else {
-        logger.error('Failed to map playerId to playerNumber during move replay', {
-          gameId: this.gameId,
-          moveId: move.id,
-          playerId: move.playerId,
-          availablePlayerIds: Array.from(this.playerIdToNumber.keys()),
-        });
-        return;
-      }
-    }
-
-    const gameMove: Omit<Move, 'id' | 'timestamp' | 'moveNumber'> = {
-      type: move.moveType as MoveType,
-      player: playerNumber,
-      ...(from ? { from } : {}),
-      to,
-      thinkTime: 0,
-    };
-
-    try {
-      this.gameEngine.makeMove(gameMove);
-    } catch (err) {
-      logger.error('Failed to replay historical move', {
-        gameId: this.gameId,
-        moveId: move.id,
-        playerNumber,
-        error: err instanceof Error ? err.message : String(err),
-      });
     }
   }
 
   public getGameState(): GameState {
-    return this.gameEngine.getGameState();
+    return this.gameEngine.getGameState({ liveClocks: true });
+  }
+
+  public async broadcastCurrentState(): Promise<void> {
+    await this.broadcastUpdate({ success: true });
   }
 
   public getValidMoves(playerNumber: number): Move[] {
@@ -818,7 +916,7 @@ export class GameSession {
     };
 
     // Get AI engine diagnostics for this player
-    const aiDiag: AIDiagnostics = globalAIEngine.getDiagnostics(playerNumber) ?? {
+    const aiDiag: AIDiagnostics = globalAIEngine.getDiagnostics(playerNumber, this.gameId) ?? {
       serviceFailureCount: 0,
       localFallbackCount: 0,
     };
@@ -845,55 +943,6 @@ export class GameSession {
       return 'fallbackLocalAI';
     }
     return 'normal';
-  }
-
-  /**
-   * Map GameResult.reason to GameOutcome for record storage.
-   */
-  private mapGameResultToOutcome(gameResult: GameResult): GameOutcome {
-    const reason = gameResult.reason;
-    switch (reason) {
-      case 'ring_elimination':
-        return 'ring_elimination';
-      case 'territory_control':
-        return 'territory_control';
-      case 'last_player_standing':
-        return 'last_player_standing';
-      case 'resignation':
-        return 'resignation';
-      case 'timeout':
-        return 'timeout';
-      case 'abandonment':
-        return 'abandonment';
-      case 'draw':
-        return 'draw';
-      case 'game_completed':
-        // game_completed is a generic terminal reason; map to draw as fallback
-        return 'draw';
-      default:
-        return 'last_player_standing';
-    }
-  }
-
-  /**
-   * Compute FinalScore from the final GameState.
-   */
-  private computeFinalScore(state: GameState): FinalScore {
-    const ringsEliminated: Record<number, number> = {};
-    const territorySpaces: Record<number, number> = {};
-    const ringsRemaining: Record<number, number> = {};
-
-    for (const player of state.players) {
-      ringsEliminated[player.playerNumber] = player.eliminatedRings;
-      territorySpaces[player.playerNumber] = player.territorySpaces;
-      ringsRemaining[player.playerNumber] = player.ringsInHand;
-    }
-
-    return {
-      ringsEliminated,
-      territorySpaces,
-      ringsRemaining,
-    };
   }
 
   public async handlePlayerMove(
@@ -939,6 +988,7 @@ export class GameSession {
     if (!game) throw new Error('Game not found');
     if (game.status !== 'active') throw new Error('Game is not active');
 
+    if (this.persistenceFailed) throw new GameSaveError();
     const currentState = this.gameEngine.getGameState();
     const player = currentState.players.find((p) => p.id === userId);
     if (!player) {
@@ -1016,7 +1066,27 @@ export class GameSession {
       thinkTime: 0,
     } as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>;
 
-    const result = await this.rulesFacade.applyMove(engineMove);
+    let result: RulesResult;
+    if (moveData.moveType === 'recovery_slide') {
+      // Older clients only send coordinates. Never choose the first payer
+      // or free window for them. Current clients send player_move_by_id.
+      const choices = this.gameEngine
+        .getValidMoves(player.playerNumber)
+        .filter(
+          (m) =>
+            m.type === 'recovery_slide' &&
+            from &&
+            m.from &&
+            positionsEqual(m.from, from) &&
+            positionsEqual(m.to, to)
+        );
+      if (choices.length !== 1) {
+        throw new Error('Invalid or ambiguous recovery choice. Select the exact recovery move.');
+      }
+      result = await this.rulesFacade.applyMoveById(player.playerNumber, choices[0].id);
+    } else {
+      result = await this.rulesFacade.applyMove(engineMove);
+    }
     if (!result.success) {
       logger.warn('Engine rejected move', {
         gameId: this.gameId,
@@ -1046,6 +1116,7 @@ export class GameSession {
     if (!game) throw new Error('Game not found');
     if (game.status !== 'active') throw new Error('Game is not active');
 
+    if (this.persistenceFailed) throw new GameSaveError();
     const currentState = this.gameEngine.getGameState();
     const userId = socket.userId;
     const player = currentState.players.find((p) => p.id === userId);
@@ -1082,6 +1153,7 @@ export class GameSession {
    * via the HTTP /games/:gameId/leave route when the game is active).
    */
   public async handlePlayerResignationByUserId(userId: string): Promise<GameResult | null> {
+    if (this.persistenceFailed) throw new GameSaveError();
     const currentState = this.gameEngine.getGameState();
     if (currentState.gameStatus !== 'active') {
       return null;
@@ -1093,6 +1165,7 @@ export class GameSession {
     }
 
     const engineResult = this.gameEngine.resignPlayer(player.playerNumber);
+    if (!engineResult.success) return null;
     const updatedState = this.gameEngine.getGameState();
 
     await this.finishGameWithResult(updatedState, engineResult.gameResult);
@@ -1111,14 +1184,19 @@ export class GameSession {
     playerNumber: number,
     awardWinToOpponent: boolean
   ): Promise<GameResult | null> {
+    if (this.persistenceFailed) throw new GameSaveError();
     const currentState = this.gameEngine.getGameState();
     if (currentState.gameStatus !== 'active') {
       return null;
     }
 
+    if (!currentState.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')) {
+      return null;
+    }
     const engineResult = awardWinToOpponent
       ? this.gameEngine.abandonPlayer(playerNumber)
       : this.gameEngine.abandonGameAsDraw();
+    if (!engineResult.success) return null;
 
     const updatedState = this.gameEngine.getGameState();
 
@@ -1130,45 +1208,50 @@ export class GameSession {
 
   private async persistMove(playerId: string, result: RulesResult): Promise<void> {
     const updatedState = this.gameEngine.getGameState();
-    const lastMove = updatedState.moveHistory[updatedState.moveHistory.length - 1];
-
-    if (lastMove) {
-      // Use GamePersistenceService for async, non-blocking move saving
-      GamePersistenceService.saveMove({
-        gameId: this.gameId,
-        playerId,
-        moveNumber: lastMove.moveNumber,
-        move: lastMove,
-      });
-
-      // Persist full GameState snapshot for crash recovery (async, non-blocking).
-      // This includes internal engine state that cannot be reconstructed from
-      // move history alone (e.g., decision phase flags, chain capture state).
-      const internalState = this.gameEngine.getInternalStateForPersistence();
-      GamePersistenceService.updateGameStateWithInternal(
-        this.gameId,
-        updatedState,
-        internalState
-      ).catch((err) => {
-        logger.warn('Failed to persist game state snapshot', {
-          gameId: this.gameId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
+    const pending = updatedState.moveHistory.slice(this.persistedMoveCount);
+    if (pending.length) {
+      try {
+        const rows = await Promise.all(
+          pending.map(async (move) => {
+            // The initiating player's ID is authoritative for a swap, which changes seats.
+            const actor = updatedState.players.find((p) => p.playerNumber === move.player);
+            const id =
+              move.type === 'swap_sides' || !actor
+                ? playerId
+                : actor.type === 'ai'
+                  ? (await getOrCreateAIUser()).id
+                  : actor.id;
+            return { gameId: this.gameId, playerId: id, moveNumber: move.moveNumber, move };
+          })
+        );
+        await GamePersistenceService.commitTurn(
+          this.gameId,
+          rows,
+          updatedState,
+          this.gameEngine.getInternalStateForPersistence(),
+          [...this.localOpponents],
+          result.gameResult,
+          ...(this.restartClock ? [this.restartClock] : [])
+        );
+        this.restartClock = undefined;
+        this.persistedMoveCount = updatedState.moveHistory.length;
+        if (pending.some((move) => move.type === 'swap_sides')) this.refreshAISeats(updatedState);
+      } catch (error) {
+        // Never turn a write failure into a second AI move.
+        this.failSave(error);
+      }
     }
 
     if (result.gameResult) {
-      await this.finishGameWithResult(updatedState, result.gameResult);
+      if (pending.length) this.cancelInFlightAIRequest('game_terminated');
+      else await this.finishGameWithResult(updatedState, result.gameResult);
     }
   }
 
-  /**
-   * Common helper for finishing a game given the final GameState and
-   * canonical GameResult produced by the engine. This is used both for
-   * move-driven terminations (via persistMove) and host-driven flows
-   * such as resignations and disconnect-induced abandonment.
-   */
+  // Only terminations without a new move use this path. A move-driven
+  // result is already durable when commitTurn returns.
   private async finishGameWithResult(state: GameState, gameResult: GameResult): Promise<void> {
+    this.cancelInFlightAIRequest('game_terminated');
     const winnerPlayerNumber = gameResult.winner;
     let winnerId: string | null = null;
 
@@ -1179,87 +1262,17 @@ export class GameSession {
       winnerId = winnerPlayer?.id ?? null;
     }
 
-    await GamePersistenceService.finishGame(this.gameId, winnerId, state, gameResult);
-
-    // Best-effort persistence of a canonical GameRecord row for this
-    // completed game. This populates finalState/finalScore/outcome and
-    // recordMetadata so that GameRecordRepository and JSONL exporters
-    // have a stable schema to work with.
     try {
-      const outcome = this.mapGameResultToOutcome(gameResult);
-      const finalScore = this.computeFinalScore(state);
-
-      // Detect human vs AI game for training metadata (January 2026)
-      const humanPlayers = state.players.filter((p) => p.type === 'human');
-      const aiPlayers = state.players.filter((p) => p.type === 'ai');
-      const isHumanVsAI = humanPlayers.length > 0 && aiPlayers.length > 0;
-
-      // Build metadata with optional training fields
-      const metadata: Parameters<typeof gameRecordRepository.saveGameRecord>[4] = {
-        source: isHumanVsAI ? 'human_vs_ai' : 'online_game',
-        tags: state.isRated ? ['rated'] : ['unrated'],
-      };
-
-      // Add training metadata for human vs AI games
-      if (isHumanVsAI) {
-        const humanPlayer = humanPlayers[0]; // Primary human player
-        const aiPlayer = aiPlayers[0]; // Primary AI opponent
-        const humanWon = winnerPlayerNumber === humanPlayer.playerNumber;
-
-        metadata.humanPlayer = humanPlayer.playerNumber;
-        metadata.aiDifficulty = aiPlayer.aiDifficulty ?? aiPlayer.aiProfile?.difficulty ?? 5;
-        if (aiPlayer.aiProfile?.aiType) {
-          metadata.aiType = aiPlayer.aiProfile.aiType;
-        }
-        metadata.humanWon = humanWon;
-        metadata.eligibleForTraining = true;
-
-        logger.info('Human vs AI game completed', {
-          gameId: this.gameId,
-          humanPlayer: humanPlayer.playerNumber,
-          aiDifficulty: metadata.aiDifficulty,
-          humanWon,
-        });
-
-        // January 2026: Trigger online learning if human wins
-        // This updates a shadow model, which is periodically validated and merged
-        // Fire-and-forget: don't block game completion on learning
-        if (humanWon && state.moveHistory && state.moveHistory.length > 0) {
-          const aiClient = getAIServiceClient();
-          aiClient
-            .learnFromGame(
-              state.boardType,
-              state.players.length,
-              state.moveHistory,
-              winnerPlayerNumber as number,
-              humanPlayer.playerNumber
-            )
-            .then((learningResult) => {
-              if (learningResult?.success) {
-                logger.info('Online learning triggered from human win', {
-                  gameId: this.gameId,
-                  totalLoss: learningResult.metrics?.total_loss,
-                  transitions: learningResult.metrics?.num_transitions,
-                });
-              }
-            })
-            .catch((learningErr) => {
-              // Non-fatal: learning failures should not affect game completion
-              logger.warn('Online learning failed', {
-                gameId: this.gameId,
-                error: learningErr instanceof Error ? learningErr.message : String(learningErr),
-              });
-            });
-        }
-      }
-
-      await gameRecordRepository.saveGameRecord(this.gameId, state, outcome, finalScore, metadata);
-    } catch (err) {
-      // Non-fatal: GameRecord storage failures should not affect game completion.
-      logger.warn('Failed to save canonical GameRecord', {
-        gameId: this.gameId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      await GamePersistenceService.finishGame(
+        this.gameId,
+        winnerId,
+        state,
+        gameResult,
+        ...(this.restartClock ? [this.restartClock] : [])
+      );
+      this.restartClock = undefined;
+    } catch (error) {
+      this.failSave(error);
     }
   }
 
@@ -1272,6 +1285,7 @@ export class GameSession {
     state: GameState,
     result: { success: boolean; gameResult?: GameResult }
   ): Promise<void> {
+    if (this.sessionCancellationSource.token.isCanceled) return;
     if (!result.gameResult) {
       logger.warn('Timeout result missing gameResult', { gameId: this.gameId });
       return;
@@ -1298,20 +1312,28 @@ export class GameSession {
     result: RulesResult,
     decisionMeta?: DecisionAutoResolvedMeta | null
   ): Promise<void> {
-    const updatedState = this.gameEngine.getGameState();
+    const updatedState = this.getGameState();
 
     if (result.gameResult) {
+      this.finalResult = result.gameResult;
       this.io.to(this.gameId).emit('game_over', {
         type: 'game_over',
         data: {
           gameId: this.gameId,
-          gameState: updatedState,
+          gameState: {
+            ...updatedState,
+            board: serializeBoardState(updatedState.board),
+          } as unknown as GameState,
           gameResult: result.gameResult,
         },
         timestamp: new Date().toISOString(),
       });
 
       // Update session status for game completion
+      notifyPersonalLobbies(
+        this.io,
+        updatedState.players.filter((p) => p.type === 'human').map((p) => p.id)
+      );
       this.recomputeSessionStatus(updatedState, result.gameResult);
 
       // Game is over – clear any pending decision-phase timeout.
@@ -1333,6 +1355,7 @@ export class GameSession {
           const isPlayer = updatedState.players.some((p) => p.id === socket.userId);
           // Only send valid moves to the active player
           const isActivePlayer =
+            updatedState.gameStatus === 'active' &&
             isPlayer &&
             updatedState.players.find((p) => p.id === socket.userId)?.playerNumber ===
               updatedState.currentPlayer;
@@ -1348,17 +1371,21 @@ export class GameSession {
             board: serializeBoardState(updatedState.board),
           };
 
+          const aiFallback = this.getAIFallbackMeta();
           const payload = {
             type: 'game_update' as const,
             data: {
               gameId: this.gameId,
               gameState: transportState as unknown as GameState,
               validMoves,
-              ...(decisionMeta && {
+              ...((decisionMeta || aiFallback) && {
                 meta: {
-                  diffSummary: {
-                    decisionAutoResolved: decisionMeta,
-                  },
+                  ...(decisionMeta && {
+                    diffSummary: {
+                      decisionAutoResolved: decisionMeta,
+                    },
+                  }),
+                  ...(aiFallback && { aiFallback }),
                 },
               }),
             },
@@ -1438,11 +1465,100 @@ export class GameSession {
     return () => rng.next();
   }
 
-  /**
-   * Perform AI turn with explicit state machine tracking and timeout handling.
-   * This is the Phase 7 hardened implementation.
-   */
+  private async saveOpponentDecision(
+    pending: PendingOpponentDecision,
+    action: 'offer' | 'local' | 'retry'
+  ): Promise<void> {
+    this.savingOpponentDecision = true;
+    try {
+      await GamePersistenceService.saveOpponentDecision(this.gameId, pending, action);
+    } catch (error) {
+      this.failSave(error);
+    } finally {
+      this.savingOpponentDecision = false;
+    }
+  }
+
+  private async offerLocalOpponent(state: GameState, reason: string): Promise<boolean> {
+    const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
+    if (player?.type !== 'ai' || !this.aiHostId || this.localOpponents.has(player.id)) return false;
+    if (this.pendingAI || this.savingOpponentDecision) return true;
+    const pending: PendingOpponentDecision = {
+      checkpoint: state.moveHistory.length,
+      playerId: player.id,
+      offer: {
+        offerId: randomUUID(),
+        hostId: this.aiHostId,
+        ...(this.calibrationGame && { retryOnly: true }),
+        playerNumber: player.playerNumber,
+        aiTier: player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5,
+        reason,
+      },
+    };
+    await this.saveOpponentDecision(pending, 'offer');
+    if (this.sessionCancellationSource.token.isCanceled) return true;
+    this.pendingAI = pending;
+    this.aiRequestState = idleAIRequest;
+    await this.broadcastUpdate({ success: true });
+    this.resetDecisionPhaseTimeout();
+    return true;
+  }
+
+  /** Called under the game lock. Retry discards the old move. */
+  public async respondToAIFallback(
+    userId: string,
+    offerId: string,
+    action: 'local' | 'retry'
+  ): Promise<boolean> {
+    const state = this.gameEngine.getGameState();
+    const pending = this.pendingAI;
+    const offer = pending?.offer;
+    const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
+    if (
+      !pending ||
+      !offer ||
+      this.savingOpponentDecision ||
+      this.persistenceFailed ||
+      this.sessionCancellationSource.token.isCanceled ||
+      pending.playerId !== player?.id ||
+      pending.checkpoint !== state.moveHistory.length ||
+      offer.offerId !== offerId ||
+      (this.calibrationGame && action !== 'retry') ||
+      userId !== this.aiHostId ||
+      state.gameStatus !== 'active' ||
+      player?.type !== 'ai' ||
+      player.playerNumber !== offer.playerNumber
+    )
+      return false;
+    await this.saveOpponentDecision(pending, action);
+    if (this.sessionCancellationSource.token.isCanceled) return false;
+    this.pendingAI = null;
+    this.diagnosticsSnapshot.lastMoveTelemetry = null;
+    if (action === 'local') {
+      this.localOpponents.add(player.id);
+      this.gameEngine.setLocalOpponent(player.id);
+      globalAIEngine.createAIFromProfile(
+        player.playerNumber,
+        {
+          difficulty: offer.aiTier,
+          mode: 'local_heuristic',
+        },
+        this.gameId
+      );
+    }
+    await this.broadcastUpdate({ success: true });
+    await this.maybePerformAITurn();
+    return true;
+  }
+
   public async maybePerformAITurn(): Promise<void> {
+    if (
+      this.pendingAI ||
+      this.savingOpponentDecision ||
+      this.persistenceFailed ||
+      this.sessionCancellationSource.token.isCanceled
+    )
+      return;
     try {
       const state = this.gameEngine.getGameState();
       if (state.gameStatus !== 'active') return;
@@ -1454,17 +1570,20 @@ export class GameSession {
 
       const localRng = this.createLocalAIRng(state, currentPlayerNumber);
 
+      const level = currentPlayer.aiProfile?.difficulty ?? currentPlayer.aiDifficulty;
+      const timeoutMs =
+        aiMoveTimeoutMs(level, this.aiRequestTimeoutMs) + ((level ?? 0) >= 7 ? 5000 : 0);
       // Cancel any in-flight request from previous turn
       this.cancelInFlightAIRequest('manual');
 
       // Start new AI request lifecycle
-      this.aiRequestState = markQueued(Date.now(), this.aiRequestTimeoutMs);
+      this.aiRequestState = markQueued(Date.now(), timeoutMs);
 
-      let aiConfig = globalAIEngine.getAIConfig(currentPlayerNumber);
+      let aiConfig = globalAIEngine.getAIConfig(currentPlayerNumber, this.gameId);
       if (!aiConfig) {
         const difficulty = currentPlayer.aiDifficulty ?? 5;
-        globalAIEngine.createAI(currentPlayerNumber, difficulty);
-        aiConfig = globalAIEngine.getAIConfig(currentPlayerNumber);
+        globalAIEngine.createAI(currentPlayerNumber, difficulty, undefined, this.gameId);
+        aiConfig = globalAIEngine.getAIConfig(currentPlayerNumber, this.gameId);
       }
 
       logger.info('Starting AI turn', {
@@ -1473,29 +1592,35 @@ export class GameSession {
         phase: state.currentPhase,
       });
 
-      // Create abort controller for this request
-      this.aiAbortController = new AbortController();
+      const controller = new AbortController();
+      this.aiAbortController = controller;
+      const turnToken = state.moveHistory.length;
+      const isStale = () => {
+        const now = this.gameEngine.getGameState();
+        return (
+          controller.signal.aborted ||
+          this.aiAbortController !== controller ||
+          now.gameStatus !== 'active' ||
+          now.currentPlayer !== currentPlayerNumber ||
+          now.moveHistory.length !== turnToken
+        );
+      };
 
       // Transition to in_flight
-      this.aiRequestState = markInFlight(this.aiRequestState, Date.now(), this.aiRequestTimeoutMs);
+      this.aiRequestState = markInFlight(this.aiRequestState, Date.now(), timeoutMs);
 
       let result: RulesResult;
+      let applied = false;
       let appliedMoveType: Move['type'] | undefined;
 
       try {
         if (
-          state.currentPhase === 'line_processing' ||
-          state.currentPhase === 'territory_processing'
+          (state.currentPhase === 'line_processing' ||
+            state.currentPhase === 'territory_processing') &&
+          (this.localOpponents.has(currentPlayer.id) ||
+            this.gameEngine.getValidMoves(currentPlayerNumber).length === 1)
         ) {
-          // Handle decision phases
-          const allCandidates = this.gameEngine.getValidMoves(currentPlayerNumber);
-          const decisionCandidates = allCandidates.filter((m) => {
-            if (state.currentPhase === 'line_processing') {
-              return m.type === 'process_line' || m.type === 'choose_line_option';
-            }
-            return m.type === 'choose_territory_option' || m.type === 'eliminate_rings_from_stack';
-          });
-
+          const decisionCandidates = this.gameEngine.getValidMoves(currentPlayerNumber);
           if (decisionCandidates.length === 0) {
             this.aiAbortController = null;
             return;
@@ -1528,18 +1653,27 @@ export class GameSession {
           const aiMoveResult = await this.getAIMoveResultWithTimeout(
             currentPlayerNumber,
             state,
-            this.aiRequestTimeoutMs,
+            timeoutMs,
             {
               token: this.sessionCancellationSource.token,
+              signal: controller.signal,
             }
           );
           const aiMove = aiMoveResult.move;
 
           // Check if request was canceled during execution
-          if (this.aiAbortController?.signal.aborted) {
+          if (isStale()) {
             return;
           }
 
+          if (
+            aiMoveResult.telemetry.fallbackUsed &&
+            (await this.offerLocalOpponent(
+              state,
+              aiMoveResult.telemetry.fallbackReason ?? 'service_unavailable'
+            ))
+          )
+            return;
           if (!aiMove) {
             this.rememberAIMoveTelemetry(currentPlayerNumber, null, aiMoveResult.telemetry);
             await this.handleNoMoveFromService(currentPlayerNumber, state);
@@ -1568,6 +1702,7 @@ export class GameSession {
           return;
         }
 
+        applied = true;
         // Mark completed
         this.aiRequestState = markCompleted(this.aiRequestState);
         getMetricsService().recordAITurnRequestTerminal('completed');
@@ -1601,8 +1736,15 @@ export class GameSession {
         // Recursively check for next AI turn
         await this.maybePerformAITurn();
       } catch (error) {
+        if (applied) throw error;
+        if (this.persistenceFailed || isStale() || this.sessionCancellationSource.token.isCanceled)
+          return;
         // Check if this was a timeout
-        if (isDeadlineExceeded(this.aiRequestState)) {
+        if (
+          isDeadlineExceeded(this.aiRequestState) ||
+          (error as { isTimeout?: boolean } | null)?.isTimeout
+        ) {
+          controller.abort();
           this.aiRequestState = markTimedOut(this.aiRequestState);
           getMetricsService().recordAITurnRequestTerminal('timed_out');
           getMetricsService().recordAIFallback('timeout');
@@ -1615,6 +1757,7 @@ export class GameSession {
             durationMs: timedOutState.durationMs,
           });
 
+          if (await this.offerLocalOpponent(state, 'timeout')) return;
           // Try local fallback after timeout
           await this.handleNoMoveFromService(currentPlayerNumber, state);
         } else {
@@ -1636,11 +1779,12 @@ export class GameSession {
             error: error instanceof Error ? error.message : String(error),
           });
 
+          if (await this.offerLocalOpponent(state, errorType)) return;
           // Try local fallback after error
           await this.handleNoMoveFromService(currentPlayerNumber, state);
         }
       } finally {
-        this.aiAbortController = null;
+        if (this.aiAbortController === controller) this.aiAbortController = null;
       }
     } catch (error) {
       logger.error('Error during AI turn', {
@@ -1664,7 +1808,7 @@ export class GameSession {
     playerNumber: number,
     state: GameState,
     timeoutMs: number,
-    options?: { token?: CancellationToken }
+    options?: AIServiceRequestOptions
   ): Promise<AIMoveResult> {
     const result = await runWithTimeout(
       async () => {
@@ -1673,7 +1817,7 @@ export class GameSession {
             playerNumber: number,
             gameState: GameState,
             rng?: undefined,
-            options?: { token?: CancellationToken }
+            options?: AIServiceRequestOptions
           ) => Promise<AIMoveResult>;
         };
 
@@ -1682,16 +1826,11 @@ export class GameSession {
             playerNumber,
             state,
             undefined,
-            options?.token ? { token: options.token } : undefined
+            options
           );
         }
 
-        const move = await globalAIEngine.getAIMove(
-          playerNumber,
-          state,
-          undefined,
-          options?.token ? { token: options.token } : undefined
-        );
+        const move = await globalAIEngine.getAIMove(playerNumber, state, undefined, options);
 
         return {
           move,
@@ -1743,6 +1882,7 @@ export class GameSession {
     state: GameState,
     error: string | undefined
   ): Promise<void> {
+    if (await this.offerLocalOpponent(state, 'move_rejected')) return;
     logger.warn('Service move rejected by rules engine, trying fallback', {
       gameId: this.gameId,
       playerNumber,
@@ -1795,6 +1935,7 @@ export class GameSession {
    * Handle when service returns no move
    */
   private async handleNoMoveFromService(playerNumber: number, state: GameState): Promise<void> {
+    if (await this.offerLocalOpponent(state, 'no_move')) return;
     logger.warn('No move from AI service, trying fallback', {
       gameId: this.gameId,
       playerNumber,
@@ -1917,6 +2058,15 @@ export class GameSession {
     }
   }
 
+  /**
+   * Player-facing downgrade notice for the latest AI move, or null when that
+   * move was served by the engine its level promises.
+   */
+  public getAIFallbackMeta(): AIFallbackMeta | null {
+    if (this.pendingAI) return this.pendingAI.offer;
+    return toAIFallbackMeta(this.diagnosticsSnapshot.lastMoveTelemetry);
+  }
+
   private rememberAIMoveTelemetry(
     playerNumber: number,
     moveType: MoveType | null,
@@ -1933,6 +2083,7 @@ export class GameSession {
             aiType: telemetry.aiType,
             modelVersion: telemetry.modelVersion,
             modelPath: telemetry.modelPath,
+            modelSha256: telemetry.modelSha256 ?? null,
             latencyMs: telemetry.latencyMs,
             fallbackUsed: telemetry.fallbackUsed,
             fallbackReason: telemetry.fallbackReason,
@@ -1946,7 +2097,7 @@ export class GameSession {
   }
 
   private buildLegacyAIMoveTelemetry(playerNumber: number, state: GameState): AIMoveTelemetry {
-    const config = globalAIEngine.getAIConfig(playerNumber);
+    const config = globalAIEngine.getAIConfig(playerNumber, this.gameId);
     const aiPlayer = state.players.find((player) => player.playerNumber === playerNumber);
 
     return {
@@ -1968,7 +2119,7 @@ export class GameSession {
     source: SessionAIMoveTelemetrySource,
     fallbackUsed: boolean = true
   ): SessionAIMoveTelemetry {
-    const config = globalAIEngine.getAIConfig(playerNumber);
+    const config = globalAIEngine.getAIConfig(playerNumber, this.gameId);
     const aiPlayer = state.players.find((player) => player.playerNumber === playerNumber);
     const aiTier =
       config?.difficulty ?? aiPlayer?.aiProfile?.difficulty ?? aiPlayer?.aiDifficulty ?? 0;
@@ -2008,41 +2159,18 @@ export class GameSession {
   }
 
   /**
-   /**
-    * Persist AI move to database using GamePersistenceService
-    */
+   * Persist AI move to database using GamePersistenceService
+   */
   private async persistAIMove(
-    playerNumber: number,
+    _playerNumber: number,
     _moveType: Move['type'] | undefined,
     result: RulesResult
   ): Promise<void> {
     try {
       const aiUser = await getOrCreateAIUser();
-      const updatedState = this.gameEngine.getGameState();
-      const lastMove = updatedState.moveHistory[updatedState.moveHistory.length - 1];
-
-      if (lastMove) {
-        // Use GamePersistenceService for async, non-blocking move saving
-        GamePersistenceService.saveMove({
-          gameId: this.gameId,
-          playerId: aiUser.id,
-          moveNumber: lastMove.moveNumber,
-          move: lastMove,
-        });
-      }
-
-      if (result.gameResult) {
-        // Reuse the shared completion helper so that AI-terminated games persist a
-        // canonical GameRecord row with finalState/finalScore/outcome and
-        // recordMetadata, matching the behaviour of player-driven terminations.
-        await this.finishGameWithResult(updatedState, result.gameResult);
-      }
-    } catch (err) {
-      logger.error('Failed to persist AI move', {
-        gameId: this.gameId,
-        playerNumber,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      await this.persistMove(aiUser.id, result);
+    } catch (error) {
+      this.failSave(error);
     }
   }
   /**
@@ -2066,13 +2194,30 @@ export class GameSession {
     }
   }
 
-  /**
-   * Terminate the session and cancel any pending operations
-   */
-  terminate(reason: AIRequestCancelReason = 'session_cleanup'): void {
+  /** Stop local work immediately. Save a running human balance only after
+   * in-flight writes finish. Downtime costs neither player any time. */
+  suspendForRestart(): (() => Promise<void>) | undefined {
+    const clock = this.gameEngine?.runningHumanClock();
+    this.stopLocalWork('session_cleanup');
+    if (!clock || this.fixtureMetadata) return;
+    return async () => {
+      if (
+        this.persistenceFailed ||
+        this.finalResult ||
+        this.persistedMoveCount !== clock.checkpoint
+      )
+        return;
+      const state = this.gameEngine.getGameState();
+      if (state.gameStatus !== 'active' || state.moveHistory.length !== clock.checkpoint) return;
+      await GamePersistenceService.saveRestartClock(this.gameId, state, clock, this.restartClock);
+    };
+  }
+
+  private stopLocalWork(reason: AIRequestCancelReason): void {
     // Cooperatively cancel any session-scoped async work (e.g. AI turns)
     // before updating local state machines and timers.
     this.sessionCancellationSource.cancel(reason);
+    this.gameEngine?.stopClocks?.();
 
     // Cancel any in-flight AI request
     this.cancelInFlightAIRequest(reason);
@@ -2087,9 +2232,20 @@ export class GameSession {
       this.aiWatchdogHandle = null;
     }
 
-    // Update session status to reflect termination
-    const state = this.getGameState();
-    if (state.gameStatus === 'active') {
+    // Drop this game's AI seats from the shared engine (they are keyed by
+    // game id, so nothing else is affected).
+    globalAIEngine.clearGame(this.gameId);
+  }
+
+  /**
+   * Terminate the session and cancel any pending operations
+   */
+  terminate(reason: AIRequestCancelReason = 'session_cleanup'): void {
+    this.stopLocalWork(reason);
+    // An invalid checkpoint can abort initialization before there is an
+    // engine. Cleanup must preserve the original error.
+    const state = this.gameEngine?.getGameState?.();
+    if (state?.gameStatus === 'active') {
       // Mark as abnormal termination
       getMetricsService().recordGameSessionStatusTransition(
         this.sessionStatus?.kind ?? 'active_turn',
@@ -2124,6 +2280,8 @@ export class GameSession {
    * Reset/clear the current decision phase timeout.
    */
   resetDecisionPhaseTimeout(): void {
+    this.decisionTimeoutGeneration++;
+    this.decisionTimeoutMoveCount = undefined;
     if (this.decisionTimeoutWarningHandle) {
       clearTimeout(this.decisionTimeoutWarningHandle);
       this.decisionTimeoutWarningHandle = null;
@@ -2203,6 +2361,8 @@ export class GameSession {
       this.fixtureMetadata?.shortWarningBeforeMs ??
       config.decisionPhaseTimeouts.warningBeforeTimeoutMs;
 
+    const generation = this.decisionTimeoutGeneration;
+    this.decisionTimeoutMoveCount = state.moveHistory?.length;
     this.decisionTimeoutDeadlineMs = now + timeoutMs;
     this.decisionTimeoutPhase = phase;
     this.decisionTimeoutPlayer = currentPlayerNumber;
@@ -2213,12 +2373,12 @@ export class GameSession {
 
     if (warningDelay > 0) {
       this.decisionTimeoutWarningHandle = setTimeout(() => {
-        this.emitDecisionPhaseTimeoutWarning();
+        if (generation === this.decisionTimeoutGeneration) this.emitDecisionPhaseTimeoutWarning();
       }, warningDelay);
     }
 
     this.decisionTimeoutHandle = setTimeout(() => {
-      void this.handleDecisionPhaseTimedOut();
+      void this.handleDecisionPhaseTimedOut(generation);
     }, timeoutMs);
 
     logger.info('Scheduled decision phase timeout', {
@@ -2298,6 +2458,7 @@ export class GameSession {
    */
   private emitDecisionPhaseTimeoutWarning(): void {
     if (
+      this.wsHandler?.getPendingCount?.() ||
       this.decisionTimeoutDeadlineMs == null ||
       this.decisionTimeoutPlayer == null ||
       !this.decisionTimeoutPhase
@@ -2346,35 +2507,48 @@ export class GameSession {
    * candidate. This keeps auto-resolution behaviour reproducible and
    * aligned with orchestrator traces (see P18.3-1 §3.1.2 / §6.4).
    */
-  private async handleDecisionPhaseTimedOut(): Promise<void> {
-    const phaseSnapshot = this.decisionTimeoutPhase;
-    const playerSnapshot = this.decisionTimeoutPlayer;
-    const choiceTypeSnapshot = this.decisionTimeoutChoiceType;
-    const choiceKindSnapshot = this.decisionTimeoutChoiceKind;
+  private async handleDecisionPhaseTimedOut(
+    generation = this.decisionTimeoutGeneration
+  ): Promise<void> {
+    const phase = this.decisionTimeoutPhase;
+    const player = this.decisionTimeoutPlayer;
+    const choiceType = this.decisionTimeoutChoiceType;
+    const choiceKind = this.decisionTimeoutChoiceKind;
+    const stale = () =>
+      generation !== this.decisionTimeoutGeneration ||
+      this.persistenceFailed ||
+      this.sessionCancellationSource.token.isCanceled;
+    if (stale() || phase == null || player == null || !choiceType || !choiceKind) return;
 
-    // Clear timers up front to avoid duplicate handling; scheduling for the
-    // next decision surface is driven by broadcastUpdate.
-    this.resetDecisionPhaseTimeout();
-
-    if (
-      phaseSnapshot == null ||
-      playerSnapshot == null ||
-      !choiceTypeSnapshot ||
-      !choiceKindSnapshot
-    ) {
-      return;
+    // A nested WebSocket prompt has an announced default and deadline of its
+    // own. Wait for the enclosing move to complete or abort before deciding.
+    const retry = () => {
+      if (stale()) return;
+      this.decisionTimeoutHandle = setTimeout(() => {
+        void this.handleDecisionPhaseTimedOut(generation);
+      }, 1000);
+    };
+    let entered = false;
+    try {
+      if (this.wsHandler?.getPendingCount?.()) return retry();
+      await this.withLock(async () => {
+        entered = true;
+        if (stale()) return;
+        if (this.wsHandler?.getPendingCount?.()) return retry();
+        const count = this.decisionTimeoutMoveCount;
+        this.resetDecisionPhaseTimeout();
+        await this.handleDecisionPhaseTimedOutLocked(phase, player, choiceType, choiceKind, count);
+      });
+    } catch (error) {
+      // Timer callbacks have no request to catch their rejection. Only a
+      // failure *before* lock entry can be retried without repeating a move.
+      logger.error('Decision timeout failed', {
+        gameId: this.gameId,
+        entered,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (!entered) retry();
     }
-
-    // P0 FIX: Acquire lock before reading/modifying game state to prevent
-    // race conditions with concurrent player moves (RingRift-2026-01-11).
-    await this.withLock(async () => {
-      await this.handleDecisionPhaseTimedOutLocked(
-        phaseSnapshot,
-        playerSnapshot,
-        choiceTypeSnapshot,
-        choiceKindSnapshot
-      );
-    });
   }
 
   /**
@@ -2385,9 +2559,11 @@ export class GameSession {
     phaseSnapshot: GamePhase,
     playerSnapshot: number,
     choiceTypeSnapshot: PlayerChoiceType,
-    choiceKindSnapshot: DecisionAutoResolvedMeta['choiceKind']
+    choiceKindSnapshot: DecisionAutoResolvedMeta['choiceKind'],
+    expectedMoveCount: number | undefined
   ): Promise<void> {
     const state = this.gameEngine.getGameState();
+    if (expectedMoveCount !== undefined && expectedMoveCount !== state.moveHistory?.length) return;
     if (state.gameStatus !== 'active') {
       return;
     }
@@ -2505,11 +2681,6 @@ export class GameSession {
     // the Rules Correctness dashboard.
     getMetricsService().recordMoveRejected('decision_timeout_auto_rejected');
 
-    // P2 FIX: Cancel any pending WebSocket choices for this player before
-    // applying the auto-resolved move. This prevents the WebSocket handler's
-    // independent timeout from firing after we've already resolved the decision.
-    this.wsHandler?.cancelAllChoicesForPlayer(playerSnapshot);
-
     const selected = sortedCandidates[0];
 
     let result: RulesResult;
@@ -2610,6 +2781,16 @@ export class GameSession {
    * Check if an AI turn appears to be stalled and trigger recovery if needed.
    */
   private async checkAIWatchdog(): Promise<void> {
+    if (
+      this.pendingAI ||
+      this.savingOpponentDecision ||
+      this.persistenceFailed ||
+      this.sessionCancellationSource.token.isCanceled
+    ) {
+      // Time spent waiting for a person (or storing their decision) isn't a stalled search.
+      this.lastAITurnCheck = Date.now();
+      return;
+    }
     try {
       const state = this.gameEngine.getGameState();
       if (state.gameStatus !== 'active') {

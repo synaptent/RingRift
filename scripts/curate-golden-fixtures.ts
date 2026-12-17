@@ -21,15 +21,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getSelfPlayGameService } from '../src/server/services/SelfPlayGameService';
 import type { SelfPlayGameDetail } from '../src/server/services/SelfPlayGameService';
-import type { BoardType, Move, GameState } from '../src/shared/types/game';
-import type {
-  GameRecord,
-  MoveRecord,
-  PlayerRecordInfo,
-  GameOutcome,
-} from '../src/shared/types/gameRecord';
-import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
-import { buildCanonicalMoveFromSelfPlayRecord } from './selfplay-db-ts-replay';
+import type { BoardType } from '../src/shared/types/game';
+import { verifiedSelfPlayRecord } from '../src/server/services/verifiedSelfPlayRecord';
 
 // Categories for golden games - each should have at least one representative game
 type GoldenCategory =
@@ -167,146 +160,15 @@ function categorizeGame(detail: SelfPlayGameDetail): GoldenCategory[] {
   return categories;
 }
 
-/**
- * Convert SelfPlayGameDetail to GameRecord through FSM replay
- */
-async function convertToGameRecord(
-  detail: SelfPlayGameDetail,
-  dbPath: string
-): Promise<GameRecord | null> {
-  try {
-    const boardType = detail.boardType as BoardType;
-    const numPlayers = detail.numPlayers;
-
-    // Create replay engine with FSM orchestration
-    const engine = new CanonicalReplayEngine({
-      gameId: detail.gameId,
-      boardType,
-      numPlayers,
-      initialState: detail.initialState,
-    });
-
-    // Replay all moves
-    const moveRecords: MoveRecord[] = [];
-
-    for (let i = 0; i < detail.moves.length; i++) {
-      const selfPlayMove = detail.moves[i];
-      const move = buildCanonicalMoveFromSelfPlayRecord(selfPlayMove, i + 1);
-
-      const result = await engine.applyMove(move);
-      if (!result.success) {
-        console.error(
-          `[curate] Failed to replay move ${i + 1} in game ${detail.gameId}: ${result.error}`
-        );
-        return null;
-      }
-
-      // Convert to MoveRecord
-      moveRecords.push({
-        moveNumber: move.moveNumber,
-        player: move.player,
-        type: move.type,
-        thinkTimeMs: move.thinkTime ?? 0,
-        ...(move.from !== undefined && { from: move.from }),
-        ...(move.to !== undefined && { to: move.to }),
-        ...(move.captureTarget !== undefined && { captureTarget: move.captureTarget }),
-        ...(move.formedLines !== undefined && { formedLines: move.formedLines }),
-        ...(move.collapsedMarkers !== undefined && { collapsedMarkers: move.collapsedMarkers }),
-        ...(move.disconnectedRegions !== undefined && {
-          disconnectedRegions: move.disconnectedRegions,
-        }),
-        ...(move.eliminatedRings !== undefined && { eliminatedRings: move.eliminatedRings }),
-      });
-    }
-
-    const finalState = engine.getState() as GameState;
-
-    // Build player records
-    const players: PlayerRecordInfo[] = detail.players.map((p) => ({
-      playerNumber: p.playerNumber,
-      username: `Player ${p.playerNumber}`,
-      playerType: p.playerType === 'ai' ? 'ai' : 'human',
-      ...(p.aiDifficulty !== null && { aiDifficulty: p.aiDifficulty }),
-      ...(p.aiType !== null && { aiType: p.aiType }),
-    }));
-
-    // Determine outcome
-    let outcome: GameOutcome = 'ring_elimination';
-    if (detail.terminationReason) {
-      const reason = detail.terminationReason.toLowerCase();
-      if (reason.includes('territory')) {
-        outcome = 'territory_control';
-      } else if (reason.includes('last_player') || reason.includes('lps')) {
-        outcome = 'last_player_standing';
-      } else if (reason.includes('resign')) {
-        outcome = 'resignation';
-      } else if (reason.includes('timeout')) {
-        outcome = 'timeout';
-      } else if (reason.includes('draw')) {
-        outcome = 'draw';
-      }
-    }
-
-    // Build final score from player data
-    const finalScore = {
-      ringsEliminated: {} as Record<number, number>,
-      territorySpaces: {} as Record<number, number>,
-      ringsRemaining: {} as Record<number, number>,
-    };
-
-    for (const p of detail.players) {
-      finalScore.ringsEliminated[p.playerNumber] = p.finalEliminatedRings ?? 0;
-      finalScore.territorySpaces[p.playerNumber] = p.finalTerritorySpaces ?? 0;
-      // Calculate rings remaining from final state
-      const playerState = finalState.players.find((fp) => fp.playerNumber === p.playerNumber);
-      if (playerState) {
-        finalScore.ringsRemaining[p.playerNumber] = playerState.ringsInHand;
-      }
-    }
-
-    const startedAt = new Date(detail.createdAt);
-    const endedAt = detail.completedAt ? new Date(detail.completedAt) : new Date();
-
-    const gameRecord: GameRecord = {
-      id: detail.gameId,
-      boardType,
-      numPlayers,
-      isRated: false,
-      players,
-      // Use conditional spread to avoid undefined assignment
-      ...(detail.winner !== null && { winner: detail.winner }),
-      outcome,
-      finalScore,
-      startedAt,
-      endedAt,
-      totalMoves: moveRecords.length,
-      totalDurationMs: detail.durationMs ?? endedAt.getTime() - startedAt.getTime(),
-      moves: moveRecords,
-      metadata: {
-        recordVersion: '1.0.0',
-        createdAt: new Date().toISOString(),
-        source: 'self_play',
-        sourceId: dbPath,
-        tags: ['golden', 'fsm-canonical'],
-      },
-    };
-
-    return gameRecord;
-  } catch (error) {
-    console.error(`[curate] Error converting game ${detail.gameId}:`, error);
-    return null;
-  }
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const service = getSelfPlayGameService();
 
-  console.log('[curate] Golden fixture curation starting...');
-  console.log(`[curate] Output directory: ${args.outputDir}`);
-  console.log(`[curate] Limit per category: ${args.limit}`);
-  console.log(`[curate] Categories: ${args.categories.join(', ')}`);
-  console.log(`[curate] Dry run: ${args.dryRun}`);
+  console.debug('[curate] Golden fixture curation starting...');
+  console.debug(`[curate] Output directory: ${args.outputDir}`);
+  console.debug(`[curate] Limit per category: ${args.limit}`);
+  console.debug(`[curate] Categories: ${args.categories.join(', ')}`);
+  console.debug(`[curate] Dry run: ${args.dryRun}`);
 
   // Find databases to search
   const dbPaths: string[] = [];
@@ -319,7 +181,7 @@ async function main(): Promise<void> {
     dbPaths.push(...databases.map((db) => db.path));
   }
 
-  console.log(`[curate] Found ${dbPaths.length} database(s) to search`);
+  console.debug(`[curate] Found ${dbPaths.length} database(s) to search`);
 
   // Track games by category
   const gamesByCategory = new Map<GoldenCategory, CuratedGame[]>();
@@ -329,7 +191,7 @@ async function main(): Promise<void> {
 
   // Search each database for candidate games
   for (const dbPath of dbPaths) {
-    console.log(`[curate] Searching ${path.basename(dbPath)}...`);
+    console.debug(`[curate] Searching ${path.basename(dbPath)}...`);
 
     try {
       const games = service.listGames(dbPath, { hasWinner: true, limit: 100 });
@@ -371,28 +233,30 @@ async function main(): Promise<void> {
         }
       }
     } catch (error) {
+      process.exitCode = 1;
       console.error(`[curate] Error searching ${dbPath}:`, error);
     }
   }
 
   // Report what was found
-  console.log('\n[curate] Games found by category:');
+  console.debug('\n[curate] Games found by category:');
   let totalFound = 0;
   for (const [category, games] of gamesByCategory) {
-    console.log(`  ${category}: ${games.length} game(s)`);
+    console.debug(`  ${category}: ${games.length} game(s)`);
     totalFound += games.length;
   }
 
   if (totalFound === 0) {
-    console.log('[curate] No suitable games found for curation.');
+    if (!args.dryRun) process.exitCode = 1;
+    console.debug('[curate] No suitable games found for curation.');
     return;
   }
 
   if (args.dryRun) {
-    console.log('\n[curate] Dry run - would curate the following games:');
+    console.debug('\n[curate] Dry run - would curate the following games:');
     for (const [category, games] of gamesByCategory) {
       for (const game of games) {
-        console.log(`  [${category}] ${game.gameId} (${game.boardType}, ${game.numPlayers}p)`);
+        console.debug(`  [${category}] ${game.gameId} (${game.boardType}, ${game.numPlayers}p)`);
       }
     }
     return;
@@ -413,7 +277,7 @@ async function main(): Promise<void> {
       if (processedGameIds.has(game.gameId)) continue;
       processedGameIds.add(game.gameId);
 
-      console.log(`[curate] Processing ${game.gameId} (${category})...`);
+      console.debug(`[curate] Processing ${game.gameId} (${category})...`);
 
       const detail = service.getGame(game.dbPath, game.gameId);
       if (!detail) {
@@ -422,8 +286,13 @@ async function main(): Promise<void> {
         continue;
       }
 
-      const gameRecord = await convertToGameRecord(detail, game.dbPath);
-      if (!gameRecord) {
+      let gameRecord;
+      try {
+        const state = service.getStateAtMove(game.dbPath, detail.gameId, detail.totalMoves);
+        gameRecord = verifiedSelfPlayRecord(detail, state);
+        gameRecord.metadata.tags.push('golden', 'fsm-canonical');
+      } catch (error) {
+        console.error(`[curate] Rejected ${detail.gameId}`, error);
         failedCount++;
         continue;
       }
@@ -432,19 +301,29 @@ async function main(): Promise<void> {
       const filename = `${category}_${game.boardType}_${game.numPlayers}p_${game.gameId.slice(0, 8)}.json`;
       const outputPath = path.join(outputDir, filename);
 
-      fs.writeFileSync(outputPath, JSON.stringify(gameRecord, null, 2));
-      console.log(`[curate] Wrote ${filename}`);
+      const content = JSON.stringify(gameRecord, null, 2);
+      if (!fs.existsSync(outputPath)) {
+        fs.writeFileSync(outputPath, content, { flag: 'wx' });
+      } else if (fs.readFileSync(outputPath, 'utf8').trim() !== content) {
+        console.error(`[curate] Refused to overwrite a different record at ${filename}`);
+        failedCount++;
+        continue;
+      }
+      console.debug(`[curate] Verified ${filename}`);
       curatedCount++;
     }
   }
 
-  console.log(`\n[curate] Curation complete: ${curatedCount} games curated, ${failedCount} failed`);
+  console.debug(
+    `\n[curate] Curation complete: ${curatedCount} games curated, ${failedCount} failed`
+  );
 
-  // Cleanup
-  service.closeAll();
+  if (failedCount > 0 || !curatedCount) process.exitCode = 1;
 }
 
-main().catch((error) => {
-  console.error('[curate] Fatal error:', error);
-  process.exitCode = 1;
-});
+main()
+  .finally(() => getSelfPlayGameService().closeAll())
+  .catch((error) => {
+    console.error('[curate] Fatal error:', error);
+    process.exitCode = 1;
+  });

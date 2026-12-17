@@ -912,6 +912,14 @@ def validate_recovery_slide(
         "true",
     }
 
+    # R113: reject an explicit invalid payment before changing any stack.
+    # Older replays may omit the stack and rely on the historical default.
+    payments = move.extraction_stacks or ()
+    if payments and (len(payments) != 1 or payments[0] not in {
+        item.position_key for item in enumerate_eligible_extraction_stacks(board, player)
+    }):
+        return RecoveryValidationResult(valid=False, reason="Invalid recovery extraction stack")
+
     # Fallback-class recovery (fallback or stack_strike) bypasses line checks.
     if recovery_mode in {"fallback", "stack_strike"}:
         line_targets = enumerate_recovery_slide_targets(state, player)
@@ -1049,6 +1057,9 @@ def validate_recovery_slide(
             option_used = 1
             cost = 1
 
+    if option_used == 2 and payments:
+        return RecoveryValidationResult(valid=False, reason="Free recovery cannot extract a ring")
+
     # Validate collapse positions for Option 2 when provided
     if option_used == 2:
         collapse_positions = getattr(move, "collapse_positions", None)
@@ -1076,6 +1087,13 @@ def validate_recovery_slide(
                 valid=False,
                 reason="Collapse positions must include the destination",
             )
+
+        selected = {p.to_key() for p in collapse_positions}
+        if not any(
+            selected == {p.to_key() for p in line_positions[start : start + line_length]}
+            for start in range(len(line_positions) - line_length + 1)
+        ):
+            return RecoveryValidationResult(valid=False, reason="Collapse positions must be consecutive")
 
     return RecoveryValidationResult(
         valid=True,
@@ -1123,6 +1141,13 @@ def apply_recovery_slide(
     Returns:
         RecoveryApplicationOutcome with details
     """
+    # Direct callers and GameEngine must validate exactly the choice they apply.
+    if option is not None or collapse_positions is not None:
+        move = move.model_copy(update={
+            "recovery_option": option if option is not None else move.recovery_option,
+            "collapse_positions": collapse_positions if collapse_positions is not None else move.collapse_positions,
+        })
+    collapse_positions = move.collapse_positions
     # Validate first
     validation = validate_recovery_slide(state, move)
     if not validation.valid:
@@ -1313,68 +1338,8 @@ def apply_recovery_slide(
 
 
 def get_recovery_moves(state: GameState, player: int) -> list[Move]:
-    """
-    Get all valid recovery slide moves for a player.
-
-    This is the main entry point for recovery move generation, used by
-    GameEngine.get_valid_moves.
-
-    Args:
-        state: Current game state
-        player: Player to generate moves for
-
-    Returns:
-        List of recovery slide moves
-    """
-    # Check eligibility first
-    if not is_eligible_for_recovery(state, player):
-        return []
-
-    targets = enumerate_recovery_slide_targets(state, player)
-    moves: list[Move] = []
-
-    for target in targets:
-        move_number = len(state.move_history) + 1
-        base_kwargs = {
-            "id": f"recovery-{target.from_pos.to_key()}-{target.to_pos.to_key()}-{move_number}",
-            "type": MoveType.RECOVERY_SLIDE,
-            "player": player,
-            "from_pos": target.from_pos,
-            "to": target.to_pos,
-            "timestamp": datetime.now(),
-            "thinkTime": 0,
-            "moveNumber": move_number,
-        }
-
-        # Overlength: generate both options
-        if target.is_overlength:
-            # Option 2 (free) with default collapse subset (first lineLength)
-            moves.append(
-                Move(
-                    recoveryOption=2,
-                    collapsePositions=tuple(
-                        target.line_positions[: get_effective_line_length(state.board.type, len(state.players))]
-                    ),
-                    **base_kwargs,
-                )
-            )
-            # Option 1 (cost 1)
-            moves.append(
-                Move(
-                    recoveryOption=1,
-                    **base_kwargs,
-                )
-            )
-        else:
-            # Exact length: only Option 1
-            moves.append(
-                Move(
-                    recoveryOption=1,
-                    **base_kwargs,
-                )
-            )
-
-    return moves
+    """Line-only recovery actions, using the same choices as live play."""
+    return [move for move in get_expanded_recovery_moves(state, player) if move.recovery_mode == "line"]
 
 
 def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
@@ -1405,9 +1370,12 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
     moves: list[Move] = []
     move_number = len(state.move_history) + 1
 
+    payments = enumerate_eligible_extraction_stacks(state.board, player)
+    line_length = get_effective_line_length(state.board.type, len(state.players))
     for target in targets:
+        mode = target.recovery_mode
+        key = f"recovery-{mode}-{target.from_pos.to_key()}-{target.to_pos.to_key()}-{move_number}"
         base_kwargs = {
-            "id": f"recovery-{target.recovery_mode}-{target.from_pos.to_key()}-{target.to_pos.to_key()}-{move_number}",
             "type": MoveType.RECOVERY_SLIDE,
             "player": player,
             "from_pos": target.from_pos,
@@ -1415,67 +1383,22 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
             "timestamp": datetime.now(),
             "thinkTime": 0,
             "moveNumber": move_number,
+            "recoveryMode": mode,
         }
+        if mode == "line" and target.is_overlength:
+            for start in range(len(target.line_positions) - line_length + 1):
+                segment = target.line_positions[start : start + line_length]
+                if not any(p.to_key() == target.to_pos.to_key() for p in segment):
+                    continue
+                moves.append(Move(id=f"{key}-free-{start}", recoveryOption=2,
+                                  collapsePositions=tuple(segment), **base_kwargs))
 
-        if target.recovery_mode == "line":
-            # Line recovery: generate Option 1 and/or Option 2
-            if target.is_overlength:
-                # Option 2 (free) with default collapse subset
-                moves.append(
-                    Move(
-                        recoveryOption=2,
-                        recoveryMode="line",
-                        collapsePositions=tuple(
-                            target.line_positions[
-                                : get_effective_line_length(state.board.type, len(state.players))
-                            ]
-                        ),
-                        **base_kwargs,
-                    )
-                )
-                # Option 1 (cost 1)
-                moves.append(
-                    Move(
-                        recoveryOption=1,
-                        recoveryMode="line",
-                        **base_kwargs,
-                    )
-                )
-            else:
-                # Exact length: only Option 1
-                moves.append(
-                    Move(
-                        recoveryOption=1,
-                        recoveryMode="line",
-                        **base_kwargs,
-                    )
-                )
-
-        elif target.recovery_mode == "fallback":
-            # Fallback repositioning: costs 1 buried ring (per RR-CANON-R112(b))
-            # Must provide extraction_stacks for TS parity
-            eligible = enumerate_eligible_extraction_stacks(state.board, player)
-            if eligible:
-                # Use the first eligible stack for extraction
-                extraction_stack_key = eligible[0].position_key
-                moves.append(
-                    Move(
-                        recoveryMode="fallback",
-                        extraction_stacks=(extraction_stack_key,),
-                        **base_kwargs,
-                    )
-                )
-        elif target.recovery_mode == "stack_strike":
-            eligible = enumerate_eligible_extraction_stacks(state.board, player)
-            if eligible:
-                extraction_stack_key = eligible[0].position_key
-                moves.append(
-                    Move(
-                        recoveryMode="stack_strike",
-                        extraction_stacks=(extraction_stack_key,),
-                        **base_kwargs,
-                    )
-                )
+        for payment in payments:
+            moves.append(Move(
+                id=f"{key}-pay-{payment.position_key}",
+                recoveryOption=1 if mode == "line" else None,
+                extractionStacks=(payment.position_key,), **base_kwargs,
+            ))
 
     # Always add skip recovery option if player is eligible
     # Skip allows preserving buried rings for later

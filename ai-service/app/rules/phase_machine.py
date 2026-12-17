@@ -221,7 +221,9 @@ def _on_line_processing_complete(
     territory_moves = GameEngine._get_territory_processing_moves(game_state, current_player)
     has_territory_regions = len(territory_moves) > 0
 
-    if not has_territory_regions and not had_any_action and has_stacks:
+    from .completed_turns import explicit_turns
+
+    if not explicit_turns(game_state) and not has_territory_regions and not had_any_action and has_stacks:
         # Per TS parity: skip territory_processing and go directly to forced_elimination
         # when no territory regions exist and player had no actions but has material.
         # This matches TS onLineProcessingComplete -> 'forced_elimination' branch.

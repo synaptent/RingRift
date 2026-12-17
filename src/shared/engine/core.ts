@@ -312,6 +312,19 @@ export function validateCaptureSegmentOnBoard(
 ): boolean {
   const debug = flagEnabled('RINGRIFT_DEBUG_CAPTURE');
 
+  // Keys on square boards use two integer coordinates. Hex keys use
+  // all three cube coordinates. Reject mixed keys before path traversal.
+  const hex = boardType === 'hexagonal' || boardType === 'hex8';
+  for (const cell of [from, target, landing]) {
+    if (
+      !cell ||
+      !Number.isInteger(cell.x) ||
+      !Number.isInteger(cell.y) ||
+      (hex ? !Number.isInteger(cell.z) : cell.z != null)
+    )
+      return false;
+  }
+
   if (
     !board.isValidPosition(from) ||
     !board.isValidPosition(target) ||
@@ -391,23 +404,17 @@ export function validateCaptureSegmentOnBoard(
   const dy2 = landing.y - from.y;
   const dz2 = (landing.z || 0) - (from.z || 0);
 
-  if (dx !== 0 && Math.sign(dx) !== Math.sign(dx2)) {
-    debugLog(debug, 'Direction mismatch X');
-    return false;
-  }
-  if (dy !== 0 && Math.sign(dy) !== Math.sign(dy2)) {
-    debugLog(debug, 'Direction mismatch Y');
-    return false;
-  }
-  if (dz !== 0 && Math.sign(dz) !== Math.sign(dz2)) {
-    debugLog(debug, 'Direction mismatch Z');
-    return false;
-  }
-
-  const distToTarget = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
-  const distToLanding = Math.abs(dx2) + Math.abs(dy2) + Math.abs(dz2);
-  if (distToLanding <= distToTarget) {
-    debugLog(debug, 'Landing not beyond target');
+  // R101 requires one straight ray, including any zero component.
+  // A sign check alone admits a bend after jumping the target.
+  const targetSteps = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
+  const landingSteps = Math.max(Math.abs(dx2), Math.abs(dy2), Math.abs(dz2));
+  if (
+    landingSteps <= targetSteps ||
+    dx * landingSteps !== dx2 * targetSteps ||
+    dy * landingSteps !== dy2 * targetSteps ||
+    dz * landingSteps !== dz2 * targetSteps
+  ) {
+    debugLog(debug, 'Landing must be beyond target on the same ray');
     return false;
   }
 
@@ -727,7 +734,7 @@ export function summarizeBoard(board: BoardState): BoardSummary {
 }
 
 /**
- * Canonical fingerprint of a GameState - a deterministic, human-readable string
+ * Legacy fingerprint of a GameState for reading pre-v2 evidence. A human-readable string
  * representation useful for debugging parity issues between engines.
  *
  * Format: meta#players#stacks#markers#collapsed
@@ -739,7 +746,7 @@ export function summarizeBoard(board: BoardState): BoardSummary {
  *
  * This format is designed to be identical between TypeScript and Python implementations.
  */
-export function fingerprintGameState(state: GameState): string {
+export function legacyFingerprintGameState(state: GameState): string {
   const boardSummary = summarizeBoard(state.board);
 
   const playersMeta = state.players
@@ -768,7 +775,22 @@ export function fingerprintGameState(state: GameState): string {
   // hasPhaseLocalInteractiveMove in LINE_PROCESSING phase.
   const pendingLine = state.pendingLineRewardElimination ? '1' : '0';
 
-  const meta = `${metaPlayer}:${metaPhase}:${canonicalStatus}:${pendingLine}`;
+  let meta = `${metaPlayer}:${metaPhase}:${canonicalStatus}:${pendingLine}`;
+  if (state.rulesOptions?.turnProtocol === 'explicit-v2') {
+    meta +=
+      ':v2:' +
+      (state.lpsRoundsRequired ?? state.rulesOptions.lpsRoundsRequired ?? 3) +
+      ':' +
+      (state.turnEvidence ?? []).map((row) => row.join(',')).join('/');
+    if (state.rulesOptions.departureProtocol === 'r185-v1') {
+      meta +=
+        ':r185:' +
+        state.moveHistory
+          .filter((m) => m.type === 'resign' || m.type === 'timeout')
+          .map((m) => m.player + '-' + m.type)
+          .join(',');
+    }
+  }
 
   return [
     meta,
@@ -779,17 +801,39 @@ export function fingerprintGameState(state: GameState): string {
   ].join('#');
 }
 
-/**
- * Compute a SHA-256 hash of the game state fingerprint, truncated to 16 hex chars.
- * This matches the Python _compute_state_hash format for cross-engine parity testing.
- *
- * @param state - The game state to hash
- * @returns 16 character hex string (first 64 bits of SHA-256)
+/** Include the ordered stack contents in TS (top-first) order in both engines.
+ * A buried ring can change the next capture or a recovery decision even when
+ * the controller, height and cap agree. Ignore inactive host-local cursors.
  */
+export function fingerprintGameState(state: GameState): string {
+  const active = state.gameStatus === 'active';
+  const required =
+    active && state.currentPhase === 'movement' ? (state.mustMoveFromStackKey ?? '-') : '-';
+  const chain =
+    active && state.currentPhase === 'chain_capture' && state.chainCapturePosition
+      ? positionToString(state.chainCapturePosition)
+      : '-';
+  const ordered = Array.from(
+    state.board.stacks,
+    ([key, stack]) => key + '=' + stack.rings.join(',')
+  )
+    .sort()
+    .join('|');
+  return [
+    legacyFingerprintGameState(state),
+    ['rings-v2', state.boardType, state.winner ?? 0, required, chain].join(':'),
+    ordered,
+  ].join('#');
+}
+
+/** Historical API name. This compact 16-hex parity key uses simpleHash, not SHA-256. */
 export function hashGameStateSHA256(state: GameState): string {
-  const fingerprint = fingerprintGameState(state);
-  // Compact hash used for cross-engine parity with Python's _compute_state_hash.
-  return simpleHash(fingerprint);
+  return simpleHash(fingerprintGameState(state));
+}
+
+/** Read old checkpoints only with an independent comparison of the recorded board. */
+export function legacyCheckpointHash(state: GameState): string {
+  return simpleHash(legacyFingerprintGameState(state));
 }
 
 /**

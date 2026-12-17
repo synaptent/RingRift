@@ -19,7 +19,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { Position } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
@@ -49,32 +49,54 @@ export function useSandboxAILoop({
   setSelected,
   setValidTargets,
 }: UseSandboxAILoopOptions): UseSandboxAILoopReturn {
-  const { sandboxEngine, setSandboxLastProgressAt, setSandboxStallWarning } = useSandbox();
+  const {
+    sandboxEngine,
+    setSandboxLastProgressAt,
+    setSandboxStallWarning,
+    setSandboxStateVersion,
+  } = useSandbox();
 
-  // Local render tick used to force re-renders for AI-vs-AI games even when
-  // React state derived from GameState hasn't otherwise changed.
-  const [, setSandboxTurn] = useState(0);
+  // Ownership follows the actual board. A previous turn may resolve after a
+  // replacement game has already started, including during inter-move delays.
+  type Loop = { engine: ClientSandboxEngine; continuation?: number };
+  const active = useRef<Loop | null>(null);
+  const stop = useCallback((engine: ClientSandboxEngine) => {
+    const loop = active.current;
+    if (loop?.engine === engine) {
+      active.current = null;
+      if (loop.continuation !== undefined) window.clearTimeout(loop.continuation);
+    }
+    engine.cancelPendingAI?.();
+  }, []);
 
-  // RR-FIX-2026-01-11: Guard against concurrent AI loop executions.
-  // Multiple calls to maybeRunSandboxAiIfNeeded can race and cause phase
-  // desynchronization errors like "place_ring is not valid for phase movement".
-  const aiLoopRunningRef = useRef(false);
+  useEffect(
+    () => () => {
+      if (sandboxEngine) stop(sandboxEngine);
+    },
+    [sandboxEngine, stop]
+  );
+
+  // An override may start before its engine has committed to React state.
+  useEffect(
+    () => () => {
+      if (active.current) stop(active.current.engine);
+    },
+    [stop]
+  );
 
   const bumpSandboxTurn = useCallback(() => {
-    setSandboxTurn((t) => t + 1);
-  }, []);
+    setSandboxStateVersion((t) => t + 1);
+  }, [setSandboxStateVersion]);
 
   const runSandboxAiTurnLoop = useCallback(
     async (engineOverride?: ClientSandboxEngine) => {
       const engine = engineOverride ?? sandboxEngine;
       if (!engine) return;
 
-      // RR-FIX-2026-01-11: Prevent concurrent AI loop executions.
-      // If a loop is already running, skip this call to avoid race conditions.
-      if (aiLoopRunningRef.current) {
-        return;
-      }
-      aiLoopRunningRef.current = true;
+      if (active.current?.engine === engine) return;
+      if (active.current) stop(active.current.engine);
+      const loop: Loop = { engine };
+      active.current = loop;
 
       try {
         let safetyCounter = 0;
@@ -95,6 +117,7 @@ export function useSandboxAILoop({
         // accidental infinite loops, but drive progression one visible move at a
         // time so AI-vs-AI games feel continuous rather than "bursty".
         while (safetyCounter < batchSize) {
+          if (active.current !== loop) return;
           const state = engine.getGameState();
           if (state.gameStatus !== 'active') break;
           const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
@@ -118,22 +141,23 @@ export function useSandboxAILoop({
           // Yield to browser BEFORE heavy AI computation to prevent
           // browser freeze on large boards.
           await yieldToBrowser();
+          if (active.current !== loop) return;
 
           // RR-FIX-2026-01-12: Capture state BEFORE AI turn for freeze debugging.
           // If the browser freezes, the last saved state is the problematic one.
           // Enable via: window.__FREEZE_DEBUGGER__.enable() in browser console.
           FreezeDebugger.beforeAITurn(state, safetyCounter);
 
-          await engine.maybeRunAITurn();
+          try {
+            await engine.maybeRunAITurn();
+          } finally {
+            FreezeDebugger.afterAITurn();
+          }
+          if (active.current !== loop) return;
 
-          // Mark turn complete for freeze debugger watchdog
-          FreezeDebugger.afterAITurn();
-
-          // After each AI move, clear any stale selection/highlights and bump the
-          // sandboxTurn counter so BoardView re-renders with the latest state.
           setSelected(undefined);
           setValidTargets([]);
-          setSandboxTurn((t) => t + 1);
+          bumpSandboxTurn();
           setSandboxLastProgressAt(Date.now());
           setSandboxStallWarning(null);
 
@@ -171,21 +195,30 @@ export function useSandboxAILoop({
         // If the game is still active and the next player is an AI, schedule
         // another batch so AI-vs-AI games continue advancing without manual
         // clicks. The safety counter above still bounds each batch.
+        if (active.current !== loop) return;
         const finalState = engine.getGameState();
         const next = finalState.players.find((p) => p.playerNumber === finalState.currentPlayer);
         if (finalState.gameStatus === 'active' && next && next.type === 'ai') {
           // Release the lock before scheduling next batch to allow re-entry
-          aiLoopRunningRef.current = false;
-          window.setTimeout(() => {
+          loop.continuation = window.setTimeout(() => {
+            if (active.current !== loop) return;
+            active.current = null;
             void runSandboxAiTurnLoop(engine);
           }, 200);
-          return; // Don't release lock again in finally
         }
       } finally {
-        aiLoopRunningRef.current = false;
+        if (active.current === loop && loop.continuation === undefined) active.current = null;
       }
     },
-    [sandboxEngine, setSelected, setValidTargets, setSandboxLastProgressAt, setSandboxStallWarning]
+    [
+      stop,
+      sandboxEngine,
+      setSelected,
+      setValidTargets,
+      setSandboxLastProgressAt,
+      setSandboxStallWarning,
+      bumpSandboxTurn,
+    ]
   );
 
   const maybeRunSandboxAiIfNeeded = useCallback(

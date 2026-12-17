@@ -18,7 +18,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import { GameProvider, useGame } from '../../src/client/contexts/GameContext';
 import type { GameEventHandlers, ConnectionStatus } from '../../src/client/domain/GameAPI';
 import type { GameStateUpdateMessage, GameOverMessage } from '../../src/shared/types/websocket';
-import type { GameState, PlayerChoice, Move } from '../../src/shared/types/game';
+import type { GameState, PlayerChoice } from '../../src/shared/types/game';
 import { getConfiguredTotalRingsInPlay, inferTotalRingsInPlay } from '../utils/fixtures';
 
 // Mock dependencies
@@ -327,7 +327,6 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
-      const renderCount = { count: 0 };
       const originalGameState = result.current.gameState;
 
       const mockGameState = createMockGameState({
@@ -708,6 +707,41 @@ describe('GameContext', () => {
       });
 
       expect(result.current.pendingChoice).toEqual(choice);
+    });
+
+    it('shows each chat ID once including identical lines, history replay and legacy fallback', async () => {
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <GameProvider>{children}</GameProvider>
+      );
+      const { result } = renderHook(() => useGame(), { wrapper });
+      await act(async () => {
+        await result.current.connectToGame('game-123');
+      });
+      const message = {
+        id: 'one',
+        gameId: 'game-123',
+        username: 'Alice',
+        userId: 'a',
+        message: 'gg',
+        createdAt: '2026-01-01T00:00:00Z',
+      };
+      const repeat = { ...message, id: 'two' };
+      const mirror = { sender: 'Alice', text: 'gg', timestamp: message.createdAt };
+      act(() => {
+        capturedHandlers!.onChatMessagePersisted!(message);
+        capturedHandlers!.onChatMessage(mirror);
+      });
+      expect(result.current.chatMessages).toHaveLength(1);
+      act(() => {
+        capturedHandlers!.onChatMessagePersisted!(repeat);
+        capturedHandlers!.onChatMessage(mirror);
+        capturedHandlers!.onChatHistory!({
+          gameId: message.gameId,
+          messages: [message, repeat, { ...message, id: 'three' }],
+        });
+        capturedHandlers!.onChatMessage({ ...mirror, text: 'unsaved' });
+      });
+      expect(result.current.chatMessages.map((m) => m.text)).toEqual(['gg', 'gg', 'gg', 'unsaved']);
     });
 
     it('should handle chat messages', async () => {
@@ -1347,6 +1381,7 @@ describe('GameContext - Player disconnect/reconnect events', () => {
         type: 'player_reconnected',
         data: {
           gameId: 'game-123',
+          playerNumber: 2,
           player: { id: 'user-2', username: 'Player2' },
         },
         timestamp: new Date().toISOString(),
@@ -1401,6 +1436,7 @@ describe('GameContext - Player disconnect/reconnect events', () => {
         type: 'player_reconnected',
         data: {
           gameId: 'game-123',
+          playerNumber: 2,
           player: { id: 'user-2', username: 'Player2' },
         },
         timestamp: new Date().toISOString(),

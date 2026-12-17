@@ -27,11 +27,19 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import random
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn.functional as F
+
+from ..utils.torch_utils import cuda_tree_enabled
+from .inference_evidence import checked_values, record_fallback
+from .legal_priors import LegalPrior, project_policy, uniform_prior
+from .turn_budget import active_deadline, check_search_cancelled, decision_expired
+from .multiplayer_value import root_value_from_mover_value
 
 if TYPE_CHECKING:
     import numpy as np
@@ -40,6 +48,41 @@ if TYPE_CHECKING:
     from .gpu_batch_state import BatchGameState
 
 logger = logging.getLogger(__name__)
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _halving_phases(budget: int, num_actions: int) -> list[tuple[int, int]]:
+    """Keep ceil(n/2) per phase. Spend only on complete, equal-width rounds.
+
+    If even one simulation per candidate would overflow the budget, callers
+    with initial child values can still rank them without an extra simulation.
+    """
+    if budget < 0 or num_actions < 1:
+        raise ValueError("Expected a nonnegative budget and at least one action")
+    phases = []
+    remaining = num_actions
+    per_phase = budget // max(1, math.ceil(math.log2(num_actions)))
+    while remaining > 1:
+        count = min(budget // remaining, max(1, per_phase // remaining))
+        if not count:
+            break
+        phases.append((remaining, count))
+        budget -= remaining * count
+        remaining = (remaining + 1) // 2
+    return phases or [(num_actions, budget // num_actions)]
 
 
 @dataclass
@@ -79,6 +122,17 @@ class SearchStats:
     # Total simulations performed
     total_simulations: int
 
+    # One observation per completed simulation, excluding the evaluation
+    # of each root candidate. Forced bookkeeping is collapsed by the search.
+    search_mode: str = "forced"
+    depth_counts: dict[int, int] = field(default_factory=dict)
+    opponent_turn_counts: dict[int, int] = field(default_factory=dict)
+    inference_calls: int = 0
+    inference_positions: int = 0
+    legal_policy_mass: float | None = None
+    ordinary_policy_mass: float | None = None
+    prior_source: str | None = None
+
     def to_json_dict(self) -> dict:
         """Convert to JSON-serializable dict for database storage."""
         return {
@@ -90,6 +144,14 @@ class SearchStats:
             "root_value": self.root_value,
             "nodes_explored": self.nodes_explored,
             "total_simulations": self.total_simulations,
+            "search_mode": self.search_mode,
+            "depth_counts": self.depth_counts,
+            "opponent_turn_counts": self.opponent_turn_counts,
+            "inference_calls": self.inference_calls,
+            "inference_positions": self.inference_positions,
+            "legal_policy_mass": self.legal_policy_mass,
+            "ordinary_policy_mass": self.ordinary_policy_mass,
+            "prior_source": self.prior_source,
         }
 
 
@@ -248,7 +310,7 @@ class TensorGumbelTree:
             TensorGumbelTree instance
         """
         if device is None:
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            device = torch.device("cuda" if cuda_tree_enabled() else "cpu")
         elif isinstance(device, str):
             device = torch.device(device)
 
@@ -305,6 +367,12 @@ class TensorGumbelTree:
             num_actions = prior_logits.shape[1]
 
             # Apply Dirichlet noise to root policy for exploration (AlphaZero-style)
+            legal = ~torch.isneginf(prior_logits)
+            if not torch.isfinite(prior_logits.masked_fill(~legal, 0)).all():
+                raise ValueError("Invalid root logits")
+            k = min(num_sampled_actions, num_actions)
+            if k < 1 or (legal.sum(dim=1) < k).any():
+                raise ValueError("Need at least k legal actions per root")
             if use_root_noise:
                 # Convert logits to probabilities
                 prior_probs = F.softmax(prior_logits, dim=-1)
@@ -314,10 +382,11 @@ class TensorGumbelTree:
                     prior_probs,
                     epsilon=dirichlet_epsilon,
                     alpha=dirichlet_alpha,
+                    mask=legal,
                 )
 
                 # Convert back to logits for consistency with rest of tree
-                prior_logits = torch.log(noised_probs.clamp(min=1e-10))
+                prior_logits = torch.log(noised_probs.clamp(min=1e-10)).masked_fill(~legal, -torch.inf)
 
             # Store prior logits for root (node 0)
             self.prior_logits[:batch_size, 0, :num_actions] = prior_logits
@@ -332,7 +401,6 @@ class TensorGumbelTree:
             perturbed_logits = prior_logits + self.gumbel_noise[:batch_size, :num_actions]
 
             # Sample top-K actions
-            k = min(num_sampled_actions, num_actions)
             _, top_k_indices = torch.topk(perturbed_logits, k=k, dim=1)
 
             # Initialize remaining mask to only include sampled actions
@@ -359,21 +427,7 @@ class TensorGumbelTree:
         Returns:
             List of (num_actions, sims_per_action) for each phase
         """
-        if num_actions <= 1:
-            return [(1, total_budget)]
-
-        num_phases = int(math.ceil(math.log2(num_actions)))
-        phases = []
-
-        remaining_actions = num_actions
-        budget_per_phase = total_budget // num_phases
-
-        for phase in range(num_phases):
-            sims_per_action = max(1, budget_per_phase // remaining_actions)
-            phases.append((remaining_actions, sims_per_action))
-            remaining_actions = max(1, remaining_actions // 2)
-
-        return phases
+        return _halving_phases(total_budget, num_actions)
 
     def get_remaining_action_indices(self, tree_idx: int = 0) -> torch.Tensor:
         """Get indices of actions still in consideration.
@@ -436,17 +490,16 @@ class TensorGumbelTree:
             visits = self.action_visits[tree_idx, remaining_indices].float()
             mean_values = values / visits.clamp(min=1)
 
-            # Find median
-            sorted_values, _ = torch.sort(mean_values)
-            median_idx = num_remaining // 2
-            median_value = sorted_values[median_idx]
-
-            # Keep top half (above or equal to median)
-            keep_mask = mean_values >= median_value
-            prune_indices = remaining_indices[~keep_mask]
-
-            # Update remaining mask
-            self.remaining_mask[tree_idx, prune_indices] = False
+            # Ties are frequent for forced outcomes. Break only exact ties by
+            # perturbed prior, retaining precisely ceil(n/2) even for a draw.
+            priority = (
+                self.prior_logits[tree_idx, 0, remaining_indices]
+                + self.gumbel_noise[tree_idx, remaining_indices]
+            )
+            order = torch.argsort(priority, descending=True, stable=True)
+            by_value = torch.argsort(mean_values[order], descending=True, stable=True)
+            prune = remaining_indices[order[by_value[(num_remaining + 1) // 2:]]]
+            self.remaining_mask[tree_idx, prune] = False
 
     def get_best_action(self, tree_idx: int = 0) -> int:
         """Get the best action after Sequential Halving.
@@ -505,6 +558,7 @@ def add_dirichlet_noise(
     policy_probs: torch.Tensor,
     epsilon: float = 0.25,
     alpha: float = 0.3,
+    mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Add AlphaZero-style Dirichlet noise to root policy.
 
@@ -534,12 +588,42 @@ def add_dirichlet_noise(
         )
 
         # Mix policy with noise: (1 - ε) * P + ε * η
+        if mask is not None:
+            noise_tensor.masked_fill_(~mask, 0)
+            mass = noise_tensor.sum(dim=1, keepdim=True)
+            noise_tensor = torch.where(
+                mass > 0, noise_tensor / mass.clamp_min(1e-30), policy_probs
+            )
         noised_probs = (1.0 - epsilon) * policy_probs + epsilon * noise_tensor
 
         # Renormalize to ensure valid probability distribution
         noised_probs = noised_probs / noised_probs.sum(dim=1, keepdim=True).clamp(min=1e-10)
 
         return noised_probs
+
+
+class _RRNode:
+    """Node of the real-rules search tree (search_mode "tree").
+
+    ``w`` is the sum of backed-up values from the root player's view and ``n``
+    the visit count; ``value`` is the node's own evaluation (None until the
+    batch holding it has been evaluated).
+    """
+
+    __slots__ = ("state", "value", "moves", "raw_moves", "children", "n", "w")
+
+    def __init__(self, state: GameState, value: float | None, raw_moves: list | None = None):
+        self.state = state
+        self.value = value
+        self.moves: list | None = None
+        # Legal moves already generated while building the node (see
+        # GPUGumbelMCTS._advance_forced); saves a second generation.
+        self.raw_moves = raw_moves
+        self.children: dict[int, "_RRNode"] = {}
+        if value is None:
+            self.n, self.w = 0, 0.0
+        else:
+            self.n, self.w = 1, float(value)
 
 
 @dataclass
@@ -561,6 +645,73 @@ class GPUGumbelMCTSConfig:
 
     # Rollout parameters
     max_rollout_depth: int = 10
+
+    # Search below the root (see _sequential_halving_gpu):
+    # - "reply": each surviving root move gets the opponent's best reply among
+    #   its top replies (two decision steps deep; extra budget buys width).
+    # - "tree": a real-rules PUCT tree under each root move, so extra budget
+    #   (time) buys depth. Env RINGRIFT_GUMBEL_TREE_SEARCH.
+    search_mode: str = field(
+        default_factory=lambda: os.environ.get("RINGRIFT_GUMBEL_TREE_SEARCH", "reply").strip().lower()
+    )
+    # Root prior: "policy" (network policy, log-probabilities), "uniform"
+    # (all legal moves equal) or "heuristic" (one-ply evaluation of each move,
+    # see _heuristic_root_logits). The shipped networks' policies put most of
+    # their mass on the skip/no-action slot and the rest on fixed cells, so
+    # "policy" biases the root towards skipping. Env RINGRIFT_GUMBEL_TREE_PRIOR.
+    prior_mode: str = field(
+        default_factory=lambda: os.environ.get("RINGRIFT_GUMBEL_TREE_PRIOR", "policy").strip().lower()
+    )
+    # Temperature of the "heuristic" root prior (logit = value / temp); leaf
+    # values of sibling moves differ by ~0.01-0.05.
+    heuristic_prior_temp: float = 0.02
+    tree_c_puct: float = field(
+        default_factory=lambda: _env_float("RINGRIFT_GUMBEL_TREE_CPUCT", 1.5)
+    )
+    tree_fpu: float = 0.2
+    # Simulations per batch of leaf evaluations (virtual loss spreads a
+    # batch over different leaves). 0 = automatic: 32 when leaves are network
+    # evaluations (batched), 1 otherwise. The heuristic is evaluated one
+    # state at a time, so a wave buys no batching there, while virtual loss
+    # (-1 against value gaps of ~0.02) makes each wave of 32 simulations take
+    # 32 different paths chosen from statistics frozen at its start. Waves of
+    # 1 go deeper along the best line (square8: depth 13 v 10 at 2000
+    # simulations) but those positions cost ~25% more to generate, so equal
+    # time buys fewer simulations; default stays 32 until a match decides.
+    # Env RINGRIFT_GUMBEL_TREE_WAVE.
+    tree_wave: int = field(default_factory=lambda: _env_int("RINGRIFT_GUMBEL_TREE_WAVE", 32))
+    # Stop growing the tree after this many nodes (each holds a GameState,
+    # ~10-60 KB); later simulations re-sample the existing leaves.
+    tree_max_nodes: int = 20000
+    # Root width: "fixed" keeps num_sampled_actions root moves (Gumbel top-k);
+    # "budget" widens to as many legal moves as the budget can give at least
+    # root_min_sims simulations each in the first halving phase (all of them
+    # when it can). With the shipped policies the fixed 16 are the policy's
+    # (or, uniform, a random) 16 of up to ~180 placements, so an immediate win
+    # or the best placement is often never looked at.
+    # Env RINGRIFT_GUMBEL_ROOT_WIDTH / RINGRIFT_GUMBEL_ROOT_MIN_SIMS.
+    root_width: str = field(
+        default_factory=lambda: os.environ.get("RINGRIFT_GUMBEL_ROOT_WIDTH", "fixed").strip().lower()
+    )
+    root_min_sims: int = field(
+        default_factory=lambda: _env_int("RINGRIFT_GUMBEL_ROOT_MIN_SIMS", 4)
+    )
+    # sigma(q) in the halving ranks: "absolute" maps q in [-1, 1] to [0, 1];
+    # "minmax" rescales the candidates' q to [0, 1] first (mctx's
+    # rescale_values). Leaf values here (tanh heuristic, square8 network)
+    # differ by 0.01-0.05 between moves, so "absolute" gives ~1 logit of
+    # signal against Gumbel noise with a spread of ~4. Env RINGRIFT_GUMBEL_SIGMA.
+    sigma_mode: str = field(
+        default_factory=lambda: os.environ.get("RINGRIFT_GUMBEL_SIGMA", "absolute").strip().lower()
+    )
+    # Gumbel noise in the halving ranks and the final pick. Off ("0"), moves
+    # are ranked by prior + sigma(q) only (mctx: gumbel_scale=0 for
+    # evaluation); the noise still picks the root sample when the root is
+    # narrower than the legal moves. Env RINGRIFT_GUMBEL_RANK_NOISE.
+    rank_noise: bool = field(
+        default_factory=lambda: os.environ.get("RINGRIFT_GUMBEL_RANK_NOISE", "1").strip().lower()
+        not in ("0", "false", "no", "off")
+    )
 
     # Evaluation mode:
     # - "heuristic": Fast GPU heuristic only (~100ms)
@@ -648,6 +799,34 @@ class GPUGumbelMCTS:
         self.config = config
         self.device = torch.device(config.device)
         self.tree: TensorGumbelTree | None = None
+        self._depth_counts: dict[int, int] = {}
+        self._opponent_turn_counts: dict[int, int] = {}
+        self._legal_policy_mass: float | None = None
+        self._ordinary_policy_mass: float | None = None
+        self._prior_source: str | None = None
+        self._inference_calls = self._inference_positions = 0
+
+    def _observe_path(self, depth: int, opponent_turns: int) -> None:
+        depths = self._depth_counts
+        turns = self._opponent_turn_counts
+        depths[depth] = depths.get(depth, 0) + 1
+        turns[opponent_turns] = turns.get(opponent_turns, 0) + 1
+
+    def _observe_inference(self, positions: int) -> None:
+        self._inference_calls = getattr(self, "_inference_calls", 0) + 1
+        self._inference_positions = getattr(self, "_inference_positions", 0) + positions
+
+    def _root_width(self, num_actions: int) -> int:
+        """Root moves to sample (see GPUGumbelMCTSConfig.root_width)."""
+        m = max(1, min(int(self.config.num_sampled_actions), num_actions))
+        if getattr(self.config, "root_width", "fixed") != "budget" or m >= num_actions:
+            return m
+        budget = int(self.config.simulation_budget)
+        k = max(1, int(getattr(self.config, "root_min_sims", 4)))
+        w = num_actions
+        while w > m and budget // max(1, math.ceil(math.log2(w))) // w < k:
+            w -= 1
+        return w
 
     @staticmethod
     def _find_phase_valid_move(
@@ -775,7 +954,7 @@ class GPUGumbelMCTS:
             )
 
             # Initialize root with Gumbel-Top-K sampling
-            num_sampled = min(self.config.num_sampled_actions, num_actions)
+            num_sampled = self._root_width(num_actions)
             top_k_indices = self.tree.initialize_root(
                 policy_logits.unsqueeze(0),
                 num_sampled_actions=num_sampled,
@@ -961,7 +1140,7 @@ class GPUGumbelMCTS:
                     prior_policy_dict[move_key] = prior_probs_list[i]
 
             # Initialize root with Gumbel-Top-K sampling
-            num_sampled = min(self.config.num_sampled_actions, num_actions)
+            num_sampled = self._root_width(num_actions)
             top_k_indices = self.tree.initialize_root(
                 policy_logits.unsqueeze(0),
                 num_sampled_actions=num_sampled,
@@ -1094,7 +1273,6 @@ class GPUGumbelMCTS:
         action_values_list = self.tree.action_values[0].tolist()  # (num_actions,)
         action_visits_list = self.tree.action_visits[0].tolist()  # (num_actions,)
 
-        total_sims = 0
         values_for_uncertainty = []
 
         for i, move in enumerate(valid_moves):
@@ -1111,7 +1289,6 @@ class GPUGumbelMCTS:
                 else:
                     q_values[move_key] = 0.0
 
-                total_sims += visits
 
         # Compute uncertainty as std dev of Q-values
         if len(values_for_uncertainty) > 1:
@@ -1120,13 +1297,12 @@ class GPUGumbelMCTS:
         else:
             uncertainty = 0.0
 
-        # Estimate search depth (based on Sequential Halving phases)
-        # Each phase halves the remaining actions, so depth ≈ log2(num_sampled_actions)
-        num_sampled = min(self.config.num_sampled_actions, len(valid_moves))
-        search_depth = max(1, int(math.log2(num_sampled))) if num_sampled > 1 else 0
-
-        # Nodes explored (tree size)
-        nodes_explored = int(self.tree.next_node_idx[0].item())
+        # Tensor allocation is independent of the real-rules tree. A visit
+        # includes each root candidate's initial value, while a simulation
+        # counts a completed continuation below a candidate.
+        search_depth = self._last_tree_depth
+        total_sims = sum(self._depth_counts.values())
+        nodes_explored = 1 + self._tree_nodes
 
         return SearchStats(
             q_values=q_values,
@@ -1137,6 +1313,14 @@ class GPUGumbelMCTS:
             root_value=float(root_value),
             nodes_explored=nodes_explored,
             total_simulations=total_sims,
+            search_mode=self.config.search_mode,
+            depth_counts=dict(self._depth_counts),
+            opponent_turn_counts=dict(self._opponent_turn_counts),
+            inference_calls=self._inference_calls,
+            inference_positions=self._inference_positions,
+            legal_policy_mass=self._legal_policy_mass,
+            ordinary_policy_mass=self._ordinary_policy_mass,
+            prior_source=self._prior_source,
         )
 
     def _sequential_halving_gpu(
@@ -1146,110 +1330,437 @@ class GPUGumbelMCTS:
         candidate_indices: torch.Tensor,
         neural_net: Any,
     ) -> int:
-        """Run GPU-accelerated Sequential Halving.
+        """Sequential Halving over the sampled root moves with a real-rules lookahead.
 
-        Args:
-            root_state: Root game state
-            candidate_moves: List of candidate moves to evaluate
-            candidate_indices: Indices in the full action space (tree action indices)
-            neural_net: Neural network for evaluation
+        Each candidate is applied once with the real rules engine (forced
+        single-move steps such as bookkeeping are followed), then scored from
+        the root player's view: exact +1/-1/0 for finished games, otherwise the
+        network value (eval_mode "nn") or the hand-written heuristic. Every
+        phase deepens the surviving candidates: the side to move in the child
+        picks among its top replies (ordered by the network policy), up to
+        ``sims_per_action`` replies, so a larger budget means wider replies.
+        Candidates are ranked by Gumbel noise + prior logit + sigma(Q).
+
+        Replaces a depth-1 loop that evaluated the same child many times,
+        read every value from the side to move without a sign flip, and built
+        children with the simplified make/unmake rules.
 
         Returns:
             Index of best move in candidate_moves (local index)
         """
-        from .gpu_batch_state import BatchGameState
+        from ..models import GameStatus
 
-        num_actions = len(candidate_moves)
+        self._depth_counts = {}
+        self._opponent_turn_counts = {}
+        n = len(candidate_moves)
+        self._tree_nodes = n
         budget = self.config.simulation_budget
-        phases = self.tree.compute_sequential_halving_budget(budget, num_actions)
+        phases = _halving_phases(budget, n)
+        root_player = root_state.current_player
+        tree_ids = [int(t) for t in candidate_indices.tolist()]
+        rules = self._rules()
 
-        # Create mapping from tree action index -> local candidate index
-        # candidate_indices[local_idx] = tree_action_idx
-        tree_idx_to_local = {
-            int(tree_idx): local_idx
-            for local_idx, tree_idx in enumerate(candidate_indices.tolist())
-        }
+        self._begin_mp_search(root_state, neural_net)
+        built = [self._advance_forced_moves(rules.apply_move(root_state, m)) for m in candidate_moves]
+        children = [st for st, _ in built]
+        q, child_pols = self._values_root_view(
+            children, neural_net, root_player, want_policy=neural_net is not None
+        )
+        q = list(q)
+        visits = [1] * n
+        replies: dict[int, dict] = {}
+        gumbel = [float(self.tree.gumbel_noise[0, t]) for t in tree_ids]
+        if not getattr(self.config, "rank_noise", True):
+            gumbel = [0.0] * n
+        logit = [float(self.tree.prior_logits[0, 0, t]) for t in tree_ids]
+        remaining = list(range(n))
+        c_visit, c_scale = 50.0, 1.0
+        minmax = getattr(self.config, "sigma_mode", "absolute") == "minmax"
 
-        for phase_idx, (num_remaining, sims_per_action) in enumerate(phases):
-            # Get remaining action indices (tree indices)
-            remaining_tree_indices = self.tree.get_remaining_action_indices(tree_idx=0)
-            num_remaining = len(remaining_tree_indices)
+        def score(i: int) -> tuple[bool, float]:
+            max_n = max(visits[j] for j in remaining)
+            if minmax:
+                lo, hi = min(q), max(q)
+                qn = (q[i] - lo) / (hi - lo) if hi - lo > 1e-9 else 0.5
+            else:
+                qn = (q[i] + 1.0) / 2.0
+            # The root and forced suffix were actually played. A proven win
+            # outranks any predicted value, prior or noise, even before the
+            # first halving. Keep the usual tie break within each class.
+            solved = children[i].game_status == GameStatus.COMPLETED and children[i].winner == root_player
+            return solved, gumbel[i] + logit[i] + (c_visit + max_n) * c_scale * qn
 
-            if num_remaining <= 1:
+        tree_mode = getattr(self.config, "search_mode", "reply") == "tree"
+        tree_roots: list[_RRNode] = []
+        if tree_mode:
+            tree_roots = [_RRNode(children[i], q[i], built[i][1]) for i in range(n)]
+            seed = int(sum(abs(g) for g in gumbel) * 1e6) & 0x7FFFFFFF
+            self._tree_rng = random.Random(seed)
+            self._tree_max_depth = 0
+            self._tree_nodes = len(tree_roots)
+
+        for phase_idx, (_n_phase, sims_per_action) in enumerate(phases):
+            # Only complete equal-width waves contribute on a timed cutoff.
+            # Cancellation still discards the search immediately.
+            if not sims_per_action or decision_expired():
                 break
-
-            # Create batch of states for all simulations
-            # Each remaining action gets sims_per_action copies
-            sim_states = []
-            action_to_sim_indices = {}  # tree_idx -> [sim_indices]
-
-            for batch_idx, tree_action_idx in enumerate(remaining_tree_indices.tolist()):
-                # Map tree index to local index in candidate_moves
-                local_idx = tree_idx_to_local.get(tree_action_idx)
-                if local_idx is None:
-                    logger.warning(f"Tree action index {tree_action_idx} not in candidate mapping")
-                    continue
-
-                move = candidate_moves[local_idx]
-                action_to_sim_indices[tree_action_idx] = list(range(
-                    batch_idx * sims_per_action,
-                    (batch_idx + 1) * sims_per_action
-                ))
-
-                # Apply move to root and create copies
-                child_state = self._apply_move_cpu(root_state, move)
-                for _ in range(sims_per_action):
-                    sim_states.append(child_state)
-
-            # Convert to GPU batch
-            if len(sim_states) > 0:
-                batch = BatchGameState.from_game_states(sim_states, device=self.device)
-
-                # Use heuristic for all phases (fast)
-                values = self._gpu_rollout(batch, neural_net, use_nn=False)
-
-                # Aggregate values per action
-                for action_idx, sim_indices in action_to_sim_indices.items():
-                    action_values = values[sim_indices]
-                    self.tree.action_values[0, action_idx] += action_values.sum()
-                    self.tree.action_visits[0, action_idx] += len(sim_indices)
-
-            # Prune bottom half of actions
-            if phase_idx < len(phases) - 1:
-                self.tree.prune_actions(tree_idx=0)
-
-        # In hybrid mode, do a final NN evaluation of the top 2 candidates
-        # to make the final decision with higher accuracy
-        if self.config.eval_mode == "hybrid" and neural_net is not None:
-            remaining_tree_indices = self.tree.get_remaining_action_indices(tree_idx=0)
-            if len(remaining_tree_indices) >= 2:
-                # Evaluate top 2 candidates with NN
-                final_states = []
-                final_indices = []
-                for tree_idx in remaining_tree_indices[:2].tolist():
-                    local_idx = tree_idx_to_local.get(tree_idx)
-                    if local_idx is not None:
-                        move = candidate_moves[local_idx]
-                        child_state = self._apply_move_cpu(root_state, move)
-                        final_states.append(child_state)
-                        final_indices.append(tree_idx)
-
-                if final_states:
-                    final_batch = BatchGameState.from_game_states(
-                        final_states, device=self.device
+            if tree_mode:
+                if len(remaining) <= 1:
+                    break
+                self._tree_phase(tree_roots, remaining, int(sims_per_action), neural_net, root_player)
+                for i in remaining:
+                    q[i] = tree_roots[i].w / tree_roots[i].n
+                    visits[i] = tree_roots[i].n
+                if phase_idx < len(phases) - 1 and len(remaining) > 1:
+                    keep = max(1, (len(remaining) + 1) // 2)
+                    remaining = sorted(remaining, key=score, reverse=True)[:keep]
+                continue
+            if len(remaining) <= 1:
+                break
+            # On CPU a single 96-position hex batch can take many seconds
+            # past a soft deadline. Give all surviving actions the same number
+            # of additional replies before ranking any of them. Untimed work
+            # keeps the single batch used by self-play.
+            width = int(sims_per_action)
+            wave = width if active_deadline() is None else max(1, 16 // len(remaining))
+            while not decision_expired():
+                pending: list[tuple[int, Any]] = []
+                for i in remaining:
+                    if decision_expired():
+                        break
+                    child = children[i]
+                    if child.game_status != GameStatus.ACTIVE:
+                        continue
+                    r = replies.get(i)
+                    if r is None:
+                        moves = self._ordered_replies(
+                            child, child_pols[i], neural_net, moves=built[i][1]
+                        )
+                        r = replies[i] = {"moves": moves, "vals": []}
+                    start = len(r["vals"])
+                    for m in r["moves"][start:min(width, start + wave)]:
+                        if decision_expired():
+                            break
+                        pending.append((i, self._advance_forced(rules.apply_move(child, m))))
+                if not pending or decision_expired():
+                    break
+                vals, _ = self._values_root_view(
+                    [s for _, s in pending], neural_net, root_player, want_policy=False
+                )
+                for (i, after), v in zip(pending, vals):
+                    completed = (
+                        children[i].current_player != root_player
+                        and (after.current_player == root_player or after.game_status != GameStatus.ACTIVE)
                     )
-                    nn_values = self._gpu_rollout(final_batch, neural_net, use_nn=True)
+                    self._observe_path(2, int(completed))
+                    self._tree_nodes += 1
+                    replies[i]["vals"].append(v)
+                for i in {i for i, _ in pending}:
+                    rv = replies[i]["vals"]
+                    mover_is_root = children[i].current_player == root_player
+                    q[i] = max(rv) if mover_is_root else min(rv)
+                    visits[i] = 1 + len(rv)
+            if decision_expired():
+                break
+            if phase_idx < len(phases) - 1 and len(remaining) > 1:
+                keep = max(1, (len(remaining) + 1) // 2)
+                remaining = sorted(remaining, key=score, reverse=True)[:keep]
 
-                    # Add NN values with high weight to influence final decision
-                    nn_weight = 10.0  # Strong weight for NN evaluation
-                    for i, tree_idx in enumerate(final_indices):
-                        self.tree.action_values[0, tree_idx] += nn_values[i] * nn_weight
-                        self.tree.action_visits[0, tree_idx] += 1
+        best_local = max(remaining, key=score)
 
-        # Get best action (tree index) and convert to local index
-        best_tree_idx = self.tree.get_best_action(tree_idx=0)
-        best_local_idx = tree_idx_to_local.get(best_tree_idx, 0)
-        return best_local_idx
+        # Mirror the result into the tree tensors (stats and training policy).
+        with torch.no_grad():
+            self.tree.remaining_mask[0].zero_()
+            for i, t in enumerate(tree_ids):
+                self.tree.action_values[0, t] = q[i] * visits[i]
+                self.tree.action_visits[0, t] = visits[i]
+            for i in remaining:
+                self.tree.remaining_mask[0, tree_ids[i]] = True
+        if tree_mode:
+            self._last_tree_depth = 1 + int(getattr(self, "_tree_max_depth", 0))
+        else:
+            self._last_tree_depth = 2 if any(r["vals"] for r in replies.values()) else 1
+        return best_local
+
+    # ------------------------------------------------------------------
+    # Real-rules PUCT tree under the root moves (search_mode "tree")
+    # ------------------------------------------------------------------
+    def _tree_phase(
+        self,
+        roots: list["_RRNode"],
+        remaining: list[int],
+        sims_per_action: int,
+        neural_net: Any,
+        root_player: int,
+    ) -> None:
+        """Run ``sims_per_action`` simulations under each remaining root move.
+
+        Simulations are collected in waves (virtual loss keeps a wave from
+        piling onto one path), leaves are evaluated in one batch per wave, and
+        values are backed up in the root player's view. Movers other than the
+        root player minimise that value (two players: exact; 3-4: paranoid).
+        """
+        from ..models import GameStatus
+
+        timed = active_deadline() is not None
+        visits = max(1, sims_per_action)
+        # An action-major task queue could spend the entire timed search on
+        # the first sampled candidate. Finish each started round across all
+        # remaining roots, even when a virtual-loss batch has to split.
+        tasks = remaining * visits if timed else [i for i in remaining for _ in range(visits)]
+        wave = int(self.config.tree_wave)
+        if wave <= 0:
+            wave = 32 if (self.config.eval_mode == "nn" and neural_net is not None) else 1
+        pos = 0
+        while pos < len(tasks):
+            if (not timed or pos % len(remaining) == 0) and decision_expired():
+                break
+            batch = []  # (path, leaf)
+            pending: set[int] = set()
+            limit = min(wave, len(remaining) - pos % len(remaining)) if timed else wave
+            while pos < len(tasks) and len(batch) < limit:
+                check_search_cancelled()
+                path, leaf = self._tree_select(roots[tasks[pos]], root_player)
+                if leaf.value is None and id(leaf) in pending:
+                    # Collision with a leaf already waiting in this wave:
+                    # evaluate the wave first and retry this simulation.
+                    break
+                for node, vl in path:
+                    node.n += 1
+                    node.w += vl
+                if leaf.value is None:
+                    pending.add(id(leaf))
+                batch.append((path, leaf))
+                pos += 1
+            need = [leaf for _, leaf in batch if leaf.value is None]
+            if need:
+                uniq = list({id(x): x for x in need}.values())
+                vals, _ = self._values_root_view([x.state for x in uniq], neural_net, root_player)
+                for x, v in zip(uniq, vals):
+                    x.value = float(v)
+            for path, leaf in batch:
+                turns = 0
+                previous = root_player
+                for node, _ in path:
+                    current = node.state.current_player
+                    if previous != root_player and (
+                        current == root_player or node.state.game_status != GameStatus.ACTIVE
+                    ):
+                        turns += 1
+                    previous = current
+                self._observe_path(len(path), turns)
+                v = leaf.value if leaf.value is not None else 0.0
+                for node, vl in path:
+                    node.w += v - vl
+
+    def _tree_select(self, top: "_RRNode", root_player: int) -> tuple[list, "_RRNode"]:
+        """Descend from a root move's node to a leaf; returns [(node, vloss)], leaf."""
+        from ..models import GameStatus
+
+        rules = self._rules()
+        c = float(self.config.tree_c_puct)
+        fpu = float(self.config.tree_fpu)
+        # The root player chose ``top``: its virtual loss is a loss for the root.
+        path: list[tuple[_RRNode, float]] = [(top, -1.0)]
+        node = top
+        depth = 0
+        while True:
+            if node.value is None or node.state.game_status != GameStatus.ACTIVE:
+                break  # unevaluated (pending) or finished
+            if node.moves is None:
+                raw = node.raw_moves
+                if raw is None:
+                    raw = rules.get_valid_moves(node.state, node.state.current_player)
+                node.moves = list(raw)
+                node.raw_moves = None
+                self._tree_rng.shuffle(node.moves)
+            if not node.moves:
+                break
+            sign = 1.0 if node.state.current_player == root_player else -1.0
+            parent_q = sign * (node.w / max(1, node.n))
+            sqrt_n = math.sqrt(max(1, node.n))
+            prior = 1.0 / len(node.moves)
+            best_j, best_s = 0, -1e18
+            for j in range(len(node.moves)):
+                ch = node.children.get(j)
+                if ch is None or ch.n == 0:
+                    qm = parent_q - fpu
+                    cn = 0
+                else:
+                    qm = sign * (ch.w / ch.n)
+                    cn = ch.n
+                s = qm + c * prior * sqrt_n / (1 + cn)
+                if s > best_s:
+                    best_s, best_j = s, j
+            ch = node.children.get(best_j)
+            vl = -sign  # virtual loss: bad for the side choosing here
+            if ch is None:
+                if getattr(self, "_tree_nodes", 0) >= int(self.config.tree_max_nodes):
+                    break  # tree is full: back up this node's own value
+                self._tree_nodes = getattr(self, "_tree_nodes", 0) + 1
+                st, st_moves = self._advance_forced_moves(
+                    rules.apply_move(node.state, node.moves[best_j])
+                )
+                ch = _RRNode(st, None, st_moves)
+                if st.game_status != GameStatus.ACTIVE:
+                    ch.value = self._terminal_value(st, root_player)
+                node.children[best_j] = ch
+                path.append((ch, vl))
+                depth += 1
+                node = ch
+                break
+            path.append((ch, vl))
+            depth += 1
+            node = ch
+        if depth > getattr(self, "_tree_max_depth", 0):
+            self._tree_max_depth = depth
+        return path, node
+
+    # Real-rules helpers for the lookahead above
+    # ------------------------------------------------------------------
+    def _rules(self) -> Any:
+        if getattr(self, "_rules_engine", None) is None:
+            from ..rules.default_engine import DefaultRulesEngine
+
+            self._rules_engine = DefaultRulesEngine()
+        return self._rules_engine
+
+    def _advance_forced(self, state: "GameState", limit: int = 8) -> "GameState":
+        """Follow single-move (forced or bookkeeping) steps to the next real decision."""
+        return self._advance_forced_moves(state, limit)[0]
+
+    def _advance_forced_moves(
+        self, state: GameState, limit: int = 8
+    ) -> tuple[GameState, list | None]:
+        """As _advance_forced, also returning the legal moves of the state
+        reached when they were generated (None otherwise). Move generation is
+        most of the search's time (~80% on square8), and the tree used to
+        generate the same list again when it first selected from the node.
+        """
+        from ..models import GameStatus
+
+        rules = self._rules()
+        moves = None
+        for _ in range(limit):
+            check_search_cancelled()
+            if state.game_status != GameStatus.ACTIVE:
+                return state, None
+            moves = rules.get_valid_moves(state, state.current_player)
+            if len(moves) != 1:
+                return state, moves
+            state = rules.apply_move(state, moves[0])
+            moves = None
+        return state, moves
+
+    def _ordered_replies(
+        self, state: GameState, policy: Any, neural_net: Any, moves: list | None = None
+    ) -> list[Move]:
+        if moves is None:
+            moves = self._rules().get_valid_moves(state, state.current_player)
+        if policy is None or neural_net is None or len(moves) <= 1:
+            return list(moves)
+        prior = project_policy(policy, moves, state.board, neural_net)
+        order = sorted(range(len(moves)), key=lambda k: -prior.probabilities[k])
+        return [moves[k] for k in order]
+
+    @staticmethod
+    def _terminal_value(state: "GameState", root_player: int) -> float:
+        winner = getattr(state, "winner", None)
+        if winner is None:
+            return 0.0
+        return 1.0 if winner == root_player else -1.0
+
+    def _begin_mp_search(self, root_state: "GameState", neural_net: Any) -> None:
+        """Set the 3-4 player value reference for this search (multiplayer_value.py)."""
+        from .multiplayer_value import mover_value_reference
+
+        self._mp_value_ref = 0.0
+        self._mp_num_players = len(root_state.players)
+        if (
+            self._mp_num_players > 2
+            and neural_net is not None
+            and self.config.eval_mode == "nn"
+            and not getattr(neural_net, "per_player_value_heads_trained", False)
+        ):
+            self._observe_inference(1)
+            self._mp_value_ref = mover_value_reference(neural_net.evaluate_batch, root_state)
+
+    def _values_root_view(
+        self,
+        states: list["GameState"],
+        neural_net: Any,
+        root_player: int,
+        want_policy: bool = False,
+    ) -> tuple[list[float], list[Any]]:
+        """Values in [-1, 1] from the root player's view (+ policies if asked)."""
+        from ..models import GameStatus
+
+        check_search_cancelled()
+        vals = [0.0] * len(states)
+        pols: list[Any] = [None] * len(states)
+        live = [i for i, s in enumerate(states) if s.game_status == GameStatus.ACTIVE]
+        for i, s in enumerate(states):
+            if s.game_status != GameStatus.ACTIVE:
+                vals[i] = self._terminal_value(s, root_player)
+        if not live:
+            return vals, pols
+        live_states = [states[i] for i in live]
+        use_nn = self.config.eval_mode == "nn" and neural_net is not None
+        nn_vals = nn_pols = None
+        value_head = None
+        if neural_net is not None and (use_nn or want_policy):
+            num_players = len(live_states[0].players)
+            if num_players > 2 and getattr(neural_net, "per_player_value_heads_trained", False):
+                value_head = root_player - 1
+            try:
+                self._observe_inference(len(live_states))
+                v, p = neural_net.evaluate_batch(live_states, value_head=value_head)
+                nn_vals, nn_pols = checked_values(v, len(live_states)), p
+                if want_policy and (p is None or len(p) != len(live_states)):
+                    raise ValueError("incomplete leaf policies")
+            except Exception as e:  # keep searching on heuristic values
+                record_fallback()
+                logger.warning(f"GPU tree: network evaluation failed ({e}); using heuristic")
+                nn_vals = nn_pols = None
+        if not use_nn or nn_vals is None:
+            fallback = self._heuristic_root_values(live_states, root_player)
+        mp_players = getattr(self, "_mp_num_players", None) or len(live_states[0].players)
+        mp_ref = getattr(self, "_mp_value_ref", 0.0)
+        for k, i in enumerate(live):
+            s = states[i]
+            if use_nn and nn_vals is not None:
+                x = float(nn_vals[k])
+                # Column 0 is the value for the side to move: convert it to the
+                # root player's value (2 players: negate for opponents).
+                if value_head is None:
+                    x = root_value_from_mover_value(
+                        x, s.current_player == root_player, mp_players, mp_ref
+                    )
+            else:
+                x = fallback[k]
+            vals[i] = x
+            if want_policy and nn_pols is not None:
+                pols[i] = nn_pols[k]
+        return vals, pols
+
+    def _heuristic_root_values(self, states: list[GameState], root_player: int) -> list[float]:
+        return [self._heuristic_root_value(s, root_player) for s in states]
+
+    def _heuristic_root_value(self, state: "GameState", root_player: int) -> float:
+        fn = getattr(self, "heuristic_fn", None)
+        if fn is not None:
+            return float(fn(state))
+        # Fallback: CPU heuristic evaluator from the root player's seat.
+        if getattr(self, "_fallback_heuristic", None) is None:
+            from ..models import AIConfig
+            from .heuristic_ai import HeuristicAI
+
+            self._fallback_heuristic = HeuristicAI(
+                root_player, AIConfig(difficulty=5, think_time=0, randomness=0.0)
+            )
+        h = self._fallback_heuristic
+        h.player_number = root_player
+        return math.tanh(float(h.evaluate_position(state)) / 1000.0)
 
     def _gpu_rollout(
         self,
@@ -1370,6 +1881,7 @@ class GPUGumbelMCTS:
             for idx, val in zip(valid_indices, nn_values):
                 values[idx] = float(val)
         except Exception as e:
+            record_fallback()
             logger.warning(f"NN batch evaluation failed: {e}, using heuristic fallback")
             return self._heuristic_rollout(batch_state)
 
@@ -1509,33 +2021,77 @@ class GPUGumbelMCTS:
             (policy_logits, value) tuple
         """
         # Get policy logits for valid moves
+        self._inference_calls = self._inference_positions = 0
+        self._legal_policy_mass = self._ordinary_policy_mass = None
+        self._prior_source = getattr(self.config, "prior_mode", "policy")
         num_moves = len(valid_moves)
         policy_logits = torch.zeros(num_moves, device=self.device)
 
         # Use neural network to get policy
         try:
             if hasattr(neural_net, 'evaluate_batch'):
+                self._observe_inference(1)
                 values, policies = neural_net.evaluate_batch([game_state])
-                value = values[0] if values is not None else 0.0
-
-                # Map policy to valid moves
-                if policies is not None:
-                    # Ensure policies are float32 to avoid dtype mismatch
-                    policy_tensor = policies[0]
-                    if hasattr(policy_tensor, 'float'):
-                        policy_tensor = policy_tensor.float()
-                    for i, move in enumerate(valid_moves):
-                        move_idx = neural_net.encode_move(move, game_state.board)
-                        if 0 <= move_idx < len(policy_tensor):
-                            policy_logits[i] = float(policy_tensor[move_idx])
+                if values is None or len(values) != 1 or not math.isfinite(float(values[0])):
+                    raise ValueError("invalid root value")
+                value = float(values[0])
+                if self._prior_source not in ("uniform", "heuristic"):
+                    if policies is None or len(policies) != 1:
+                        raise ValueError("missing or mismatched root policy")
+                    prior = project_policy(policies[0], valid_moves, game_state.board, neural_net)
+                    self._legal_policy_mass = prior.legal_mass
+                    self._ordinary_policy_mass = prior.ordinary_mass
+                    self._prior_source = prior.source
+                    policy_logits = torch.as_tensor(prior.logits(), device=self.device)
             else:
+                if neural_net is not None or self.config.eval_mode == "nn":
+                    raise ValueError("network has no evaluate_batch")
+                if self._prior_source == "policy":
+                    self._prior_source = "uniform"
                 value = 0.0
         except Exception as e:
+            record_fallback()
+            self._prior_source = "neural_inference_failed"
             logger.warning(f"NN evaluation failed: {e}, using uniform policy")
             value = 0.0
             policy_logits = torch.zeros(num_moves, device=self.device)
 
+        if getattr(self.config, "prior_mode", "policy") == "heuristic":
+            policy_logits = self._heuristic_root_logits(game_state, valid_moves)
+
         return policy_logits, value
+
+    def _heuristic_root_logits(
+        self, game_state: GameState, valid_moves: list[Move]
+    ) -> torch.Tensor:
+        """Root prior from a one-ply look: each move's resulting position,
+        scored from the root player's view (exact for finished games), over
+        heuristic_prior_temp. Gives the root sample the moves the evaluator
+        likes instead of a random or policy-chosen subset (cf. the MCTS root
+        widening in heuristic order, 91ae8b0c9)."""
+        from ..models import GameStatus
+
+        rules = self._rules()
+        root_player = game_state.current_player
+        temp = max(1e-6, float(getattr(self.config, "heuristic_prior_temp", 0.02)))
+        vals = []
+        for m in valid_moves:
+            try:
+                st = rules.apply_move(game_state, m)
+                if st.game_status != GameStatus.ACTIVE:
+                    vals.append(self._terminal_value(st, root_player))
+                else:
+                    vals.append(self._heuristic_root_value(st, root_player))
+            except Exception:  # noqa: BLE001 - an unscorable move gets the lowest prior
+                vals.append(None)
+        known = [v for v in vals if v is not None]
+        top = max(known) if known else 0.0
+        fill = min(known) if known else 0.0
+        return torch.tensor(
+            [((v if v is not None else fill) - top) / temp for v in vals],
+            dtype=torch.float32,
+            device=self.device,
+        )
 
     def _apply_move_cpu(self, state: "GameState", move: "Move") -> "GameState":
         """Apply move to game state using CPU rules engine.
@@ -1554,26 +2110,9 @@ class GPUGumbelMCTS:
         return mstate.to_immutable()
 
     def _move_to_key(self, move: "Move") -> str:
-        """Convert move to string key for policy dict.
+        from .mcts_tree import policy_move_key
 
-        Args:
-            move: Move to convert
-
-        Returns:
-            String key for the move
-        """
-        # Use type + positions + placement_count for unique key
-        # (simulated moves all share 'id=simulated')
-        if hasattr(move, 'type') and hasattr(move, 'to'):
-            from_str = f"{move.from_pos.x},{move.from_pos.y}" if move.from_pos else "none"
-            to_str = f"{move.to.x},{move.to.y}" if move.to else "none"
-            # Include placement_count for ring placement moves
-            count_str = f"_{move.placement_count}" if hasattr(move, 'placement_count') and move.placement_count else ""
-            return f"{move.type.value}_{from_str}_{to_str}{count_str}"
-        elif hasattr(move, 'id') and move.id != 'simulated':
-            return move.id
-        else:
-            return str(move)
+        return policy_move_key(move)
 
 
 @dataclass
@@ -1608,23 +2147,21 @@ class MultiTreeMCTSConfig:
     device: str = "cuda"
 
 
+class _BatchLeafSearch(GPUGumbelMCTS):
+    """Same rules and perspective as real-tree search, with a tensor heuristic."""
+
+    def _heuristic_root_values(self, states: list[GameState], root_player: int) -> list[float]:
+        from .gpu_batch_state import BatchGameState
+        from .gpu_heuristic import evaluate_positions_batch
+        from .heuristic_weights import BASE_V1_BALANCED_WEIGHTS
+
+        batch = BatchGameState.from_game_states(states, device=self.device)
+        scores = evaluate_positions_batch(batch, BASE_V1_BALANCED_WEIGHTS)
+        return torch.tanh(scores[:, root_player] / 1000.0).tolist()
+
+
 class MultiTreeMCTS:
-    """Multi-tree parallel GPU MCTS for batch game processing.
-
-    This class runs MCTS search for multiple games simultaneously,
-    achieving 5-10x additional speedup over single-tree GPU MCTS.
-
-    The key insight is that we can grow N independent trees in parallel,
-    with all simulations and evaluations batched together on GPU.
-
-    Example:
-        searcher = MultiTreeMCTS(config)
-        moves, policies = searcher.search_batch(game_states, neural_net)
-
-    Performance characteristics:
-    - Single tree (GPUGumbelMCTS): ~10ms per search
-    - Multi-tree (64 games): ~50ms total = 0.8ms per game effective
-    """
+    """Batched root search. Group only compatible states for evaluation."""
 
     def __init__(self, config: MultiTreeMCTSConfig):
         """Initialize multi-tree MCTS searcher.
@@ -1640,49 +2177,69 @@ class MultiTreeMCTS:
         self,
         game_states: list["GameState"],
         neural_net: Any,
-    ) -> tuple[list["Move"], list[dict[str, float]]]:
-        """Run parallel MCTS search for multiple games.
-
-        Args:
-            game_states: List of game states to search
-            neural_net: Neural network for policy/value (optional)
-
-        Returns:
-            (moves, policies) where:
-            - moves: List of best moves for each game
-            - policies: List of policy dicts for each game
-        """
+    ) -> tuple[list["Move | None"], list[dict[str, float]]]:
+        """Keep one result per input, including completed games (None, {})."""
+        from ..models import GameStatus
         from ..rules.default_engine import DefaultRulesEngine
-        from .gpu_batch_state import BatchGameState
 
-        if not game_states:
-            return [], []
-
-        batch_size = len(game_states)
+        self.tree = None
         engine = DefaultRulesEngine()
+        choices: list[Move | None] = [None] * len(game_states)
+        policies: list[dict[str, float]] = [{} for _ in game_states]
+        groups: dict[tuple, list] = {}
+        width = min(self.config.num_sampled_actions, max(1, self.config.simulation_budget))
+        if width < 1 or self.config.simulation_budget < 0:
+            raise ValueError("Invalid batch search width or budget")
+        for i, state in enumerate(game_states):
+            if decision_expired():
+                raise TimeoutError("batch search expired")
+            if state.game_status != GameStatus.ACTIVE:
+                continue
+            moves = engine.get_valid_moves(state, state.current_player)
+            if not moves:
+                raise ValueError(f"Active game {i} has no move or phase requirement")
+            if len(moves) == 1:
+                choices[i] = moves[0]
+                policies[i] = {self._move_to_key(moves[0]): 1.0}
+                continue
+            # Leaf values use the same seat across a group. Scalar multiplayer
+            # models also need a reference value specific to each root position.
+            scalar_mp = (
+                len(state.players) > 2 and self.config.eval_mode == "nn"
+                and neural_net is not None
+                and not getattr(neural_net, "per_player_value_heads_trained", False)
+            )
+            key = (state.board.type, len(state.players), state.current_player,
+                   i if scalar_mp else None, min(len(moves), width))
+            groups.setdefault(key, []).append((i, state, moves))
 
-        # Fast path for policy-only mode (simulation_budget <= 1)
-        # Skip MCTS entirely - just sample from neural network policy
-        if self.config.simulation_budget <= 1 and neural_net is not None:
-            return self._policy_only_search(game_states, neural_net, engine)
+        # Retain a bounded number of real positions across independent trees.
+        # Every row still receives its own complete budget.
+        chunk = max(1, 4096 // max(1, self.config.simulation_budget))
+        for key, group in groups.items():
+            for start in range(0, len(group), chunk):
+                if decision_expired():
+                    raise TimeoutError("batch search expired")
+                rows = group[start:start + chunk]
+                k = key[-1]
+                indices, states, moves_by_state = zip(*rows)
+                if self.config.simulation_budget <= 1:
+                    results, priors = self._policy_only_search(
+                        list(states), neural_net, engine, list(moves_by_state)
+                    )
+                else:
+                    results, priors = self._search_group(list(states), list(moves_by_state), k, neural_net)
+                for i, move, policy in zip(indices, results, priors, strict=True):
+                    choices[i], policies[i] = move, policy
+        return choices, policies
 
-        # Get valid moves for each game
-        all_valid_moves: list[list["Move"]] = []
-        for gs in game_states:
-            moves = engine.get_valid_moves(gs, gs.current_player)
-            all_valid_moves.append(moves)
-
-        # Find max number of actions across all games
-        max_num_actions = max(len(moves) for moves in all_valid_moves)
-        tree_num_actions = max(max_num_actions, self.config.max_actions)
-
-        # Get board size (assume all same)
+    def _search_group(self, game_states, all_valid_moves, num_sampled, neural_net):
+        batch_size = len(game_states)
+        tree_num_actions = max(len(moves) for moves in all_valid_moves)
         board_size = game_states[0].board.size
-
-        # Create tree for all games
         self.tree = TensorGumbelTree.create(
             batch_size=batch_size,
-            max_nodes=self.config.max_nodes,
+            max_nodes=1,  # Real rules nodes live on the host, only root scores use tensors.
             num_actions=tree_num_actions,
             board_height=board_size,
             board_width=board_size,
@@ -1697,7 +2254,6 @@ class MultiTreeMCTS:
             )
 
             # Initialize all roots with Gumbel-Top-K sampling
-            num_sampled = min(self.config.num_sampled_actions, max_num_actions)
             top_k_indices = self.tree.initialize_root(
                 policy_logits_batch,
                 num_sampled_actions=num_sampled,
@@ -1712,10 +2268,7 @@ class MultiTreeMCTS:
             for b in range(batch_size):
                 valid_moves = all_valid_moves[b]
                 indices = top_k_indices[b].tolist()
-                top_k_moves = [
-                    valid_moves[idx] if idx < len(valid_moves) else valid_moves[0]
-                    for idx in indices
-                ]
+                top_k_moves = [valid_moves[idx] for idx in indices]
                 all_top_k_moves.append(top_k_moves)
 
             # Run parallel Sequential Halving across all trees
@@ -1726,43 +2279,12 @@ class MultiTreeMCTS:
                 neural_net,
             )
 
-            # Collect results with phase/move validation (RR-GPU-TREE-002)
-            from ..models import GamePhase, MoveType
+            # Return only candidates from this root’s legal move list.
             result_moves = []
             result_policies = []
-
             for b in range(batch_size):
-                best_idx = best_action_indices[b]
-                best_move = all_top_k_moves[b][best_idx]
+                best_move = all_top_k_moves[b][best_action_indices[b]]
                 valid_moves = all_valid_moves[b]
-                game_state = game_states[b]
-
-                # Phase/move validation (RR-GPU-TREE-002)
-                phase = game_state.current_phase
-                move_type = best_move.type
-                phase_move_valid = True
-
-                if phase == GamePhase.LINE_PROCESSING:
-                    allowed = {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION,
-                              MoveType.CHOOSE_LINE_REWARD, MoveType.NO_LINE_ACTION,
-                              MoveType.ELIMINATE_RINGS_FROM_STACK}
-                    phase_move_valid = move_type in allowed
-                elif phase == GamePhase.TERRITORY_PROCESSING:
-                    allowed = {MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION,
-                              MoveType.ELIMINATE_RINGS_FROM_STACK, MoveType.SKIP_TERRITORY_PROCESSING,
-                              MoveType.NO_TERRITORY_ACTION}
-                    phase_move_valid = move_type in allowed
-                elif phase == GamePhase.FORCED_ELIMINATION:
-                    phase_move_valid = move_type == MoveType.FORCED_ELIMINATION
-
-                if not phase_move_valid:
-                    logger.error(
-                        f"MultiTreeMCTS phase/move mismatch at batch {b}: "
-                        f"move_type={move_type.value} in phase={phase.value}. "
-                        f"Falling back to first valid_move."
-                    )
-                    best_move = valid_moves[0]
-
                 result_moves.append(best_move)
 
                 # Build policy dict
@@ -1781,7 +2303,8 @@ class MultiTreeMCTS:
         game_states: list["GameState"],
         neural_net: Any,
         engine: Any,
-    ) -> tuple[list["Move"], list[dict[str, float]]]:
+        moves_by_state: list[list[Move]] | None = None,
+    ) -> tuple[list["Move | None"], list[dict[str, float]]]:
         """Fast path for policy-only mode (simulation_budget <= 1).
 
         Skips MCTS entirely and just samples from the neural network policy.
@@ -1797,94 +2320,44 @@ class MultiTreeMCTS:
             - moves: List of selected moves (one per game)
             - policies: List of policy dicts for each game
         """
-        batch_size = len(game_states)
-
-        # Get valid moves for each game
-        all_valid_moves: list[list["Move"]] = []
-        for gs in game_states:
-            moves = engine.get_valid_moves(gs, gs.current_player)
-            all_valid_moves.append(moves)
-
-        # Batch evaluate with neural network
-        result_moves = []
-        result_policies = []
-
-        if hasattr(neural_net, 'evaluate_batch'):
-            try:
-                values, policies = neural_net.evaluate_batch(game_states)
-
-                for b, (gs, valid_moves) in enumerate(zip(game_states, all_valid_moves)):
-                    if not valid_moves:
-                        result_moves.append(None)
-                        result_policies.append({})
-                        continue
-
-                    # Extract policy probabilities for valid moves
-                    move_probs = []
-                    for move in valid_moves:
-                        move_idx = neural_net.encode_move(move, gs.board)
-                        if policies is not None and 0 <= move_idx < len(policies[b]):
-                            prob = float(policies[b][move_idx])
-                        else:
-                            prob = 1.0 / len(valid_moves)  # Uniform fallback
-                        move_probs.append(prob)
-
-                    # Normalize probabilities
-                    total = sum(move_probs)
-                    if total > 0:
-                        move_probs = [p / total for p in move_probs]
-                    else:
-                        move_probs = [1.0 / len(valid_moves)] * len(valid_moves)
-
-                    # Use Gumbel-Top-K sampling (with k=1) for move selection
-                    # This adds exploration via Gumbel noise
-                    gumbel_noise = -torch.log(-torch.log(
-                        torch.rand(len(valid_moves), device=self.device) + 1e-10
-                    ) + 1e-10)
-                    log_probs = torch.log(torch.tensor(move_probs, device=self.device) + 1e-10)
-                    gumbel_scores = log_probs + gumbel_noise * self.config.gumbel_scale
-
-                    best_idx = gumbel_scores.argmax().item()
-                    best_move = valid_moves[best_idx]
-                    result_moves.append(best_move)
-
-                    # Build policy dict
-                    policy_dict = {}
-                    for i, move in enumerate(valid_moves):
-                        move_key = self._move_to_key(move)
-                        policy_dict[move_key] = move_probs[i]
-                    result_policies.append(policy_dict)
-
-            except Exception as e:
-                logger.warning(f"Policy-only batch evaluation failed: {e}")
-                # Fallback to uniform random for all games
-                for valid_moves in all_valid_moves:
-                    if valid_moves:
-                        result_moves.append(valid_moves[0])
-                        policy_dict = {
-                            self._move_to_key(m): 1.0 / len(valid_moves)
-                            for m in valid_moves
-                        }
-                        result_policies.append(policy_dict)
-                    else:
-                        result_moves.append(None)
-                        result_policies.append({})
-        else:
-            # No neural net with evaluate_batch - use uniform sampling
-            for valid_moves in all_valid_moves:
-                if valid_moves:
-                    import random
-                    result_moves.append(random.choice(valid_moves))
-                    policy_dict = {
-                        self._move_to_key(m): 1.0 / len(valid_moves)
-                        for m in valid_moves
-                    }
-                    result_policies.append(policy_dict)
-                else:
-                    result_moves.append(None)
-                    result_policies.append({})
-
+        if moves_by_state is None:
+            moves_by_state = [engine.get_valid_moves(gs, gs.current_player) for gs in game_states]
+        priors = self._batch_priors(game_states, moves_by_state, neural_net)
+        result_moves, result_policies = [], []
+        for moves, prior in zip(moves_by_state, priors, strict=True):
+            if not moves:
+                result_moves.append(None)
+                result_policies.append({})
+                continue
+            logits = torch.as_tensor(prior.logits(), device=self.device)
+            if self.config.gumbel_scale:
+                u = torch.rand(len(moves), device=self.device).clamp_min_(1e-10)
+                logits = logits - torch.log(-torch.log(u)) * self.config.gumbel_scale
+            result_moves.append(moves[int(logits.argmax().item())])
+            result_policies.append({
+                self._move_to_key(move): float(prob)
+                for move, prob in zip(moves, prior.probabilities, strict=True)
+            })
         return result_moves, result_policies
+
+    @staticmethod
+    def _batch_priors(
+        states: list["GameState"], moves_by_state: list[list["Move"]], neural_net: Any
+    ) -> list[LegalPrior]:
+        """Never append a second batch of fallback results after a bad row."""
+        if neural_net is None:
+            return [uniform_prior(len(moves)) for moves in moves_by_state]
+        try:
+            _, rows = neural_net.evaluate_batch(states)
+            if rows is None or len(rows) != len(states):
+                raise ValueError("mismatched batch policy count")
+        except Exception as exc:
+            logger.warning("Batch policy inference failed: %s", exc)
+            return [uniform_prior(len(moves), "neural_inference_failed") for moves in moves_by_state]
+        return [
+            project_policy(row, moves, state.board, neural_net)
+            for row, moves, state in zip(rows, moves_by_state, states, strict=True)
+        ]
 
     def _evaluate_positions_batch(
         self,
@@ -1893,37 +2366,14 @@ class MultiTreeMCTS:
         neural_net: Any,
         tree_num_actions: int,
     ) -> torch.Tensor:
-        """Batch evaluate all root positions.
-
-        Args:
-            game_states: List of game states
-            all_valid_moves: Valid moves for each game
-            neural_net: Neural network
-            tree_num_actions: Size of action dimension
-
-        Returns:
-            (batch_size, tree_num_actions) policy logits
-        """
-        batch_size = len(game_states)
-        policy_logits = torch.zeros(batch_size, tree_num_actions, device=self.device)
-
-        if neural_net is not None and hasattr(neural_net, 'evaluate_batch'):
-            try:
-                values, policies = neural_net.evaluate_batch(game_states)
-
-                if policies is not None:
-                    # Ensure policies are float32 to avoid dtype mismatch
-                    if hasattr(policies, 'float'):
-                        policies = policies.float()
-                    for b, (gs, valid_moves) in enumerate(zip(game_states, all_valid_moves)):
-                        for i, move in enumerate(valid_moves):
-                            move_idx = neural_net.encode_move(move, gs.board)
-                            if 0 <= move_idx < len(policies[b]):
-                                policy_logits[b, i] = float(policies[b][move_idx])
-            except Exception as e:
-                logger.warning(f"Batch NN evaluation failed: {e}")
-
-        return policy_logits
+        """Root selection consumes log probabilities, with no mass on padding."""
+        result = torch.full(
+            (len(game_states), tree_num_actions), -torch.inf, device=self.device
+        )
+        priors = self._batch_priors(game_states, all_valid_moves, neural_net)
+        for i, prior in enumerate(priors):
+            result[i, :len(prior.probabilities)] = torch.as_tensor(prior.logits(), device=self.device)
+        return result
 
     def _parallel_sequential_halving(
         self,
@@ -1932,227 +2382,63 @@ class MultiTreeMCTS:
         top_k_indices: torch.Tensor,
         neural_net: Any,
     ) -> list[int]:
-        """Run Sequential Halving in parallel across all trees.
+        """Traverse independent real-rules trees, batching just the evaluations.
 
-        This is the core of Phase 3 optimization - all trees are processed
-        together in each phase, with all simulations batched on GPU.
-
-        Args:
-            root_states: Root game states for each tree
-            all_candidate_moves: Candidate moves for each game
-            top_k_indices: (batch_size, k) tensor of sampled action indices
-            neural_net: Neural network for evaluation
-
-        Returns:
-            List of best action indices (one per game)
+        Initial child assessments count against this batch API's budget. Each
+        subsequent visit follows a tree path, including forced actions, instead
+        of evaluating another copy of the initial child. Values always refer to
+        the seat that made the root decision.
         """
-        from .gpu_batch_state import BatchGameState
-
-        batch_size = len(root_states)
-        k = top_k_indices.shape[1]  # Number of sampled actions
-        tree_num_actions = self.tree.num_actions  # Full action space for tree indexing
         budget = self.config.simulation_budget
-        phases = self.tree.compute_sequential_halving_budget(budget, k)
-
-        # Create mapping from tree action index -> local candidate index for each game
-        all_tree_idx_to_local: list[dict[int, int]] = []
-        for b in range(batch_size):
-            mapping = {
-                int(tree_idx): local_idx
-                for local_idx, tree_idx in enumerate(top_k_indices[b].tolist())
-            }
-            all_tree_idx_to_local.append(mapping)
-
-        for phase_idx, (num_remaining, sims_per_action) in enumerate(phases):
-            # Collect unique child states first (5-10% speedup from avoiding inner loop)
-            unique_states: list["GameState"] = []
-            unique_tree_idx: list[int] = []
-            unique_action_idx: list[int] = []
-
-            for b in range(batch_size):
-                remaining_tree_indices = self.tree.get_remaining_action_indices(tree_idx=b)
-                tree_idx_to_local = all_tree_idx_to_local[b]
-
-                for tree_action_idx in remaining_tree_indices.tolist():
-                    local_idx = tree_idx_to_local.get(tree_action_idx)
-                    if local_idx is None:
-                        continue
-
-                    move = all_candidate_moves[b][local_idx]
-
-                    # Apply move to get child state (done once per unique action)
-                    child_state = self._apply_move_cpu(root_states[b], move)
-                    unique_states.append(child_state)
-                    unique_tree_idx.append(b)
-                    unique_action_idx.append(tree_action_idx)
-
-            if not unique_states:
-                break
-
-            # Expand states for sims_per_action copies using list replication
-            num_unique = len(unique_states)
-            all_sim_states = unique_states * sims_per_action
-
-            # Build indices as tensors directly using repeat (avoids tuple list)
-            tree_indices = torch.tensor(
-                unique_tree_idx, dtype=torch.long, device=self.device
-            ).repeat(sims_per_action)
-            action_indices = torch.tensor(
-                unique_action_idx, dtype=torch.long, device=self.device
-            ).repeat(sims_per_action)
-
-            # Convert to GPU batch and run rollouts
-            batch = BatchGameState.from_game_states(all_sim_states, device=self.device)
-            values = self._gpu_rollout(batch, neural_net)
-
-            # Vectorized value aggregation using scatter_add (10-20% speedup)
-            num_sim = len(all_sim_states)
-            if num_sim > 0:
-                # Flatten to 1D index using full tree action space
-                flat_indices = tree_indices * tree_num_actions + action_indices
-
-                # Scatter-add values to flat buffer then reshape
-                flat_values = torch.zeros(
-                    batch_size * tree_num_actions, dtype=values.dtype, device=self.device
-                )
-                flat_values.scatter_add_(0, flat_indices, values)
-
-                # Scatter-add counts
-                flat_counts = torch.zeros(
-                    batch_size * tree_num_actions, dtype=torch.long, device=self.device
-                )
-                flat_counts.scatter_add_(
-                    0, flat_indices, torch.ones(num_sim, dtype=torch.long, device=self.device)
-                )
-
-                # Update tree tensors in-place
-                self.tree.action_values += flat_values.view(batch_size, tree_num_actions)
-                self.tree.action_visits += flat_counts.view(batch_size, tree_num_actions)
-
-            # Prune bottom half of actions in each tree
-            if phase_idx < len(phases) - 1:
+        tree = self.tree
+        batch_size, k = top_k_indices.shape
+        root_player = root_states[0].current_player
+        cfg = GPUGumbelMCTSConfig(
+            device=self.config.device, eval_mode=self.config.eval_mode,
+            search_mode="tree", tree_max_nodes=batch_size * budget,
+        )
+        worker = _BatchLeafSearch(cfg)
+        worker._begin_mp_search(root_states[0], neural_net)
+        rules = worker._rules()
+        built = [
+            worker._advance_forced_moves(rules.apply_move(root, move))
+            for root, moves in zip(root_states, all_candidate_moves, strict=True)
+            for move in moves
+        ]
+        values, _ = worker._values_root_view(
+            [state for state, _ in built], neural_net, root_player
+        )
+        roots = [
+            _RRNode(state, value, moves)
+            for (state, moves), value in zip(built, values, strict=True)
+        ]
+        worker._tree_nodes = len(roots)
+        worker._tree_rng = random.Random(int(
+            tree.gumbel_noise.gather(1, top_k_indices).abs().sum().item() * 1e6
+        ))
+        slots = top_k_indices.tolist()
+        phases = _halving_phases(budget, k)
+        for phase, (_, visits) in enumerate(phases):
+            if decision_expired():
+                raise TimeoutError("batch search expired")
+            active = tree.remaining_mask.gather(1, top_k_indices).flatten().tolist()
+            remaining = [i for i, keep in enumerate(active) if keep]
+            extra = visits - int(phase == 0)
+            if extra:
+                worker._tree_phase(roots, remaining, extra, neural_net, root_player)
+            totals = torch.tensor([node.w for node in roots], device=self.device)
+            counts = torch.tensor(
+                [node.n for node in roots], dtype=tree.action_visits.dtype, device=self.device
+            )
+            tree.action_values.scatter_(1, top_k_indices, totals.view(batch_size, k))
+            tree.action_visits.scatter_(1, top_k_indices, counts.view(batch_size, k))
+            if phase + 1 < len(phases):
                 for b in range(batch_size):
-                    self.tree.prune_actions(tree_idx=b)
+                    tree.prune_actions(tree_idx=b)
 
-        # Get best action for each tree
-        best_indices = []
-        for b in range(batch_size):
-            best_tree_idx = self.tree.get_best_action(tree_idx=b)
-            best_local_idx = all_tree_idx_to_local[b].get(best_tree_idx, 0)
-            best_indices.append(best_local_idx)
-
-        return best_indices
-
-    def _gpu_rollout(
-        self,
-        batch_state: "BatchGameState",
-        neural_net: Any,
-    ) -> torch.Tensor:
-        """Run GPU rollouts and evaluate positions.
-
-        Args:
-            batch_state: Batch of game states to evaluate
-            neural_net: Neural network (optional)
-
-        Returns:
-            (batch_size,) tensor of position values in [-1, 1]
-        """
-        with torch.no_grad():
-            if self.config.eval_mode == "nn" and neural_net is not None:
-                return self._nn_rollout(batch_state, neural_net)
-            return self._heuristic_rollout(batch_state)
-
-    def _heuristic_rollout(
-        self,
-        batch_state: "BatchGameState",
-    ) -> torch.Tensor:
-        """Evaluate positions using GPU heuristic.
-
-        Args:
-            batch_state: Batch of game states to evaluate
-
-        Returns:
-            (batch_size,) tensor of position values in [-1, 1]
-        """
-        from .gpu_heuristic import evaluate_positions_batch
-        from .heuristic_weights import BASE_V1_BALANCED_WEIGHTS
-
-        scores = evaluate_positions_batch(batch_state, BASE_V1_BALANCED_WEIGHTS)
-
-        batch_size = batch_state.batch_size
-        current_players = batch_state.current_player.long()
-
-        batch_indices = torch.arange(batch_size, device=self.device)
-        player_scores = scores[batch_indices, current_players]
-
-        values = torch.tanh(player_scores / 1000.0)
-        return values
-
-    def _nn_rollout(
-        self,
-        batch_state: "BatchGameState",
-        neural_net: Any,
-    ) -> torch.Tensor:
-        """Evaluate positions using neural network.
-
-        Args:
-            batch_state: Batch of game states
-            neural_net: Neural network
-
-        Returns:
-            (batch_size,) tensor of position values
-        """
-        batch_size = batch_state.batch_size
-
-        # Convert to game states for NN
-        game_states = []
-        for i in range(batch_size):
-            try:
-                state = batch_state.to_game_state(i)
-                game_states.append(state)
-            except (ValueError, TypeError, KeyError, IndexError, RuntimeError):
-                game_states.append(None)
-
-        valid_states = [s for s in game_states if s is not None]
-        valid_indices = [i for i, s in enumerate(game_states) if s is not None]
-
-        values = torch.zeros(batch_size, device=self.device)
-
-        if valid_states and hasattr(neural_net, 'evaluate_batch'):
-            try:
-                nn_values, _ = neural_net.evaluate_batch(valid_states)
-                for idx, val in zip(valid_indices, nn_values):
-                    values[idx] = float(val)
-            except Exception as e:
-                logger.warning(f"NN batch eval failed: {e}")
-                return self._heuristic_rollout(batch_state)
-
-        return values
-
-    def _apply_move_cpu(self, state: "GameState", move: "Move") -> "GameState":
-        """Apply move using CPU rules engine.
-
-        Args:
-            state: Current game state
-            move: Move to apply
-
-        Returns:
-            New game state
-        """
-        from ..rules.mutable_state import MutableGameState
-
-        mstate = MutableGameState.from_immutable(state)
-        mstate.make_move(move)
-        return mstate.to_immutable()
+        return [indices.index(tree.get_best_action(b)) for b, indices in enumerate(slots)]
 
     def _move_to_key(self, move: "Move") -> str:
-        """Convert move to string key for policy dict."""
-        if hasattr(move, 'type') and hasattr(move, 'to'):
-            from_str = f"{move.from_pos.x},{move.from_pos.y}" if move.from_pos else "none"
-            to_str = f"{move.to.x},{move.to.y}" if move.to else "none"
-            count_str = f"_{move.placement_count}" if hasattr(move, 'placement_count') and move.placement_count else ""
-            return f"{move.type.value}_{from_str}_{to_str}{count_str}"
-        elif hasattr(move, 'id') and move.id != 'simulated':
-            return move.id
-        else:
-            return str(move)
+        from .mcts_tree import policy_move_key
+
+        return policy_move_key(move)

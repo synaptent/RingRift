@@ -1,0 +1,65 @@
+"""Request-local evidence of a search falling back despite loaded weights.
+
+A search may catch a failed inference and still return a legal move. Report the
+first failure to the owner of the search. Context variables propagate through
+asyncio.to_thread without attaching request state to a reusable AI instance.
+"""
+import math
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, Iterator
+
+
+@dataclass
+class SearchEvidence:
+    failure: str | None = None
+    nnue_forward_passes: int = 0
+    cnn_forward_passes: int = 0
+    cnn_positions: int = 0
+
+
+_current: ContextVar[SearchEvidence | None] = ContextVar("search_evidence", default=None)
+
+
+@contextmanager
+def observe_search() -> Iterator[SearchEvidence]:
+    evidence = SearchEvidence()
+    token = _current.set(evidence)
+    try:
+        yield evidence
+    finally:
+        _current.reset(token)
+
+
+def record_fallback(reason: str = "neural_inference_failed") -> None:
+    evidence = _current.get()
+    if evidence is not None and evidence.failure is None:
+        evidence.failure = reason
+
+
+def record_nnue_forward() -> None:
+    evidence = _current.get()
+    if evidence is not None:
+        evidence.nnue_forward_passes += 1
+
+
+def record_cnn_forward(positions: int) -> None:
+    """Count completed batches, excluding cache hits and model warm-ups."""
+    evidence = _current.get()
+    if evidence is not None:
+        evidence.cnn_forward_passes += 1
+        evidence.cnn_positions += positions
+
+
+def checked_values(values: Any, count: int) -> list[float]:
+    """Exactly one finite scalar per state, before caching or conversion."""
+    try:
+        if isinstance(values, (str, bytes)) or len(values) != count:
+            raise ValueError("incomplete neural values")
+        result = [float(x) for x in values]
+    except (TypeError, OverflowError) as exc:
+        raise ValueError("invalid neural value") from exc
+    if len(result) != count or not all(map(math.isfinite, result)):
+        raise ValueError("invalid neural values")
+    return result

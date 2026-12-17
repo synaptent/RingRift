@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
+import { redactInvitePath } from '../utils/redactInvite';
 import * as Sentry from '@sentry/node';
 import { logger, withRequestContext } from '../utils/logger';
 import {
@@ -159,7 +160,7 @@ export const errorHandler = (
     error: apiError.message,
     code: apiError.code,
     statusCode: apiError.statusCode,
-    url: req.url,
+    url: redactInvitePath(req.url),
     method: req.method,
     ip: req.ip,
     userAgent: req.get('User-Agent'),
@@ -171,7 +172,7 @@ export const errorHandler = (
   if (apiError.statusCode >= 500) {
     logger.error('Server Error:', logContext);
     Sentry.captureException(apiError.cause ?? apiError, {
-      tags: { code: apiError.code, url: req.url },
+      tags: { code: apiError.code, url: redactInvitePath(req.url) },
       extra: { requestId, method: req.method },
     });
   } else if (apiError.statusCode >= 400) {

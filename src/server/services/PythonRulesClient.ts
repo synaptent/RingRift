@@ -3,6 +3,11 @@ import { GameState, Move } from '../../shared/types/game';
 import { logger } from '../utils/logger';
 import { config } from '../config';
 import { getMetricsService } from './MetricsService';
+import { reverseStackOrder } from '../../shared/engine/contracts/ringOrder';
+import {
+  deserializeBoardState,
+  type SerializedBoardState,
+} from '../../shared/engine/contracts/serialization';
 import { toPythonWireGameState } from './pythonWire';
 
 export interface RulesEvalResponse {
@@ -55,6 +60,17 @@ export class PythonRulesClient {
       });
 
       const data = response.data;
+      const board = data.next_state?.board;
+      if (data.next_state && board?.stacks && !(board.stacks instanceof Map)) {
+        const wire = board as unknown as SerializedBoardState;
+        data.next_state = {
+          ...data.next_state,
+          board: deserializeBoardState({
+            ...wire,
+            stacks: reverseStackOrder(wire.stacks),
+          }),
+        };
+      }
 
       return {
         valid: data.valid,

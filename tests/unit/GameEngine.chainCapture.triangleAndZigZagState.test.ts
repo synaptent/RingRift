@@ -91,7 +91,7 @@ describe('GameEngine chain-capture state and enumeration (triangle & zig-zag sce
     setStack(boardManager, gameState, target3, 2, 1);
 
     gameState.currentPlayer = 1;
-    gameState.currentPhase = 'capture';
+    gameState.currentPhase = 'movement';
 
     // First segment: (3,3) -> (3,4) -> (3,5)
     const firstMove: Move = {
@@ -190,7 +190,7 @@ describe('GameEngine chain-capture state and enumeration (triangle & zig-zag sce
     setStack(boardManager, gameState, target3, 2, 1);
 
     gameState.currentPlayer = 1;
-    gameState.currentPhase = 'capture';
+    gameState.currentPhase = 'movement';
 
     // First segment: (0,0) -> (1,1) -> (2,2)
     const firstMove: Move = {

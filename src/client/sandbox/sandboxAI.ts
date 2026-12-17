@@ -40,6 +40,8 @@ import {
   computeGlobalLegalActionsSummary,
   evaluateVictory,
 } from '../../shared/engine';
+import { matchServiceMove } from '../../shared/engine/serviceMove';
+export { moveMatchKey } from '../../shared/engine/serviceMove';
 import { serializeGameState } from '../../shared/engine/contracts/serialization';
 import {
   isSandboxAiCaptureDebugEnabled,
@@ -48,7 +50,8 @@ import {
 } from '../../shared/utils/envFlags';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import { recordSandboxAiDiagnostics, type SandboxAiDecisionSource } from './sandboxAiDiagnostics';
-import { getSandboxAIServiceAvailable } from '../utils/aiServiceAvailability';
+import { SandboxTurnCancelled } from '../utils/aiOpponent';
+import { tryRequestSandboxAIMove } from './sandboxServiceMove';
 
 const SANDBOX_AI_CAPTURE_DEBUG_ENABLED = isSandboxAiCaptureDebugEnabled();
 const SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED = isSandboxAiStallDiagnosticsEnabled();
@@ -152,184 +155,6 @@ function clampDifficulty(raw: number | undefined, fallback: number): number {
   return Math.max(1, Math.min(10, Math.round(value)));
 }
 
-function positionKey(pos: Position | undefined): string {
-  if (!pos) return '';
-  const z = pos.z !== undefined ? String(pos.z) : '';
-  return `${pos.x},${pos.y},${z}`;
-}
-
-function positionsKey(positions: Position[] | undefined): string {
-  if (!positions || positions.length === 0) return '';
-  return positions.map((p) => positionKey(p)).join('|');
-}
-
-function territoriesKey(territories: Move['disconnectedRegions'] | undefined): string {
-  if (!territories || territories.length === 0) return '';
-  return territories
-    .map((t) => `${t.controllingPlayer}:${t.isDisconnected ? 'd' : 'c'}:${positionsKey(t.spaces)}`)
-    .join('||');
-}
-
-function formedLinesKey(lines: Move['formedLines'] | undefined): string {
-  if (!lines || lines.length === 0) return '';
-  return lines.map((l) => `${l.player}:${positionsKey(l.positions)}`).join('||');
-}
-
-function moveMatchKey(move: Move): string {
-  return [
-    move.type,
-    String(move.player),
-    positionKey(move.from),
-    positionKey(move.to),
-    positionKey(move.captureTarget),
-    String(move.buildAmount ?? ''),
-    String(move.placementCount ?? ''),
-    String(move.recoveryOption ?? ''),
-    positionsKey(move.collapsedMarkers),
-    formedLinesKey(move.formedLines),
-    territoriesKey(move.disconnectedRegions),
-    move.eliminationContext ?? '',
-    move.eliminationFromStack ? positionKey(move.eliminationFromStack.position) : '',
-  ].join('|');
-}
-
-async function tryRequestSandboxAIMove(payload: {
-  state: ReturnType<typeof serializeGameState>;
-  difficulty: number;
-  playerNumber: number;
-}): Promise<{
-  move: Move;
-  evaluation?: unknown;
-  thinkingTimeMs?: number | null;
-  aiType?: string;
-  difficulty?: number;
-  heuristicProfileId?: string | null;
-  useNeuralNet?: boolean | null;
-  nnModelId?: string | null;
-  nnCheckpoint?: string | null;
-  nnueCheckpoint?: string | null;
-  modelId?: string | null;
-  evalMode?: string | null;
-  simulationBudget?: number | null;
-  device?: string | null;
-  searchStatsSummary?: Record<string, unknown> | null;
-} | null> {
-  if (typeof fetch !== 'function') {
-    return null;
-  }
-
-  // Skip API call in production without AI service configured
-  if (!getSandboxAIServiceAvailable()) {
-    return null;
-  }
-
-  try {
-    const response = await fetch('/api/games/sandbox/ai/move', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const raw = (await response.json()) as unknown;
-    if (!raw || typeof raw !== 'object') {
-      return null;
-    }
-
-    const data = raw as Record<string, unknown>;
-    const move = data.move as Move | null | undefined;
-    if (!move) {
-      return null;
-    }
-
-    const aiType = typeof data.aiType === 'string' ? data.aiType : undefined;
-    const difficulty = typeof data.difficulty === 'number' ? data.difficulty : undefined;
-
-    const heuristicProfileId =
-      typeof data.heuristicProfileId === 'string'
-        ? data.heuristicProfileId
-        : data.heuristicProfileId === null
-          ? null
-          : undefined;
-
-    const useNeuralNet =
-      typeof data.useNeuralNet === 'boolean'
-        ? data.useNeuralNet
-        : data.useNeuralNet === null
-          ? null
-          : undefined;
-
-    const nnModelId =
-      typeof data.nnModelId === 'string'
-        ? data.nnModelId
-        : data.nnModelId === null
-          ? null
-          : undefined;
-    const nnCheckpoint =
-      typeof data.nnCheckpoint === 'string'
-        ? data.nnCheckpoint
-        : data.nnCheckpoint === null
-          ? null
-          : undefined;
-    const nnueCheckpoint =
-      typeof data.nnueCheckpoint === 'string'
-        ? data.nnueCheckpoint
-        : data.nnueCheckpoint === null
-          ? null
-          : undefined;
-    const modelId =
-      typeof data.modelId === 'string' ? data.modelId : data.modelId === null ? null : undefined;
-    const evalMode =
-      typeof data.evalMode === 'string' ? data.evalMode : data.evalMode === null ? null : undefined;
-    const simulationBudget =
-      typeof data.simulationBudget === 'number'
-        ? data.simulationBudget
-        : data.simulationBudget === null
-          ? null
-          : undefined;
-    const device =
-      typeof data.device === 'string' ? data.device : data.device === null ? null : undefined;
-    const searchStatsSummary =
-      data.searchStatsSummary && typeof data.searchStatsSummary === 'object'
-        ? (data.searchStatsSummary as Record<string, unknown>)
-        : data.searchStatsSummary === null
-          ? null
-          : undefined;
-
-    const thinkingTimeMs =
-      typeof data.thinkingTimeMs === 'number'
-        ? data.thinkingTimeMs
-        : data.thinkingTimeMs === null
-          ? null
-          : undefined;
-
-    return {
-      move,
-      evaluation: data.evaluation,
-      thinkingTimeMs,
-      aiType,
-      difficulty,
-      heuristicProfileId,
-      useNeuralNet,
-      nnModelId,
-      nnCheckpoint,
-      nnueCheckpoint,
-      modelId,
-      evalMode,
-      simulationBudget,
-      device,
-      searchStatsSummary,
-    };
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Reset module-level sandbox AI stall counters. Used by tests to ensure
  * isolation between test cases that run multiple sandbox AI turns.
@@ -406,6 +231,7 @@ function getSandboxTraceBuffer(): SandboxAITurnTraceEntry[] | null {
 }
 
 export interface SandboxAIHooks {
+  opponents?: () => import('../utils/aiOpponent').SandboxOpponents | undefined;
   getPlayerStacks(playerNumber: number, board: BoardState): RingStack[];
   hasAnyLegalMoveOrCaptureFrom(from: Position, playerNumber: number, board: BoardState): boolean;
   enumerateLegalRingPlacements(playerNumber: number): Position[];
@@ -799,6 +625,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
   // Capture a pre-turn snapshot for history/event-sourcing. We rely on
   // the shared hashGameState helper so that backend and sandbox traces
   // are directly comparable.
+  const policy = hooks.opponents?.();
+  const signal = policy?.signal;
   const beforeStateForHistory = hooks.getGameState();
   const beforeHashForHistory = hashGameState(beforeStateForHistory);
 
@@ -823,6 +651,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
   let debugServiceDifficulty: number | null = null;
   let debugServiceHeuristicProfileId: string | null = null;
   let debugServiceUseNeuralNet: boolean | null = null;
+  let debugServiceFallbackReason: string | null = null;
   let debugServiceNnModelId: string | null = null;
   let debugServiceNnCheckpoint: string | null = null;
   let debugServiceNnueCheckpoint: string | null = null;
@@ -867,6 +696,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // we start the expensive move enumeration.
     await new Promise((resolve) => window.setTimeout(resolve, 0));
 
+    if (signal?.aborted) return;
     const parityMode = isSandboxAiParityModeEnabled();
 
     // Get AI difficulty for current player (if available)
@@ -874,6 +704,22 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     const aiDifficulty = hooks.getAIDifficulty?.(current.playerNumber);
     const effectiveDifficulty = clampDifficulty(aiDifficulty, 10);
     debugAiDifficultyRequested = effectiveDifficulty;
+
+    // RR-CANON-R075. The sandbox adapter supplies mandatory bookkeeping
+    // when there is no interactive action. Record it before asking an engine
+    // to choose or considering elimination. A blocked player must still visit
+    // every phase, even when they control no stacks.
+    if (gameState.currentPhase === 'ring_placement' || gameState.currentPhase === 'movement') {
+      const moves = hooks.getValidMovesForCurrentPlayer();
+      const required =
+        gameState.currentPhase === 'ring_placement' ? 'no_placement_action' : 'no_movement_action';
+      if (moves.length === 1 && moves[0].type === required) {
+        await hooks.applyCanonicalMove(moves[0]);
+        lastAIMove = moves[0];
+        hooks.setLastAIMove(lastAIMove);
+        return;
+      }
+    }
 
     // Service-backed sandbox AI: when available, request a canonical move from
     // the backend which proxies to the Python AI service. This enables the
@@ -884,18 +730,32 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // heuristics can be compared against backend fallback policies.
     if (!parityMode) {
       const stateForService = hooks.getGameState();
-      const serviceResult = await tryRequestSandboxAIMove({
-        state: serializeGameState(stateForService),
-        difficulty: effectiveDifficulty,
-        playerNumber: current.playerNumber,
-      });
+      const request = () =>
+        tryRequestSandboxAIMove(
+          {
+            state: serializeGameState(stateForService),
+            difficulty: effectiveDifficulty,
+            playerNumber: current.playerNumber,
+          },
+          signal
+        );
+      const serviceResult = policy
+        ? await policy.request(
+            current.id,
+            effectiveDifficulty,
+            request,
+            (reply) => !!matchServiceMove(reply.move, hooks.getValidMovesForCurrentPlayer())
+          )
+        : await request();
 
+      if (signal?.aborted) return;
       if (serviceResult) {
         const serviceMove = serviceResult.move;
         debugServiceAiType = serviceResult.aiType ?? null;
         debugServiceDifficulty = serviceResult.difficulty ?? null;
         debugServiceHeuristicProfileId = serviceResult.heuristicProfileId ?? null;
         debugServiceUseNeuralNet = serviceResult.useNeuralNet ?? null;
+        debugServiceFallbackReason = serviceResult.fallbackReason ?? null;
         debugServiceNnModelId = serviceResult.nnModelId ?? null;
         debugServiceNnCheckpoint = serviceResult.nnCheckpoint ?? null;
         debugServiceNnueCheckpoint = serviceResult.nnueCheckpoint ?? null;
@@ -919,8 +779,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         });
 
         const candidates = hooks.getValidMovesForCurrentPlayer();
-        const desiredKey = moveMatchKey(serviceMove);
-        const matched = candidates.find((cand) => moveMatchKey(cand) === desiredKey);
+        const matched = matchServiceMove(serviceMove, candidates);
 
         if (matched) {
           debugAiDecisionSource = 'service';
@@ -2002,9 +1861,16 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     let movementCandidates: Move[] = [];
 
     if (movementState.currentPhase === 'movement') {
+      // Recovery is offered precisely when this player controls no stack.
+      // Filtering it out would send a legal choice to the blocked-turn path.
       movementCandidates = allMoves.filter((m) => {
         const canonicalType = normalizeLegacyMoveType(m.type);
-        return canonicalType === 'overtaking_capture' || canonicalType === 'move_stack';
+        return (
+          canonicalType === 'overtaking_capture' ||
+          canonicalType === 'move_stack' ||
+          canonicalType === 'recovery_slide' ||
+          canonicalType === 'skip_recovery'
+        );
       });
       // Fallback: if the host-reported canonical surface has no movement/capture
       // moves but shared movement/capture helpers still see legal actions, use
@@ -2179,6 +2045,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         // few iterations keeps the browser responsive.
         if (steps % 4 === 0) {
           await new Promise((resolve) => window.setTimeout(resolve, 0));
+          if (signal?.aborted) return;
         }
 
         // Re-read current state to ensure we have the latest player after any
@@ -2275,7 +2142,11 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       return;
     }
 
-    if (normalizeLegacyMoveType(selectedMove.type) === 'move_stack') {
+    if (
+      normalizeLegacyMoveType(selectedMove.type) === 'move_stack' ||
+      selectedMove.type === 'recovery_slide' ||
+      selectedMove.type === 'skip_recovery'
+    ) {
       const stateBeforeMove = hooks.getGameState();
 
       // Validate we're still in movement phase and it's still our turn
@@ -2306,6 +2177,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // sandbox AI; treat as a no-op so parity/debug harnesses can
     // highlight the mismatch.
     return;
+  } catch (error) {
+    if (!(error instanceof SandboxTurnCancelled)) throw error;
   } finally {
     const afterStateForHistory = hooks.getGameState();
     const afterHashForHistory = hashGameState(afterStateForHistory);
@@ -2320,7 +2193,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // Stall detection: if state hash is unchanged AND player/phase are same, count as no-op.
     // If phase changed (e.g. forced_elimination -> ring_placement) or player changed,
     // it's progress even if hash somehow collided (unlikely) or if we want to be extra safe.
-    if (stateUnchanged && samePlayer && samePhase && stillActive) {
+    if (!signal?.aborted && stateUnchanged && samePlayer && samePhase && stillActive) {
       sandboxConsecutiveNoopAITurns += 1;
     } else {
       sandboxConsecutiveNoopAITurns = 0;
@@ -2536,10 +2409,11 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         source: debugAiDecisionSource,
         ...(debugAiDecisionSource === 'service' || debugAiDecisionSource === 'mismatch'
           ? {
-              aiType: debugServiceAiType ?? undefined,
-              difficulty: debugServiceDifficulty ?? undefined,
+              ...(debugServiceAiType !== null ? { aiType: debugServiceAiType } : {}),
+              ...(debugServiceDifficulty !== null ? { difficulty: debugServiceDifficulty } : {}),
               heuristicProfileId: debugServiceHeuristicProfileId,
               useNeuralNet: debugServiceUseNeuralNet,
+              fallbackReason: debugServiceFallbackReason,
               nnModelId: debugServiceNnModelId,
               nnCheckpoint: debugServiceNnCheckpoint,
               nnueCheckpoint: debugServiceNnueCheckpoint,

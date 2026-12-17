@@ -832,8 +832,8 @@ export class BoardManager {
    * with existing call sites but is no longer used; representation checks
    * are handled entirely by the shared helper.
    */
-  findDisconnectedRegions(board: BoardState, _movingPlayer: number): Territory[] {
-    return findDisconnectedRegionsShared(board);
+  findDisconnectedRegions(board: BoardState, movingPlayer: number): Territory[] {
+    return findDisconnectedRegionsShared(board, movingPlayer);
   }
 
   /**
@@ -841,11 +841,11 @@ export class BoardManager {
    *
    * Backend now delegates to the shared helper in
    * src/shared/engine/territoryBorders.ts so that border geometry is
-   * defined in one place for both backend and sandbox engines. The
-   * default mode ('rust_aligned') mirrors the Rust engine semantics.
+   * defined in one place for both backend and sandbox engines: only the
+   * border-colour markers territory-adjacent to the region (RR-CANON-R145).
    */
   getBorderMarkerPositions(regionSpaces: Position[], board: BoardState): Position[] {
-    const positions = getSharedBorderMarkers(board, regionSpaces, { mode: 'rust_aligned' });
+    const positions = getSharedBorderMarkers(board, regionSpaces);
 
     if (TERRITORY_TRACE_DEBUG) {
       const regionSpacesSample = regionSpaces.slice(0, 12).map(positionToString);

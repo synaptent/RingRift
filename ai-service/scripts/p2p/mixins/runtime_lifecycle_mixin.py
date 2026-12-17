@@ -167,11 +167,8 @@ class RuntimeLifecycleMixin(P2PMixinBase):
             concurrent.futures.ThreadPoolExecutor(max_workers=24, thread_name_prefix="p2p_")
         )
 
-        # Mar 2026: Reap orphan processes from previous P2P/master_loop runs.
-        # When LaunchAgent restarts P2P, old child processes (selfplay, training,
-        # gauntlet) become orphans. Kill them on startup to prevent accumulation.
-        await asyncio.to_thread(self._reap_orphan_processes)
-
+        # A detached worker on a shared host can belong to another application.
+        # Only the job owner can decide whether its worker should stop.
         runner = await self._run_http_setup()
         tasks = await self._run_start_background_tasks()
         await self._run_bootstrap_and_election(tasks)

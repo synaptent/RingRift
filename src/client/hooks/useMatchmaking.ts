@@ -21,7 +21,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '../../shared/types/websocket';
-import { readEnv } from '../../shared/utils/envFlags';
+import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
 /**
  * Current state of the matchmaking queue
@@ -62,27 +62,6 @@ export interface MatchmakingActions {
  */
 export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
 
-function getSocketBaseUrl(): string {
-  const wsUrl = readEnv('VITE_WS_URL');
-  if (wsUrl) return wsUrl.replace(/\/$/, '');
-
-  const apiUrl = readEnv('VITE_API_URL');
-  if (apiUrl) {
-    const base = apiUrl.replace(/\/?api\/?$/, '');
-    return base.replace(/\/$/, '');
-  }
-
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    const origin = window.location.origin;
-    if (origin.startsWith('http://localhost:5173') || origin.startsWith('https://localhost:5173')) {
-      return 'http://localhost:3000';
-    }
-    return origin;
-  }
-
-  return 'http://localhost:3000';
-}
-
 /**
  * Hook for managing matchmaking queue state
  *
@@ -103,99 +82,20 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
     isConnecting: false,
   });
 
-  // Initialize socket connection
-  const ensureSocket = useCallback((): Socket<ServerToClientEvents, ClientToServerEvents> => {
-    if (socketRef.current?.connected) {
-      return socketRef.current;
-    }
-
-    // Get auth token from localStorage
-    const token = localStorage.getItem('accessToken');
-
-    const socket = io(getSocketBaseUrl(), {
-      path: '/socket.io',
-      transports: ['websocket', 'polling'],
-      auth: token ? { token } : undefined,
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 1000,
-    }) as Socket<ServerToClientEvents, ClientToServerEvents>;
-
-    // Set up event listeners
-    socket.on('connect', () => {
-      setState((prev) => ({ ...prev, isConnecting: false, error: null }));
-    });
-
-    socket.on('connect_error', (err) => {
-      setState((prev) => ({
-        ...prev,
-        isConnecting: false,
-        error: `Connection error: ${err.message}`,
-      }));
-    });
-
-    socket.on('disconnect', () => {
-      setState((prev) => ({
-        ...prev,
-        inQueue: false,
-        isConnecting: false,
-      }));
-    });
-
-    // Matchmaking events
-    socket.on('matchmaking-status', (status: MatchmakingStatus) => {
-      setState((prev) => ({
-        ...prev,
-        inQueue: status.inQueue,
-        estimatedWaitTime: status.estimatedWaitTime,
-        queuePosition: status.queuePosition,
-        searchCriteria: status.searchCriteria,
-      }));
-    });
-
-    socket.on('match-found', (payload: MatchFoundPayload) => {
-      setState((prev) => ({
-        ...prev,
-        matchFound: true,
-        matchedGameId: payload.gameId,
-        inQueue: false,
-      }));
-
-      // Auto-navigate to game if enabled
-      if (autoNavigate) {
-        navigate(`/game/${payload.gameId}`);
-      }
-    });
-
-    socket.on('error', (errorPayload) => {
-      if (errorPayload.event === 'matchmaking:join' || errorPayload.event === 'matchmaking:leave') {
-        setState((prev) => ({
-          ...prev,
-          error: errorPayload.message,
-        }));
-      }
-    });
-
-    socketRef.current = socket;
-    return socket;
-  }, [autoNavigate, navigate]);
-
-  // Cleanup socket on unmount
-  useEffect(() => {
-    return () => {
-      if (socketRef.current) {
-        // Leave queue before disconnecting
-        if (state.inQueue) {
-          socketRef.current.emit('matchmaking:leave');
-        }
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-    };
-  }, [state.inQueue]);
+  // A socket owns one search. Keep it across status updates and invalidate
+  // callbacks before disconnect, including during an unfinished handshake.
+  const closeSearch = useCallback((leave: boolean) => {
+    const socket = socketRef.current;
+    socketRef.current = null;
+    if (!socket) return;
+    if (leave && socket.connected) socket.emit('matchmaking:leave');
+    socket.disconnect();
+  }, []);
+  useEffect(() => () => closeSearch(true), [closeSearch]);
 
   const joinQueue = useCallback(
     (preferences: MatchmakingPreferences) => {
+      if (socketRef.current) return;
       setState((prev) => ({
         ...prev,
         isConnecting: true,
@@ -203,26 +103,84 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         matchFound: false,
         matchedGameId: null,
       }));
-
-      const socket = ensureSocket();
+      const token = localStorage.getItem('token');
+      const socket = io(getSocketBaseUrl(), {
+        path: '/socket.io',
+        transports: ['websocket', 'polling'],
+        auth: token ? { token } : undefined,
+        // A disconnect cancels the server ticket. Rejoining rated play
+        // requires a new explicit request.
+        reconnection: false,
+      }) as Socket<ServerToClientEvents, ClientToServerEvents>;
+      socketRef.current = socket;
+      const active = () => socketRef.current === socket;
+      const ended = (error: string | null) => {
+        if (!active()) return;
+        closeSearch(false);
+        setState((prev) => ({
+          ...prev,
+          inQueue: false,
+          isConnecting: false,
+          estimatedWaitTime: null,
+          queuePosition: null,
+          searchCriteria: null,
+          error,
+        }));
+      };
+      socket.on('connect', () => {
+        if (active()) setState((prev) => ({ ...prev, isConnecting: false, error: null }));
+      });
+      socket.on('connect_error', (err) => ended(`Connection error: ${err.message}`));
+      socket.on('disconnect', () => ended('Disconnected. Start a new search to rejoin the queue.'));
+      socket.on('matchmaking-status', (status: MatchmakingStatus) => {
+        if (!active()) return;
+        if (!status.inQueue) return ended('Search ended. You can start a new search.');
+        setState((prev) => ({
+          ...prev,
+          inQueue: true,
+          isConnecting: false,
+          estimatedWaitTime: status.estimatedWaitTime,
+          queuePosition: status.queuePosition,
+          searchCriteria: status.searchCriteria,
+          error: null,
+        }));
+      });
+      socket.on('match-found', (payload: MatchFoundPayload) => {
+        if (!active()) return;
+        closeSearch(false);
+        setState((prev) => ({
+          ...prev,
+          matchFound: true,
+          matchedGameId: payload.gameId,
+          inQueue: false,
+          isConnecting: false,
+          estimatedWaitTime: null,
+          queuePosition: null,
+          searchCriteria: null,
+          error: null,
+        }));
+        if (autoNavigate) navigate(`/game/${payload.gameId}`);
+      });
+      socket.on('error', (payload) => {
+        if (payload.event === 'matchmaking:join' || payload.event === 'matchmaking:leave')
+          ended(payload.message);
+      });
       socket.emit('matchmaking:join', { preferences });
     },
-    [ensureSocket]
+    [autoNavigate, navigate, closeSearch]
   );
 
   const leaveQueue = useCallback(() => {
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('matchmaking:leave');
-    }
-
+    closeSearch(true);
     setState((prev) => ({
       ...prev,
       inQueue: false,
+      isConnecting: false,
       estimatedWaitTime: null,
       queuePosition: null,
       searchCriteria: null,
     }));
-  }, []);
+  }, [closeSearch]);
 
   const clearError = useCallback(() => {
     setState((prev) => ({ ...prev, error: null }));

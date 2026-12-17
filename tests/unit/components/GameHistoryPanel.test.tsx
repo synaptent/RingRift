@@ -68,6 +68,43 @@ describe('GameHistoryPanel', () => {
     };
   }
 
+  it('verifies finished online replays against the host and keeps ring order', async () => {
+    const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+    const { createTestGameState, addStack, pos } = await import('../../utils/fixtures');
+    const state = createTestGameState({ id: 'game-1', gameStatus: 'completed', winner: 1 });
+    addStack(state.board, pos(3, 3), 1, 2);
+    const moves = [
+      createMove({
+        moveData: { type: 'place_ring', player: 1, to: { x: 3, y: 3 }, placementCount: 2 },
+      }),
+    ];
+    const history = {
+      gameId: 'game-1',
+      moves,
+      totalMoves: 1,
+      result: { winner: 1, reason: 'resignation' },
+    } as GameHistoryResponse;
+    mockGetGameHistory.mockResolvedValue(history);
+    mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+    const review = await loadOnlineReview(state);
+    expect(review.boardAt(0)?.stacks.size).toBe(0);
+    expect(review.boardAt(1)?.stacks.get('3,3')?.rings).toEqual([1, 1]);
+    expect(review.boardAt(2)).toBeNull();
+    state.board.stacks.get('3,3')!.rings[1] = 2;
+    await expect(loadOnlineReview(state)).rejects.toThrow(/final board/i);
+    state.board.stacks.get('3,3')!.rings[1] = 1;
+    mockGetGameHistory.mockResolvedValueOnce({
+      ...history,
+      result: { ...history.result!, winner: 2 },
+    });
+    await expect(loadOnlineReview(state)).rejects.toThrow(/winner/i);
+    mockGetGameHistory.mockResolvedValueOnce({
+      ...history,
+      result: { ...history.result!, reason: 'ring_elimination' },
+    });
+    await expect(loadOnlineReview(state)).rejects.toThrow(/still active/i);
+  });
+
   it('renders an auto-resolve badge for moves with autoResolved metadata', async () => {
     const autoResolvedMove = createMove({
       moveNumber: 1,
@@ -374,28 +411,25 @@ describe('GameHistoryPanel', () => {
     });
   });
 
-  /**
-   * @skip FSM validation rejects invalid move sequences - this test uses synthetic
-   * moves that don't follow proper turn order and phase transitions.
-   */
-  it.skip('opens backend replay for a finished game and allows scrubbing through moves', async () => {
+  it('opens backend replay for a finished game and allows scrubbing through moves', async () => {
     const move1 = createMove({
       moveNumber: 1,
       moveData: {
         type: 'place_ring',
         player: 1,
         to: { x: 3, y: 3 },
+        placementCount: 1,
       },
     });
 
     const move2 = createMove({
       moveNumber: 2,
-      playerId: 'player-2',
+      playerId: 'player-1',
       playerName: 'Player Two',
       timestamp: new Date('2024-01-15T10:06:00Z').toISOString(),
       moveData: {
         type: 'move_stack',
-        player: 2,
+        player: 1,
         from: { x: 3, y: 3 },
         to: { x: 4, y: 3 },
       },
@@ -461,5 +495,18 @@ describe('GameHistoryPanel', () => {
     await waitFor(() => {
       expect(screen.getByText('Move 1 / 2')).toBeInTheDocument();
     });
+  });
+
+  it('surfaces the bad move instead of hiding a failed adapter', async () => {
+    mockGetGameHistory.mockResolvedValueOnce({
+      gameId: 'game-1',
+      moves: [createMove({ moveNumber: 2 })],
+      totalMoves: 1,
+      result: { reason: 'timeout', winner: 2 },
+    });
+    mockGetGameDetails.mockResolvedValueOnce(createGameDetails());
+    render(<GameHistoryPanel gameId="game-1" />);
+    fireEvent.click(await screen.findByTestId('open-replay-button'));
+    expect(await screen.findByText(/Cannot replay move 1/)).toBeInTheDocument();
   });
 });

@@ -1,4 +1,6 @@
-import { defineConfig } from 'vite';
+import { compactChainBank } from './src/shared/puzzles/compactChainBank';
+import { nonPagePaths } from './src/shared/utils/spaNavigation';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import { visualizer } from 'rollup-plugin-visualizer';
@@ -33,11 +35,35 @@ const SECRET_SHAPED_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'private key block', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
 ];
 
-function buildClientProcessEnv(): Record<string, string> {
+// Keep this list separate from the Node compatibility shim. Never expose the
+// entire environment object to a runtime lookup in a browser.
+const PUBLIC_VITE_KEYS = [
+  'VITE_DIFFICULTY_CALIBRATION_TELEMETRY_ENABLED',
+  'VITE_RULES_UX_TELEMETRY_ENABLED',
+  'VITE_RULES_UX_HELP_OPEN_SAMPLE_RATE',
+  'VITE_CLIENT_BUILD',
+  'VITE_GIT_SHA',
+  'VITE_APP_VERSION',
+  'VITE_ERROR_REPORTING_ENABLED',
+  'VITE_ERROR_REPORTING_ENDPOINT',
+  'VITE_ERROR_REPORTING_MAX_EVENTS',
+  'VITE_RINGRIFT_PERSONAS_ENABLED',
+  'VITE_API_URL',
+  'VITE_WS_URL',
+] as const;
+function publicValues(
+  keys: readonly string[],
+  source: Record<string, string | undefined>
+): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const key of PUBLIC_CLIENT_ENV_KEYS) {
-    const raw = process.env[key];
+  for (const key of keys) {
+    const raw = source[key];
     if (typeof raw !== 'string' || raw.length === 0) continue;
+    // Use a short, stable telemetry identifier for full-length Git hashes.
+    if (key === 'VITE_GIT_SHA' && /^[a-f0-9]{40}$/i.test(raw)) {
+      out[key] = raw.slice(0, 12);
+      continue;
+    }
     for (const { name, re } of SECRET_SHAPED_PATTERNS) {
       if (re.test(raw)) {
         throw new Error(
@@ -93,10 +119,13 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         // Cache game engine JS/CSS for offline sandbox play
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globPatterns: [
+          '**/*.{js,css,html,ico,png,svg,woff2}',
+          'puzzles/hex8_2p_chain_capture.json',
+        ],
         // Skip socket.io and API routes - they require network
         navigateFallback: 'index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//],
+        navigateFallbackDenylist: nonPagePaths,
         runtimeCaching: [
           {
             // Cache Bunny Fonts for offline
@@ -116,9 +145,9 @@ export default defineConfig(({ mode }) => ({
         ],
       },
     }),
-    // Bundle analyzer - generates stats.html in dist folder
+    // Keep the analyzer output outside the served and precached client.
     visualizer({
-      filename: 'dist/client/stats.html',
+      filename: 'dist/analysis/stats.html',
       open: false,
       gzipSize: true,
       brotliSize: true,
@@ -127,6 +156,11 @@ export default defineConfig(({ mode }) => ({
     // browser can load them in both local and production builds.
     viteStaticCopy({
       targets: [
+        {
+          src: '../shared/puzzles/hex8_2p_chain_capture.json',
+          dest: 'puzzles',
+          transform: compactChainBank,
+        },
         {
           src: '../../tests/fixtures/contract-vectors/v2/*.vectors.json',
           dest: 'scenarios/vectors',
@@ -189,9 +223,16 @@ export default defineConfig(({ mode }) => ({
     //
     // Rule: explicit allowlist only. Add a new key here only if (a) the
     // browser genuinely needs it and (b) the value is safe to make public.
-    'process.env': buildClientProcessEnv(),
-    // Inject Vite env to a global for Jest compatibility (avoids import.meta parse errors)
-    'globalThis.__VITE_ENV__': 'import.meta.env',
+    'process.env': publicValues(PUBLIC_CLIENT_ENV_KEYS, process.env),
+    // Substitute a literal here. The string import.meta.env can otherwise
+    // survive the production transform, leaving all opt-out flags unset.
+    'globalThis.__VITE_ENV__': JSON.stringify({
+      MODE: mode,
+      ...publicValues(
+        PUBLIC_VITE_KEYS,
+        loadEnv(mode, path.resolve(__dirname, 'src/client'), 'VITE_')
+      ),
+    }),
   },
   resolve: {
     alias: {

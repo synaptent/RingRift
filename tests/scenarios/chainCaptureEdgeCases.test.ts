@@ -112,14 +112,17 @@ interface CaptureSegment {
 }
 
 /**
- * Count total capture sequences by exhaustive enumeration with depth limit.
+ * Count capture sequences to the depth limit. Exhaust the search when a
+ * caller needs an exact maximum. For lower-bound checks on wide boards
+ * we can stop once both claims have concrete witnesses.
  */
 function countCaptureSequences(
   boardType: BoardType,
   initialBoard: BoardState,
   from: Position,
   player: number,
-  maxDepth: number = 15
+  maxDepth: number = 15,
+  enough?: { sequences: number; depth: number }
 ): { sequenceCount: number; maxChainLength: number } {
   let sequenceCount = 0;
   let maxChainLength = 0;
@@ -140,6 +143,7 @@ function countCaptureSequences(
   ];
 
   while (stack.length > 0) {
+    if (enough && sequenceCount >= enough.sequences && maxChainLength >= enough.depth) break;
     const frame = stack.pop()!;
     const { board, currentPos, depth } = frame;
 
@@ -278,7 +282,8 @@ describe('Chain Capture Edge Cases', () => {
         fixture.board,
         fixture.attackerPos,
         1,
-        12 // Limit depth to avoid timeout
+        12,
+        { sequences: 101, depth: 8 }
       );
 
       expect(maxChainLength).toBeGreaterThanOrEqual(8); // At least 8
@@ -294,7 +299,8 @@ describe('Chain Capture Edge Cases', () => {
         fixture.board,
         fixture.attackerPos,
         1,
-        12 // Limit depth
+        12,
+        { sequences: 51, depth: 5 }
       );
 
       expect(maxChainLength).toBeGreaterThanOrEqual(5);

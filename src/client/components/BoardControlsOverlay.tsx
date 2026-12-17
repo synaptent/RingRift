@@ -50,8 +50,6 @@ function ModeBadge({ mode }: { mode: BoardControlsOverlayMode }) {
 }
 
 function BasicControlsSection({ mode }: { mode: BoardControlsOverlayMode }) {
-  const isSpectator = mode === 'spectator';
-
   return (
     <section
       aria-label="Basic board controls"
@@ -68,15 +66,26 @@ function BasicControlsSection({ mode }: { mode: BoardControlsOverlayMode }) {
           Click or tap a <span className="text-emerald-300 font-semibold">highlighted</span>{' '}
           destination to apply a move (placement, movement, capture, or territory action).
         </li>
-        <li>Click or tap the selected cell again to cancel the selection and clear highlights.</li>
-        {!isSpectator && (
+        {mode === 'backend' ? (
+          <li>
+            During <span className="font-semibold">ring placement</span>, highlighted cells show
+            legal ring locations. An empty cell may offer several counts. Select the same cell again
+            to cycle through legal counts. Select a landing to place and move together, or use Place
+            to choose your move separately. Cancel or Esc clears the preview.
+          </li>
+        ) : (
+          <li>
+            Click or tap the selected cell again to cancel the selection and clear highlights.
+          </li>
+        )}
+        {mode === 'sandbox' && (
           <li>
             During <span className="font-semibold">ring placement</span>, highlighted cells show
             legal ring locations. Use single-click/tap for the canonical placement; right-click or
             long-press can open an advanced ring-count prompt on desktop.
           </li>
         )}
-        {isSpectator && (
+        {mode === 'spectator' && (
           <li>
             As a spectator the board is read-only: you can click cells to inspect stacks, but cannot
             submit moves.

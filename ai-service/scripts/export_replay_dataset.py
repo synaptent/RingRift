@@ -443,7 +443,7 @@ def _enforce_canonical_db_policy(
         raise SystemExit(
             "[export-replay-dataset] Refusing to export canonical_* dataset from non-canonical DB(s): "
             f"{joined}\n"
-            "Use --allow-noncanonical to override, or rename the output to avoid canonical_ prefix."
+            "Use an experimental_ output for diagnostic exports."
         )
 
 
@@ -603,9 +603,6 @@ def build_encoder(
 # Value computation and encoding functions are now imported from app.training.export_core
 
 
-HUMAN_SANDBOX_TRAINING_READY_PARITY_STATUSES = {"passed", "canonical_history_ok"}
-
-
 def _metadata_dict_from_game_meta(meta: dict) -> dict:
     metadata_json_raw = meta.get("metadata_json")
     if not metadata_json_raw:
@@ -630,24 +627,34 @@ def _categorize_game_source(source_raw: str) -> str:
     return "selfplay"
 
 
-def _is_human_or_sandbox_source(source_raw: str, game_source: str) -> bool:
-    source = source_raw.lower()
-    return game_source in {"human", "sandbox"} or "human" in source or "sandbox" in source
-
-
 def _human_or_sandbox_game_is_training_ready(meta: dict, metadata_dict: dict) -> bool:
-    source_raw = str(meta.get("source") or metadata_dict.get("source") or "").lower()
-    game_source = _categorize_game_source(source_raw)
-    if not _is_human_or_sandbox_source(source_raw, game_source):
-        return True
-    if "quarantine" in source_raw:
+    """Honor the registry's human exclusion and require independent parity for sandbox AI."""
+    if any(
+        _is_truthy_db_value(row.get("excluded_from_training")) for row in (meta, metadata_dict)
+    ):
         return False
-    parity_status = str(
-        meta.get("parity_status")
-        or metadata_dict.get("parity_status")
-        or ""
-    ).lower()
-    return parity_status in HUMAN_SANDBOX_TRAINING_READY_PARITY_STATUSES
+    sources = [str(row.get("source") or "").lower() for row in (meta, metadata_dict)]
+    if any("quarantine" in source or "human" in source for source in sources):
+        return False
+    types = metadata_dict.get("playerTypes")
+    if isinstance(types, list) and any(str(t).lower() == "human" for t in types):
+        return False
+    players = metadata_dict.get("players")
+    if isinstance(players, list) and any(
+        isinstance(p, dict) and str(p.get("playerType") or p.get("type")).lower() == "human"
+        for p in players
+    ):
+        return False
+    if not any("sandbox" in source for source in sources):
+        return True
+    # Metadata can be submitted by a client. Only a trusted database check counts.
+    return (
+        str(meta.get("parity_status", "")).lower() == "passed"
+        and isinstance(types, list)
+        and len(types) == meta.get("num_players", len(types))
+        and len(types) >= 2
+        and all(str(t).lower() == "ai" for t in types)
+    )
 
 
 def _row_value(row: sqlite3.Row, key: str, default: Any = None) -> Any:
@@ -2546,10 +2553,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--include-human",
         action="store_true",
         help=(
-            "Include games with human players from sandbox/lobby play. "
-            "Human games are weighted 3x in training (HIGH_QUALITY tier). "
-            "Use this to leverage human gameplay for NN improvement. "
-            "January 2026: Part of human gameplay training pipeline."
+            "Include sandbox sources in the selection. The registry excludes human games. "
+            "Only independently checked AI-only sandbox games can pass this filter."
         ),
     )
     parser.add_argument(
@@ -2616,23 +2621,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
 
-    # Check for autonomous mode (December 2025)
-    # In autonomous mode, allow non-canonical sources and pending gate DBs
-    try:
-        from app.config.env import env
-        if env.autonomous_mode:
-            if not args.allow_noncanonical:
-                args.allow_noncanonical = True
-                print("[AUTONOMOUS] Enabled --allow-noncanonical via RINGRIFT_AUTONOMOUS_MODE")
-            if not args.allow_pending_gate:
-                args.allow_pending_gate = True
-                print("[AUTONOMOUS] Enabled --allow-pending-gate via RINGRIFT_AUTONOMOUS_MODE")
-    except ImportError:
-        pass  # env module not available, skip autonomous mode check
-
-    # Feb 2026: Also check RINGRIFT_ALLOW_PENDING_GATE env var (set by auto_export_daemon)
-    if not args.allow_pending_gate and os.environ.get("RINGRIFT_ALLOW_PENDING_GATE", "").lower() in ("true", "1", "yes"):
-        args.allow_pending_gate = True
+    # Automation, cluster topology and environment variables cannot promote data.
+    if args.allow_noncanonical and not args.provenance_report:
+        if not Path(args.output).name.startswith(("experimental_", "legacy_")):
+            raise SystemExit("Ungated data requires an experimental_ or legacy_ analysis output")
 
     include_sources, exclude_sources = _build_source_filters_from_args(args)
 
@@ -2836,8 +2828,12 @@ def main(argv: list[str] | None = None) -> int:
         args.output,
         allow_noncanonical=bool(args.allow_noncanonical),
     )
+    if not args.allow_noncanonical:
+        if include_sources is not None and include_sources != {"selfplay"}:
+            raise SystemExit("Only selfplay can enter canonical training. Use an experimental export for other sources.")
+        include_sources = {"selfplay"}
     # Use central canonical source validation
-    allowed_statuses = ["canonical", "pending_gate"] if args.allow_pending_gate else ["canonical"]
+    allowed_statuses = ["canonical"]
     enforce_canonical_sources(
         [Path(p) for p in db_paths],
         registry_path=Path(args.registry) if args.registry else None,
@@ -2853,7 +2849,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.include_tournaments:
             print("[SOURCE FILTER] Including tournament games")
         if args.include_human:
-            print("[SOURCE FILTER] Including human gameplay (weighted 3x in training)")
+            print("[SOURCE FILTER] Considering sandbox AI games. Human games remain excluded.")
         if args.sources:
             print(f"[SOURCE FILTER] Sources: {', '.join(sorted(include_sources))}")
 

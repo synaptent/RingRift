@@ -4,6 +4,11 @@ import type { Player } from '../../shared/types/game';
 import { getPlayerColors } from '../adapters/gameViewModels';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 
+function signedMargin(value: number) {
+  const shown = Number(value.toFixed(1));
+  return (shown > 0 ? '+' : '') + shown.toFixed(1);
+}
+
 export interface EvaluationPanelProps {
   evaluationHistory: PositionEvaluationPayload['data'][];
   players: Player[];
@@ -47,7 +52,7 @@ export function EvaluationPanel({
     for (const snapshot of evaluationHistory) {
       for (const pn of playerNumbers) {
         const ev = snapshot.perPlayer[pn];
-        if (!ev || typeof ev.totalEval !== 'number') continue;
+        if (!ev || !Number.isFinite(ev.totalEval)) continue;
         const abs = Math.abs(ev.totalEval);
         if (abs > maxAbs) {
           maxAbs = abs;
@@ -79,7 +84,7 @@ export function EvaluationPanel({
         const points: string[] = [];
         evaluationHistory.forEach((snapshot, index) => {
           const ev = snapshot.perPlayer[playerNumber];
-          if (!ev || typeof ev.totalEval !== 'number') {
+          if (!ev || !Number.isFinite(ev.totalEval)) {
             return;
           }
           const value = ev.totalEval;
@@ -147,28 +152,33 @@ export function EvaluationPanel({
                 .filter((n) => Number.isFinite(n))
                 .sort((a, b) => a - b);
 
-              const bestPlayer =
-                playerNumbers.reduce<number | null>((best, pn) => {
-                  const current = latest.perPlayer[pn]?.totalEval ?? 0;
-                  if (best === null) return pn;
-                  const bestVal = latest.perPlayer[best]?.totalEval ?? 0;
-                  return current > bestVal ? pn : best;
-                }, null) ?? null;
+              // Label only an unambiguous leader at the precision we display.
+              const ranked = playerNumbers
+                .map((player) => latest.perPlayer[player]?.totalEval)
+                .filter(
+                  (value): value is number => typeof value === 'number' && Number.isFinite(value)
+                )
+                .map((value) => Number(value.toFixed(1)))
+                .sort((a, b) => b - a);
+              const leader = ranked.length >= 2 && ranked[0] > ranked[1] ? ranked[0] : null;
 
               return playerNumbers.map((playerNumber) => {
                 const ev = latest.perPlayer[playerNumber];
-                if (!ev) return null;
+                if (!ev || !Number.isFinite(ev.totalEval)) return null;
 
                 const player = playerByNumber.get(playerNumber);
                 const name = player?.username || `P${playerNumber}`;
                 const colors = getPlayerColors(playerNumber, colorVisionMode);
 
-                const total = ev.totalEval ?? 0;
-                const territory = ev.territoryEval ?? 0;
-                const rings = ev.ringEval ?? 0;
-                const isBest = bestPlayer === playerNumber;
-
-                const sign = total > 0 ? '+' : total < 0 ? '' : '';
+                const total = Number(ev.totalEval.toFixed(1));
+                const isBest = leader === total;
+                const parts: string[] = [];
+                if (typeof ev.territoryEval === 'number' && Number.isFinite(ev.territoryEval)) {
+                  parts.push('T ' + signedMargin(ev.territoryEval));
+                }
+                if (typeof ev.ringEval === 'number' && Number.isFinite(ev.ringEval)) {
+                  parts.push('R ' + signedMargin(ev.ringEval));
+                }
                 const totalClass =
                   total > 0 ? 'text-emerald-300' : total < 0 ? 'text-rose-300' : 'text-slate-200';
 
@@ -182,18 +192,17 @@ export function EvaluationPanel({
                       <span className="font-medium text-slate-200">
                         {name}
                         {isBest && (
-                          <span className="text-[10px] text-emerald-400 ml-1">(ahead)</span>
+                          <span className="text-[10px] text-emerald-400 ml-1">
+                            (highest estimate)
+                          </span>
                         )}
                       </span>
                     </div>
                     <div className={`font-mono ${totalClass}`}>
-                      {sign}
-                      {total.toFixed(1)}{' '}
-                      <span className="text-[10px] text-slate-400">
-                        (T {territory >= 0 ? '+' : ''}
-                        {territory.toFixed(1)}, R {rings >= 0 ? '+' : ''}
-                        {rings.toFixed(1)})
-                      </span>
+                      {signedMargin(total)}
+                      {parts.length > 0 && (
+                        <span className="text-[10px] text-slate-400"> ({parts.join(', ')})</span>
+                      )}
                     </div>
                   </div>
                 );
@@ -201,10 +210,12 @@ export function EvaluationPanel({
             })()}
           </div>
 
-          <div className="text-[11px] text-slate-500">
-            Positive values favour the listed player; totals are relative margins combining
-            territory and eliminated-ring advantage.
-          </div>
+          {latest.evaluationScale === 'zero_sum_margin' && (
+            <div className="text-[11px] text-slate-400">
+              Positive scores are above the player average. Territory (T) and eliminated rings (R)
+              are two parts of the estimate. The heuristic also weighs stack control and mobility.
+            </div>
+          )}
 
           {sparkline && (
             <div className="mt-3">

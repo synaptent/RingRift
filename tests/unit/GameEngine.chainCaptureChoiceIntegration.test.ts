@@ -226,8 +226,8 @@ describe('GameEngine chain capture with CaptureDirectionChoice integration', () 
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as GameState;
 
-    // Ensure capture phase & correct player so RuleEngine allows capture.
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     const redPos: Position = { x: 3, y: 3 };
@@ -321,8 +321,8 @@ describe('GameEngine chain capture with CaptureDirectionChoice integration', () 
       const boardManager = engineAny.boardManager as any;
       const gameState = engineAny.gameState as GameState;
 
-      // Ensure capture phase & correct player so RuleEngine allows capture.
-      gameState.currentPhase = 'capture';
+      // An initial jump with no previous move starts in movement (R093).
+      gameState.currentPhase = 'movement';
       gameState.currentPlayer = 1;
 
       // Board setup:
@@ -475,8 +475,8 @@ describe('GameEngine chain capture with CaptureDirectionChoice integration', () 
     const boardManager = engineAny.boardManager as any;
     const gameState = engineAny.gameState as any;
 
-    // Ensure capture phase & correct player so RuleEngine allows capture.
-    gameState.currentPhase = 'capture';
+    // An initial jump with no previous move starts in movement (R093).
+    gameState.currentPhase = 'movement';
     gameState.currentPlayer = 1;
 
     // Board setup:

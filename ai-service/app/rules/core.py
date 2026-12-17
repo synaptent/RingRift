@@ -127,6 +127,29 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int) -> in
     return (total_spaces // num_players) + 1
 
 
+def get_state_territory_victory_minimum(state) -> int:
+    """Territory minimum for an existing game state.
+
+    Uses the state's ``territory_victory_minimum`` when it is set (TS-created
+    states always send it) and otherwise derives it from the board and the
+    number of players. Falling back to the legacy 2-player
+    ``territory_victory_threshold`` instead made 3-4 player games need about
+    half the board (33 of 64 on square8 instead of 22 or 17).
+    """
+    minimum = getattr(state, "territory_victory_minimum", None)
+    if isinstance(minimum, int):
+        return minimum
+    legacy = getattr(state, "territory_victory_threshold", None)
+    try:
+        derived = get_territory_victory_minimum(state.board.type, len(state.players))
+    except (KeyError, TypeError):
+        return legacy
+    # The legacy field is floor(N/2)+1, never below the derived minimum, so
+    # taking the smaller keeps deliberately lowered thresholds (custom or test
+    # states) and fixes 3-4 player games.
+    return min(derived, legacy) if isinstance(legacy, int) else derived
+
+
 def get_territory_victory_threshold(board_type: BoardType) -> int:
     """
     DEPRECATED: Use get_territory_victory_minimum() with num_players.
@@ -369,9 +392,26 @@ def infer_total_rings_in_play(
 
 
 def hash_game_state(state: GameState) -> str:
+    """Ordered fingerprint in TypeScript top-first order. See core.ts."""
+    active = state.game_status == GameStatus.ACTIVE
+    required = "-"
+    if active and state.current_phase == "movement":
+        required = state.must_move_from_stack_key or "-"
+    chain = "-"
+    if active and state.current_phase == "chain_capture" and state.chain_capture_state:
+        chain = state.chain_capture_state.current_position.to_key()
+    ordered = sorted(
+        f"{key}=" + ",".join(map(str, reversed(stack.rings)))
+        for key, stack in state.board.stacks.items()
+    )
+    cursor = f"rings-v2:{state.board_type.value}:{state.winner or 0}:{required}:{chain}"
+    return "#".join((legacy_game_fingerprint(state), cursor, "|".join(ordered)))
+
+
+def legacy_game_fingerprint(state: GameState) -> str:
     """
-    Canonical hash of a GameState used by tests and diagnostic tooling.
-    Mirrors core.ts:hashGameState
+    Read-only v1 format for interpreting archived evidence.
+    Mirrors core.ts:legacyFingerprintGameState
     """
     board_summary = summarize_board(state.board)
 
@@ -413,6 +453,12 @@ def hash_game_state(state: GameState) -> str:
     pending_line = "1" if getattr(state, "pending_line_reward_elimination", False) else "0"
 
     meta = f"{meta_player}:{meta_phase}:{game_status}:{pending_line}"
+    if (getattr(state, "rules_options", None) or {}).get("turnProtocol") == "explicit-v2":
+        evidence = "/".join(",".join(map(str, row)) for row in state.turn_evidence or [])
+        meta += f":v2:{state.lps_rounds_required}:{evidence}"
+        if (state.rules_options or {}).get("departureProtocol") == "r185-v1":
+            meta += ":r185:" + ",".join(f"{m.player}-{m.type.value}" for m in state.move_history
+                                         if m.type.value in ("resign", "timeout"))
 
     return "#".join(
         [

@@ -39,7 +39,17 @@ on:
       - 'src/client/sandbox/**'
       - 'scripts/selfplay-db-ts-replay.ts'
       # Python engine paths
-      - 'ai-service/app/game_engine.py'
+      - 'ai-service/app/game_engine/**'
+      - 'ai-service/archive/deprecated_ai/_game_engine_legacy.py'
+      - 'ai-service/app/board_manager.py'
+      - 'ai-service/app/db/replay_*.py'
+      - 'ai-service/app/db/validation.py'
+      - 'ai-service/tests/parity/**'
+      - 'ai-service/tests/test_ring_order_fingerprint.py'
+      - 'tests/fixtures/rules-parity/**'
+      - 'tests/scripts/generate_current_turn_reference.ts'
+      - 'src/shared/types/game.ts'
+      - 'src/shared/replay/**'
       - 'ai-service/app/rules/**'
       - 'ai-service/app/db/game_replay.py'
       - 'ai-service/app/models/core.py'
@@ -76,6 +86,16 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+
+      - name: Check full turn transitions and ordered state fingerprints
+        working-directory: ai-service
+        env:
+          PYTHONPATH: '.'
+          RINGRIFT_FORCE_CPU: '1'
+        run: |
+          python -m pytest -q tests/parity/test_full_turn_phase_sequence_parity.py tests/parity/test_hash_parity.py tests/test_ring_order_fingerprint.py
+          cd ..
+          node --import tsx tests/scripts/generate_current_turn_reference.ts --check
 
       # Generate canonical DB on-the-fly (gitignored, not stored in repo)
       # This ensures fresh games are tested and avoids stale DB issues

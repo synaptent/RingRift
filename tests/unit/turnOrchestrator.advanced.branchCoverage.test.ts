@@ -1,3 +1,4 @@
+import { addCornerClaim } from '../helpers/territoryChoices';
 /**
  * TurnOrchestrator advanced branch coverage tests
  *
@@ -136,6 +137,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
 
     it('handles skip_territory_processing move', () => {
       const state = createBaseState('territory_processing');
+      addCornerClaim(state);
       const move = createMove('skip_territory_processing', 1, { x: 0, y: 0 });
 
       const result = processTurn(state, move);
@@ -256,7 +258,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
         stackHeight: 4,
-        capHeight: 3,
+        capHeight: 4,
         controllingPlayer: 1,
         composition: [{ player: 1, count: 4 }],
         rings: [1, 1, 1, 1],
@@ -277,7 +279,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       const move = createMove(
         'continue_capture_segment',
         1,
-        { x: 6, y: 3 },
+        { x: 7, y: 3 },
         {
           from: { x: 3, y: 3 },
           captureTarget: { x: 5, y: 3 },
@@ -371,11 +373,11 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       const state = createBaseState('movement');
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
-        stackHeight: 3,
-        capHeight: 3,
+        stackHeight: 2,
+        capHeight: 2,
         controllingPlayer: 1,
-        composition: [{ player: 1, count: 3 }],
-        rings: [1, 1, 1],
+        composition: [{ player: 1, count: 2 }],
+        rings: [1, 1],
       });
       // Opponent stack that could be captured after movement
       state.board.stacks.set('6,3', {
@@ -461,6 +463,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
 
     it('handles territory processing decision asynchronously', async () => {
       const state = createBaseState('territory_processing');
+      addCornerClaim(state);
       const skipMove = createMove('skip_territory_processing', 1, { x: 0, y: 0 });
 
       const delegates = {
@@ -480,16 +483,16 @@ describe('TurnOrchestrator advanced branch coverage', () => {
   describe('chain capture continuation (lines 598, 649-670)', () => {
     it('triggers chain capture decision when capture allows continuation', () => {
       // Set up a capture scenario where the landing position can capture again
-      const state = createBaseState('capture');
+      const state = createBaseState('movement');
 
       // Player 1 has a tall stack at 3,3
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
-        stackHeight: 4,
-        capHeight: 4,
+        stackHeight: 1,
+        capHeight: 1,
         controllingPlayer: 1,
-        composition: [{ player: 1, count: 4 }],
-        rings: [1, 1, 1, 1],
+        composition: [{ player: 1, count: 1 }],
+        rings: [1],
       });
 
       // First capture target at 4,3 (opponent stack)
@@ -536,11 +539,11 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       // Stack at landing position from previous capture
       state.board.stacks.set('5,3', {
         position: { x: 5, y: 3 },
-        stackHeight: 5,
-        capHeight: 5,
+        stackHeight: 2,
+        capHeight: 2,
         controllingPlayer: 1,
-        composition: [{ player: 1, count: 5 }],
-        rings: [1, 1, 1, 1, 1],
+        composition: [{ player: 1, count: 2 }],
+        rings: [1, 1],
       });
 
       // Next capture target
@@ -616,9 +619,12 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       // Since we're already in line_processing, use a process_line move
       const moves = getValidMoves(state);
 
-      // Should have multiple process_line options
-      const processLineMoves = moves.filter((m) => m.type === 'process_line');
-      expect(processLineMoves.length).toBeGreaterThan(0);
+      // Both lines are 5 long (over the 4 required), so each is offered
+      // through its choose_line_option variants: collapse all, or one of the
+      // two 4-long segments.
+      const lineOptionMoves = moves.filter((m) => m.type === 'choose_line_option');
+      expect(lineOptionMoves.length).toBe(6);
+      expect(moves.filter((m) => m.type === 'process_line')).toHaveLength(0);
     });
 
     it('returns pending decision for multiple lines during processTurn', () => {
@@ -657,7 +663,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       const move = createMove(
         'move_stack',
         1,
-        { x: 6, y: 3 },
+        { x: 5, y: 3 },
         {
           from: { x: 7, y: 3 },
         }
@@ -703,7 +709,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       const move = createMove(
         'move_stack',
         1,
-        { x: 6, y: 3 },
+        { x: 5, y: 3 },
         {
           from: { x: 7, y: 3 },
         }
@@ -763,21 +769,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
         rings: [1, 1],
       });
 
-      const move = createMove(
-        'choose_territory_option',
-        1,
-        { x: 3, y: 3 },
-        {
-          disconnectedRegions: [
-            {
-              spaces: [{ x: 3, y: 3 }],
-              owner: 1,
-              markers: [],
-              area: 1,
-            },
-          ],
-        }
-      );
+      const move = addCornerClaim(state);
 
       const result = processTurn(state, move);
 
@@ -897,7 +889,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       const move = createMove(
         'move_stack',
         2,
-        { x: 6, y: 7 },
+        { x: 5, y: 7 },
         {
           from: { x: 7, y: 7 },
         }
@@ -924,7 +916,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
         rings: [1, 1],
       });
 
-      const move = createMove('move_stack', 1, { x: 4, y: 3 }, { from: { x: 3, y: 3 } });
+      const move = createMove('move_stack', 1, { x: 5, y: 3 }, { from: { x: 3, y: 3 } });
 
       let decisionCount = 0;
       const delegates = {
@@ -1003,11 +995,11 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       // Player 1 stack that will move
       state.board.stacks.set('2,3', {
         position: { x: 2, y: 3 },
-        stackHeight: 3,
-        capHeight: 3,
+        stackHeight: 2,
+        capHeight: 2,
         controllingPlayer: 1,
-        composition: [{ player: 1, count: 3 }],
-        rings: [1, 1, 1],
+        composition: [{ player: 1, count: 2 }],
+        rings: [1, 1],
       });
 
       // Opponent stack at 5,3 - will be capturable from landing at 4,3
@@ -1055,7 +1047,7 @@ describe('TurnOrchestrator advanced branch coverage', () => {
       const move = createMove(
         'move_stack',
         1,
-        { x: 6, y: 3 },
+        { x: 5, y: 3 },
         {
           from: { x: 7, y: 3 },
         }
@@ -1693,7 +1685,7 @@ describe('turnOrchestrator turn advancement', () => {
 
     const move: Move = {
       id: 'skip-terr',
-      type: 'skip_territory_processing',
+      type: 'no_territory_action',
       player: 1,
       to: { x: 0, y: 0 },
       timestamp: new Date(),
@@ -1742,7 +1734,7 @@ describe('turnOrchestrator turn advancement', () => {
 
     const move: Move = {
       id: 'skip-terr',
-      type: 'skip_territory_processing',
+      type: 'no_territory_action',
       player: 1,
       to: { x: 0, y: 0 },
       timestamp: new Date(),
@@ -1791,7 +1783,7 @@ describe('turnOrchestrator turn advancement', () => {
 
     const move: Move = {
       id: 'skip-terr',
-      type: 'skip_territory_processing',
+      type: 'no_territory_action',
       player: 1,
       to: { x: 0, y: 0 },
       timestamp: new Date(),
@@ -1838,7 +1830,7 @@ describe('turnOrchestrator turn advancement', () => {
 
     const move: Move = {
       id: 'skip-terr',
-      type: 'skip_territory_processing',
+      type: 'no_territory_action',
       player: 1,
       to: { x: 0, y: 0 },
       timestamp: new Date(),

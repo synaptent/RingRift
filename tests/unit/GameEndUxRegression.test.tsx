@@ -249,7 +249,7 @@ describe('GameEnd UX regression – VictoryModal & banners', () => {
 
     // LPS UX copy explains the concept without full canonical detail (per gameViewModels.ts)
     expect(text).toMatch(
-      /only player able to make real moves \(placements, movements, or captures\) for a full round of turns/i
+      /only player able to make real moves \(placements, movements, or captures\) for 3 consecutive full rounds of turns/i
     );
     expect(text).toMatch(
       /forced eliminations?, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings/i

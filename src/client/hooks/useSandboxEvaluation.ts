@@ -21,6 +21,7 @@
  * @module hooks/useSandboxEvaluation
  */
 
+import { apiPath } from '../utils/apiBase';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { PositionEvaluationPayload } from '../../shared/types/websocket';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
@@ -80,7 +81,7 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
     developerToolsEnabled,
     isInReplayMode = false,
     isViewingHistory = false,
-    evaluationEndpoint = '/api/games/sandbox/evaluate',
+    evaluationEndpoint = apiPath('/games/sandbox/evaluate'),
   } = options;
 
   // Derive game state from engine

@@ -111,6 +111,15 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
 
+      # Read-only pull request tokens cannot create or delete comments.
+      - name: Preserve pull request coverage
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: jest-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+
   ts-rules-engine:
     name: TS Rules Engine (rules-level)
     runs-on: ubuntu-latest
@@ -429,6 +438,12 @@ jobs:
           docker run --rm ringrift-ai-service:test \
             python -c "import sys, torch, torchvision; print('PYTHON', sys.version); print('TORCH', torch.__version__); print('TORCHVISION', torchvision.__version__)"
 
+      - name: Check the production AI contract and opening moves
+        run: |
+          docker run --rm -e RINGRIFT_FORCE_CPU=1 -e OMP_NUM_THREADS=1 -e PYTHONPATH=/app \
+            -v "$PWD/ai-service/scripts/check_playable_ladder.py:/tmp/check_playable_ladder.py:ro" \
+            ringrift-ai-service:test python /tmp/check_playable_ladder.py
+
   orchestrator-parity:
     name: Orchestrator Parity (TS orchestrator + Python contracts)
     runs-on: ubuntu-latest
@@ -515,6 +530,15 @@ jobs:
           python -m ruff check app/p2p app/distributed/gossip_sync.py app/distributed/unified_data_sync.py --select F401 --quiet
           python scripts/check_layer_violations.py
           python scripts/check_daemon_reference_integrity.py
+
+      - name: Verify published puzzle solutions and training split
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+          RINGRIFT_FORCE_CPU: '1'
+        run: |
+          python scripts/mine_chain_capture_puzzles.py --validate ../src/client/public/puzzles/hex8_2p_chain_capture.json
+          python -m pytest tests/unit/scripts/test_anchor_gauntlet.py tests/unit/training/test_val_split_by_game.py
 
       - name: Run bounded Python core suite
         working-directory: ai-service

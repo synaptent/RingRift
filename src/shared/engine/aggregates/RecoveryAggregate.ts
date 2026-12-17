@@ -38,7 +38,7 @@
  */
 
 import type { GameState, BoardState, Position, Move, LineInfo, RingStack } from '../../types/game';
-import { BOARD_CONFIGS, positionToString, stringToPosition } from '../../types/game';
+import { positionToString, stringToPosition } from '../../types/game';
 
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 import { isEligibleForRecovery, countBuriedRings } from '../playerStateHelpers';
@@ -833,6 +833,38 @@ export function applyRecoverySlide(
   const fromKey = positionToString(from);
   const toKey = positionToString(to);
 
+  const playerState = nextState.players.find((p) => p.playerNumber === player);
+
+  // RR-CANON-R060/R113. Both the strike and the recovery cost count toward
+  // the acting player's score and the global progress invariant.
+  function creditElimination(): void {
+    nextState.totalRingsEliminated = (nextState.totalRingsEliminated ?? 0) + 1;
+    board.eliminatedRings[player] = (board.eliminatedRings[player] ?? 0) + 1;
+    if (playerState) playerState.eliminatedRings++;
+  }
+
+  function payRecoveryCost(): number {
+    let count = 0;
+    for (const stackKey of extractionStacks) {
+      const stack = board.stacks.get(stackKey);
+      if (!stack) continue;
+      // TS stores the top ring first. Extract the bottommost matching ring.
+      const index = stack.rings.lastIndexOf(player);
+      if (index === -1) continue;
+      stack.rings.splice(index, 1);
+      stack.stackHeight--;
+      count++;
+      creditElimination();
+      if (!stack.rings.length) {
+        board.stacks.delete(stackKey);
+      } else {
+        stack.controllingPlayer = stack.rings[0];
+        stack.capHeight = calculateCapHeight(stack.rings);
+      }
+    }
+    return count;
+  }
+
   // Stack-strike recovery (v1, enabled by default).
   if (recoveryMode === 'stack_strike') {
     if (!isRecoveryStackStrikeV1Enabled()) {
@@ -851,13 +883,7 @@ export function applyRecoverySlide(
     attackedStack.rings.shift(); // rings[0] is top ring
     attackedStack.stackHeight--;
 
-    (nextState as GameState & { totalRingsEliminated?: number }).totalRingsEliminated =
-      ((nextState as GameState & { totalRingsEliminated?: number }).totalRingsEliminated || 0) + 1;
-    board.eliminatedRings[player] = (board.eliminatedRings[player] || 0) + 1;
-    const playerState = nextState.players.find((p) => p.playerNumber === player);
-    if (playerState) {
-      playerState.eliminatedRings++;
-    }
+    creditElimination();
 
     if (attackedStack.rings.length === 0) {
       board.stacks.delete(toKey);
@@ -866,30 +892,7 @@ export function applyRecoverySlide(
       attackedStack.capHeight = calculateCapHeight(attackedStack.rings);
     }
 
-    // 3. Extract buried ring(s) for recovery cost (same as fallback).
-    let extractionCount = 0;
-    for (const stackKey of extractionStacks) {
-      const stack = board.stacks.get(stackKey);
-      if (!stack) continue;
-
-      const ringIndex = stack.rings.lastIndexOf(player);
-      if (ringIndex === -1) continue;
-
-      stack.rings.splice(ringIndex, 1);
-      stack.stackHeight--;
-      extractionCount++;
-
-      if (playerState) {
-        playerState.eliminatedRings++;
-      }
-
-      if (stack.rings.length === 0) {
-        board.stacks.delete(stackKey);
-      } else {
-        stack.controllingPlayer = stack.rings[0];
-        stack.capHeight = calculateCapHeight(stack.rings);
-      }
-    }
+    const extractionCount = payRecoveryCost();
 
     return {
       nextState,
@@ -909,42 +912,8 @@ export function applyRecoverySlide(
     type: 'regular',
   });
 
-  // Get player state for updates
-  const playerState = nextState.players.find((p) => p.playerNumber === player);
-
-  // Check for fallback mode (RR-CANON-R112(b))
-  // Fallback mode: no line collapse, just marker move + ring extraction
   if (recoveryMode === 'fallback') {
-    // Extract 1 buried ring (fallback cost)
-    let extractionCount = 0;
-    for (const stackKey of extractionStacks) {
-      const stack = board.stacks.get(stackKey);
-      if (!stack) continue;
-
-      // Find and remove player's bottommost ring per RR-CANON-R113
-      // rings[0] is top, so lastIndexOf finds the bottommost occurrence
-      const ringIndex = stack.rings.lastIndexOf(player);
-      if (ringIndex === -1) continue;
-
-      // Remove the ring
-      stack.rings.splice(ringIndex, 1);
-      stack.stackHeight--;
-      extractionCount++;
-
-      // Update player's eliminated rings
-      if (playerState) {
-        playerState.eliminatedRings++;
-      }
-
-      // Update stack control if needed
-      if (stack.rings.length === 0) {
-        board.stacks.delete(stackKey);
-      } else {
-        // rings[0] is the top ring per game.ts convention
-        stack.controllingPlayer = stack.rings[0];
-        stack.capHeight = calculateCapHeight(stack.rings);
-      }
-    }
+    const extractionCount = payRecoveryCost();
 
     return {
       nextState,
@@ -958,7 +927,7 @@ export function applyRecoverySlide(
 
   // Line mode: detect and collapse the formed line
   const lineLength = getEffectiveLineLengthThreshold(board.type, nextState.players.length);
-  const formedLine = detectFormedLine(board, to, player);
+  const formedLine = detectFormedLine(board, to, player, lineLength);
   if (!formedLine || formedLine.length < lineLength) {
     throw new Error('Recovery slide did not form a valid line');
   }
@@ -996,41 +965,7 @@ export function applyRecoverySlide(
     playerState.territorySpaces += positionsToCollapse.length;
   }
 
-  // 4. Extract buried rings (self-elimination cost) - Option 1 only
-  //    Per RR-CANON-R113: Extract the bottommost ring from the chosen stack
-  let extractionCount = 0;
-  if (effectiveOption === 1) {
-    for (const stackKey of extractionStacks) {
-      const stack = board.stacks.get(stackKey);
-      if (!stack) continue;
-
-      // Find and remove player's bottommost ring per RR-CANON-R113
-      // rings[0] is top, so lastIndexOf finds the bottommost occurrence
-      const ringIndex = stack.rings.lastIndexOf(player);
-      if (ringIndex === -1) continue;
-
-      // Remove the ring
-      stack.rings.splice(ringIndex, 1);
-      stack.stackHeight--;
-      extractionCount++;
-
-      // Update player's eliminated rings
-      if (playerState) {
-        playerState.eliminatedRings++;
-      }
-
-      // Update stack control if needed
-      if (stack.rings.length === 0) {
-        // Stack is now empty, remove it
-        board.stacks.delete(stackKey);
-      } else {
-        // Update controlling player - rings[0] is the top ring per game.ts convention
-        stack.controllingPlayer = stack.rings[0];
-        // Recalculate cap height
-        stack.capHeight = calculateCapHeight(stack.rings);
-      }
-    }
-  }
+  const extractionCount = effectiveOption === 1 ? payRecoveryCost() : 0;
 
   return {
     nextState,
@@ -1344,13 +1279,20 @@ function getLineDirections(boardType: string): Position[] {
 /**
  * Detect the formed line at a position after marker placement.
  */
-function detectFormedLine(board: BoardState, position: Position, player: number): LineInfo | null {
+function detectFormedLine(
+  board: BoardState,
+  position: Position,
+  player: number,
+  minLength: number
+): LineInfo | null {
+  // minLength is the effective threshold (3 on square8/hex8 with 3-4 players).
+  // Using BOARD_CONFIGS' base length here rejected recovery slides that
+  // enumerateRecoverySlideTargets had offered ("did not form a valid line").
   const directions = getLineDirections(board.type);
-  const config = BOARD_CONFIGS[board.type];
 
   for (const direction of directions) {
     const positions = collectLinePositions(position, direction, player, board);
-    if (positions.length >= config.lineLength) {
+    if (positions.length >= minLength) {
       return {
         positions,
         player,
@@ -1417,7 +1359,75 @@ function cloneGameState(state: GameState): GameState {
       stacks: new Map([...state.board.stacks].map(([k, v]) => [k, { ...v, rings: [...v.rings] }])),
       markers: new Map([...state.board.markers].map(([k, v]) => [k, { ...v }])),
       collapsedSpaces: new Map(state.board.collapsedSpaces),
+      eliminatedRings: { ...state.board.eliminatedRings },
     },
     players: state.players.map((p) => ({ ...p })),
   };
+}
+
+/** All explicit R110–115 choices, including the right to skip recovery. */
+export function enumerateRecoveryMoves(state: GameState, player: number): Move[] {
+  const moveNumber = state.moveHistory.length + 1;
+  const recoveryMoves: Move[] = [];
+  if (isEligibleForRecovery(state, player)) {
+    // RR-CANON-R115: recovery-eligible players may explicitly skip recovery.
+    recoveryMoves.push({
+      id: `skip-recovery-${moveNumber}`,
+      type: 'skip_recovery',
+      player,
+      to: { x: 0, y: 0 }, // Sentinel
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber,
+    });
+
+    const recoveryTargets = enumerateExpandedRecoverySlideTargets(state, player);
+    const lineLength = getEffectiveLineLengthThreshold(state.board.type, state.players.length);
+    const payments = enumerateEligibleExtractionStacks(state.board, player);
+    for (const target of recoveryTargets) {
+      const { from, to, recoveryMode, linePositions } = target;
+      const id = `recovery-${recoveryMode}-${positionToString(from)}-${positionToString(to)}-${moveNumber}`;
+      const base = {
+        type: 'recovery_slide' as const,
+        player,
+        from,
+        to,
+        recoveryMode,
+        timestamp: new Date(),
+        thinkTime: 0,
+        moveNumber,
+      };
+
+      // R112: the free segment must contain the landing cell. A prefix of
+      // the formed line does not necessarily include it.
+      if (target.option2Available) {
+        for (let start = 0; start + lineLength <= linePositions.length; start++) {
+          const collapsePositions = linePositions.slice(start, start + lineLength);
+          if (!collapsePositions.some((p) => positionToString(p) === positionToString(to)))
+            continue;
+          recoveryMoves.push({
+            ...base,
+            id: `${id}-free-${start}`,
+            recoveryOption: 2,
+            collapsePositions,
+            extractionStacks: [],
+          });
+        }
+      }
+
+      // R113: each eligible stack represents a different board outcome.
+      for (const { positionKey } of payments) {
+        recoveryMoves.push({
+          ...base,
+          id: `${id}-pay-${positionKey}`,
+          ...(recoveryMode === 'line' && { recoveryOption: 1 as const }),
+          extractionStacks: [positionKey],
+        });
+      }
+    }
+  }
+
+  return state.mustMoveFromStackKey
+    ? recoveryMoves.filter((m) => m.from && positionToString(m.from) === state.mustMoveFromStackKey)
+    : recoveryMoves;
 }

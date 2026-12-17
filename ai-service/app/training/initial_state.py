@@ -60,6 +60,7 @@ def create_initial_state(
     # (mirrors TS BOARD_CONFIGS)
     from app.rules.core import (
         BOARD_CONFIGS,
+        get_territory_victory_minimum,
         get_territory_victory_threshold,
         get_victory_threshold,
     )
@@ -162,6 +163,7 @@ def create_initial_state(
         totalRingsEliminated=0,
         victoryThreshold=victory_threshold,
         territoryVictoryThreshold=territory_threshold,
+        territoryVictoryMinimum=get_territory_victory_minimum(board_type, num_players),
         chainCaptureState=None,
         mustMoveFromStackKey=None,
         rulesOptions=rules_options,

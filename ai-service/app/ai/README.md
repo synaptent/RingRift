@@ -275,7 +275,12 @@ Fast rule-based evaluation without neural networks.
 
 - `RINGRIFT_USE_FAST_TERRITORY=true` - NumPy territory (2x faster)
 - `RINGRIFT_USE_MOVE_CACHE=true` - Cache move generation
-- `RINGRIFT_USE_PARALLEL_EVAL=true` - Parallel evaluation
+- `RINGRIFT_USE_PARALLEL_EVAL` controls heuristic process workers. Leave it unset
+  for single-process evaluation on macOS and automatic selection on other
+  platforms. Use `false` in restricted environments. Only set `true` where
+  spawned workers can load PyTorch and open OpenMP shared memory. A native
+  worker crash disables the pool until service restart. Remaining candidates
+  use the same heuristic in the parent process.
 
 ### 6. EBMO Online Learner (`ebmo_online_learner.py`)
 
@@ -792,7 +797,7 @@ Production Model (models/canonical_*)
 ```bash
 export RINGRIFT_USE_FAST_TERRITORY=true       # 2x faster (default: true)
 export RINGRIFT_USE_MOVE_CACHE=true           # Cache moves (default: true)
-export RINGRIFT_USE_PARALLEL_EVAL=true        # Parallel eval (default: auto)
+export RINGRIFT_USE_PARALLEL_EVAL=false       # Single process for restricted shells
 export RINGRIFT_PARALLEL_MIN_MOVES=50         # Threshold for parallel
 ```
 

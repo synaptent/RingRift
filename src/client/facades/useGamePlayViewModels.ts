@@ -243,8 +243,8 @@ export function useGamePlayViewModels(
             ? 'Optional capture available'
             : 'Capture available from this stack',
           description: hasSkipCapture
-            ? 'You may jump over a neighbouring stack for an overtaking capture, or skip capture to continue this turn.'
-            : 'You may jump over a neighbouring stack for an overtaking capture from your last move.',
+            ? 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture, or skip capture to continue this turn.'
+            : 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture from your last move.',
           shortLabel: 'Capture opportunity',
           timeRemainingMs: null,
           showCountdown: false,

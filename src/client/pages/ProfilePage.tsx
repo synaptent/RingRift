@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { authApi, gameApi, userApi, type GameSummary } from '../services/api';
 import { User } from '../../shared/types/user';
-import { Game, GameResult } from '../../shared/types/game';
+import type { GameResult } from '../../shared/types/game';
 import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Button } from '../components/ui/Button';
@@ -18,8 +18,6 @@ import {
   RARITY_TEXT,
   type UnlockedAchievement,
 } from '../utils/achievements';
-
-type RecentGame = Game & { resultReason?: GameResult['reason'] };
 
 interface RatingHistoryEntry {
   date: string;
@@ -46,9 +44,10 @@ export default function ProfilePage() {
   useDocumentTitle('Profile');
   const { user: currentUser } = useAuth();
   const [profile, setProfile] = useState<User | null>(null);
-  const [recentGames, setRecentGames] = useState<RecentGame[]>([]);
+
   const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[]>([]);
   const [allGames, setAllGames] = useState<GameSummary[]>([]);
+  const recentGames = allGames.slice(0, 5);
   const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
   const [boardStats, setBoardStats] = useState<BoardStats[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -64,9 +63,9 @@ export default function ProfilePage() {
     try {
       setIsLoading(true);
       const userId = currentUser?.id;
-      const [userData, gamesData, statsData, userGamesData] = await Promise.all([
+      const [userData, statsData, userGamesData] = await Promise.all([
         authApi.getProfile(),
-        gameApi.getGames({ limit: 5 }).catch(() => ({ games: [] })),
+
         userApi.getStats().catch(() => ({ ratingHistory: [] })),
         userId
           ? gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => ({
@@ -79,7 +78,7 @@ export default function ProfilePage() {
             }),
       ]);
       setProfile(userData);
-      setRecentGames((gamesData.games ?? []) as RecentGame[]);
+
       setRatingHistory(statsData.ratingHistory ?? []);
 
       const completedGames = userGamesData.games ?? [];
@@ -361,8 +360,10 @@ export default function ProfilePage() {
         <div className="space-y-3">
           {recentGames.map((game) => {
             const isWinner = game.winnerId === profile.id;
-            const isDraw = game.status === 'completed' && !game.winnerId;
-            const reasonLabel = game.resultReason ? formatVictoryReason(game.resultReason) : null;
+            const isDraw = game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
+            const reasonLabel = game.resultReason
+              ? formatVictoryReason(game.resultReason as GameResult['reason'])
+              : null;
 
             return (
               <div

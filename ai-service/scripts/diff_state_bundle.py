@@ -5,59 +5,45 @@ import json
 from pathlib import Path
 from typing import Any
 
-from app.rules.serialization import deserialize_game_state
-from scripts import debug_ts_python_state_diff as dbg  # type: ignore
+
+def _players(state):
+    return {p["playerNumber"]: (p["eliminatedRings"], p["territorySpaces"], p["ringsInHand"]) for p in state["players"]}
 
 
-def _compute_structural_diffs_from_states(
-    py_state: Any,
-    ts_state: dict[str, Any],
-) -> tuple[bool, str]:
-    """Compute a concise structural diff summary between Python and TS states."""
-    players_py = dbg._summarize_players_py(py_state)  # type: ignore[attr-defined]
-    players_ts = dbg._summarize_players_ts(ts_state)  # type: ignore[attr-defined]
+def _board(state, reverse=False):
+    board = state["board"]
+    return {
+        "stacks": {
+            key: (
+                v["stackHeight"],
+                v["controllingPlayer"],
+                v["capHeight"],
+                tuple(reversed(v["rings"])) if reverse else tuple(v["rings"]),
+            )
+            for key, v in board["stacks"].items()
+        },
+        "markers": {key: v["player"] for key, v in board["markers"].items()},
+        "collapsed": board["collapsedSpaces"],
+    }
 
-    stacks_py = dbg._summarize_stacks_py(py_state)  # type: ignore[attr-defined]
-    stacks_ts = dbg._summarize_stacks_ts(ts_state)  # type: ignore[attr-defined]
 
-    collapsed_py = dbg._summarize_collapsed_py(py_state)  # type: ignore[attr-defined]
-    collapsed_ts = dbg._summarize_collapsed_ts(ts_state)  # type: ignore[attr-defined]
-
+def structural_diff(py_state, ts_state, *, python_ring_order="top_first"):
+    """Compare serialized bundles without normalizing away owners or buried rings."""
+    if python_ring_order not in ("top_first", "bottom_first"):
+        raise ValueError("unknown Python ring order")
+    left = _board(py_state, reverse=python_ring_order == "bottom_first")
+    right = _board(ts_state)
     reasons = []
-
-    if players_py != players_ts:
-        reasons.append("players(elim/territory/hand) differ")
-
-    if stacks_py != stacks_ts:
-        only_py = set(stacks_py.keys()) - set(stacks_ts.keys())
-        only_ts = set(stacks_ts.keys()) - set(stacks_py.keys())
-        mismatched = {
-            key for key in (set(stacks_py.keys()) & set(stacks_ts.keys())) if stacks_py[key] != stacks_ts[key]
-        }
-        if only_py:
-            reasons.append(f"{len(only_py)} stacks only in PY")
-        if only_ts:
-            reasons.append(f"{len(only_ts)} stacks only in TS")
-        if mismatched:
-            reasons.append(f"{len(mismatched)} stacks with differing (height,controller)")
-
-    if collapsed_py != collapsed_ts:
-        only_py_c = set(collapsed_py.keys()) - set(collapsed_ts.keys())
-        only_ts_c = set(collapsed_ts.keys()) - set(collapsed_py.keys())
-        mismatched_c = {
-            key
-            for key in (set(collapsed_py.keys()) & set(collapsed_ts.keys()))
-            if collapsed_py[key] != collapsed_ts[key]
-        }
-        if only_py_c:
-            reasons.append(f"{len(only_py_c)} collapsed cells only in PY")
-        if only_ts_c:
-            reasons.append(f"{len(only_ts_c)} collapsed cells only in TS")
-        if mismatched_c:
-            reasons.append(f"{len(mismatched_c)} collapsed cells with differing owners")
-
-    structural = bool(reasons)
-    return structural, "; ".join(reasons) if reasons else "no structural differences"
+    if _players(py_state) != _players(ts_state):
+        reasons.append("player counters differ")
+    if py_state["totalRingsEliminated"] != ts_state["totalRingsEliminated"]:
+        reasons.append("total eliminations differ")
+    for label, items in left.items():
+        other = right[label]
+        keys = sorted(k for k in items.keys() | other.keys() if items.get(k) != other.get(k))
+        if keys:
+            reasons.append(f"{label} differ at {len(keys)} cells, including {keys[:5]}")
+    return bool(reasons), "; ".join(reasons) or "no structural differences"
 
 
 def diff_state_from_bundle(bundle_path: Path, ts_k: int | None = None) -> None:
@@ -74,17 +60,9 @@ def diff_state_from_bundle(bundle_path: Path, ts_k: int | None = None) -> None:
     view_mode = bundle.get("view_mode")
     ts_event_metadata_all = bundle.get("ts_event_metadata") or {}
 
-    # Choose k: explicit argument wins, then diverged_at, then last k in ts_k_values.
     if ts_k is None:
-        if diverged_at > 0:
-            ts_k = diverged_at
-        elif ts_k_values:
-            try:
-                ts_k = int(ts_k_values[-1])
-            except (ValueError, TypeError, IndexError):
-                ts_k = 0
-        else:
-            ts_k = 0
+        # Step zero is the starting position, before any move.
+        ts_k = diverged_at if bundle.get("diverged_at") is not None else int((ts_k_values or [0])[-1])
 
     py_states = bundle.get("python_states") or {}
     ts_states = bundle.get("ts_states") or {}
@@ -115,50 +93,26 @@ def diff_state_from_bundle(bundle_path: Path, ts_k: int | None = None) -> None:
     print(f"available_ts_k_values: {ts_k_values}")
     print()
 
-    if py_raw is None:
-        print(f"No Python state recorded for ts_k={ts_k} in bundle.")
-        return
-    if ts_raw is None:
-        print(f"No TS state recorded for ts_k={ts_k} in bundle.")
-        return
+    if py_raw is None or ts_raw is None:
+        missing = "Python" if py_raw is None else "TS"
+        raise ValueError(f"No {missing} state recorded for ts_k={ts_k}")
 
-    # Reconstruct Python GameState from serialized JSON and run a concise diff.
-    py_state = deserialize_game_state(py_raw)
-    ts_state = ts_raw
-
-    print("Python state:")
-    print(f"  phase={py_state.current_phase} " f"player={py_state.current_player} " f"status={py_state.game_status}")
-    print(
-        f"  stacks={len(py_state.board.stacks)} "
-        f"collapsed={len(py_state.board.collapsed_spaces)} "
-        f"total_elims={py_state.total_rings_eliminated}"
+    for name, state in (("Python", py_raw), ("TS", ts_raw)):
+        board = state["board"]
+        print(
+            f"{name} phase={state['currentPhase']} player={state['currentPlayer']} "
+            f"status={state['gameStatus']} winner={state.get('winner')} "
+            f"stacks={len(board['stacks'])} collapsed={len(board['collapsedSpaces'])} "
+            f"total_elims={state['totalRingsEliminated']}"
+        )
+    # Bundles written before the explicit order tag retained Python storage order.
+    structural, reason = structural_diff(
+        py_raw, ts_raw, python_ring_order=bundle.get("python_ring_order", "bottom_first")
     )
-
-    print("\nTS state:")
-    ts_board = ts_state.get("board", {}) or {}
-    print(
-        f"  phase={ts_state.get('currentPhase')} "
-        f"player={ts_state.get('currentPlayer')} "
-        f"status={ts_state.get('gameStatus')}"
-    )
-    print(
-        f"  stacks={len(ts_board.get('stacks', {}) or {})} "
-        f"collapsed={len(ts_board.get('collapsedSpaces', {}) or {})} "
-        f"total_elims={ts_state.get('totalRingsEliminated')}"
-    )
-
-    structural, reason = _compute_structural_diffs_from_states(py_state, ts_state)
-
-    print("\n=== Concise structural diff summary ===")
-    print(f"  structural_diff={structural}")
-    print(f"  reason={reason}")
-
-    # For quick triage, also print player summaries and a small sample of key diffs.
-    players_py = dbg._summarize_players_py(py_state)  # type: ignore[attr-defined]
-    players_ts = dbg._summarize_players_ts(ts_state)  # type: ignore[attr-defined]
-    print("\nPlayers (PY vs TS):")
-    all_players = sorted(set(players_py) | set(players_ts))
-    for num in all_players:
+    print(f"structural_diff={structural}")
+    print(f"reason={reason}")
+    players_py, players_ts = _players(py_raw), _players(ts_raw)
+    for num in sorted(set(players_py) | set(players_ts)):
         print(f"  P{num}: PY={players_py.get(num)} TS={players_ts.get(num)}")
 
 

@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements.txt
+!scripts/
+!scripts/check_playable_ladder.py
+!app/
+!app/**
+!archive/
+!archive/deprecated_ai/
+!archive/deprecated_ai/**
+**/__pycache__
+**/*.pyc

@@ -41,23 +41,35 @@ from __future__ import annotations
 import logging
 import math
 import os
+import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 
+from .inference_evidence import checked_values, record_fallback
+from .legal_priors import project_policy
 from ..errors import ModelVersioningError
 from ..models import AIConfig, BoardType, GameState, Move
+from ..utils.torch_utils import cuda_tree_enabled
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from .base import BaseAI
 from .heuristic_ai import HeuristicAI
-from .neural_net import INVALID_MOVE_INDEX, NeuralNetAI
+from .multiplayer_value import mover_value_reference, root_value_from_mover_value
+from .neural_net import NeuralNetAI
+from .turn_budget import check_search_cancelled
 
 
 def _infer_num_players(game_state: GameState) -> int:
     """Infer number of active players from game state."""
     if hasattr(game_state, 'num_players'):
         return int(game_state.num_players)
+    # GameState has no num_players field; its players list is authoritative.
+    # (Counting marker owners returned 2 for every game until markers of a
+    # third player appeared.)
+    players_list = getattr(game_state, 'players', None)
+    if players_list:
+        return len(players_list)
     # Fallback: count players in markers/stacks
     if hasattr(game_state, 'board') and game_state.board:
         players = set()
@@ -73,6 +85,9 @@ if TYPE_CHECKING:
     from .tensor_gumbel_tree import GPUGumbelMCTS
 
 logger = logging.getLogger(__name__)
+
+# Cells per board, for the game-phase estimate in _get_adaptive_budget.
+_BOARD_CELLS = {"square8": 64, "square19": 361, "hex8": 61, "hexagonal": 469}
 
 # Environment variable controls for GPU acceleration
 _GPU_GUMBEL_DISABLE = os.environ.get("RINGRIFT_GPU_GUMBEL_DISABLE", "").lower() in (
@@ -131,12 +146,20 @@ class LeafEvaluationBuffer:
     def __len__(self) -> int:
         return len(self.pending)
 
-    def flush(self, value_head: int | None = None) -> list[tuple[int, int, float]]:
+    def flush(
+        self,
+        value_head: int | None = None,
+        num_players: int = 2,
+        reference: float = 0.0,
+    ) -> list[tuple[int, int, float]]:
         """Evaluate all pending states in batch.
 
         Args:
             value_head: If not None, indicates per-player value head is being used
                        (3+ player game), so perspective flipping should be skipped.
+            num_players: Player count; with ``reference`` it converts the
+                       side-to-move value to the root player's value
+                       (multiplayer_value.py; 2 players: negation).
 
         Returns:
             List of (action_idx, simulation_idx, value) tuples.
@@ -146,45 +169,41 @@ class LeafEvaluationBuffer:
             self.pending.clear()
             return result
 
-        # Extract states for batch evaluation
         states = [req.game_state for req in self.pending]
 
-        try:
+        def infer() -> list[float]:
             values, _ = self.neural_net.evaluate_batch(states, value_head=value_head)
-        except (RuntimeError, ValueError, AttributeError) as e:
-            error_msg = str(e).lower()
-            # Check if this is a CUDA error that might be recoverable
-            if "cuda" in error_msg or "device" in error_msg or "gpu" in error_msg:
-                try:
-                    from .gpu_batch import clear_gpu_memory, recover_cuda_device
-                    logger.warning(f"Batch evaluation CUDA error, attempting recovery: {e}")
-                    clear_gpu_memory()
-                    if recover_cuda_device():
-                        # Retry after recovery
-                        try:
-                            values, _ = self.neural_net.evaluate_batch(states, value_head=value_head)
-                        except Exception as retry_err:
-                            logger.warning(f"Retry after CUDA recovery failed: {retry_err}")
-                            values = [0.0] * len(states)
-                    else:
-                        values = [0.0] * len(states)
-                except ImportError:
-                    logger.warning(f"Batch evaluation failed (no recovery available): {e}")
-                    values = [0.0] * len(states)
-            else:
-                logger.warning(f"Batch evaluation failed: {e}")
-                values = [0.0] * len(states)
+            return checked_values(values, len(states))
 
-        # Build result with perspective flipping.
-        # For 2-player games (value_head is None), flip for opponent perspective.
-        # For 3+ player games (value_head is set), the value is already from
-        # our perspective via the value_head selection, so no flip is needed.
+        try:
+            try:
+                values = infer()
+            except RuntimeError as exc:
+                if not any(key in str(exc).lower() for key in ("cuda", "device", "gpu")):
+                    raise
+                from .gpu_batch import clear_gpu_memory, recover_cuda_device
+
+                clear_gpu_memory()
+                if not recover_cuda_device():
+                    raise
+                values = infer()
+        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, IndexError) as exc:
+            # A missing observation is neutral in root coordinates. Applying
+            # the multiplayer reference to a fake mover score would bias it.
+            record_fallback()
+            logger.warning("Batch leaf evaluation failed: %s", exc)
+            results = [(r.action_idx, r.simulation_idx, 0.0) for r in self.pending]
+            self.pending.clear()
+            return results
+
         use_multiplayer_heads = value_head is not None
         results = []
         for i, req in enumerate(self.pending):
-            value = float(values[i]) if i < len(values) else 0.0
-            if req.is_opponent_perspective and not use_multiplayer_heads:
-                value = -value
+            value = values[i]
+            if not use_multiplayer_heads:
+                value = root_value_from_mover_value(
+                    value, not req.is_opponent_perspective, num_players, reference
+                )
             results.append((req.action_idx, req.simulation_idx, value))
 
         self.pending.clear()
@@ -245,6 +264,8 @@ class GumbelMCTSAI(BaseAI):
         super().__init__(player_number, config)
 
         self.board_type = board_type
+        # 3-4 player value reference for the CPU search (multiplayer_value.py)
+        self._mp_value_ref: float = 0.0
 
         # Gumbel MCTS parameters
         self.num_sampled_actions = config.gumbel_num_sampled_actions or 16
@@ -328,11 +349,7 @@ class GumbelMCTSAI(BaseAI):
         if cfg_gpu_tree is not None:
             self._use_gpu_tree: bool = cfg_gpu_tree
         else:
-            try:
-                import torch
-                self._use_gpu_tree = torch.cuda.is_available()
-            except ImportError:
-                self._use_gpu_tree = False
+            self._use_gpu_tree = cuda_tree_enabled()
         self._gpu_gumbel_mcts: "GPUGumbelMCTS | None" = None  # Lazy initialized
 
         if self._use_gpu_tree:
@@ -340,6 +357,19 @@ class GumbelMCTSAI(BaseAI):
                 f"GumbelMCTSAI(player={player_number}): GPU tree mode enabled "
                 f"(target 10-20x speedup)"
             )
+
+    def _begin_mp_search(self, game_state: GameState) -> None:
+        """Set the 3-4 player value reference (multiplayer_value.py)."""
+        self._mp_value_ref = 0.0
+        if (
+            self.neural_net is None
+            or _infer_num_players(game_state) <= 2
+            or self._get_value_head(game_state) is not None
+        ):
+            return
+        self._mp_value_ref = mover_value_reference(
+            self.neural_net.evaluate_batch, game_state
+        )
 
     def _get_value_head(self, game_state: GameState) -> int | None:
         """Get the value head index for multi-player games.
@@ -352,13 +382,33 @@ class GumbelMCTSAI(BaseAI):
             Player index (0-indexed) for 3+ player games, None for 2-player games.
         """
         num_players = _infer_num_players(game_state)
-        nn_supports_mp = (
+        # Per-seat value columns are only meaningful for networks trained
+        # with the multi-player value loss. The production 3-4 player
+        # networks are trained like the 2-player ones (column 0 = value for
+        # the side to move; the other columns stay ~0), so reading column
+        # (seat - 1) judged every position as even for seats 2-4 and read
+        # seat 1's value without the perspective flip. Use column 0 with the
+        # flip unless the network says its per-seat columns were trained.
+        nn_has_trained_seat_columns = bool(
             self.neural_net is not None
-            and getattr(self.neural_net, "num_players", 4) >= 2
+            and getattr(self.neural_net, "per_player_value_heads_trained", False)
         )
-        if nn_supports_mp and num_players > 2:
+        if nn_has_trained_seat_columns and num_players > 2:
             return self.player_number - 1  # Convert to 0-indexed
         return None
+
+    def _own_turn_number(self, game_state: GameState) -> int:
+        """Completed turns per player so far (one turn = one player's run of moves)."""
+        history = getattr(game_state, "move_history", None) or []
+        turns = 0
+        last = None
+        for move in history:
+            player = getattr(move, "player", None)
+            if player != last:
+                turns += 1
+                last = player
+        num_players = max(1, len(getattr(game_state, "players", None) or []) or 2)
+        return turns // num_players
 
     def _get_adaptive_budget(self, game_state: GameState) -> int:
         """Get adaptive simulation budget based on game phase.
@@ -381,16 +431,16 @@ class GumbelMCTSAI(BaseAI):
         # Production game play should configure budget=800+ for quality.
         base_budget = max(self.simulation_budget, 64)
 
-        # Estimate move number from game state or AI's own move count
-        move_number = getattr(game_state, 'move_count', None) or self.move_count
+        # This player's turn number, from the game's own history. GameState
+        # has no move_count, and the server builds a new AI for every move,
+        # so the AI's own move counter was always 0 there and every move got
+        # the "very early game" half budget.
+        move_number = max(self._own_turn_number(game_state), self.move_count)
 
-        # Also factor in board occupancy for better phase estimation
-        board_size = 64  # default
-        if hasattr(game_state, 'board') and game_state.board:
-            if hasattr(game_state.board, 'width') and hasattr(game_state.board, 'height'):
-                board_size = game_state.board.width * game_state.board.height
-            elif hasattr(game_state.board, 'cells'):
-                board_size = len(game_state.board.cells)
+        # Board cell count (BoardState has no width/height/cells, so this
+        # was always the 64-cell default).
+        board_type = getattr(getattr(game_state, "board", None), "type", None)
+        board_size = _BOARD_CELLS.get(getattr(board_type, "value", board_type), 64)
 
         # Early game: fewer sims needed (positions are simpler)
         # Scale thresholds by board size (larger boards = longer games)
@@ -420,10 +470,18 @@ class GumbelMCTSAI(BaseAI):
         # Only create if blending or fallback is enabled
         if self._heuristic_blend_alpha is not None or self._heuristic_fallback_enabled:
             try:
-                # Use light mode for faster heuristic evaluation in hybrid mode
+                # Light mode (Tier 0-1 features) by default. "full" adds the
+                # Tier-2 line/vulnerability/territory features the MCTS levels
+                # evaluate with; it costs ~0.3 ms against ~0.05 ms, small next
+                # to a tree simulation (~5-10 ms, mostly move generation).
+                # Env RINGRIFT_GUMBEL_HEURISTIC=full.
                 from copy import copy
                 heuristic_config = copy(self.config)
-                heuristic_config.heuristic_eval_mode = "light"
+                heuristic_config.heuristic_eval_mode = (
+                    "full"
+                    if os.environ.get("RINGRIFT_GUMBEL_HEURISTIC", "light").strip().lower() == "full"
+                    else "light"
+                )
                 self._heuristic_ai = HeuristicAI(self.player_number, heuristic_config)
                 logger.debug(
                     f"GumbelMCTSAI: initialized heuristic evaluator for hybrid eval "
@@ -542,6 +600,14 @@ class GumbelMCTSAI(BaseAI):
         """
         return math.tanh(raw_score / _HEURISTIC_NORMALIZATION_SCALE)
 
+    def _heuristic_root_value(self, state: GameState) -> float:
+        """Hand-written evaluation of ``state`` from this AI's seat, in [-1, 1]."""
+        heuristic_ai = self._ensure_heuristic_evaluator()
+        if heuristic_ai is None:
+            return 0.0
+        heuristic_ai.player_number = self.player_number
+        return self._normalize_heuristic_score(heuristic_ai.evaluate_position(state))
+
     def _evaluate_leaf_hybrid(
         self,
         mstate: MutableGameState,
@@ -559,18 +625,14 @@ class GumbelMCTSAI(BaseAI):
         Returns:
             Value estimate in [-1, 1] from the root player's perspective.
         """
-        sim_state = mstate.to_immutable()
-        num_players = _infer_num_players(sim_state)
-
-        # For 3+ players with per-player value heads, we get the value directly
-        # from our player's perspective, so no negation is needed.
-        use_multiplayer_heads = (
-            num_players > 2
-            and self.neural_net is not None
-            and getattr(self.neural_net, "num_players", 4) >= num_players
+        return self._evaluate_hybrid_state(
+            mstate.to_immutable(), is_opponent_perspective, self._mp_value_ref
         )
 
-        # Try NN evaluation first
+    def _evaluate_hybrid_state(
+        self, sim_state: GameState, is_opponent_perspective: bool, reference: float
+    ) -> float:
+        """Convert only mover values. Hand-written scores already use our seat."""
         nn_value: float | None = None
         if self.neural_net is not None:
             try:
@@ -578,12 +640,16 @@ class GumbelMCTSAI(BaseAI):
                 values, _ = self.neural_net.evaluate_batch(
                     [sim_state], value_head=value_head
                 )
-                if values:
-                    nn_value = float(values[0])
-            except (RuntimeError, ValueError, AttributeError) as e:
-                logger.debug(f"GumbelMCTSAI: NN evaluation failed: {e}")
+                nn_value = checked_values(values, 1)[0]
+                if value_head is None:
+                    nn_value = root_value_from_mover_value(
+                        nn_value, not is_opponent_perspective,
+                        _infer_num_players(sim_state), reference,
+                    )
+            except (RuntimeError, ValueError, AttributeError, IndexError, TypeError) as e:
+                record_fallback()
+                logger.debug("GumbelMCTSAI: NN evaluation failed: %s", e)
 
-        # Compute heuristic value if needed for blending or fallback
         heuristic_value: float | None = None
         need_heuristic = (
             self._heuristic_blend_alpha is not None or
@@ -620,12 +686,6 @@ class GumbelMCTSAI(BaseAI):
             # No evaluation available
             value = 0.0
 
-        # For 2-player games, flip value for opponent perspective.
-        # For 3+ player games with per-player value heads, the value is already
-        # from our perspective (via value_head selection), so no flip needed.
-        if is_opponent_perspective and not use_multiplayer_heads:
-            value = -value
-
         return value
 
     def select_move(self, game_state: GameState) -> Move | None:
@@ -637,6 +697,10 @@ class GumbelMCTSAI(BaseAI):
         Returns:
             Selected move or None if no valid moves.
         """
+        # Forced, empty and swap decisions do not run a fresh search.
+        check_search_cancelled()
+        self._last_search_stats = None
+        self._last_search_actions = []
         valid_moves = self.get_valid_moves(game_state)
 
         if not valid_moves:
@@ -652,11 +716,88 @@ class GumbelMCTSAI(BaseAI):
             self.move_count += 1
             return swap_move
 
-        # Run Gumbel MCTS
-        best_move = self._gumbel_mcts_search(game_state, valid_moves)
+        # Run Gumbel MCTS, sized to the configured think time (see
+        # _time_filled_budget): fixed budgets used only 5-10% of each level's
+        # stated time and made levels 9 and 10 identical on square8.
+        configured_budget = self.simulation_budget
+        key = self._time_fill_key(game_state)
+        budget = self._time_filled_budget(key, configured_budget)
+        sims_this_move = budget if self._use_gpu_tree else None
+        t0 = time.perf_counter()
+        try:
+            self.simulation_budget = budget
+            if sims_this_move is None:
+                sims_this_move = self._get_adaptive_budget(game_state)
+            best_move = self._gumbel_mcts_search(game_state, valid_moves)
+        finally:
+            self.simulation_budget = configured_budget
+        if self._use_gpu_tree and self._last_search_stats is not None:
+            # Reply mode may exhaust legal continuations or stop at the last
+            # complete phase. Dividing by a target overstates throughput and
+            # inflates the next request. Keep the actual limit in telemetry.
+            self._last_search_stats["effective_budget"] = max(budget, 64)
+            sims_this_move = self._last_search_stats.get("total_simulations")
+        self._record_time_per_sim(key, time.perf_counter() - t0, sims_this_move)
 
         self.move_count += 1
         return best_move
+
+    # Seconds per simulation, shared by all instances in the process, keyed by
+    # board, player count and search mode (AIs are often built per request).
+    _SECONDS_PER_SIM: ClassVar[dict[tuple, float]] = {}
+
+    def _time_fill_key(self, game_state: GameState) -> tuple:
+        board_type = getattr(game_state, "board_type", None)
+        # The cost of a simulation depends on the search below the root and
+        # the root width, which can differ per instance (the per-instance
+        # overrides) within one process; keep their estimates apart.
+        env = os.environ.get
+        return (
+            getattr(board_type, "value", board_type),
+            len(getattr(game_state, "players", []) or []),
+            bool(self._use_gpu_tree),
+            getattr(self.config, "gpu_tree_eval_mode", None),
+            self.neural_net is not None,
+            str(
+                getattr(self, "_gpu_tree_search_mode", None)
+                or env("RINGRIFT_GUMBEL_TREE_SEARCH", "reply")
+            ).strip().lower(),
+            env("RINGRIFT_GUMBEL_ROOT_WIDTH", "fixed").strip().lower(),
+        )
+
+    def _time_filled_budget(self, key: tuple, configured_budget: int) -> int:
+        """Simulations that fit in ~80% of think_time, never below the
+        configured budget. Off with RINGRIFT_GUMBEL_FILL_TIME=0; the cap is
+        RINGRIFT_GUMBEL_MAX_SIMS (default 16384)."""
+        think_ms = getattr(self.config, "think_time", None)
+        if not think_ms or think_ms <= 0:
+            return configured_budget
+        if os.environ.get("RINGRIFT_GUMBEL_FILL_TIME", "1").strip().lower() in ("0", "false", "no", "off"):
+            return configured_budget
+        per_sim = self._SECONDS_PER_SIM.get(key)
+        if not per_sim or per_sim <= 0:
+            return configured_budget
+        try:
+            cap = int(os.environ.get("RINGRIFT_GUMBEL_MAX_SIMS", "16384"))
+        except ValueError:
+            cap = 16384
+        target = int(0.8 * (think_ms / 1000.0) / per_sim)
+        return max(configured_budget, min(target, max(cap, configured_budget)))
+
+    def _record_time_per_sim(self, key: tuple, elapsed_s: float, sims: int | None) -> None:
+        if not sims or sims <= 0 or elapsed_s <= 0:
+            return
+        sample = elapsed_s / sims
+        old = self._SECONDS_PER_SIM.get(key)
+        # Lean towards the larger of old and new so one quick move (a
+        # cached policy, an early-game position) cannot inflate the next
+        # budget far past the clock.
+        if old is None:
+            self._SECONDS_PER_SIM[key] = sample
+        elif sample >= old:
+            self._SECONDS_PER_SIM[key] = 0.5 * old + 0.5 * sample
+        else:
+            self._SECONDS_PER_SIM[key] = 0.8 * old + 0.2 * sample
 
     def _gumbel_mcts_search(
         self,
@@ -676,10 +817,19 @@ class GumbelMCTSAI(BaseAI):
         if self._use_gpu_tree:
             try:
                 return self._gumbel_mcts_search_gpu_tree(game_state, valid_moves)
-            except (RuntimeError, ValueError, AttributeError, ModelVersioningError):
+            except (
+                RuntimeError,
+                ValueError,
+                AttributeError,
+                AssertionError,
+                ModelVersioningError,
+            ):
                 # Use logger.exception() for safe exception logging (avoids __str__ crash)
+                record_fallback("search_backend_failed")
                 logger.exception("GPU tree search failed, falling back to CPU")
                 # Fall through to CPU implementation
+
+        self._begin_mp_search(game_state)
 
         # Get policy logits from neural network
         policy_logits = self._get_policy_logits(game_state, valid_moves)
@@ -741,14 +891,39 @@ class GumbelMCTSAI(BaseAI):
                 max_actions=min(256, len(valid_moves) * 2),
                 max_rollout_depth=10,
                 eval_mode=eval_mode,  # "heuristic", "nn", or "hybrid"
-                device="cuda" if self._gpu_available else "cpu",
+                # The tensor tree only targets CUDA. On Apple silicon
+                # _gpu_available is True via MPS, and asking for "cuda" there
+                # raised "Torch not compiled with CUDA enabled", failing every
+                # D8-D10 request on Macs. Run on the CPU unless CUDA exists.
+                device="cuda" if cuda_tree_enabled() else "cpu",
+                # Root Dirichlet noise is for self-play exploration only.
+                use_root_noise=bool(self.self_play),
             )
+            # Per-instance override of the search below the root ("reply" or
+            # "tree"); the default comes from RINGRIFT_GUMBEL_TREE_SEARCH.
+            search_mode = getattr(self, "_gpu_tree_search_mode", None)
+            if search_mode:
+                gpu_config.search_mode = str(search_mode)
+            prior_mode = getattr(self, "_gpu_tree_prior_mode", None)
+            if prior_mode:
+                gpu_config.prior_mode = str(prior_mode)
+            if self.self_play:
+                # Self-play keeps the Gumbel noise in the ranks: its policy
+                # targets rely on it (RINGRIFT_GUMBEL_RANK_NOISE is for play).
+                gpu_config.rank_noise = True
             self._gpu_gumbel_mcts = GPUGumbelMCTS(gpu_config)
+            # Heuristic leaf values from this AI's seat (same evaluation as
+            # the CPU path and minimax), used outside eval_mode "nn".
+            self._gpu_gumbel_mcts.heuristic_fn = self._heuristic_root_value
             logger.info(
                 f"GumbelMCTSAI: initialized GPU tree search "
                 f"(budget={gpu_config.simulation_budget}, eval_mode={eval_mode}, "
                 f"device={gpu_config.device})"
             )
+
+        # The searcher is built once; keep its budget in step with this
+        # move's (time-filled) budget rather than the first move's.
+        self._gpu_gumbel_mcts.config.simulation_budget = max(self.simulation_budget, 64)
 
         # Run GPU tree search with rich statistics for training
         best_move, policy_dict, search_stats = self._gpu_gumbel_mcts.search_with_stats(
@@ -806,33 +981,19 @@ class GumbelMCTSAI(BaseAI):
                 [game_state], value_head=value_head
             )
 
-            if policy.size == 0:
-                return np.zeros(len(valid_moves))
+            if policy is None or len(policy) != 1:
+                raise ValueError("missing or mismatched root policy")
+            prior = project_policy(policy[0], valid_moves, game_state.board, self.neural_net)
+            policy_logits = prior.logits()
 
-            policy_vec = policy[0]
-
-            logits = []
-            for move in valid_moves:
-                idx = self.neural_net.encode_move(move, game_state.board)
-                if idx != INVALID_MOVE_INDEX and 0 <= idx < len(policy_vec):
-                    # Convert probability to logit (log-odds)
-                    prob = max(float(policy_vec[idx]), 1e-10)
-                    logit = np.log(prob)
-                else:
-                    logit = -10.0  # Low logit for unrecognized moves
-
-                logits.append(logit)
-
-            policy_logits = np.array(logits, dtype=np.float32)
-
-            # Apply Dirichlet noise for self-play exploration at root
             policy_logits = self._apply_dirichlet_noise(
                 policy_logits, self.board_type
             )
 
             return policy_logits
 
-        except (RuntimeError, ValueError, AttributeError) as e:
+        except (RuntimeError, ValueError, TypeError, IndexError, AttributeError) as e:
+            record_fallback()
             logger.warning(f"GumbelMCTSAI: policy evaluation failed ({e})")
             return np.zeros(len(valid_moves))
 
@@ -949,25 +1110,21 @@ class GumbelMCTSAI(BaseAI):
         if self.neural_net is None:
             # Fallback to sequential if no neural network
             for action in actions:
+                check_search_cancelled()
                 value_sum = self._simulate_action(game_state, action.move, sims_per_action)
                 action.visit_count += sims_per_action
                 action.total_value += value_sum
             return
 
         # Collect all states that need neural network evaluation
-        # Format: (action_idx, sim_state, needs_flip)
+        # Format: (action_idx, sim_state, opponent_to_move)
         evaluation_requests: list[tuple[int, GameState, bool]] = []
         terminal_values: dict[int, list[float]] = {i: [] for i in range(len(actions))}
 
-        # Check if we're using per-player value heads (3+ players)
         num_players = _infer_num_players(game_state)
-        use_multiplayer_heads = (
-            num_players > 2
-            and self.neural_net is not None
-            and getattr(self.neural_net, "num_players", 4) >= num_players
-        )
 
         for action_idx, action in enumerate(actions):
+            check_search_cancelled()
             mstate = MutableGameState.from_immutable(game_state)
             undo = mstate.make_move(action.move)
             sim_state = mstate.to_immutable()
@@ -985,12 +1142,8 @@ class GumbelMCTSAI(BaseAI):
                     terminal_values[action_idx].append(value)
                 else:
                     # Non-terminal - add to batch
-                    # needs_flip only applies for 2-player games
-                    needs_flip = (
-                        not use_multiplayer_heads
-                        and sim_state.current_player != self.player_number
-                    )
-                    evaluation_requests.append((action_idx, sim_state, needs_flip))
+                    opponent_to_move = sim_state.current_player != self.player_number
+                    evaluation_requests.append((action_idx, sim_state, opponent_to_move))
 
             mstate.unmake_move(undo)
 
@@ -1012,6 +1165,7 @@ class GumbelMCTSAI(BaseAI):
             value_head = self._get_value_head(states[0]) if states else None
 
             for i in range(0, len(states), batch_size):
+                check_search_cancelled()
                 batch_states = states[i:i + batch_size]
                 try:
                     values, _ = self.neural_net.evaluate_batch(
@@ -1044,13 +1198,15 @@ class GumbelMCTSAI(BaseAI):
             if self._shadow_validate and len(evaluation_requests) > 0:
                 self._shadow_validate_batch(evaluation_requests, all_values)
 
-            # Aggregate values back to actions
-            # For 2-player games, flip value if it's the opponent's turn.
-            # For 3+ player games with per-player value heads, no flip needed.
-            for i, (action_idx, _, needs_flip) in enumerate(evaluation_requests):
+            # Aggregate values back to actions, as the root player's value
+            # (2 players: negated when the opponent is to move; a per-seat
+            # head is already the root player's value).
+            for i, (action_idx, _, opponent_to_move) in enumerate(evaluation_requests):
                 value = all_values[i] if i < len(all_values) else 0.0
-                if needs_flip:
-                    value = -value
+                if value_head is None:
+                    value = root_value_from_mover_value(
+                        value, not opponent_to_move, num_players, self._mp_value_ref
+                    )
                 actions[action_idx].visit_count += 1
                 actions[action_idx].total_value += value
 
@@ -1081,6 +1237,7 @@ class GumbelMCTSAI(BaseAI):
 
         sample_rate = 0.05  # Check 5% of batch
         for i, (action_idx, state, needs_flip) in enumerate(requests):
+            check_search_cancelled()
             if random.random() > sample_rate:
                 continue
 
@@ -1413,6 +1570,7 @@ class GumbelMCTSAI(BaseAI):
 
             # Use tree-based search for proper MCTS exploration
             for action in remaining:
+                check_search_cancelled()
                 value_sum = self._simulate_action(
                     game_state, action.move, sims_per_action
                 )
@@ -1499,6 +1657,7 @@ class GumbelMCTSAI(BaseAI):
 
                 # Run simulations, collecting leaf states
                 for sim_idx in range(sims_per_action):
+                    check_search_cancelled()
                     sim_mstate = MutableGameState.from_immutable(mstate.to_immutable())
                     leaf_state, is_terminal, terminal_value, is_opponent = (
                         self._collect_leaf_state(sim_mstate)
@@ -1519,7 +1678,11 @@ class GumbelMCTSAI(BaseAI):
 
             # Phase 2: Batch evaluate all collected leaf states
             if len(eval_buffer) > 0:
-                results = eval_buffer.flush(value_head)
+                results = eval_buffer.flush(
+                    value_head,
+                    num_players=_infer_num_players(game_state),
+                    reference=self._mp_value_ref,
+                )
                 for a_idx, s_idx, value in results:
                     action_values[a_idx].append(value)
 
@@ -1641,6 +1804,7 @@ class GumbelMCTSAI(BaseAI):
 
         # Run tree simulations
         for _ in range(num_sims):
+            check_search_cancelled()
             # Clone state for each simulation (tree simulation modifies state)
             sim_mstate = MutableGameState.from_immutable(mstate.to_immutable())
             value = self._run_tree_simulation(sim_mstate, root, max_depth=10)
@@ -1674,14 +1838,13 @@ class GumbelMCTSAI(BaseAI):
         node = root
         depth = 0
 
-        # Check if using multiplayer value heads (3+ players)
-        sim_state = mstate.to_immutable()
-        num_players = _infer_num_players(sim_state)
-        use_multiplayer_heads = (
-            num_players > 2
-            and self.neural_net is not None
-            and getattr(self.neural_net, "num_players", 4) >= num_players
-        )
+        # Leaf values are the root player's values (see _evaluate_leaf_hybrid)
+        # and are stored unflipped in every node; the side choosing at a node
+        # maximises (root player) or minimises (opponent) them in
+        # _select_puct_move. Two-player values used to be negated at every
+        # change of turn on the way up, so a node held the root player's
+        # value when it was the leaf and the opponent's when it was not, and
+        # the opponent's choices maximised the root player's value.
 
         # Selection phase - traverse tree until leaf
         while depth < max_depth and not mstate.is_game_over():
@@ -1712,7 +1875,7 @@ class GumbelMCTSAI(BaseAI):
                 break
             else:
                 # Selection - pick best child by PUCT
-                best_move = self._select_puct_move(node, valid_moves)
+                best_move = self._select_puct_move(node, valid_moves, root_frame=True)
                 undo = mstate.make_move(best_move)
 
                 child = node.children.get(str(best_move))
@@ -1739,24 +1902,14 @@ class GumbelMCTSAI(BaseAI):
             is_opponent = mstate.current_player != self.player_number
             value = self._evaluate_leaf_hybrid(mstate, is_opponent)
 
-        # Backpropagation - update all nodes in path
-        current_value = value
+        # Backpropagation - every node keeps the root player's value. The
+        # root's own count feeds the exploration term of its children.
         for child_node, undo in reversed(path):
             child_node.visit_count += 1
-            child_node.total_value += current_value
-
-            # For 2-player games, flip value for opponent nodes.
-            # For 3+ player games with per-player value heads, the value is already
-            # from our perspective, so no flip is needed during backpropagation.
-            if not use_multiplayer_heads:
-                if child_node.parent and (
-                    child_node.to_move_is_root
-                    != getattr(child_node.parent, "to_move_is_root", True)
-                ):
-                    current_value = -current_value
-
-            # Unmake move
+            child_node.total_value += value
             mstate.unmake_move(undo)
+        root.visit_count += 1
+        root.total_value += value
 
         return value
 
@@ -1764,12 +1917,17 @@ class GumbelMCTSAI(BaseAI):
         self,
         node: GumbelNode,
         valid_moves: list[Move],
+        root_frame: bool = False,
     ) -> Move:
         """Select move using PUCT formula.
 
         Args:
             node: Current node with children.
             valid_moves: Valid moves from current position.
+            root_frame: Children store the root player's value (what
+                _run_tree_simulation backs up): the root player maximises it
+                and an opponent minimises it. False keeps the old reading
+                (flip by the child's side to move) for other callers.
 
         Returns:
             Best move according to PUCT.
@@ -1782,8 +1940,12 @@ class GumbelMCTSAI(BaseAI):
                 return float("inf")  # Prefer unexplored
 
             q = child.mean_value
+            if root_frame:
+                # The side choosing here is the one to move at ``node``.
+                if not getattr(node, "to_move_is_root", True):
+                    q = -q
             # Flip Q for opponent nodes
-            if not child.to_move_is_root:
+            elif not child.to_move_is_root:
                 q = -q
 
             # Use adaptive c_puct based on game phase (Dec 2025)
@@ -1813,47 +1975,10 @@ class GumbelMCTSAI(BaseAI):
             return 0.0
 
         # Try NN evaluation first
-        nn_value: float | None = None
-        if self.neural_net is not None:
-            try:
-                value_head = self._get_value_head(game_state)
-                values, _ = self.neural_net.evaluate_batch(
-                    [game_state], value_head=value_head
-                )
-                nn_value = values[0] if values else None
-            except (RuntimeError, ValueError, IndexError, AttributeError):
-                pass
-
-        # Compute heuristic value if needed
-        heuristic_value: float | None = None
-        need_heuristic = (
-            self._heuristic_blend_alpha is not None or
-            (nn_value is None and self._heuristic_fallback_enabled)
+        # Standalone scores must not inherit a previous search's root baseline.
+        return self._evaluate_hybrid_state(
+            game_state, game_state.current_player != self.player_number, 0.0
         )
-
-        if need_heuristic:
-            heuristic_ai = self._ensure_heuristic_evaluator()
-            if heuristic_ai is not None:
-                try:
-                    heuristic_ai.player_number = self.player_number
-                    raw_score = heuristic_ai.evaluate_position(game_state)
-                    heuristic_value = self._normalize_heuristic_score(raw_score)
-                except (RuntimeError, ValueError, AttributeError):
-                    pass
-
-        # Compute final value
-        if nn_value is not None and heuristic_value is not None:
-            alpha = (
-                self._heuristic_blend_alpha
-                if self._heuristic_blend_alpha is not None
-                else 1.0
-            )
-            return alpha * nn_value + (1.0 - alpha) * heuristic_value
-        elif nn_value is not None:
-            return nn_value
-        elif heuristic_value is not None:
-            return heuristic_value
-        return 0.0
 
     def reset_for_new_game(self, *, rng_seed: int | None = None) -> None:
         """Reset state for a new game.

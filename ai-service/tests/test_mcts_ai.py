@@ -49,6 +49,8 @@ import pytest
 import torch
 
 from app.ai.mcts_ai import MCTSAI, MCTSNodeLite
+from app.ai.mcts_tree import _move_key
+from app.training.initial_state import create_initial_state
 from app.models import (
     AIConfig,
     BoardState,
@@ -87,133 +89,60 @@ pytestmark = [
 
 class TestMCTSAI(unittest.TestCase):
     def setUp(self):
-        self.config = AIConfig(difficulty=5, think_time=1000, randomness=0.1)
+        self.config = AIConfig(difficulty=7, think_time=25, randomness=0, use_neural_net=False)
         self.ai = MCTSAI(player_number=1, config=self.config)
-
-        self.game_state = GameState(
-            id="test-game",
-            boardType=BoardType.SQUARE8,
-            board=BoardState(
-                type=BoardType.SQUARE8,
-                size=8,
-                stacks={},
-                markers={},
-                collapsedSpaces={},
-                eliminatedRings={}
-            ),
-            players=[],
-            currentPhase=GamePhase.MOVEMENT,
-            currentPlayer=1,
-            moveHistory=[],
-            timeControl=TimeControl(
-                initialTime=600, increment=0, type="blitz"
-            ),
-            gameStatus=GameStatus.ACTIVE,
-            createdAt=datetime.now(),
-            lastMoveAt=datetime.now(),
-            isRated=False,
-            maxPlayers=2,
-            totalRingsInPlay=36,
-            totalRingsEliminated=0,
-            victoryThreshold=18,  # RR-CANON-R061: ringsPerPlayer
-            territoryVictoryThreshold=33,
-            chainCaptureState=None,
-        )
+        self.ai._pending_nnue_policy_init = False
+        self.ai.nnue_policy_model = None
+        self.game_state = create_initial_state(BoardType.SQUARE8, 2)
 
     @pytest.mark.timeout(MCTS_TEST_TIMEOUT)
-    @patch('app.game_engine.GameEngine.get_valid_moves')
-    def test_select_move_returns_move(self, mock_get_valid_moves):
-        mock_move = MagicMock()
-        mock_move.type = "move"
-        mock_get_valid_moves.return_value = [mock_move]
-
-        # Mock neural net to avoid actual inference or fallback to heuristic
-        self.ai.neural_net = MagicMock()
-        # Return enough values for the batch
-        self.ai.neural_net.evaluate_batch.side_effect = lambda states: (
-            [0.5] * len(states), [[1.0]] * len(states)
-        )
-        self.ai.neural_net.encode_move.return_value = 0
-
+    def test_select_move_returns_move(self):
+        legal = self.ai.get_valid_moves(self.game_state)
+        self.assertGreater(len(legal), 1)
         move = self.ai.select_move(self.game_state)
-
         self.assertIsNotNone(move)
-        self.assertEqual(move, mock_move)
+        self.assertIn(_move_key(move), {_move_key(m) for m in legal})
 
     @pytest.mark.timeout(MCTS_TEST_TIMEOUT)
-    @patch('app.game_engine.GameEngine.get_valid_moves')
-    def test_select_move_no_valid_moves(self, mock_get_valid_moves):
-        mock_get_valid_moves.return_value = []
-        move = self.ai.select_move(self.game_state)
-        self.assertIsNone(move)
+    def test_select_move_no_valid_moves(self):
+        # An active empty movement phase has an explicit bookkeeping move.
+        # Exercise the actual no-moves branch at the rules adapter boundary.
+        with patch.object(self.ai.rules_engine, "get_valid_moves", return_value=[]):
+            self.assertIsNone(self.ai.select_move(self.game_state))
 
     @pytest.mark.timeout(MCTS_TEST_TIMEOUT)
-    @patch('app.game_engine.GameEngine.get_valid_moves')
-    def test_select_move_uses_hex_network_for_hex_board(
-        self,
-        mock_get_valid_moves,
-    ):
-        """Hex boards should exercise the hex NN path without error.
+    def test_select_move_uses_hex_network_for_hex_board(self):
+        # A forced move correctly bypasses search. Use real branching positions
+        # and check that inference runs on the exact board geometry.
+        class HexModel(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.ones(1))
+                self.shapes = []
 
-        This test mocks out the neural network, hex encoder, and rules
-        engine move generation sufficiently to ensure that MCTSAI's
-        hex-specific evaluation branch can be executed in a controlled
-        way. It does not assert on search quality, only that the wiring
-        is sound and a move is returned.
-        """
-        # Configure the board as canonical hex (size=13, radius=12).
-        self.game_state.board.type = BoardType.HEXAGONAL
-        self.game_state.board.size = 13
+            def forward(self, x, globals_vec, hex_mask=None):
+                self.shapes.append(tuple(x.shape[-2:]))
+                return torch.zeros(len(x), 1), torch.zeros(len(x), 1)
 
-        # Keep the search very small for test speed.
-        self.ai.config.think_time = 10  # milliseconds
-
-        # Force legacy path for this test to ensure hex_model is exercised
-        self.ai.use_incremental_search = False
-
-        # Single mocked move that is always legal.
-        mock_move = MagicMock()
-        mock_move.type = "move_stack"
-        mock_move.to = MagicMock()
-        mock_move.to.x = 0
-        mock_move.to.y = 0
-        mock_get_valid_moves.return_value = [mock_move]
-
-        # Mock out the shared NeuralNetAI encoder.
-        self.ai.neural_net = MagicMock()
-        self.ai.neural_net._extract_features.return_value = (
-            np.zeros((10, 21, 21), dtype=np.float32),
-            np.zeros((10,), dtype=np.float32),
-        )
-        # Mock evaluate_batch for the incremental search path
-        self.ai.neural_net.evaluate_batch.side_effect = lambda states: (
-            [0.5] * len(states), [[1.0]] * len(states)
-        )
-        # Mock encode_move to return integer
-        self.ai.neural_net.encode_move.return_value = 0
-
-        # Hex encoder: always map moves to index 0 in the (small) policy
-        # vector returned by the fake hex model.
-        self.ai.hex_encoder = MagicMock()
-        self.ai.hex_encoder.encode_move.return_value = 0  # Must be int
-
-        # Fake hex model that returns zero values and a single-logit policy
-        # vector per state. This keeps the shapes valid while avoiding any
-        # dependency on real model weights.
-        def fake_hex_model(x, globals_vec, hex_mask=None):
-            batch = x.shape[0]
-            values = torch.zeros((batch, 1))
-            logits = torch.zeros((batch, 1))
-            return values, logits
-
-        self.ai.hex_model = MagicMock(side_effect=fake_hex_model)
-
-        move = self.ai.select_move(self.game_state)
-
-        self.assertIsNotNone(move)
-        self.assertEqual(move, mock_move)
-        # Ensure that the hex model path was exercised.
-        self.assertTrue(self.ai.hex_model.called)
+        for board in (BoardType.HEX8, BoardType.HEXAGONAL):
+            with self.subTest(board=board):
+                state = create_initial_state(board, 2)
+                size = state.board.size
+                self.ai.neural_net = MagicMock()
+                self.ai.neural_net._extract_features.return_value = (
+                    np.zeros((40, size, size), dtype=np.float32),
+                    np.zeros(20, dtype=np.float32),
+                )
+                self.ai.hex_encoder = MagicMock()
+                self.ai.hex_encoder.encode_move.return_value = 0
+                model = HexModel()
+                self.ai.hex_model = model
+                legal = self.ai.get_valid_moves(state)
+                self.assertGreater(len(legal), 1)
+                move = self.ai.select_move(state)
+                self.assertIsNotNone(move)
+                self.assertIn(_move_key(move), {_move_key(m) for m in legal})
+                self.assertEqual(set(model.shapes), {(size, size)})
 
 
 class TestMCTSNodeLite(unittest.TestCase):
@@ -322,6 +251,8 @@ class TestMCTSIncrementalSearch(unittest.TestCase):
 
     def setUp(self):
         self.config = AIConfig(difficulty=5, think_time=100, randomness=0.0)
+        # This class tests the make/unmake path, which is no longer the default.
+        self.config.use_incremental_search = True
 
         # Create a game state with some stacks to enable movement
         stacks = {
@@ -383,10 +314,10 @@ class TestMCTSIncrementalSearch(unittest.TestCase):
         )
 
     @pytest.mark.timeout(MCTS_TEST_TIMEOUT)
-    def test_incremental_search_enabled_by_default(self):
-        """Test that incremental search is enabled by default."""
-        ai = MCTSAI(player_number=1, config=self.config)
-        self.assertTrue(ai.use_incremental_search)
+    def test_incremental_search_disabled_by_default(self):
+        """Unset -> real-rules search (make/unmake lost equal-time matches)."""
+        ai = MCTSAI(player_number=1, config=AIConfig(difficulty=5, think_time=100, randomness=0.0))
+        self.assertFalse(ai.use_incremental_search)
 
     @pytest.mark.timeout(MCTS_TEST_TIMEOUT)
     def test_incremental_search_can_be_disabled(self):
@@ -450,6 +381,7 @@ class TestMCTSIncrementalSearch(unittest.TestCase):
         """
         # Test incremental path configuration
         config_incr = AIConfig(difficulty=5, think_time=50, randomness=0.0)
+        config_incr.use_incremental_search = True
         ai_incr = MCTSAI(player_number=1, config=config_incr)
         self.assertTrue(ai_incr.use_incremental_search)
         self.assertIsNone(ai_incr.last_root_lite)  # Incremental uses last_root_lite

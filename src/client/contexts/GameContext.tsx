@@ -28,6 +28,7 @@ import type {
   ChatMessageServerPayload,
   ChatMessagePersisted,
   ChatHistoryPayload,
+  AIFallbackMeta,
   DecisionAutoResolvedMeta,
   DecisionPhaseTimeoutWarningPayload,
   RematchRequestPayload,
@@ -90,6 +91,9 @@ interface GameContextType {
   lastHeartbeatAt: number | null;
   /** Summary of the most recently auto-resolved decision, if any, for the latest update. */
   decisionAutoResolved: DecisionAutoResolvedMeta | null;
+  /** Set while the latest AI move came from a weaker engine than its level promises. */
+  aiFallback: AIFallbackMeta | null;
+  respondToAIFallback: (offerId: string, action: 'local' | 'retry') => void;
   /**
    * Optional payload for an in-progress decision-phase timeout warning, if the
    * server has indicated that a pending decision is approaching auto-resolution.
@@ -201,12 +205,15 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
   const [choiceDeadline, setChoiceDeadline] = useState<number | null>(null);
   const [victoryState, setVictoryState] = useState<GameResult | null>(null);
+  const receivedChat = useRef(new Set<string>());
+  const legacyMirror = useRef<ChatMessagePersisted | null>(null);
   const [chatMessages, setChatMessages] = useState<{ sender: string; text: string }[]>([]);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number | null>(null);
   const [decisionAutoResolved, setDecisionAutoResolved] = useState<DecisionAutoResolvedMeta | null>(
     null
   );
+  const [aiFallback, setAiFallback] = useState<AIFallbackMeta | null>(null);
   const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
     useState<DecisionPhaseTimeoutWarningPayload | null>(null);
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
@@ -256,6 +263,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         // Each fresh game_state diff summary replaces any prior auto-resolve
         // metadata and clears outstanding timeout warnings.
         setDecisionAutoResolved(data.meta?.diffSummary?.decisionAutoResolved ?? null);
+        setAiFallback(data.meta?.aiFallback ?? null);
         setDecisionPhaseTimeoutWarning(null);
       },
       onGameOver: (payload: GameOverMessage) => {
@@ -294,6 +302,20 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         });
       },
       onChatMessage: (payload: ChatMessageServerPayload) => {
+        const mirror = legacyMirror.current;
+        legacyMirror.current = null;
+        if (payload.id) {
+          if (receivedChat.current.has(payload.id)) return;
+          receivedChat.current.add(payload.id);
+        } else if (
+          mirror &&
+          mirror.username === payload.sender &&
+          mirror.message === payload.text &&
+          mirror.createdAt === payload.timestamp
+        ) {
+          // Pre-ID servers mirror a persisted line immediately with the exact same timestamp.
+          return;
+        }
         setChatMessages((prev) => [...prev, { sender: payload.sender, text: payload.text }]);
       },
       onError: (payload: WebSocketErrorPayload | unknown) => {
@@ -375,34 +397,20 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setDecisionPhaseTimeoutWarning(null);
       },
       onChatMessagePersisted: (payload: ChatMessagePersisted) => {
-        // Prefer persisted messages over legacy chat_message when both are emitted.
-        // The server emits both for backward compatibility; we dedupe here by
-        // checking if we already have a message with this sender+text recently.
-        setChatMessages((prev) => {
-          const isDuplicate = prev.some(
-            (m) =>
-              m.sender === payload.username &&
-              m.text === payload.message &&
-              prev.indexOf(m) >= prev.length - 3 // Only check recent messages
-          );
-          if (isDuplicate) return prev;
-          return [...prev, { sender: payload.username, text: payload.message }];
-        });
+        legacyMirror.current = payload;
+        if (receivedChat.current.has(payload.id)) return;
+        receivedChat.current.add(payload.id);
+        setChatMessages((prev) => [...prev, { sender: payload.username, text: payload.message }]);
       },
       onChatHistory: (payload: ChatHistoryPayload) => {
-        // Prepend historical messages to the chat, avoiding duplicates
-        const historicalMessages = payload.messages.map((m) => ({
-          sender: m.username,
-          text: m.message,
-        }));
-        setChatMessages((prev) => {
-          // Only add messages that aren't already present
-          const existingKeys = new Set(prev.map((m) => `${m.sender}:${m.text}`));
-          const newMessages = historicalMessages.filter(
-            (m) => !existingKeys.has(`${m.sender}:${m.text}`)
-          );
-          return [...newMessages, ...prev];
-        });
+        const fresh = payload.messages
+          .filter((m) => {
+            if (receivedChat.current.has(m.id)) return false;
+            receivedChat.current.add(m.id);
+            return true;
+          })
+          .map((m) => ({ sender: m.username, text: m.message }));
+        if (fresh.length) setChatMessages((prev) => [...fresh, ...prev]);
       },
       onRematchRequested: (payload: RematchRequestPayload) => {
         setPendingRematchRequest(payload);
@@ -479,10 +487,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setPendingChoice(null);
     setChoiceDeadline(null);
     setVictoryState(null);
+    receivedChat.current.clear();
+    legacyMirror.current = null;
     setChatMessages([]);
     setConnectionStatus('disconnected');
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
+    setAiFallback(null);
     setDecisionPhaseTimeoutWarning(null);
     setPendingRematchRequest(null);
     setRematchGameId(null);
@@ -500,8 +511,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // Tear down any existing connection state.
-      disconnect();
+      // A retry for this game preserves chat, the board and evaluation history.
+      if (gameIdRef.current !== targetGameId) disconnect();
 
       setIsConnecting(true);
       setError(null);
@@ -574,7 +585,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       // captureTarget, recoveryOption, etc.) and override auto-generated fields
       const move: Move = {
         ...partialMove,
-        id: '',
+        id:
+          partialMove.type === 'recovery_slide' &&
+          'id' in partialMove &&
+          typeof partialMove.id === 'string'
+            ? partialMove.id
+            : '',
         timestamp: new Date(),
         thinkTime: 0,
         moveNumber: (gameState?.moveHistory.length ?? 0) + 1,
@@ -660,6 +676,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     connectionStatus,
     lastHeartbeatAt,
     decisionAutoResolved,
+    aiFallback,
+    respondToAIFallback: (id, action) => connectionRef.current?.respondToAIFallback(id, action),
     decisionPhaseTimeoutWarning,
     pendingRematchRequest,
     requestRematch,

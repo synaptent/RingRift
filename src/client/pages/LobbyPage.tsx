@@ -1,7 +1,10 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { AILevelAvailability } from '../components/AILevelAvailability';
+import { CopyInviteLinkButton } from '../components/CopyInviteLinkButton';
+import { useAuth } from '../contexts/AuthContext';
+import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { io, Socket } from 'socket.io-client';
+import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi } from '../services/api';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -9,10 +12,12 @@ import { Button } from '../components/ui/Button';
 import { Dialog } from '../components/ui/Dialog';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Select } from '../components/ui/Select';
-import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
-import { readEnv } from '../../shared/utils/envFlags';
 import { extractErrorMessage } from '../utils/errorReporting';
-import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/difficultyUx';
+import {
+  DIFFICULTY_DESCRIPTORS,
+  getDifficultyDescriptor,
+  calibrationLevels,
+} from '../utils/difficultyUx';
 import {
   sendDifficultyCalibrationEvent,
   storeDifficultyCalibrationSession,
@@ -21,7 +26,9 @@ import { useMatchmaking } from '../hooks/useMatchmaking';
 import { QueueStatus } from '../components/QueueStatus';
 import { AIQuickPlayPanel, AIQuickPlayOption } from '../components/AIQuickPlayPanel';
 import { AIPersonaPicker, personasFeatureEnabled } from '../components/AIPersonaPicker';
-import { getDifficultyAiType, type PersonaId } from '../config/aiQuickPlay';
+import { useGameLaunch } from '../hooks/useGameLaunch';
+import { prepareAIRequest } from '../utils/aiOpponent';
+import { type PersonaId } from '../config/aiQuickPlay';
 
 interface FormState {
   boardType: BoardType;
@@ -33,8 +40,6 @@ interface FormState {
   increment: number;
   aiCount: number;
   aiDifficulty: number;
-  aiMode: 'local_heuristic' | 'service';
-  aiType: 'random' | 'heuristic' | 'minimax' | 'mcts';
   /** When true, create a canonical Square-8 2-player calibration game vs AI. */
   isCalibrationGame: boolean;
   /** Enable pie rule (swap sides) for 2-player games. Off by default. */
@@ -61,93 +66,60 @@ const defaultForm: FormState = {
   increment: 0,
   aiCount: 1,
   aiDifficulty: 5,
-  aiMode: 'service',
-  aiType: 'heuristic',
   isCalibrationGame: false,
   pieRuleEnabled: false,
 };
 
-function getSocketBaseUrl(): string {
-  const wsUrl = readEnv('VITE_WS_URL');
-  if (wsUrl) return wsUrl.replace(/\/$/, '');
+const boardNames: Record<BoardType, string> = {
+  square8: '8x8',
+  square19: '19x19',
+  hex8: 'Hex 8',
+  hexagonal: 'Hexagonal',
+};
 
-  const apiUrl = readEnv('VITE_API_URL');
-  if (apiUrl) {
-    const base = apiUrl.replace(/\/?api\/?$/, '');
-    return base.replace(/\/$/, '');
+function reservedSeats(game: Game) {
+  // Waiting rows store configuration. Older rows encode it as a JSON string.
+  try {
+    const config = typeof game.gameState === 'string' ? JSON.parse(game.gameState) : game.gameState;
+    const count = config?.aiOpponents?.count;
+    return Number.isInteger(count) && count > 0 && count < game.maxPlayers ? count : 0;
+  } catch {
+    return 0;
   }
-
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    const origin = window.location.origin;
-    if (origin.startsWith('http://localhost:5173') || origin.startsWith('https://localhost:5173')) {
-      return 'http://localhost:3000';
-    }
-    return origin;
-  }
-
-  return 'http://localhost:3000';
-}
-
-function CopyInviteLinkButton({ inviteCode }: { inviteCode: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = useCallback(async () => {
-    const url = `${window.location.origin}/join/${inviteCode}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Fallback for non-HTTPS contexts
-      const textArea = document.createElement('textarea');
-      textArea.value = url;
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textArea);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  }, [inviteCode]);
-
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      onClick={handleCopy}
-      title="Copy invite link to clipboard"
-    >
-      {copied ? 'Copied!' : 'Copy Invite Link'}
-    </Button>
-  );
 }
 
 function GameCard({
   game,
   onJoin,
   onSpectate,
+  onReturn,
   onCancel,
   currentUserId,
 }: {
   game: Game;
   onJoin: (gameId: string) => void;
   onSpectate: (gameId: string) => void;
+  onReturn: (gameId: string) => void;
   onCancel: (gameId: string) => void;
   currentUserId: string;
 }) {
-  const isCreator = game.player1?.id === currentUserId;
-  const playerCount = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-    Boolean
-  ).length;
+  const isCreator = (game.player1?.id ?? game.player1Id) === currentUserId;
+  const humanIds = [
+    game.player1Id ?? game.player1?.id,
+    game.player2Id ?? game.player2?.id,
+    game.player3Id ?? game.player3?.id,
+    game.player4Id ?? game.player4?.id,
+  ].filter(Boolean);
+  const seated = isCreator || humanIds.includes(currentUserId);
+  const playerCount = humanIds.length + reservedSeats(game);
   const isFull = playerCount >= game.maxPlayers;
-  const canJoin = !isCreator && !isFull && game.status === 'waiting';
+  const canJoin = !seated && !isFull && game.status === 'waiting';
 
   return (
     <div className="bg-slate-800/70 rounded-xl shadow-md p-4 hover:shadow-lg transition-all border border-slate-700 hover:border-emerald-500/50">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <h4 className="font-semibold text-white">
+          <h4 className="font-semibold text-white break-all">
             {`${game.player1?.username || 'Unknown'}'s Game`}
           </h4>
           {game.isRated && (
@@ -170,15 +142,7 @@ function GameCard({
       <div className="grid grid-cols-2 gap-2 text-sm text-slate-400 mb-3">
         <div>
           <span className="font-medium text-slate-300">Board:</span>{' '}
-          <span className="text-slate-400">
-            {game.boardType === 'square8'
-              ? '8x8'
-              : game.boardType === 'square19'
-                ? '19x19'
-                : game.boardType === 'hex8'
-                  ? 'Hex 8'
-                  : 'Hexagonal'}
-          </span>
+          <span className="text-slate-400">{boardNames[game.boardType]}</span>
         </div>
         {game.timeControl && (
           <div>
@@ -194,14 +158,19 @@ function GameCard({
         </div>
       </div>
 
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
+        {seated && (
+          <Button type="button" size="sm" onClick={() => onReturn(game.id)}>
+            Return to game
+          </Button>
+        )}
         {canJoin && (
           <Button type="button" className="flex-1" onClick={() => onJoin(game.id)}>
             Join Game
           </Button>
         )}
 
-        {isFull && game.status === 'waiting' && (
+        {!seated && isFull && game.status === 'waiting' && (
           <Button
             type="button"
             variant="secondary"
@@ -213,9 +182,9 @@ function GameCard({
           </Button>
         )}
 
-        {isCreator && game.status === 'waiting' && (
+        {seated && game.status === 'waiting' && (
           <Button type="button" variant="danger" size="sm" onClick={() => onCancel(game.id)}>
-            Cancel
+            {isCreator && humanIds.length === 1 ? 'Cancel' : 'Leave game'}
           </Button>
         )}
 
@@ -223,15 +192,17 @@ function GameCard({
           <CopyInviteLinkButton inviteCode={game.inviteCode} />
         )}
 
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          onClick={() => onSpectate(game.id)}
-          title="Watch this game"
-        >
-          👁️ Watch
-        </Button>
+        {!seated && game.allowSpectators && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onSpectate(game.id)}
+            title="Watch this game"
+          >
+            👁️ Watch
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -492,6 +463,7 @@ function sortGames(games: Game[], sortBy: SortOption): Game[] {
 }
 
 export default function LobbyPage() {
+  const launch = useGameLaunch();
   useDocumentTitle(
     'Lobby',
     'Create or join live multiplayer RingRift games. Play rated matches on square and hexagonal boards.'
@@ -500,16 +472,16 @@ export default function LobbyPage() {
   const [form, setForm] = useState<FormState>(defaultForm);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [availableGames, setAvailableGames] = useState<Game[]>([]);
-  const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [filters, setFilters] = useState<LobbyFilters>({});
   const [sortBy, setSortBy] = useState<SortOption>('created');
   const [showDifficultyInfo, setShowDifficultyInfo] = useState(false);
   const difficultyInfoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
-  const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
-  const [currentUserId, setCurrentUserId] = useState<string>('');
+  const { user } = useAuth();
+  const currentUserId = user?.id ?? '';
+  const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
+    useLobbyGames(currentUserId);
   const [showFindMatchForm, setShowFindMatchForm] = useState(false);
   const [matchmakingBoardType, setMatchmakingBoardType] = useState<BoardType>('square8');
   // C2 persona selection applied to AI quick-play games. Single persona
@@ -524,6 +496,7 @@ export default function LobbyPage() {
     searchCriteria,
     matchFound,
     error: matchmakingError,
+    isConnecting: connectingToQueue,
     joinQueue,
     leaveQueue,
   } = useMatchmaking();
@@ -533,116 +506,26 @@ export default function LobbyPage() {
     getDifficultyDescriptor(5) ??
     DIFFICULTY_DESCRIPTORS.find((d) => d.id === 5);
 
-  const _difficultyOptions = form.isCalibrationGame
-    ? DIFFICULTY_DESCRIPTORS.filter((d) => d.id === 2 || d.id === 4 || d.id === 6 || d.id === 8)
-    : DIFFICULTY_DESCRIPTORS; // Reserved for future difficulty selection UI
-
-  // Get current user ID
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        setCurrentUserId(payload.userId || '');
-      } catch (e) {
-        console.error('Failed to parse token:', e);
-      }
-    }
-  }, []);
-
-  // Initial fetch
-  useEffect(() => {
-    fetchAvailableGames();
-  }, []);
-
-  // WebSocket real-time updates
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-
-    const baseUrl = getSocketBaseUrl();
-    const socket = io(baseUrl, {
-      transports: ['websocket', 'polling'],
-      auth: { token },
-    }) as Socket<ServerToClientEvents, ClientToServerEvents>;
-
-    socketRef.current = socket;
-
-    socket.on('connect', () => {
-      socket.emit('lobby:subscribe');
-    });
-
-    socket.on('lobby:game_created', (game: Game) => {
-      setAvailableGames((prev) => [game, ...prev]);
-    });
-
-    socket.on(
-      'lobby:game_joined',
-      ({ gameId, playerCount: _playerCount }: { gameId: string; playerCount: number }) => {
-        setAvailableGames((prev) =>
-          prev.map((g) => {
-            if (g.id === gameId) {
-              // Update player count (simplified - in production would refetch full game data)
-              return { ...g };
-            }
-            return g;
-          })
-        );
-      }
-    );
-
-    socket.on('lobby:game_started', ({ gameId }: { gameId: string }) => {
-      setAvailableGames((prev) => prev.filter((g) => g.id !== gameId));
-    });
-
-    socket.on('lobby:game_cancelled', ({ gameId }: { gameId: string }) => {
-      setAvailableGames((prev) => prev.filter((g) => g.id !== gameId));
-    });
-
-    socket.on('connect_error', (err) => {
-      console.error('Lobby socket error:', err);
-    });
-
-    return () => {
-      if (socketRef.current) {
-        socketRef.current.emit('lobby:unsubscribe');
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-    };
-  }, []);
-
-  const fetchAvailableGames = async () => {
-    try {
-      setIsLoadingGames(true);
-      const response = await gameApi.getAvailableGames();
-      setAvailableGames(response.games);
-    } catch (err) {
-      console.error('Failed to fetch games:', err);
-    } finally {
-      setIsLoadingGames(false);
-    }
-  };
+  const hasAI = form.isCalibrationGame || form.aiCount > 0;
+  const queueBusy = inQueue || connectingToQueue || matchFound;
+  const launchDisabled = queueBusy || isSubmitting;
+  const difficultyOptions = form.isCalibrationGame
+    ? DIFFICULTY_DESCRIPTORS.filter((d) => calibrationLevels.includes(d.id))
+    : DIFFICULTY_DESCRIPTORS;
 
   const handleChange = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
-  const createGameFromForm = async (formState: FormState) => {
+  const createGameFromForm = async (formState: FormState, signal: AbortSignal) => {
     const isCalibration = formState.isCalibrationGame;
     const effectiveBoardType: BoardType = isCalibration ? 'square8' : formState.boardType;
     const effectiveMaxPlayers = isCalibration ? 2 : formState.maxPlayers;
-    const effectiveAiCount = isCalibration ? 1 : formState.aiCount;
+    const effectiveAiCount = isCalibration ? 1 : formState.aiCount ? effectiveMaxPlayers - 1 : 0;
 
-    let effectiveAiDifficulty = formState.aiDifficulty;
-    if (
-      isCalibration &&
-      effectiveAiDifficulty !== 2 &&
-      effectiveAiDifficulty !== 4 &&
-      effectiveAiDifficulty !== 6 &&
-      effectiveAiDifficulty !== 8
-    ) {
-      effectiveAiDifficulty = 4;
+    const effectiveAiDifficulty = formState.aiDifficulty;
+    if (isCalibration && !calibrationLevels.includes(effectiveAiDifficulty)) {
+      throw new Error('Choose a calibration level before starting the game.');
     }
 
     const isAiGame = effectiveAiCount > 0;
@@ -663,8 +546,7 @@ export default function LobbyPage() {
             aiOpponents: {
               count: effectiveAiCount,
               difficulty: Array(effectiveAiCount).fill(effectiveAiDifficulty),
-              mode: formState.aiMode,
-              aiType: formState.aiType,
+              mode: 'service',
             },
           }
         : {}),
@@ -680,6 +562,8 @@ export default function LobbyPage() {
         : {}),
     };
 
+    await prepareAIRequest(payload, signal);
+    if (signal.aborted) return;
     const game = await gameApi.createGame(payload);
 
     if (isCalibration) {
@@ -702,23 +586,34 @@ export default function LobbyPage() {
     return game;
   };
 
+  const startFromForm = (settings: FormState, guided = false) =>
+    launch.run(async (signal) => {
+      setIsSubmitting(true);
+      setError(null);
+      try {
+        const game = await createGameFromForm(settings, signal);
+        if (!game || signal.aborted) return;
+        navigate(`/game/${game.id}`);
+      } catch (error: unknown) {
+        if (!signal.aborted)
+          setError(
+            extractErrorMessage(
+              error,
+              guided ? 'Failed to create guided intro game' : 'Failed to create game'
+            )
+          );
+      } finally {
+        if (!signal.aborted) setIsSubmitting(false);
+      }
+    });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSubmitting(true);
-    setError(null);
-
-    try {
-      const game = await createGameFromForm(form);
-      navigate(`/game/${game.id}`, { state: { inviteCode: game.inviteCode } });
-    } catch (error: unknown) {
-      setError(extractErrorMessage(error, 'Failed to create game'));
-    } finally {
-      setIsSubmitting(false);
-    }
+    if (!launchDisabled) await startFromForm(form);
   };
 
   const handleGuidedIntro = async () => {
-    setError(null);
+    if (launchDisabled) return;
     setShowCreateForm(true);
 
     const guidedForm: FormState = {
@@ -732,22 +627,11 @@ export default function LobbyPage() {
       increment: 5,
       aiCount: 1,
       aiDifficulty: 2,
-      aiMode: 'service',
-      aiType: 'heuristic',
       isCalibrationGame: true,
     };
 
     setForm(guidedForm);
-    setIsSubmitting(true);
-
-    try {
-      const game = await createGameFromForm(guidedForm);
-      navigate(`/game/${game.id}`);
-    } catch (error: unknown) {
-      setError(extractErrorMessage(error, 'Failed to create guided intro game'));
-    } finally {
-      setIsSubmitting(false);
-    }
+    await startFromForm(guidedForm, true);
   };
 
   const handleJoinGame = async (gameId: string) => {
@@ -769,65 +653,62 @@ export default function LobbyPage() {
 
   const handleCancelGame = async (gameId: string) => {
     try {
-      await gameApi.leaveGame(gameId);
-      setAvailableGames((prev) => prev.filter((g) => g.id !== gameId));
+      setJoinError(null);
+      await gameApi.leaveGame(gameId, 'waiting');
+      removeGame(gameId);
     } catch (error: unknown) {
-      // Best-effort cancellation; log but don't surface to user
-      if (typeof window !== 'undefined' && 'console' in window) {
-        console.error('Failed to cancel game:', error);
-      }
+      setJoinError(extractErrorMessage(error, 'Failed to cancel game'));
+      await fetchAvailableGames();
     }
   };
 
   const handleAIQuickPlay = async (option: AIQuickPlayOption) => {
-    try {
-      setIsSubmitting(true);
-      setError(null);
-      const aiCount = option.numPlayers - 1;
-      // C2: option-level persona wins over the lobby-level selector when
-      // the preset carries one. Otherwise fall back to the lobby-level
-      // picker value (which itself is undefined when no persona chosen
-      // or when the feature flag is off).
-      const effectivePersona: PersonaId | undefined = option.personaId ?? selectedPersonaId;
-      const payload: CreateGameRequest = {
-        boardType: option.boardType,
-        maxPlayers: option.numPlayers,
-        isRated: false,
-        isPrivate: false,
-        timeControl: {
-          type: 'rapid',
-          initialTime: 600,
-          increment: 15,
-        },
-        aiOpponents: {
-          count: aiCount,
-          difficulty: Array(aiCount).fill(option.difficulty),
-          mode: 'service',
-          aiType: getDifficultyAiType(option.difficulty) as
-            | 'random'
-            | 'heuristic'
-            | 'minimax'
-            | 'mcts',
-          // Broadcast the single selected persona to every AI seat.
-          // Server tolerates undefined entries and undefined-length array.
-          ...(effectivePersona && {
-            personaIds: Array(aiCount).fill(effectivePersona),
-          }),
-        },
-      };
-      const game = await gameApi.createGame(payload);
-      navigate(`/game/${game.id}`);
-    } catch (error: unknown) {
-      setError(extractErrorMessage(error, 'Failed to start AI game'));
-    } finally {
-      setIsSubmitting(false);
-    }
+    if (launchDisabled) return;
+    await launch.run(async (signal) => {
+      try {
+        setIsSubmitting(true);
+        setError(null);
+        const aiCount = option.numPlayers - 1;
+        // C2: option-level persona wins over the lobby-level selector when
+        // the preset carries one. Otherwise fall back to the lobby-level
+        // picker value (which itself is undefined when no persona chosen
+        // or when the feature flag is off).
+        const effectivePersona: PersonaId | undefined = option.personaId ?? selectedPersonaId;
+        const payload: CreateGameRequest = {
+          boardType: option.boardType,
+          maxPlayers: option.numPlayers,
+          isRated: false,
+          isPrivate: false,
+          timeControl: {
+            type: 'rapid',
+            initialTime: 600,
+            increment: 15,
+          },
+          aiOpponents: {
+            count: aiCount,
+            difficulty: Array(aiCount).fill(option.difficulty),
+            mode: 'service',
+            // Broadcast the single selected persona to every AI seat.
+            // Server tolerates undefined entries and undefined-length array.
+            ...(effectivePersona && {
+              personaIds: Array(aiCount).fill(effectivePersona),
+            }),
+          },
+        };
+        await prepareAIRequest(payload, signal);
+        if (signal.aborted) return;
+        const game = await gameApi.createGame(payload);
+        if (!signal.aborted) navigate(`/game/${game.id}`);
+      } catch (error: unknown) {
+        if (!signal.aborted) setError(extractErrorMessage(error, 'Failed to start AI game'));
+      } finally {
+        if (!signal.aborted) setIsSubmitting(false);
+      }
+    });
   };
 
   const handleFindMatch = () => {
-    // Get user rating from localStorage or default to 1200
-    const storedRating = localStorage.getItem('userRating');
-    const userRating = storedRating ? parseInt(storedRating, 10) : 1200;
+    const userRating = user?.rating ?? 1200;
     const ratingRange = 200; // +/- 200 rating points
 
     joinQueue({
@@ -852,7 +733,7 @@ export default function LobbyPage() {
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-6">
-      <header className="flex justify-between items-center">
+      <header className="flex flex-col gap-4 lg:flex-row lg:justify-between lg:items-center">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50 flex items-center gap-2">
             <img src="/ringrift-icon.png" alt="RingRift" className="w-8 h-8" />
@@ -860,14 +741,22 @@ export default function LobbyPage() {
           </h1>
           <p className="text-sm text-slate-400 mt-1">Find and join games in real-time</p>
         </div>
-        <div className="flex flex-col items-end gap-2">
-          <p className="text-[11px] text-slate-400 text-right max-w-xs">
+        <div className="flex flex-col gap-2 lg:items-end">
+          <p className="text-xs text-slate-400 lg:text-right lg:max-w-md">
             New to RingRift?{' '}
             <span className="font-semibold text-slate-200">Guided Intro vs AI</span> starts an easy
             8x8 game against a gentle AI and contributes to difficulty calibration.
           </p>
-          <div className="flex items-center gap-3">
-            <Button type="button" size="lg" onClick={() => setShowCreateForm(!showCreateForm)}>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center lg:gap-3">
+            <Button
+              type="button"
+              size="lg"
+              disabled={isSubmitting}
+              onClick={() => {
+                setError(null);
+                setShowCreateForm(!showCreateForm);
+              }}
+            >
               {showCreateForm ? '← Back to Lobby' : '+ Create Game'}
             </Button>
             <Button
@@ -875,15 +764,16 @@ export default function LobbyPage() {
               size="lg"
               variant="outline"
               onClick={() => setShowFindMatchForm(!showFindMatchForm)}
-              disabled={inQueue}
+              disabled={launchDisabled}
             >
-              {inQueue ? 'In Queue...' : 'Find Match'}
+              {connectingToQueue ? 'Connecting…' : inQueue ? 'In Queue...' : 'Find Match'}
             </Button>
             <Button
               type="button"
               size="lg"
               variant="secondary"
               onClick={handleGuidedIntro}
+              disabled={launchDisabled}
               data-testid="guided-intro-button"
             >
               Guided Intro vs AI
@@ -907,18 +797,37 @@ export default function LobbyPage() {
       {/* Matchmaking error */}
       {matchmakingError && <InlineAlert variant="error">{matchmakingError}</InlineAlert>}
 
+      {queueBusy && !matchFound && (
+        <p className="text-sm text-slate-300">Cancel the search to start a different game.</p>
+      )}
+      {isSubmitting && (
+        <p className="text-sm text-emerald-200" role="status">
+          {showCreateForm && !hasAI
+            ? 'Creating game…'
+            : 'Checking opponent availability and preparing your game…'}
+        </p>
+      )}
+      {!showCreateForm && error && <InlineAlert variant="error">{error}</InlineAlert>}
+
       {/* Find Match Form */}
       {showFindMatchForm && !inQueue && (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
           <h2 className="text-xl font-semibold text-white mb-4">Find a Match</h2>
           <p className="text-sm text-slate-300 mb-6">
-            Join the matchmaking queue to be paired with an opponent of similar skill level.
+            Find an opponent of similar skill for a rated game. Each player starts with 5 to 30
+            minutes and no increment.
           </p>
 
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium mb-1 text-slate-100">Board Type</label>
+              <label
+                htmlFor="matchmaking-board"
+                className="block text-sm font-medium mb-1 text-slate-100"
+              >
+                Board Type
+              </label>
               <Select
+                id="matchmaking-board"
                 value={matchmakingBoardType}
                 onChange={(e) => setMatchmakingBoardType(e.target.value as BoardType)}
               >
@@ -930,7 +839,7 @@ export default function LobbyPage() {
             </div>
 
             <div className="flex gap-3">
-              <Button type="button" onClick={handleFindMatch}>
+              <Button type="button" onClick={handleFindMatch} disabled={launchDisabled}>
                 Start Searching
               </Button>
               <Button type="button" variant="secondary" onClick={() => setShowFindMatchForm(false)}>
@@ -952,213 +861,239 @@ export default function LobbyPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && <InlineAlert variant="error">{error}</InlineAlert>}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium mb-1 text-slate-100">Board type</label>
-                <Select
-                  value={form.boardType}
-                  onChange={(e) => handleChange('boardType', e.target.value as BoardType)}
-                >
-                  <option value="square8">8x8 (compact) — Recommended for new players</option>
-                  <option value="square19">19x19 (full)</option>
-                  <option value="hex8">Hex 8 (small)</option>
-                  <option value="hexagonal">Hexagonal</option>
-                </Select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-1 text-slate-100">Max players</label>
-                <Select
-                  value={form.maxPlayers}
-                  onChange={(e) => handleChange('maxPlayers', Number(e.target.value))}
-                >
-                  {[2, 3, 4].map((n) => (
-                    <option key={n} value={n}>
-                      {n}
-                    </option>
-                  ))}
-                </Select>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  {form.maxPlayers === 2 && '2-player: Pure strategy, no politics'}
-                  {form.maxPlayers === 3 && '3-player: Moderate politics, dynamic alliances'}
-                  {form.maxPlayers === 4 && '4-player: High politics, kingmaking possible'}
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-1 text-slate-100">
-                  Time control
-                </label>
-                <div className="flex gap-2">
-                  <Select
-                    value={form.timeControlType}
-                    onChange={(e) =>
-                      handleChange(
-                        'timeControlType',
-                        e.target.value as FormState['timeControlType']
-                      )
-                    }
-                  >
-                    <option value="blitz">Blitz</option>
-                    <option value="rapid">Rapid</option>
-                    <option value="classical">Classical</option>
-                  </Select>
-                  <input
-                    type="number"
-                    min={60}
-                    max={7200}
-                    inputMode="numeric"
-                    className="w-28 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    value={form.initialTime}
-                    onChange={(e) => handleChange('initialTime', Number(e.target.value))}
-                    title="Initial time in seconds"
-                    aria-label="Initial time (seconds)"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    inputMode="numeric"
-                    className="w-24 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    value={form.increment}
-                    onChange={(e) => handleChange('increment', Number(e.target.value))}
-                    title="Increment in seconds per move"
-                    aria-label="Increment per move (seconds)"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-col justify-center gap-2">
-                <label className="inline-flex items-center text-sm text-slate-100">
-                  <input
-                    type="checkbox"
-                    className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
-                    checked={form.isRated}
-                    onChange={(e) => handleChange('isRated', e.target.checked)}
-                  />
-                  Rated game
-                </label>
-                <label className="inline-flex items-center text-sm text-slate-100">
-                  <input
-                    type="checkbox"
-                    className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
-                    checked={form.isPrivate}
-                    onChange={(e) => handleChange('isPrivate', e.target.checked)}
-                  />
-                  Private (not listed in public lobby)
-                </label>
-                {form.maxPlayers === 2 && (
+            <fieldset disabled={isSubmitting} className="min-w-0 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
                   <label
-                    className="inline-flex items-center text-sm text-slate-100"
-                    title="Pie rule: After Player 1's first turn, Player 2 may swap sides"
+                    htmlFor="create-boardType"
+                    className="block text-sm font-medium mb-1 text-slate-100"
                   >
+                    Board type
+                  </label>
+                  <Select
+                    id="create-boardType"
+                    disabled={form.isCalibrationGame}
+                    value={form.boardType}
+                    onChange={(e) => handleChange('boardType', e.target.value as BoardType)}
+                  >
+                    <option value="square8">8x8 (compact) — Recommended for new players</option>
+                    <option value="square19">19x19 (full)</option>
+                    <option value="hex8">Hex 8 (small)</option>
+                    <option value="hexagonal">Hexagonal</option>
+                  </Select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-maxPlayers"
+                    className="block text-sm font-medium mb-1 text-slate-100"
+                  >
+                    Max players
+                  </label>
+                  <Select
+                    id="create-maxPlayers"
+                    disabled={form.isCalibrationGame}
+                    value={form.maxPlayers}
+                    onChange={(e) => handleChange('maxPlayers', Number(e.target.value))}
+                  >
+                    {[2, 3, 4].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </Select>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {form.maxPlayers === 2 && '2-player: Pure strategy, no politics'}
+                    {form.maxPlayers === 3 && '3-player: Moderate politics, dynamic alliances'}
+                    {form.maxPlayers === 4 && '4-player: High politics, kingmaking possible'}
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-timeControlType"
+                    className="block text-sm font-medium mb-1 text-slate-100"
+                  >
+                    Time control
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <Select
+                      id="create-timeControlType"
+                      value={form.timeControlType}
+                      onChange={(e) =>
+                        handleChange(
+                          'timeControlType',
+                          e.target.value as FormState['timeControlType']
+                        )
+                      }
+                    >
+                      <option value="blitz">Blitz</option>
+                      <option value="rapid">Rapid</option>
+                      <option value="classical">Classical</option>
+                    </Select>
+                    <input
+                      type="number"
+                      min={60}
+                      max={7200}
+                      inputMode="numeric"
+                      className="w-28 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      value={form.initialTime}
+                      onChange={(e) => handleChange('initialTime', Number(e.target.value))}
+                      title="Initial time in seconds"
+                      aria-label="Initial time (seconds)"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      inputMode="numeric"
+                      className="w-24 px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      value={form.increment}
+                      onChange={(e) => handleChange('increment', Number(e.target.value))}
+                      title="Increment in seconds per move"
+                      aria-label="Increment per move (seconds)"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-center gap-2">
+                  <label className="inline-flex items-center text-sm text-slate-100">
                     <input
                       type="checkbox"
                       className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
-                      checked={form.pieRuleEnabled}
-                      onChange={(e) => handleChange('pieRuleEnabled', e.target.checked)}
+                      checked={!hasAI && form.isRated}
+                      disabled={hasAI}
+                      onChange={(e) => handleChange('isRated', e.target.checked)}
                     />
-                    Pie rule (swap sides)
+                    Rated game
                   </label>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-100">AI opponent</h3>
-                <button
-                  type="button"
-                  className="text-xs text-slate-300 hover:text-emerald-300 underline underline-offset-2"
-                  onClick={() => setShowDifficultyInfo(true)}
-                >
-                  About difficulty levels
-                </button>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm">
-                <label className="inline-flex items-center gap-2 text-slate-100">
-                  <input
-                    type="checkbox"
-                    className="rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
-                    checked={form.isCalibrationGame ? true : form.aiCount > 0}
-                    disabled={form.isCalibrationGame}
-                    onChange={(e) => handleChange('aiCount', e.target.checked ? 1 : 0)}
-                  />
-                  <span>Play vs AI</span>
-                </label>
-                <p className="text-xs text-slate-400">
-                  {form.aiCount > 0 || form.isCalibrationGame
-                    ? 'You will be matched against a computer opponent at the selected difficulty.'
-                    : 'Uncheck to create a human-only game.'}
-                </p>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm">
-                <label className="inline-flex items-center gap-2 text-slate-100">
-                  <input
-                    type="checkbox"
-                    className="rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
-                    checked={form.isCalibrationGame}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      handleChange('isCalibrationGame', enabled);
-                      if (enabled) {
-                        handleChange('boardType', 'square8' as BoardType);
-                        handleChange('maxPlayers', 2);
-                        handleChange('aiCount', 1);
-                        handleChange('isRated', false);
-                        if (
-                          form.aiDifficulty !== 2 &&
-                          form.aiDifficulty !== 4 &&
-                          form.aiDifficulty !== 6 &&
-                          form.aiDifficulty !== 8
-                        ) {
-                          handleChange('aiDifficulty', 4);
-                        }
-                      }
-                    }}
-                  />
-                  <span>Contribute to AI difficulty calibration (Square-8 vs AI)</span>
-                </label>
-                <p className="text-xs text-slate-400">
-                  Calibration games are unrated, 2-player Square-8 vs AI at a canonical tier (D2,
-                  D4, D6, or D8).
-                </p>
-              </div>
-              {(form.aiCount > 0 || form.isCalibrationGame) && (
-                <div className="space-y-2">
-                  <div>
-                    <label className="block text-sm font-medium mb-1 text-slate-100">
-                      AI difficulty
-                    </label>
-                    <Select
-                      value={form.aiDifficulty}
-                      onChange={(e) => handleChange('aiDifficulty', Number(e.target.value))}
+                  <label className="inline-flex items-center text-sm text-slate-100">
+                    <input
+                      type="checkbox"
+                      className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
+                      checked={form.isPrivate}
+                      onChange={(e) => handleChange('isPrivate', e.target.checked)}
+                    />
+                    Private (not listed in public lobby)
+                  </label>
+                  {form.maxPlayers === 2 && (
+                    <label
+                      className="inline-flex items-center text-sm text-slate-100"
+                      title="Pie rule: After Player 1's first turn, Player 2 may swap sides"
                     >
-                      {DIFFICULTY_DESCRIPTORS.map((descriptor) => (
-                        <option key={descriptor.id} value={descriptor.id}>
-                          {descriptor.name} (D{descriptor.id})
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  {selectedDifficultyDescriptor && (
-                    <div className="text-xs text-slate-300 space-y-1">
-                      <div className="font-semibold text-slate-100">
-                        {selectedDifficultyDescriptor.name}{' '}
-                        <span className="text-slate-400">(D{selectedDifficultyDescriptor.id})</span>
-                      </div>
-                      <p>{selectedDifficultyDescriptor.shortDescription}</p>
-                      <p className="text-slate-400">
-                        Recommended for: {selectedDifficultyDescriptor.recommendedAudience}
-                      </p>
-                    </div>
+                      <input
+                        type="checkbox"
+                        className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
+                        checked={form.pieRuleEnabled}
+                        onChange={(e) => handleChange('pieRuleEnabled', e.target.checked)}
+                      />
+                      Pie rule (swap sides)
+                    </label>
                   )}
                 </div>
-              )}
-            </div>
+              </div>
 
+              <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">AI opponent</h3>
+                  <button
+                    type="button"
+                    className="text-xs text-slate-300 hover:text-emerald-300 underline underline-offset-2"
+                    onClick={() => setShowDifficultyInfo(true)}
+                  >
+                    About difficulty levels
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm">
+                  <label className="inline-flex items-center gap-2 text-slate-100">
+                    <input
+                      type="checkbox"
+                      className="rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
+                      checked={form.isCalibrationGame ? true : form.aiCount > 0}
+                      disabled={form.isCalibrationGame}
+                      onChange={(e) => handleChange('aiCount', e.target.checked ? 1 : 0)}
+                    />
+                    <span>Play vs AI</span>
+                  </label>
+                  <p className="text-xs text-slate-400">
+                    {form.aiCount > 0 || form.isCalibrationGame
+                      ? 'AI games are unrated. Higher levels may take longer to move.'
+                      : 'Only human players will join.'}
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm">
+                  <label className="inline-flex items-center gap-2 text-slate-100">
+                    <input
+                      type="checkbox"
+                      className="rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
+                      checked={form.isCalibrationGame}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        handleChange('isCalibrationGame', enabled);
+                        if (enabled) {
+                          handleChange('boardType', 'square8' as BoardType);
+                          handleChange('maxPlayers', 2);
+                          handleChange('aiCount', 1);
+                          handleChange('isRated', false);
+                          if (!calibrationLevels.includes(form.aiDifficulty)) {
+                            handleChange('aiDifficulty', 4);
+                          }
+                        }
+                      }}
+                    />
+                    <span>Contribute to AI difficulty calibration (Square-8 vs AI)</span>
+                  </label>
+                  <p className="text-xs text-slate-400">
+                    Calibration games are unrated, 2-player Square-8 vs AI at a canonical tier (D2,
+                    D4, D6, or D8).
+                  </p>
+                </div>
+                {(form.aiCount > 0 || form.isCalibrationGame) && (
+                  <div className="space-y-2">
+                    <div>
+                      <label
+                        htmlFor="create-aiDifficulty"
+                        className="block text-sm font-medium mb-1 text-slate-100"
+                      >
+                        AI difficulty
+                      </label>
+                      <Select
+                        id="create-aiDifficulty"
+                        value={form.aiDifficulty}
+                        onChange={(e) => handleChange('aiDifficulty', Number(e.target.value))}
+                      >
+                        {difficultyOptions.map((descriptor) => (
+                          <option key={descriptor.id} value={descriptor.id}>
+                            {descriptor.name} (D{descriptor.id})
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <AILevelAvailability
+                      board={form.isCalibrationGame ? 'square8' : form.boardType}
+                      players={form.isCalibrationGame ? 2 : form.maxPlayers}
+                      calibration={form.isCalibrationGame}
+                    />
+                    {selectedDifficultyDescriptor && (
+                      <div className="text-xs text-slate-300 space-y-1">
+                        <div className="font-semibold text-slate-100">
+                          {selectedDifficultyDescriptor.name}{' '}
+                          <span className="text-slate-400">
+                            (D{selectedDifficultyDescriptor.id})
+                          </span>
+                        </div>
+                        <p>{selectedDifficultyDescriptor.shortDescription}</p>
+                        <p className="text-slate-400">
+                          {selectedDifficultyDescriptor.recommendedAudience}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </fieldset>
             <div className="flex justify-end pt-2">
-              <Button type="submit" size="sm" disabled={isSubmitting}>
+              <Button type="submit" size="sm" disabled={launchDisabled}>
                 {isSubmitting ? 'Creating game…' : 'Create Game'}
               </Button>
             </div>
@@ -1179,10 +1114,9 @@ export default function LobbyPage() {
                   About AI difficulty levels
                 </h3>
                 <p id="difficulty-info-description" className="text-xs text-slate-300">
-                  Difficulty levels use the same 1–10 ladder as the AI service and are calibrated on
-                  compact Square‑8 2-player games. Tiers D2, D4, D6, and D8 are the main anchors for
-                  casual, intermediate, advanced, and near‑expert play (see the Human Calibration
-                  Guide).
+                  Methods and model availability vary by board and player count. Tiers D2, D4, D6,
+                  and D8 are the main anchors for voluntary two-player Square 8×8 calibration games.
+                  Human ratings are still unknown.
                 </p>
               </div>
               <button
@@ -1213,16 +1147,51 @@ export default function LobbyPage() {
                 </div>
               ))}
               <div className="pt-2 border-t border-slate-700 text-[11px] text-slate-400">
-                Experimental tiers D9–D10 are the strongest public levels and may take longer per
-                move. Use them when you want a maximum-strength challenge.
+                Experimental tiers D9–D10 may take longer per decision. A higher number does not
+                guarantee a stronger opponent.
               </div>
             </div>
           </Dialog>
         </section>
       ) : (
         <div className="space-y-6">
+          {activeGames.length > 0 && (
+            <section
+              aria-labelledby="active-heading"
+              className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"
+            >
+              <h2 id="active-heading" className="text-lg font-semibold text-white">
+                Games in progress
+              </h2>
+              <ul className="mt-1 max-h-64 divide-y divide-slate-700 overflow-y-auto">
+                {activeGames.map((game) => (
+                  <li
+                    key={game.id}
+                    className="flex flex-wrap items-center justify-between gap-2 py-3"
+                  >
+                    <div className="text-sm text-slate-100">
+                      {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
+                      actions
+                      <div className="text-xs text-slate-400">
+                        {game.isRated ? 'Rated' : 'Unrated'} ·{' '}
+                        {new Date(game.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigate('/game/' + game.id)}
+                    >
+                      Resume game
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {/* AI Quick Play Panel */}
-          <AIQuickPlayPanel onStartGame={handleAIQuickPlay} isLoading={isSubmitting} />
+          <AIQuickPlayPanel onStartGame={handleAIQuickPlay} isLoading={launchDisabled} />
 
           {/* C2 persona selector — renders nothing when
               VITE_RINGRIFT_PERSONAS_ENABLED is off. Sits between the
@@ -1280,6 +1249,7 @@ export default function LobbyPage() {
                       game={game}
                       onJoin={handleJoinGame}
                       onSpectate={handleSpectate}
+                      onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
                       currentUserId={currentUserId}
                     />

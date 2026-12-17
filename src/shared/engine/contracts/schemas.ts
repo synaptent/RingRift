@@ -137,7 +137,7 @@ export const BoardStateSchema = {
   $id: 'BoardState',
   type: 'object',
   properties: {
-    type: { type: 'string', enum: ['square8', 'square19', 'hexagonal'] },
+    type: { type: 'string', enum: ['square8', 'square19', 'hexagonal', 'hex8'] },
     size: { type: 'integer', minimum: 1 },
     stacks: {
       type: 'object',
@@ -225,6 +225,8 @@ export const GameStateSchema = {
       items: { $ref: 'Move' },
     },
     gameStatus: { type: 'string', enum: ['active', 'completed', 'abandoned'] },
+    winner: { type: 'integer', minimum: 1 },
+    pendingLineRewardElimination: { type: 'boolean' },
     victoryThreshold: { type: 'integer', minimum: 1 },
     territoryVictoryThreshold: { type: 'integer', minimum: 1 },
   },

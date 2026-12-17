@@ -14,7 +14,11 @@ import { GameState, Move, BoardType } from '../../src/shared/types/game';
 import { RuleEngine } from '../../src/server/game/RuleEngine';
 import { BoardManager } from '../../src/server/game/BoardManager';
 import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
-import { computeProgressSnapshot, hashGameState } from '../../src/shared/engine/core';
+import {
+  computeProgressSnapshot,
+  hashGameState,
+  legacyFingerprintGameState,
+} from '../../src/shared/engine/core';
 
 /**
  * Canonicalize a hash string from old fixture format to new canonical format.
@@ -276,7 +280,9 @@ describe('Python vs TS Trace Parity', () => {
         // We verify that the TS hashGameState produces the same hash as the
         // Python engine recorded in the vector. This confirms that the hashing
         // algorithms are identical across languages given the same GameState.
-        const tsHash = hashGameState(stateAfter);
+        const tsHash = step.stateHash?.includes('#rings-v2:')
+          ? hashGameState(stateAfter)
+          : legacyFingerprintGameState(stateAfter);
 
         if (step.stateHash) {
           // Canonicalize both hashes to handle:

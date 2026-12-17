@@ -320,14 +320,14 @@ def test_get_valid_moves_line_processing_surfaces_only_line_decisions(
     moves = GameEngine.get_valid_moves(state, 1)
     assert moves, "Expected line-processing moves in LINE_PROCESSING"
 
-    # Only PROCESS_LINE and CHOOSE_LINE_OPTION (canonical) / CHOOSE_LINE_REWARD (legacy) should be surfaced.
-    allowed_types = {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION, MoveType.CHOOSE_LINE_REWARD}
-    assert all(m.type in allowed_types for m in moves)
-
-    process_moves = [m for m in moves if m.type == MoveType.PROCESS_LINE]
-    reward_moves = [m for m in moves if m.type in (MoveType.CHOOSE_LINE_OPTION, MoveType.CHOOSE_LINE_REWARD)]
-    assert process_moves, "Expected at least one PROCESS_LINE move"
-    assert reward_moves, "Expected at least one CHOOSE_LINE_OPTION/CHOOSE_LINE_REWARD move"
+    # One explicit move for collapse-all plus every minimum window.
+    # A second PROCESS_LINE for collapse-all would duplicate that choice.
+    assert all(m.type == MoveType.CHOOSE_LINE_OPTION for m in moves)
+    reward_moves = moves
+    expected = [line_positions, line_positions[:-1], line_positions[1:]]
+    assert sorted(tuple(p.to_key() for p in m.collapsed_markers) for m in moves) == sorted(
+        tuple(p.to_key() for p in window) for window in expected
+    )
 
     # Reward moves must reference the same synthetic line and use either the
     # full line or required-length segments as collapsed_markers.
@@ -816,7 +816,7 @@ def test_exact_length_line_option1_only(
     where the player can choose a subset of markers to collapse).
 
     This test verifies:
-    1. Only CHOOSE_LINE_OPTION/CHOOSE_LINE_REWARD moves are surfaced for the line
+    1. One explicit PROCESS_LINE action is surfaced for the line
     2. All moves are collapse-all (Option 1) - no Option 2 minimum-collapse segments
     3. After line choice, elimination is required (explicit eliminate_rings_from_stack)
     """
@@ -843,7 +843,7 @@ def test_exact_length_line_option1_only(
     )
 
     # P1 needs a stack for elimination after line processing
-    p1_stack_pos = Position(x=5, y=5)
+    p1_stack_pos = Position(x=0, y=1)
     board.stacks[p1_stack_pos.to_key()] = RingStack(
         position=p1_stack_pos,
         rings=[1, 1],
@@ -871,46 +871,14 @@ def test_exact_length_line_option1_only(
     moves = GameEngine.get_valid_moves(state, 1)
     assert moves, "Expected line-processing moves"
 
-    reward_moves = [
-        m for m in moves
-        if m.type in (MoveType.CHOOSE_LINE_OPTION, MoveType.CHOOSE_LINE_REWARD)
+    assert [m.type for m in moves] == [MoveType.PROCESS_LINE]
+    assert [list(line.positions) for line in moves[0].formed_lines] == [line_positions]
+    # Check the actual collapse and separate payment, not only its encoding.
+    after = GameEngine.apply_move(state, moves[0], trace_mode=True)
+    assert after.board.collapsed_spaces == {p.to_key(): 1 for p in line_positions}
+    assert not after.board.markers
+    assert after.total_rings_eliminated == 0
+    decisions = GameEngine.get_valid_moves(after, 1)
+    assert [(m.type, m.to) for m in decisions] == [
+        (MoveType.ELIMINATE_RINGS_FROM_STACK, p1_stack_pos),
     ]
-    assert reward_moves, "Expected line reward moves for exact-length line"
-
-    # For exact-length lines: ONLY Option 1 (collapse-all) should be offered
-    # Option 2 segments are NOT offered because there's no subset to choose
-
-    # Option 1 moves have collapsed_markers == all line positions (full line length)
-    option1_moves = [
-        m for m in reward_moves
-        if m.collapsed_markers is not None
-        and len(m.collapsed_markers) == required_length
-    ]
-
-    # Option 2 moves would have collapsed_markers < full length (for overlength)
-    # For exact-length, there should be NO Option 2 moves
-    option2_moves = [
-        m for m in reward_moves
-        if m.collapsed_markers is not None
-        and len(m.collapsed_markers) < required_length
-    ]
-
-    assert len(option1_moves) >= 1, (
-        f"Expected at least 1 Option 1 (collapse-all) move for exact-length line, "
-        f"got {len(option1_moves)}"
-    )
-    assert len(option2_moves) == 0, (
-        f"Expected 0 Option 2 moves for exact-length line (no subset choice), "
-        f"got {len(option2_moves)}"
-    )
-
-    # Verify the Option 1 move collapses all markers in the line
-    option1_move = option1_moves[0]
-    collapsed_set = {
-        (p.x, p.y) for p in (option1_move.collapsed_markers or [])
-    }
-    expected_set = {(p.x, p.y) for p in line_positions}
-    assert collapsed_set == expected_set, (
-        f"Option 1 should collapse all line markers. "
-        f"Expected {expected_set}, got {collapsed_set}"
-    )

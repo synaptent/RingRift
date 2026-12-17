@@ -1,6 +1,6 @@
 {
   "version": "v2",
-  "generated": "2025-12-01T08:26:31.325Z",
+  "generated": "2026-12-16T07:46:00.000Z",
   "count": 1,
   "categories": ["edge_case"],
   "vectors": [
@@ -8,20 +8,20 @@
       "id": "meta.swap_sides.after_p1_first_move.square8",
       "version": "v2",
       "category": "edge_case",
-      "description": "swap_sides meta-move (square8, after P1 first turn)",
-      "tags": ["swap_sides", "pie_rule", "meta_move", "edge_case"],
+      "description": "Swap seats at the first placement decision after a complete opening turn",
+      "tags": ["swap_sides", "pie_rule", "meta_move"],
       "source": "generated",
-      "createdAt": "2025-12-01T08:26:31.325Z",
+      "createdAt": "2026-12-16T06:55:00.000Z",
       "input": {
         "state": {
-          "gameId": "contract-meta-move-swap-sides",
+          "gameId": "contract-pie-rule",
           "board": {
             "type": "square8",
             "size": 8,
             "stacks": {
-              "3,3": {
+              "4,3": {
                 "position": {
-                  "x": 3,
+                  "x": 4,
                   "y": 3
                 },
                 "rings": [1],
@@ -30,10 +30,23 @@
                 "controllingPlayer": 1
               }
             },
-            "markers": {},
+            "markers": {
+              "3,3": {
+                "position": {
+                  "x": 3,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
             "collapsedSpaces": {},
-            "eliminatedRings": {},
-            "formedLines": []
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": [],
+            "territories": {}
           },
           "players": [
             {
@@ -52,8 +65,8 @@
             }
           ],
           "currentPlayer": 2,
-          "currentPhase": "movement",
-          "turnNumber": 2,
+          "currentPhase": "ring_placement",
+          "turnNumber": 5,
           "moveHistory": [
             {
               "type": "place_ring",
@@ -62,35 +75,86 @@
                 "x": 3,
                 "y": 3
               },
+              "id": "opening-place_ring",
               "placementCount": 1,
-              "id": "",
-              "timestamp": "2025-12-01T08:26:31.315Z",
+              "placedOnStack": false,
+              "timestamp": "1970-01-01T00:00:00.000Z",
               "thinkTime": 0,
               "moveNumber": 1
+            },
+            {
+              "type": "move_stack",
+              "player": 1,
+              "to": {
+                "x": 4,
+                "y": 3
+              },
+              "id": "opening-move_stack",
+              "from": {
+                "x": 3,
+                "y": 3
+              },
+              "moveNumber": 2,
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0
+            },
+            {
+              "type": "no_line_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "opening-no_line_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 3
+            },
+            {
+              "type": "no_territory_action",
+              "player": 1,
+              "to": {
+                "x": 0,
+                "y": 0
+              },
+              "id": "opening-no_territory_action",
+              "timestamp": "1970-01-01T00:00:00.000Z",
+              "thinkTime": 0,
+              "moveNumber": 4
             }
           ],
           "gameStatus": "active",
           "victoryThreshold": 18,
           "territoryVictoryThreshold": 33,
-          "totalRingsEliminated": 0
+          "totalRingsInPlay": 36,
+          "totalRingsEliminated": 0,
+          "territoryVictoryMinimum": 33,
+          "lpsRoundsRequired": 3,
+          "rulesOptions": {
+            "swapRuleEnabled": true
+          }
         },
         "move": {
           "type": "swap_sides",
+          "id": "swap",
           "player": 2,
           "to": {
             "x": 0,
             "y": 0
-          }
+          },
+          "timestamp": "1970-01-01T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 5
         }
       },
       "expectedOutput": {
         "status": "complete",
         "assertions": {
           "currentPlayer": 2,
-          "currentPhase": "movement",
+          "currentPhase": "ring_placement",
           "gameStatus": "active",
           "stackCount": 1,
-          "markerCount": 0,
+          "markerCount": 1,
           "collapsedCount": 0,
           "sInvariantDelta": 0,
           "player1RingsInHand": 17,

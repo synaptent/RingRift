@@ -302,6 +302,46 @@ function createBoardView(
 // Validation Functions
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** A host or replay must have an actual landing for follow-up captures.
+ * The board-only action checker also serves standalone geometry fixtures.
+ */
+export function validateCaptureMove(state: GameState, move: Move): CaptureValidationResult {
+  if (!move.from || !move.captureTarget) {
+    return {
+      valid: false,
+      reason: 'Move.from and Move.captureTarget are required',
+      code: 'INVALID_POSITION',
+    };
+  }
+  if (!move.to) {
+    return { valid: false, reason: 'Missing capture landing', code: 'INVALID_POSITION' };
+  }
+  if (
+    state.currentPhase === 'capture' ||
+    (state.currentPhase === 'chain_capture' && !state.chainCapturePosition)
+  ) {
+    const last = state.moveHistory[state.moveHistory.length - 1];
+    const validSource =
+      state.currentPhase === 'capture'
+        ? last?.type === 'move_stack'
+        : last?.type === 'overtaking_capture' || last?.type === 'continue_capture_segment';
+    if (!last?.to || last.player !== move.player || !validSource) {
+      return {
+        valid: false,
+        reason: 'Missing prior capture or movement landing',
+        code: 'INVALID_CAPTURE',
+      };
+    }
+  }
+  return validateCapture(state, {
+    type: 'OVERTAKING_CAPTURE',
+    playerId: move.player,
+    from: move.from,
+    captureTarget: move.captureTarget,
+    to: move.to,
+  });
+}
+
 /**
  * Validate an OVERTAKING_CAPTURE action against full GameState.
  *
@@ -330,6 +370,30 @@ export function validateCapture(
   // 2. Turn Check
   if (action.playerId !== state.currentPlayer) {
     return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
+  }
+
+  // The allowed origin changes after the first segment. A placement
+  // key can still be present while a chain moves away from that cell.
+  if (!action.from || !action.to || !action.captureTarget) {
+    return { valid: false, reason: 'Missing capture position', code: 'INVALID_POSITION' };
+  }
+  const previous = state.moveHistory[state.moveHistory.length - 1]?.to;
+  const origin =
+    state.currentPhase === 'chain_capture'
+      ? (state.chainCapturePosition ?? previous)
+      : state.currentPhase === 'capture'
+        ? previous
+        : undefined;
+  const required =
+    state.currentPhase === 'movement'
+      ? state.mustMoveFromStackKey
+      : origin && positionToString(origin);
+  if (required && positionToString(action.from) !== required) {
+    return {
+      valid: false,
+      reason: 'Capture must continue from the required stack',
+      code: 'INVALID_CAPTURE',
+    };
   }
 
   // 3. Position Validity

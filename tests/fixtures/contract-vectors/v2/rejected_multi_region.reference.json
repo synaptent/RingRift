@@ -1,0 +1,1048 @@
+{
+  "vectors": [
+    {
+      "id": "multi_phase.line_then_multi_region_territory.square8.step1_line",
+      "version": "v2",
+      "category": "turn",
+      "description": "Step 1 of a mixed line + multi-region territory turn on square8: Player 1 resolves an overlength horizontal line via choose_line_option (minimum-collapse Option 2) while two disconnected regions already exist.",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "line_processing",
+        "territory_processing",
+        "multi_region",
+        "square8",
+        "sequence:turn.line_then_territory.multi_region.square8"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:00.000Z",
+      "ruleReferences": [
+        "\u00a711",
+        "\u00a712",
+        "FAQ Q7",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-square-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,2": {
+                "position": {
+                  "x": 1,
+                  "y": 2
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "5,5": {
+                "position": {
+                  "x": 5,
+                  "y": 5
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "5,6": {
+                "position": {
+                  "x": 5,
+                  "y": 6
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [
+                  1,
+                  1
+                ],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [
+                  1,
+                  1
+                ],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {
+              "0,3": {
+                "position": {
+                  "x": 0,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "1,3": {
+                "position": {
+                  "x": 1,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "2,3": {
+                "position": {
+                  "x": 2,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              },
+              "3,3": {
+                "position": {
+                  "x": 3,
+                  "y": 3
+                },
+                "player": 1,
+                "type": "regular"
+              }
+            },
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "square-multi-region-line",
+          "type": "choose_line_option",
+          "player": 1,
+          "formedLines": [
+            {
+              "positions": [
+                {
+                  "x": 0,
+                  "y": 3
+                },
+                {
+                  "x": 1,
+                  "y": 3
+                },
+                {
+                  "x": 2,
+                  "y": 3
+                },
+                {
+                  "x": 3,
+                  "y": 3
+                }
+              ],
+              "player": 1,
+              "length": 4,
+              "direction": {
+                "x": 1,
+                "y": 0
+              }
+            }
+          ],
+          "collapsedMarkers": [
+            {
+              "x": 0,
+              "y": 3
+            },
+            {
+              "x": 1,
+              "y": 3
+            },
+            {
+              "x": 2,
+              "y": 3
+            }
+          ],
+          "timestamp": "2025-12-03T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.square8.step2_regionB",
+      "version": "v2",
+      "category": "turn",
+      "description": "Step 2 of the mixed line + multi-region territory turn on square8: Player 1 processes Region B via choose_territory_option.",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "territory_processing",
+        "multi_region",
+        "square8",
+        "sequence:turn.line_then_territory.multi_region.square8"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:01.000Z",
+      "ruleReferences": [
+        "\u00a712",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-square-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,2": {
+                "position": {
+                  "x": 1,
+                  "y": 2
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "5,5": {
+                "position": {
+                  "x": 5,
+                  "y": 5
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "5,6": {
+                "position": {
+                  "x": 5,
+                  "y": 6
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [
+                  1,
+                  1
+                ],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [
+                  1,
+                  1
+                ],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "square-multi-region-regionB",
+          "type": "choose_territory_option",
+          "player": 1,
+          "disconnectedRegions": [
+            {
+              "spaces": [
+                {
+                  "x": 5,
+                  "y": 5
+                },
+                {
+                  "x": 5,
+                  "y": 6
+                }
+              ],
+              "controllingPlayer": 1,
+              "isDisconnected": true
+            }
+          ],
+          "to": {
+            "x": 5,
+            "y": 5
+          },
+          "timestamp": "2025-12-03T00:00:01.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.square8.step3_regionA",
+      "version": "v2",
+      "category": "turn",
+      "description": "Step 3 of the mixed line + multi-region territory turn on square8: Player 1 processes Region A via choose_territory_option.",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "territory_processing",
+        "multi_region",
+        "square8",
+        "sequence:turn.line_then_territory.multi_region.square8"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:02.000Z",
+      "ruleReferences": [
+        "\u00a712",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-square-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "square8",
+            "size": 8,
+            "stacks": {
+              "1,1": {
+                "position": {
+                  "x": 1,
+                  "y": 1
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "1,2": {
+                "position": {
+                  "x": 1,
+                  "y": 2
+                },
+                "rings": [
+                  2
+                ],
+                "stackHeight": 1,
+                "capHeight": 1,
+                "controllingPlayer": 2
+              },
+              "0,0": {
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "rings": [
+                  1,
+                  1
+                ],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              },
+              "7,7": {
+                "position": {
+                  "x": 7,
+                  "y": 7
+                },
+                "rings": [
+                  1,
+                  1
+                ],
+                "stackHeight": 2,
+                "capHeight": 2,
+                "controllingPlayer": 1
+              }
+            },
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 18,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 18,
+          "territoryVictoryThreshold": 33,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "square-multi-region-regionA",
+          "type": "choose_territory_option",
+          "player": 1,
+          "disconnectedRegions": [
+            {
+              "spaces": [
+                {
+                  "x": 1,
+                  "y": 1
+                },
+                {
+                  "x": 1,
+                  "y": 2
+                }
+              ],
+              "controllingPlayer": 1,
+              "isDisconnected": true
+            }
+          ],
+          "to": {
+            "x": 1,
+            "y": 1
+          },
+          "timestamp": "2025-12-03T00:00:02.000Z",
+          "thinkTime": 0,
+          "moveNumber": 3
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.square19.step1_line",
+      "version": "v2",
+      "category": "turn",
+      "description": "Mixed line + multi-region territory sequence (square19) \u2013 step 1: overlength horizontal line for Player 1 via choose_line_option (minimum-collapse Option 2) with two disconnected regions present.",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "line_processing",
+        "territory_processing",
+        "multi_region",
+        "square19",
+        "sequence:turn.line_then_territory.multi_region.square19"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:00.000Z",
+      "ruleReferences": [
+        "\u00a711",
+        "\u00a712",
+        "FAQ Q7",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-square19-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "square19",
+            "size": 19,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 37,
+          "territoryVictoryThreshold": 181,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "square19-multi-region-line",
+          "type": "choose_line_option",
+          "player": 1,
+          "formedLines": [],
+          "collapsedMarkers": [],
+          "timestamp": "2025-12-03T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.square19.step2_regionB",
+      "version": "v2",
+      "category": "turn",
+      "description": "Mixed line + multi-region territory sequence (square19) \u2013 step 2: Player 1 processes Region B via choose_territory_option.",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "territory_processing",
+        "multi_region",
+        "square19",
+        "sequence:turn.line_then_territory.multi_region.square19"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:01.000Z",
+      "ruleReferences": [
+        "\u00a712",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-square19-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "square19",
+            "size": 19,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 37,
+          "territoryVictoryThreshold": 181,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "square19-multi-region-regionB",
+          "type": "choose_territory_option",
+          "player": 1,
+          "disconnectedRegions": [],
+          "to": {
+            "x": 11,
+            "y": 11
+          },
+          "timestamp": "2025-12-03T00:00:01.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.square19.step3_regionA",
+      "version": "v2",
+      "category": "turn",
+      "description": "Mixed line + multi-region territory sequence (square19) \u2013 step 3: Player 1 processes Region A via choose_territory_option.",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "territory_processing",
+        "multi_region",
+        "square19",
+        "sequence:turn.line_then_territory.multi_region.square19"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:02.000Z",
+      "ruleReferences": [
+        "\u00a712",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-square19-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "square19",
+            "size": 19,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 37,
+          "territoryVictoryThreshold": 181,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "square19-multi-region-regionA",
+          "type": "choose_territory_option",
+          "player": 1,
+          "disconnectedRegions": [],
+          "to": {
+            "x": 5,
+            "y": 5
+          },
+          "timestamp": "2025-12-03T00:00:02.000Z",
+          "thinkTime": 0,
+          "moveNumber": 3
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.hex.step1_line",
+      "version": "v2",
+      "category": "turn",
+      "description": "Mixed line + multi-region territory sequence (hexagonal) \u2013 step 1: line reward followed by multi-region territory context (metadata only, validated via host parity).",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "line_processing",
+        "territory_processing",
+        "multi_region",
+        "hexagonal",
+        "sequence:turn.line_then_territory.multi_region.hex"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:00.000Z",
+      "ruleReferences": [
+        "\u00a711",
+        "\u00a712",
+        "FAQ Q7",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-hex-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "hexagonal",
+            "size": 11,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "line_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 37,
+          "territoryVictoryThreshold": 235,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "hex-multi-region-line",
+          "type": "choose_line_option",
+          "player": 1,
+          "formedLines": [],
+          "collapsedMarkers": [],
+          "timestamp": "2025-12-03T00:00:00.000Z",
+          "thinkTime": 0,
+          "moveNumber": 1
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.hex.step2_regionB",
+      "version": "v2",
+      "category": "turn",
+      "description": "Mixed line + multi-region territory sequence (hexagonal) \u2013 step 2: Player 1 processes Region B via choose_territory_option (metadata only).",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "territory_processing",
+        "multi_region",
+        "hexagonal",
+        "sequence:turn.line_then_territory.multi_region.hex"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:01.000Z",
+      "ruleReferences": [
+        "\u00a712",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-hex-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "hexagonal",
+            "size": 11,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 37,
+          "territoryVictoryThreshold": 235,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "hex-multi-region-regionB",
+          "type": "choose_territory_option",
+          "player": 1,
+          "disconnectedRegions": [],
+          "to": {
+            "x": 3,
+            "y": -3,
+            "z": 0
+          },
+          "timestamp": "2025-12-03T00:00:01.000Z",
+          "thinkTime": 0,
+          "moveNumber": 2
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    },
+    {
+      "id": "multi_phase.line_then_multi_region_territory.hex.step3_regionA",
+      "version": "v2",
+      "category": "turn",
+      "description": "Mixed line + multi-region territory sequence (hexagonal) \u2013 step 3: Player 1 processes Region A via choose_territory_option (metadata only).",
+      "tags": [
+        "multi_phase",
+        "turn",
+        "territory_processing",
+        "multi_region",
+        "hexagonal",
+        "sequence:turn.line_then_territory.multi_region.hex"
+      ],
+      "source": "derived_from_helpers",
+      "skip": "Mixed line + multi-region territory sequence is validated via dedicated backend\u2194sandbox parity tests rather than the generic multi-step runner.",
+      "createdAt": "2025-12-03T00:00:02.000Z",
+      "ruleReferences": [
+        "\u00a712",
+        "FAQ Q20",
+        "FAQ Q23"
+      ],
+      "input": {
+        "state": {
+          "gameId": "contract-hex-multi-region-line-then-territory-seq",
+          "board": {
+            "type": "hexagonal",
+            "size": 11,
+            "stacks": {},
+            "markers": {},
+            "collapsedSpaces": {},
+            "eliminatedRings": {
+              "1": 0,
+              "2": 0
+            },
+            "formedLines": []
+          },
+          "players": [
+            {
+              "playerNumber": 1,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            },
+            {
+              "playerNumber": 2,
+              "ringsInHand": 36,
+              "eliminatedRings": 0,
+              "territorySpaces": 0,
+              "isActive": true
+            }
+          ],
+          "currentPlayer": 1,
+          "currentPhase": "territory_processing",
+          "turnNumber": 1,
+          "moveHistory": [],
+          "gameStatus": "active",
+          "victoryThreshold": 37,
+          "territoryVictoryThreshold": 235,
+          "totalRingsEliminated": 0
+        },
+        "move": {
+          "id": "hex-multi-region-regionA",
+          "type": "choose_territory_option",
+          "player": 1,
+          "disconnectedRegions": [],
+          "to": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "timestamp": "2025-12-03T00:00:02.000Z",
+          "thinkTime": 0,
+          "moveNumber": 3
+        }
+      },
+      "expectedOutput": {
+        "status": "complete",
+        "assertions": {
+          "gameStatus": "active"
+        }
+      }
+    }
+  ]
+}

@@ -6,9 +6,25 @@ elimination, and territory claims.
 """
 
 from app.board_manager import BoardManager
-from app.models import GamePhase, GameState, Move, MoveType
-from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
+from app.models import GamePhase, GameState, Move, MoveType, Territory
+from app.rules.generators.territory import TerritoryGenerator
 from app.rules.interfaces import Validator
+
+
+def _legacy_island_label(state: GameState, candidate: Territory, label: int) -> bool:
+    """Match only a label the older TS border-colour flood fill could emit."""
+    board = state.board
+    return (
+        "turnProtocol" not in (state.rules_options or {})
+        and label > 0
+        and any(p.player_number == label for p in state.players)
+        and any(m.player == label for m in board.markers.values())
+        and all(
+            marker is None or marker.player != label
+            for marker in (BoardManager.get_marker(p, board) for p in candidate.spaces)
+        )
+        and BoardManager._is_region_bordered_by_collapsed_only(list(candidate.spaces), board)
+    )
 
 
 class TerritoryValidator(Validator):
@@ -28,62 +44,67 @@ class TerritoryValidator(Validator):
         if move.player != state.current_player:
             return False
 
-        # 3. Move Type Check
-        if move.type not in (
-            MoveType.PROCESS_TERRITORY_REGION,
-            MoveType.ELIMINATE_RINGS_FROM_STACK,
-            MoveType.TERRITORY_CLAIM,
-            MoveType.CHOOSE_TERRITORY_OPTION,
-        ):
-            return False
-
-        # 4. Region Existence & Disconnection Check
-        # For PROCESS_TERRITORY_REGION, we are choosing a region to keep.
-        # The move should correspond to a disconnected region in the state.
-
+        # The cached-territory API predates canonical region decisions.
         if move.type == MoveType.PROCESS_TERRITORY_REGION:
-            # In TS, we check if the region ID exists in the disconnected
-            # regions. Here, we check if there ARE any disconnected regions for
-            # the player. A more strict check would verify the specific region
-            # ID if available.
-
-            # We can check state.board.territories for disconnected regions
-            # belonging to the player.
-            has_disconnected = False
-            for t in state.board.territories.values():
-                if t.controlling_player == move.player and t.is_disconnected:
-                    has_disconnected = True
-                    break
-
-            if not has_disconnected:
-                return False
-
-        # 5. Prerequisite Check (Self-Elimination capability)
-        # For ELIMINATE_RINGS_FROM_STACK (self-elimination), the player must
-        # have rings outside the disconnected region (or generally available).
-        # This is a complex check in TS (canEliminateFromStack).
-        # RR-CANON-R082/R145: All controlled stacks outside the region are eligible
-        # cap targets, including:
-        # (1) Multicolor stacks (with other players' rings buried beneath),
-        # (2) Single-color stacks of height > 1 (all player's rings), AND
-        # (3) Height-1 standalone rings.
-
-        if move.type == MoveType.ELIMINATE_RINGS_FROM_STACK:
-            if not move.to:
-                return False
-            stack = BoardManager.get_stack(move.to, state.board)
-            if not stack:
-                return False
-            if stack.stack_height == 0:
-                return False
-            # RR-CANON-R082: Delegate eligibility check to EliminationAggregate
-            eligibility = is_stack_eligible_for_elimination(
-                rings=stack.rings,
-                controlling_player=stack.controlling_player,
-                context=EliminationContext.TERRITORY,
-                player=move.player,
+            return any(
+                t.controlling_player == move.player and t.is_disconnected
+                for t in state.board.territories.values()
             )
-            if not eligibility.eligible:
-                return False
+        if move.type == MoveType.TERRITORY_CLAIM:
+            return True
 
-        return True
+        # R075, R143–145. Validate the submitted decision against fresh
+        # options before using any supplied cells or payment metadata.
+        last = state.move_history[-1] if state.move_history else None
+        payment_due = bool(
+            last
+            and last.player == move.player
+            and last.type
+            in (MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION)
+        )
+        if payment_due != (move.type == MoveType.ELIMINATE_RINGS_FROM_STACK):
+            return False
+        options = TerritoryGenerator().generate(state, move.player)
+        if move.type == MoveType.NO_TERRITORY_ACTION:
+            return not options
+        if move.type == MoveType.SKIP_TERRITORY_PROCESSING:
+            return any(m.type == move.type for m in options)
+        if move.type == MoveType.CHOOSE_TERRITORY_OPTION:
+            if not move.disconnected_regions or len(move.disconnected_regions) != 1:
+                return False
+            region = move.disconnected_regions[0]
+            cells = set(region.spaces)
+            if (
+                not region.is_disconnected
+                or len(cells) != len(region.spaces)
+                or move.to not in cells
+            ):
+                return False
+            # Flood-fill order can differ across the two engines.
+            return any(
+                # Older hosts recorded beneficiary P rather than border B.
+                # R145 always awards the verified cells to P.
+                set(candidate.spaces) == cells
+                and (
+                    region.controlling_player in (candidate.controlling_player, move.player)
+                    or _legacy_island_label(state, candidate, region.controlling_player)
+                )
+                for option in options
+                if option.type == move.type
+                for candidate in option.disconnected_regions or ()
+            )
+        if move.type == MoveType.ELIMINATE_RINGS_FROM_STACK:
+            # Older Python hosts omitted the amount. The board determines
+            # the price and any recorded amount must agree with it.
+            return any(
+                option.type == move.type
+                and option.to == move.to
+                and option.elimination_context
+                == (move.elimination_context or "territory")
+                and (
+                    move.eliminated_rings is None
+                    or option.eliminated_rings == move.eliminated_rings
+                )
+                for option in options
+            )
+        return False

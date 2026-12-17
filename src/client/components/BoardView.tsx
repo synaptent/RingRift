@@ -154,6 +154,8 @@ export interface BoardViewProps {
    * Triggered when user presses "?" key while focused on the board.
    */
   onShowKeyboardHelp?: () => void;
+  /** Release any preview owned by the host when the board handles Escape. */
+  onClearSelection?: (() => void) | undefined;
   /**
    * Optional chain capture path to visualize. When provided, renders
    * arrows connecting the positions in the capture sequence. Used during
@@ -181,6 +183,8 @@ export interface BoardViewProps {
    * This allows different hosts (sandbox vs backend) to have different board sizes.
    */
   scaleAdjustment?: number;
+  /** Limit automatic scaling to the parent content width in embedded layouts. */
+  fitParent?: boolean;
   /**
    * Optional pending ring placement indicator for click-to-increment feature.
    * When provided, shows a badge with the pending count on the specified cell.
@@ -650,11 +654,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
   pendingAnimation,
   onAnimationComplete,
   onShowKeyboardHelp,
+  onClearSelection,
   chainCapturePath,
   shakingCellKey,
   squareRankFromBottom = false,
   decisionHighlights: decisionHighlightsProp,
   scaleAdjustment = 1.0,
+  fitParent = false,
   pendingRingPlacement,
 }) => {
   // Animation state tracking
@@ -942,9 +948,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Clear selection handler
   const clearSelection = useCallback(() => {
     setFocusedPosition(null);
+    onClearSelection?.();
     // Announce to screen readers
     setAnnouncement('Selection cleared');
-  }, []);
+  }, [onClearSelection]);
 
   // Handle keyboard navigation
   const handleKeyDown = useCallback(
@@ -1047,10 +1054,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Auto-scale boards to fit viewport with room for sidebar
   // RR-FIX-2025-01-10: Calculate scale factor based on board natural size vs available space
   useEffect(() => {
+    const parent = fitParent
+      ? (scalingWrapperRef.current ?? boardContainerRef.current)?.parentElement
+      : null;
     const calculateScale = () => {
-      // Get viewport dimensions
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
+      // Unlike innerWidth the layout viewport stays stable when a mobile
+      // browser zooms out to accommodate an initially oversized board.
+      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
       const isDesktop = viewportWidth >= 1024;
       const usesMediumCellSize = viewportWidth >= 768;
 
@@ -1132,7 +1143,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const containerScale = Math.max(0.5, Math.min(adjustedScale, 1.3));
 
       // Final scale for rendering - apply optional scale adjustment from props
-      const finalScale = containerScale * scaleAdjustment;
+      let finalScale = containerScale * scaleAdjustment;
+      if (parent && parent.clientWidth) {
+        const style = getComputedStyle(parent);
+        const width =
+          parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        if (width > 0) finalScale = Math.min(finalScale, width / naturalWidth);
+      }
 
       setBoardScale(finalScale);
 
@@ -1140,7 +1157,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
       // This ensures container matches the visual size of the transformed board
       const scaledWidth = Math.ceil(naturalWidth * finalScale);
       const scaledHeight = Math.ceil(naturalHeight * finalScale);
-      setScaledDimensions({ width: scaledWidth, height: scaledHeight });
+      setScaledDimensions((prev) =>
+        prev?.width === scaledWidth && prev.height === scaledHeight
+          ? prev
+          : { width: scaledWidth, height: scaledHeight }
+      );
 
       // Top offset to shift board down within wrapper (more top gap, less bottom gap)
       // Square boards need ~12px shift; hex boards are fine as-is
@@ -1153,8 +1174,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
     // Recalculate on resize
     window.addEventListener('resize', calculateScale);
-    return () => window.removeEventListener('resize', calculateScale);
-  }, [effectiveBoardType, scaleAdjustment]);
+    const observer =
+      parent && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(calculateScale) : null;
+    if (parent) observer?.observe(parent);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', calculateScale);
+    };
+  }, [effectiveBoardType, scaleAdjustment, fitParent]);
 
   // Register cell ref for keyboard navigation
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
@@ -1185,18 +1212,35 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [animations]
   );
 
-  // Detect board changes and trigger animations.
-  // Uses a single useEffect to avoid race conditions between prevBoardRef
-  // updates and animation timeout cleanup.
+  // Equal snapshots (for example, a clock update) must not cancel a
+  // placement animation or enqueue another render. Keep one timer per board.
+  const animationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      clearTimeout(animationTimer.current);
+      animationTimer.current = undefined;
+    },
+    []
+  );
   useEffect(() => {
     const prevBoard = prevBoardRef.current;
     prevBoardRef.current = board;
-
-    if (!prevBoard) {
-      // First render - no animations needed
-      return undefined;
-    }
-
+    if (!prevBoard) return;
+    if (
+      board.type === prevBoard.type &&
+      board.stacks.size === prevBoard.stacks.size &&
+      Array.from(board.stacks).every(([key, stack]) => {
+        const previous = prevBoard.stacks.get(key);
+        return (
+          previous?.stackHeight === stack.stackHeight &&
+          previous.controllingPlayer === stack.controllingPlayer
+        );
+      })
+    )
+      return;
+    const active = animationTimer.current !== undefined;
+    clearTimeout(animationTimer.current);
+    animationTimer.current = undefined;
     const newAnimations: AnimationState[] = [];
 
     // Detect new stacks (pieces placed or moved to new positions)
@@ -1243,19 +1287,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
       setAnimations(newAnimations);
 
       // Clear animations after they complete (use the longest duration: 400ms for capture)
-      const timeoutId = setTimeout(() => {
+      animationTimer.current = setTimeout(() => {
+        animationTimer.current = undefined;
         setAnimations([]);
       }, 450);
-
-      return () => clearTimeout(timeoutId);
+    } else if (active) {
+      setAnimations([]);
     }
-
-    // No new animations detected on this board change. Clear any stale
-    // animations left over from a previous render whose cleanup timeout
-    // was cancelled by this re-run (race condition: board changes faster
-    // than the 450ms animation window).
-    setAnimations((prev) => (prev.length > 0 ? [] : prev));
-    return undefined;
   }, [board]);
 
   // Square boards: simple grid using (x, y) coordinates.

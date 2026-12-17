@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { EvaluationPanel } from '../../../src/client/components/EvaluationPanel';
 import type { PositionEvaluationPayload } from '../../../src/shared/types/websocket';
@@ -47,6 +46,38 @@ describe('EvaluationPanel', () => {
 
     // Sparkline SVG should be rendered when history is present.
     expect(getByTestId('evaluation-sparkline')).toBeInTheDocument();
+  });
+
+  it('identifies the full evaluation and separately explains partial components', () => {
+    const snapshot = {
+      ...baseSnapshot,
+      perPlayer: {
+        1: { totalEval: 25.8, territoryEval: -24, ringEval: -7.5 },
+        2: { totalEval: -25.8, territoryEval: 24, ringEval: 7.5 },
+      },
+    };
+    render(<EvaluationPanel evaluationHistory={[snapshot]} players={[]} />);
+    const panel = screen.getByTestId('evaluation-panel');
+    expect(panel).toHaveTextContent('+25.8 (T -24.0, R -7.5)');
+    expect(panel).toHaveTextContent(/above the player average/i);
+    expect(panel).toHaveTextContent(/stack control and mobility/i);
+    expect(panel).toHaveTextContent(/highest estimate/i);
+  });
+
+  it('does not pick a leader in a displayed tie or invent missing components', () => {
+    const snapshot = {
+      ...baseSnapshot,
+      perPlayer: {
+        1: { totalEval: 1.21 },
+        2: { totalEval: 1.22 },
+        3: { totalEval: -2.43 },
+      },
+    };
+    render(<EvaluationPanel evaluationHistory={[snapshot]} players={[]} />);
+    const panel = screen.getByTestId('evaluation-panel');
+    expect(panel).not.toHaveTextContent(/ahead|highest estimate/i);
+    expect(panel).not.toHaveTextContent('T +0.0');
+    expect(panel).not.toHaveTextContent('R +0.0');
   });
 
   it('skips players that have no evaluation entry in perPlayer', () => {

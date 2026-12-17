@@ -83,8 +83,15 @@ __all__ = [
 
 
 from .core.zobrist import ZobristHash
-from .rules.capture_chain import enumerate_capture_moves_py
+from .rules.capture_chain import enumerate_capture_moves_py, validate_capture_segment_on_board_py
+from .rules.validators.capture import CaptureValidator
+from .rules.validators.movement import MovementValidator
+from .rules.validators.placement import PlacementValidator
+from .rules.generators.placement import short_landing_height
+from .rules.validators.line import matches_line_decision
+from .rules.validators.territory import TerritoryValidator
 from .rules.core import count_rings_in_play_for_player, get_effective_line_length
+from .rules.completed_turns import explicit_turns, record_explicit_action
 from .rules.generators import (
     CaptureGenerator,
     LineGenerator,
@@ -135,6 +142,21 @@ def _debug(msg: str) -> None:
         sys.stderr.write(msg)
 
 
+
+# Phases in which the player who just moved still has decisions to make this
+# turn; victory is not evaluated until the turn ends.
+_MID_TURN_DECISION_PHASES = frozenset({
+    # Placing a lone survivor's last ring still requires movement. Landing
+    # on a marker can remove the stack and change the R173 tiebreak.
+    GamePhase.MOVEMENT,
+    GamePhase.CAPTURE,
+    GamePhase.LINE_PROCESSING,
+    GamePhase.TERRITORY_PROCESSING,
+    GamePhase.CHAIN_CAPTURE,
+    GamePhase.FORCED_ELIMINATION,
+})
+_MID_TURN_NO_FE_PHASES = _MID_TURN_DECISION_PHASES - {GamePhase.FORCED_ELIMINATION}
+
 class GameEngine:
     """Python GameEngine used by the AI service.
 
@@ -164,8 +186,9 @@ class GameEngine:
         This mirrors the TS `GameEngine.getValidMoves` surface and is used
         as the primary legal‑move generator for AI agents and parity tests.
         """
-        # Only generate moves if it's the player's turn
-        if game_state.current_player != player_number:
+        # Check before the position cache. A completed position may have
+        # the same geometry and history as an active one (e.g. resignation).
+        if game_state.game_status != GameStatus.ACTIVE or game_state.current_player != player_number:
             return []
 
         # Move generation caching is delegated to app.ai.move_cache so that:
@@ -526,6 +549,26 @@ class GameEngine:
         raise ValueError(f"Unknown requirement type: {requirement.type}")
 
     @staticmethod
+    def validate_forced_elimination(game_state: GameState, move: Move) -> None:
+        """Validate the complete forced payment without applying it."""
+        if move.type != MoveType.FORCED_ELIMINATION or game_state.game_status != GameStatus.ACTIVE:
+            raise ValueError("Invalid forced elimination target or context")
+        # R205-206: do not let a payment context from a different phase
+        # extract a buried ring or pay a single ring instead of the cap.
+        options = GameEngine._get_forced_elimination_moves(game_state, move.player)
+        if (
+            game_state.current_phase != GamePhase.FORCED_ELIMINATION
+            or game_state.current_player != move.player
+            or move.elimination_context not in (None, "forced")
+            or not any(option.to == move.to for option in options)
+        ):
+            raise ValueError("Invalid forced elimination target or context")
+        stack = game_state.board.stacks[move.to.to_key()]
+        price = ({"player": move.player, "count": max(1, stack.cap_height)},)
+        if move.eliminated_rings is not None and move.eliminated_rings != price:
+            raise ValueError("Invalid forced elimination payment")
+
+    @staticmethod
     def apply_move(game_state: GameState, move: Move, *, trace_mode: bool = False) -> GameState:
         """
         Apply a move to a game state and return the new state.
@@ -538,6 +581,18 @@ class GameEngine:
                 replaying recorded games where forced eliminations are explicit
                 moves in the sequence.
         """
+        if move.type in (MoveType.RESIGN, MoveType.TIMEOUT):
+            from app.rules.recorded_departure import apply_recorded_departure, enabled
+            if enabled(game_state):
+                return apply_recorded_departure(game_state, move)
+
+        # R180 applies to replay as well. A forged swap would reassign
+        # all subsequent moves to different identities.
+        if move.type == MoveType.SWAP_SIDES and (
+            move.player != 2 or not GameEngine._should_offer_swap_sides(game_state)
+        ):
+            raise ValueError("swap_sides is unavailable outside P2's first enabled placement decision")
+
         # Optimization: Manual shallow copy of GameState and BoardState
         # We only deep copy mutable structures that we intend to modify
 
@@ -545,7 +600,7 @@ class GameEngine:
         # divergence between Python and TypeScript recordings. When Python is in
         # line_processing with pending_line_reward_elimination=True but the recording
         # has a territory action, coerce the phase to match the recording.
-        if trace_mode:
+        if trace_mode and not explicit_turns(game_state):
             game_state = GameEngine._coerce_phase_for_trace_mode(game_state, move)
 
         # Strict phase/move invariant: ensure that the incoming move is
@@ -561,8 +616,54 @@ class GameEngine:
         # mis-attributed moves during self-play recording or replay.
         # Can be disabled via RINGRIFT_SKIP_PHASE_INVARIANT for test scaffolding.
         if not SKIP_PHASE_INVARIANT:
+            # A finished game takes no further moves. Replays used to apply
+            # recorded moves past the end silently, hiding where a record and
+            # the rules engine first disagreed.
+            if game_state.game_status in (GameStatus.COMPLETED, GameStatus.ABANDONED):
+                raise ValueError(
+                    f"Cannot apply {move.type} after the game ended "
+                    f"(status={getattr(game_state.game_status, 'value', game_state.game_status)})"
+                )
             if game_state.game_status == GameStatus.ACTIVE and move.player != game_state.current_player:
                 raise ValueError(f"Move player {move.player} does not match current player {game_state.current_player}")
+
+        # R101/R103. The phase whitelist cannot verify a segment's
+        # origin, target, path or landing. Validate before copying or
+        # updating any state, including when replaying recorded moves.
+        if move.type in (MoveType.PLACE_RING, MoveType.SKIP_PLACEMENT):
+            if not PlacementValidator().validate(game_state, move):
+                raise ValueError(f"Invalid placement for player {move.player}")
+        elif move.type == MoveType.NO_PLACEMENT_ACTION:
+            if GameEngine.get_valid_moves(game_state, move.player):
+                raise ValueError("Cannot skip placement when legal actions exist")
+        elif move.type == MoveType.MOVE_STACK:
+            if not MovementValidator().validate(game_state, move):
+                raise ValueError(f"Invalid stack movement for player {move.player}")
+        elif move.type == MoveType.NO_MOVEMENT_ACTION:
+            if GameEngine.get_valid_moves(game_state, move.player):
+                raise ValueError("Cannot skip movement when legal actions exist")
+        if move.type in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT):
+            if not CaptureValidator().validate(game_state, move):
+                raise ValueError(f"Invalid capture segment for player {move.player}")
+
+        if move.type == MoveType.FORCED_ELIMINATION:
+            GameEngine.validate_forced_elimination(game_state, move)
+        if game_state.current_phase == GamePhase.LINE_PROCESSING and move.type in (
+            MoveType.PROCESS_LINE,
+            MoveType.CHOOSE_LINE_OPTION,
+            MoveType.ELIMINATE_RINGS_FROM_STACK,
+            MoveType.NO_LINE_ACTION,
+        ):
+            if not matches_line_decision(game_state, move):
+                raise ValueError(f"Invalid line decision or mandatory payment: {move.type.value}")
+        if game_state.current_phase == GamePhase.TERRITORY_PROCESSING and move.type in (
+            MoveType.CHOOSE_TERRITORY_OPTION,
+            MoveType.ELIMINATE_RINGS_FROM_STACK,
+            MoveType.NO_TERRITORY_ACTION,
+            MoveType.SKIP_TERRITORY_PROCESSING,
+        ):
+            if not TerritoryValidator().validate(game_state, move):
+                raise ValueError(f"Invalid territory decision or mandatory payment: {move.type.value}")
 
         # 1. Create new BoardState (shallow copy first)
         new_board = game_state.board.model_copy()
@@ -589,6 +690,14 @@ class GameEngine:
         # For now, we stick to copy-on-write but ensure it's as shallow as possible.
         new_state.players = [p.model_copy() for p in game_state.players]
         new_state.move_history = list(game_state.move_history)
+        # LPS round bookkeeping and chain-capture state are updated in place
+        # further down. Sharing them with the input made every throwaway
+        # apply_move (e.g. AI search on the live state) rewrite the real
+        # game's LPS mask, so last-player-standing fired after one blocked
+        # turn instead of three full rounds. Give the new state its own copies.
+        new_state.lps_current_round_actor_mask = dict(game_state.lps_current_round_actor_mask)
+        if game_state.chain_capture_state is not None:
+            new_state.chain_capture_state = game_state.chain_capture_state.model_copy(deep=True)
 
         # Initialize Zobrist hash if missing
         if new_state.zobrist_hash is None:
@@ -680,7 +789,16 @@ class GameEngine:
             # Extract option and collapse_positions from move metadata if present
             option = getattr(move, "recovery_option", None) or 1
             collapse_positions = getattr(move, "collapse_positions", None)
-            apply_recovery_slide(new_state, move, option=option, collapse_positions=collapse_positions)
+            outcome = apply_recovery_slide(
+                new_state, move, option=option, collapse_positions=collapse_positions
+            )
+            if outcome is not None and not getattr(outcome, "success", True):
+                # Previously ignored: an invalid recovery left the board
+                # unchanged and the game continued as if it had happened,
+                # which is how replays drifted into wrong endings.
+                raise ValueError(
+                    f"Invalid recovery_slide: {getattr(outcome, 'error', 'rejected')}"
+                )
         # Note: RESIGN and TIMEOUT are not valid MoveType enum values and would
         # be handled at the game termination level, not as moves. Any unrecognized
         # move types fall through with no board mutation.
@@ -739,8 +857,17 @@ class GameEngine:
         if is_terminal_move:
             return new_state
 
-        # Check victory conditions
-        GameEngine._check_victory(new_state)
+        # Check victory conditions at turn boundaries only (RR-CANON-R170/R171:
+        # victory is evaluated after the whole turn). While the same player
+        # still owes decisions this turn (lines, territory, chain capture,
+        # forced elimination), the TS engine keeps the game active; checking
+        # here ended Python games mid-turn, before mandatory self-eliminations.
+        mid_turn = (
+            new_state.current_player == move.player
+            and new_state.current_phase in _MID_TURN_DECISION_PHASES
+        )
+        if not mid_turn:
+            GameEngine._check_victory(new_state)
 
         # TS parity: enforce ANM boundary resolution (RR-CANON-R202/R203).
         # After any move, if the game is still ACTIVE and ANM(state) holds for the
@@ -758,6 +885,11 @@ class GameEngine:
         # assert that the current player has at least one legal action.
         if STRICT_NO_MOVE_INVARIANT and new_state.game_status == GameStatus.ACTIVE:
             GameEngine._assert_active_player_has_legal_action(new_state, move)
+
+        if explicit_turns(game_state) and new_state.game_status == GameStatus.ACTIVE:
+            record_explicit_action(game_state, move, new_state)
+            if new_state.game_status == GameStatus.COMPLETED:
+                new_state.zobrist_hash = ZobristHash().compute_initial_hash(new_state)
 
         # Recovery slide mutates multiple board domains (markers, stacks,
         # collapsed spaces) via the recovery module, which historically did not
@@ -997,9 +1129,12 @@ class GameEngine:
                 new_state.current_player = move.player
                 return new_state
 
-        # Case 5: In movement but move is a capture action
-        # This can happen when recording has different capture detection timing
-        if phase == GamePhase.MOVEMENT and mtype in capture_moves:
+        # Initial overtaking is canonical during MOVEMENT. Coercing it
+        # to CAPTURE loses the placement constraint and can bind the jump
+        # to the unrelated last move (e.g. skip_placement).
+        if phase == GamePhase.MOVEMENT and mtype in (
+            MoveType.CONTINUE_CAPTURE_SEGMENT, MoveType.SKIP_CAPTURE
+        ):
             new_state = game_state.model_copy()
             new_state.current_phase = GamePhase.CAPTURE
             new_state.current_player = move.player
@@ -1057,19 +1192,13 @@ class GameEngine:
         - FORCED_ELIMINATION:
             FORCED_ELIMINATION
 
-        SWAP_SIDES, RESIGN, and TIMEOUT are permitted in any phase as
-        meta-moves. Legacy move types (LINE_FORMATION, TERRITORY_CLAIM,
+        SWAP_SIDES is restricted to ring placement (R180).
+        Legacy move types (LINE_FORMATION, TERRITORY_CLAIM,
         CHAIN_CAPTURE) are also accepted to avoid breaking historical
         tests; canonical recordings should avoid them.
         """
         phase = game_state.current_phase
         mtype = move.type
-
-        # Meta-moves allowed in any phase
-        # Note: RESIGN and TIMEOUT are not valid MoveType enum values;
-        # they are handled at the game termination level, not as moves.
-        if mtype == MoveType.SWAP_SIDES:
-            return
 
         # Legacy/experimental move types – accept for now, but callers
         # should treat recordings containing them as non-canonical.
@@ -1085,6 +1214,7 @@ class GameEngine:
             allowed = {
                 MoveType.PLACE_RING,
                 MoveType.SKIP_PLACEMENT,
+                MoveType.SWAP_SIDES,
                 MoveType.NO_PLACEMENT_ACTION,
             }
         elif phase == GamePhase.MOVEMENT:
@@ -1207,7 +1337,7 @@ class GameEngine:
         This mirrors the gate in the TS backend GameEngine:
         - rulesOptions.swapRuleEnabled must be truthy.
         - Game must be ACTIVE with exactly two players.
-        - It must be Player 2's turn in an interactive phase.
+        - It must be Player 2's initial ring placement.
         - There must be at least one move from Player 1.
         - Player 2 must not have taken any non-swap_sides move yet.
         - No prior swap_sides move may exist in moveHistory.
@@ -1225,12 +1355,7 @@ class GameEngine:
         if game_state.current_player != 2:
             return False
 
-        if game_state.current_phase not in {
-            GamePhase.RING_PLACEMENT,
-            GamePhase.MOVEMENT,
-            GamePhase.CAPTURE,
-            GamePhase.CHAIN_CAPTURE,
-        }:
+        if game_state.current_phase != GamePhase.RING_PLACEMENT:
             return False
 
         if not game_state.move_history:
@@ -1261,7 +1386,10 @@ class GameEngine:
         # uses `player.eliminatedRings >= victoryThreshold` per RR-CANON-R061.
         # Note: board.eliminated_rings has different semantics (rings belonging
         # to player X that were eliminated, keyed by victim, not by causer).
-        for p in game_state.players:
+        from app.rules.recorded_departure import departed_seats
+        departures = departed_seats(game_state)
+        eligible = [p for p in game_state.players if p.player_number not in departures] if departures else game_state.players
+        for p in eligible:
             if p.eliminated_rings >= game_state.victory_threshold:
                 game_state.game_status = GameStatus.COMPLETED
                 game_state.winner = p.player_number
@@ -1279,14 +1407,12 @@ class GameEngine:
                 territory_counts[p_id] = 0
             territory_counts[p_id] += 1
 
-        # Get minimum threshold (use new field, fall back to legacy for old states)
-        territory_minimum = (
-            game_state.territory_victory_minimum
-            if game_state.territory_victory_minimum is not None
-            else game_state.territory_victory_threshold
-        )
+        # Minimum threshold: the state's field, else derived from board and player count
+        from app.rules.core import get_state_territory_victory_minimum
 
-        for player in game_state.players:
+        territory_minimum = get_state_territory_victory_minimum(game_state)
+
+        for player in eligible:
             player_territory = territory_counts.get(player.player_number, 0)
 
             # Check condition 1: meets minimum threshold
@@ -1423,7 +1549,7 @@ class GameEngine:
             # Determine winner by applying the same ladder as TS:
             # territorySpaces -> eliminatedRings -> markers -> last actor.
             sorted_players = sorted(
-                game_state.players,
+                eligible,
                 key=lambda p: (
                     scores[p.player_number]["collapsed"],
                     scores[p.player_number]["eliminated"],
@@ -1656,10 +1782,9 @@ class GameEngine:
                 # NO PHASE SKIPPING IS ALLOWED - this is a core invariant.
                 game_state.current_phase = GamePhase.RING_PLACEMENT
 
-                GameEngine._update_lps_round_tracking_for_current_player(
-                    game_state,
-                )
-                GameEngine._maybe_apply_lps_victory_at_turn_start(game_state)
+                if not explicit_turns(game_state):
+                    GameEngine._update_lps_round_tracking_for_current_player(game_state)
+                    GameEngine._maybe_apply_lps_victory_at_turn_start(game_state)
                 return
 
             # Player has no rings anywhere (permanently eliminated); skip to next seat
@@ -1751,10 +1876,9 @@ class GameEngine:
                 # NO PHASE SKIPPING IS ALLOWED - this is a core invariant.
                 game_state.current_phase = GamePhase.RING_PLACEMENT
 
-                GameEngine._update_lps_round_tracking_for_current_player(
-                    game_state,
-                )
-                GameEngine._maybe_apply_lps_victory_at_turn_start(game_state)
+                if not explicit_turns(game_state):
+                    GameEngine._update_lps_round_tracking_for_current_player(game_state)
+                    GameEngine._maybe_apply_lps_victory_at_turn_start(game_state)
                 return
 
             # Player has no rings anywhere (permanently eliminated); skip to next seat
@@ -1964,7 +2088,11 @@ class GameEngine:
             player = game_state.current_player
             forced = ga.apply_forced_elimination_for_player(game_state, player)
             if forced is None:
-                GameEngine._check_victory(game_state)
+                # In a mid-turn decision phase the turn is not
+                # over (a bookkeeping move finishes it); victory waits for
+                # the turn boundary, as in the TS engine.
+                if game_state.current_phase not in _MID_TURN_NO_FE_PHASES:
+                    GameEngine._check_victory(game_state)
                 return
 
             GameEngine._check_victory(game_state)
@@ -1983,6 +2111,10 @@ class GameEngine:
         - square19  → 72 rings per player
         - hexagonal → 96 rings per player
         """
+        if game_state.rules_options and "ringsPerPlayer" in game_state.rules_options:
+            from app.ai.game_state_utils import infer_rings_per_player
+
+            return infer_rings_per_player(game_state)
         from app.rules.core import BOARD_CONFIGS
         board_type = game_state.board.type
         if board_type in BOARD_CONFIGS:
@@ -2201,12 +2333,13 @@ class GameEngine:
                     pos_key, stack.controlling_player, stack.stack_height, tuple(stack.rings)
                 )
 
-            _debug(
-                f"DEBUG: _apply_place_ring created stack at {pos_key}: "
-                f"player={stack.controlling_player}, "
-                f"height={stack.stack_height}, "
-                f"rings={stack.rings}\n"
-            )
+            if DEBUG_ENGINE:
+                _debug(
+                    f"DEBUG: _apply_place_ring created stack at {pos_key}: "
+                    f"player={stack.controlling_player}, "
+                    f"height={stack.stack_height}, "
+                    f"rings={stack.rings}\n"
+                )
 
     @staticmethod
     def _extract_buried_ring_at(
@@ -2294,107 +2427,10 @@ class GameEngine:
         player: int,
         board,
     ) -> bool:
-        """
-        Lightweight port of TS validateCaptureSegmentOnBoard for use inside
-        no-dead-placement reachability checks. This intentionally mirrors
-        the shared core helper's geometry and path rules.
-        """
-        if not BoardManager.is_valid_position(from_pos, board.type, board.size):
-            return False
-        if not BoardManager.is_valid_position(target_pos, board.type, board.size):
-            return False
-        if not BoardManager.is_valid_position(landing_pos, board.type, board.size):
-            return False
-
-        attacker = BoardManager.get_stack(from_pos, board)
-        if not attacker or attacker.controlling_player != player:
-            return False
-
-        target_stack = BoardManager.get_stack(target_pos, board)
-        if not target_stack:
-            return False
-
-        # Cap height constraint: attacker.cap_height >= target.cap_height
-        if attacker.cap_height < target_stack.cap_height:
-            return False
-
-        dx = target_pos.x - from_pos.x
-        dy = target_pos.y - from_pos.y
-        dz = (target_pos.z or 0) - (from_pos.z or 0)
-
-        if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
-            coord_changes = sum(1 for d in (dx, dy, dz) if d != 0)
-            if coord_changes != 2:
-                return False
-        else:
-            if dx == 0 and dy == 0:
-                return False
-            if dx != 0 and dy != 0 and abs(dx) != abs(dy):
-                return False
-
-        # Path from attacker to target must be clear of stacks/collapsed.
-        path_to_target = GameEngine._get_path_positions(from_pos, target_pos)[1:-1]
-        for pos in path_to_target:
-            if not BoardManager.is_valid_position(pos, board.type, board.size):
-                return False
-            if BoardManager.is_collapsed_space(pos, board):
-                return False
-            if BoardManager.get_stack(pos, board):
-                return False
-
-        # Landing must be beyond target in the same direction from `from_pos`.
-        dx2 = landing_pos.x - from_pos.x
-        dy2 = landing_pos.y - from_pos.y
-        dz2 = (landing_pos.z or 0) - (from_pos.z or 0)
-
-        def _sign(v: int) -> int:
-            return 0 if v == 0 else (1 if v > 0 else -1)
-
-        if dx != 0 and _sign(dx) != _sign(dx2):
-            return False
-        if dy != 0 and _sign(dy) != _sign(dy2):
-            return False
-        if dz != 0 and _sign(dz) != _sign(dz2):
-            return False
-
-        dist_to_target = abs(dx) + abs(dy) + abs(dz)
-        dist_to_landing = abs(dx2) + abs(dy2) + abs(dz2)
-        if dist_to_landing <= dist_to_target:
-            return False
-
-        # Total distance must be at least stack height.
-        segment_distance = GameEngine._calculate_distance(
-            board_type,
-            from_pos,
-            landing_pos,
+        """Use the same R101 ray and stack checks as live play."""
+        return validate_capture_segment_on_board_py(
+            board_type, from_pos, target_pos, landing_pos, player, board
         )
-        if segment_distance < attacker.stack_height:
-            return False
-
-        # Path from target to landing must also be clear.
-        path_from_target = GameEngine._get_path_positions(
-            target_pos,
-            landing_pos,
-        )[1:-1]
-        for pos in path_from_target:
-            if not BoardManager.is_valid_position(pos, board.type, board.size):
-                return False
-            if BoardManager.is_collapsed_space(pos, board):
-                return False
-            if BoardManager.get_stack(pos, board):
-                return False
-
-        if BoardManager.is_collapsed_space(landing_pos, board):
-            return False
-        landing_stack = BoardManager.get_stack(landing_pos, board)
-        if landing_stack:
-            return False
-
-        # Per RR-CANON-R101/R102: landing on any marker (own or opponent) is legal.
-        # The marker is removed and the top ring of the attacking stack's cap is
-        # eliminated. Validation allows this; mutation handles the elimination cost.
-
-        return True
 
     @staticmethod
     def _has_any_legal_move_or_capture_from_on_board(
@@ -2449,12 +2485,12 @@ class GameEngine:
                 if dest_stack is None or dest_stack.stack_height == 0:
                     # Empty space or marker-only cell.
                     # Per RR-CANON-R091/R092: landing on any marker is legal.
-                    _debug(f"DEBUG: _has_any found move from {from_pos} " f"to {target} dist {distance}\n")
+                    if DEBUG_ENGINE:
+                        _debug(f"DEBUG: _has_any found move from {from_pos} " f"to {target} dist {distance}\n")
                     return True
-                else:
-                    # Landing on a stack (for merging) is also a legal move.
-                    _debug(f"DEBUG: _has_any found merge from {from_pos} " f"to {target} dist {distance}\n")
-                    return True
+                # Occupied cells block non-capture movement. Only a legal
+                # overtaking capture can cross the stack.
+                break
 
         # === Capture reachability ===
         for direction in directions:
@@ -2513,7 +2549,8 @@ class GameEngine:
                     player_number,
                     board,
                 ):
-                    _debug(f"DEBUG: _has_any found capture from {from_pos} " f"to {landing} via {target_pos}\n")
+                    if DEBUG_ENGINE:
+                        _debug(f"DEBUG: _has_any found capture from {from_pos} " f"to {landing} via {target_pos}\n")
                     return True
 
                 landing_step += 1
@@ -2678,6 +2715,8 @@ class GameEngine:
     def _get_ring_placement_moves(
         game_state: GameState,
         player_number: int,
+        *,
+        limit: int | None = None,
     ) -> list[Move]:
         """
         Enumerate legal PLACE_RING moves for the given player.
@@ -2694,6 +2733,8 @@ class GameEngine:
           hypothetical post-placement board.
         """
         moves: list[Move] = []
+        if limit is not None and limit <= 0:
+            return []
         board = game_state.board
 
         # Check if player has rings in hand
@@ -2725,6 +2766,7 @@ class GameEngine:
             board.size,
         )
 
+        blocked = board.stacks.keys() | board.collapsed_spaces.keys()
         for pos in all_positions:
             pos_key = pos.to_key()
 
@@ -2741,66 +2783,37 @@ class GameEngine:
                 existing_stack and existing_stack.stack_height > 0,
             )
 
-            max_available = max_available_global
-            if max_available <= 0:
-                continue
+            old_height = existing_stack.stack_height if existing_stack else 0
+            max_count = 1 if is_occupied else min(3, max_available_global)
+            reachable_height = short_landing_height(board.type, board.size, pos, blocked)
 
-            if is_occupied:
-                # On existing stacks we only ever place a single ring.
-                if max_available < 1:
-                    continue
-                max_per_placement = 1
-            else:
-                # On empty spaces, allow multi-ring placements (typically up to 3).
-                max_per_placement = min(3, max_available)
-
-            if max_per_placement <= 0:
-                continue
-
-            # Optimization: Check placement counts in reverse order (highest first).
-            # If a higher count is valid (can move stack_height+ spaces), lower counts
-            # are also valid (shorter minimum distance). This reduces hypothetical
-            # checks from up to 3 per position to just 1 for most valid positions.
-            valid_from_count = None
-            for placement_count in range(max_per_placement, 0, -1):
-                if placement_count > max_available:
-                    continue
-
-                hyp_board = GameEngine._create_hypothetical_board_with_placement(
-                    board,
-                    pos,
-                    player_number,
-                    placement_count,
-                )
-
-                if GameEngine._has_any_movement_or_capture_after_hypothetical_placement(
-                    game_state,
-                    player_number,
-                    pos,
-                    hyp_board,
-                ):
-                    # This count and all lower counts are valid
-                    valid_from_count = placement_count
-                    break
-
-            # Add moves for all valid placement counts
-            if valid_from_count is not None:
-                for count in range(1, valid_from_count + 1):
-                    if count > max_available:
-                        break
-                    moves.append(
-                        Move(
-                            id="simulated",
-                            type=MoveType.PLACE_RING,
-                            player=player_number,
-                            to=pos,
-                            timestamp=game_state.last_move_at,
-                            thinkTime=0,
-                            moveNumber=len(game_state.move_history) + 1,
-                            placementCount=count,
-                            placedOnStack=is_occupied,
-                        )  # type: ignore
+            # R081. Ordinary movement to distance h is sufficient. If that
+            # proof fails, try the complete movement/capture surface for THIS
+            # count. A taller cap may unlock an otherwise unavailable capture.
+            for count in range(1, max_count + 1):
+                if old_height + count > reachable_height:
+                    hyp_board = GameEngine._create_hypothetical_board_with_placement(
+                        board, pos, player_number, count,
                     )
+                    if not GameEngine._has_any_movement_or_capture_after_hypothetical_placement(
+                        game_state, player_number, pos, hyp_board,
+                    ):
+                        continue
+                moves.append(
+                    Move(
+                        id="simulated",
+                        type=MoveType.PLACE_RING,
+                        player=player_number,
+                        to=pos,
+                        timestamp=game_state.last_move_at,
+                        thinkTime=0,
+                        moveNumber=len(game_state.move_history) + 1,
+                        placementCount=count,
+                        placedOnStack=is_occupied,
+                    )  # type: ignore
+                )
+                if limit is not None and len(moves) >= limit:
+                    return moves
 
         return moves
 
@@ -2894,91 +2907,8 @@ class GameEngine:
 
     @staticmethod
     def _has_any_valid_placement_fast(game_state: GameState, player_number: int) -> bool:
-        """
-        Fast early-return check for valid placements.
-
-        Unlike _get_ring_placement_moves which enumerates ALL placements,
-        this returns True immediately upon finding the first valid one.
-        Critical for performance on large boards (19x19).
-        """
-        board = game_state.board
-
-        # Check if player has rings in hand
-        player = next(
-            (p for p in game_state.players if p.player_number == player_number),
-            None,
-        )
-        if not player or player.rings_in_hand <= 0:
-            return False
-
-        rings_in_hand = player.rings_in_hand
-
-        # TS-aligned per-player cap
-        per_player_cap = GameEngine._estimate_rings_per_player(game_state)
-        total_in_play = count_rings_in_play_for_player(game_state, player_number)
-        rings_on_board = max(0, total_in_play - rings_in_hand)
-        remaining_by_cap = per_player_cap - rings_on_board
-        max_available_global = min(remaining_by_cap, rings_in_hand)
-
-        if max_available_global <= 0:
-            return False
-
-        # Get all valid positions
-        all_positions = GameEngine._generate_all_positions(
-            board.type,
-            board.size,
-        )
-
-        for pos in all_positions:
-            pos_key = pos.to_key()
-
-            # Cannot place on collapsed spaces
-            if pos_key in board.collapsed_spaces:
-                continue
-
-            # Cannot place on markers
-            if pos_key in board.markers:
-                continue
-
-            existing_stack = board.stacks.get(pos_key)
-            is_occupied = bool(existing_stack and existing_stack.stack_height > 0)
-
-            max_available = max_available_global
-            if max_available <= 0:
-                continue
-
-            if is_occupied:
-                if max_available < 1:
-                    continue
-                max_per_placement = 1
-            else:
-                max_per_placement = min(3, max_available)
-
-            if max_per_placement <= 0:
-                continue
-
-            # Check if at least one placement count is valid - return early!
-            for placement_count in range(1, max_per_placement + 1):
-                if placement_count > max_available:
-                    break
-
-                hyp_board = GameEngine._create_hypothetical_board_with_placement(
-                    board,
-                    pos,
-                    player_number,
-                    placement_count,
-                )
-
-                if GameEngine._has_any_movement_or_capture_after_hypothetical_placement(
-                    game_state,
-                    player_number,
-                    pos,
-                    hyp_board,
-                ):
-                    # Found a valid placement - return immediately!
-                    return True
-
-        return False
+        """Use the same supply and landing checks, returning at the first witness."""
+        return bool(GameEngine._get_ring_placement_moves(game_state, player_number, limit=1))
 
     @staticmethod
     def _has_any_legal_placement_on_bare_board(game_state: GameState, player_number: int) -> bool:
@@ -3546,31 +3476,35 @@ class GameEngine:
         must_move_key = None if ignore_must_move_key else game_state.must_move_from_stack_key
 
         directions = BoardManager._get_all_directions(board.type)
-        _debug(f"DEBUG: _get_movement_moves directions: {directions}\n")
+        if DEBUG_ENGINE:
+            _debug(f"DEBUG: _get_movement_moves directions: {directions}\n")
 
         # Iterate through all stacks controlled by the player
         # sys.stderr.write(f"DEBUG: _get_movement_moves checking stacks for P{player_number}. Stacks: {list(board.stacks.keys())}\n")
         for _, stack in board.stacks.items():
             if stack.controlling_player != player_number:
-                _debug(
-                    f"DEBUG: Skipping stack {stack.position} controlled by "
-                    f"{stack.controlling_player} (looking for "
-                    f"{player_number})\n"
-                )
+                if DEBUG_ENGINE:
+                    _debug(
+                        f"DEBUG: Skipping stack {stack.position} controlled by "
+                        f"{stack.controlling_player} (looking for "
+                        f"{player_number})\n"
+                    )
                 continue
 
             from_pos = stack.position
 
             # If we must move a specific stack, skip others
             if must_move_key is not None and from_pos.to_key() != must_move_key:
-                _debug(
-                    f"DEBUG: Skipping stack {from_pos} because "
-                    f"must_move_key={must_move_key} != {from_pos.to_key()}\n"
-                )
+                if DEBUG_ENGINE:
+                    _debug(
+                        f"DEBUG: Skipping stack {from_pos} because "
+                        f"must_move_key={must_move_key} != {from_pos.to_key()}\n"
+                    )
                 continue
 
             min_distance = max(1, stack.stack_height)
-            _debug(f"DEBUG: Entering direction loop for {from_pos}\n")
+            if DEBUG_ENGINE:
+                _debug(f"DEBUG: Entering direction loop for {from_pos}\n")
 
             for direction in directions:
                 # sys.stderr.write(f"DEBUG: Checking direction {direction} from {from_pos}\n")
@@ -3600,9 +3534,10 @@ class GameEngine:
                         # or opponent). The marker is removed and a ring from
                         # the cap is eliminated. Movement to empty cells is
                         # always valid.
-                        _debug(
-                            f"DEBUG: _get_movement_moves found move from " f"{from_pos} to {to_pos} dist {distance}\n"
-                        )
+                        if DEBUG_ENGINE:
+                            _debug(
+                                f"DEBUG: _get_movement_moves found move from " f"{from_pos} to {to_pos} dist {distance}\n"
+                            )
                         moves.append(
                             Move(
                                 id="simulated",
@@ -3622,7 +3557,8 @@ class GameEngine:
                         # stacks. Captures (overtaking_capture) handle landing
                         # on opponent stacks and are enumerated separately.
                         # Cannot move further along this ray past a stack.
-                        _debug(f"DEBUG: _get_movement_moves blocked by stack at " f"{to_pos}\n")
+                        if DEBUG_ENGINE:
+                            _debug(f"DEBUG: _get_movement_moves blocked by stack at " f"{to_pos}\n")
                         break
 
                     distance += 1
@@ -4287,11 +4223,12 @@ class GameEngine:
                 # Fall back to the first supplied region if no space matched `to`.
                 target_region = explicit_regions[0]
 
-            _debug(
-                "DEBUG: _apply_territory_claim using explicit disconnected "
-                f"region at {move_key} with {len(target_region.spaces)} spaces "
-                f"for P{player}\n"
-            )
+            if DEBUG_ENGINE:
+                _debug(
+                    "DEBUG: _apply_territory_claim using explicit disconnected "
+                    f"region at {move_key} with {len(target_region.spaces)} spaces "
+                    f"for P{player}\n"
+                )
         else:
             # 1b. Fallback: rediscover regions from the board state and match
             #     by representative position, preserving legacy behaviour for
@@ -4303,11 +4240,12 @@ class GameEngine:
                     break
 
             if target_region:
-                _debug(
-                    "DEBUG: _apply_territory_claim using discovered "
-                    f"disconnected region at {move_key} with "
-                    f"{len(target_region.spaces)} spaces for P{player}\n"
-                )
+                if DEBUG_ENGINE:
+                    _debug(
+                        "DEBUG: _apply_territory_claim using discovered "
+                        f"disconnected region at {move_key} with "
+                        f"{len(target_region.spaces)} spaces for P{player}\n"
+                    )
 
         if not target_region:
             raise ValueError(
@@ -4328,10 +4266,11 @@ class GameEngine:
             target_region,
             player,
         ):
-            _debug(
-                "DEBUG: _apply_territory_claim skipped non-processable region "
-                f"at {move_key} for P{player}\n"
-            )
+            if DEBUG_ENGINE:
+                _debug(
+                    "DEBUG: _apply_territory_claim skipped non-processable region "
+                    f"at {move_key} for P{player}\n"
+                )
             return
 
         # 1c. Gather border markers for territory elimination.

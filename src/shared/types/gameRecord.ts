@@ -11,6 +11,8 @@
  */
 
 import {
+  type AIControlMode,
+  BOARD_CONFIGS,
   BoardType,
   LegacyMoveType,
   MoveType,
@@ -19,6 +21,7 @@ import {
   Territory,
   Move,
   ProgressSnapshot,
+  RulesOptions,
   positionToString,
   stringToPosition,
 } from './game';
@@ -66,13 +69,20 @@ export type RecordSource =
 
 /** Player information as recorded in a game record. */
 export interface PlayerRecordInfo {
+  /** Identity in a hosted replay, before any swap_sides action. */
+  id?: string;
   playerNumber: number;
   username: string;
   playerType: 'human' | 'ai';
   ratingBefore?: number;
   ratingAfter?: number;
+  /** Only populated for a numbered opponent who played without substitution. */
   aiDifficulty?: number;
   aiType?: string;
+  aiMode?: AIControlMode;
+  requestedDifficulty?: number;
+  /** Count of actions before substitution. Zero for local setup, absent if unknown. */
+  localAfterMove?: number;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -98,6 +108,7 @@ export interface MoveRecord {
 
   // Placement metadata
   placementCount?: number;
+  recoveryOption?: 1 | 2;
   placedOnStack?: boolean;
 
   // Line/territory processing metadata
@@ -105,6 +116,14 @@ export interface MoveRecord {
   collapsedMarkers?: Position[];
   disconnectedRegions?: Territory[];
   eliminatedRings?: { player: number; count: number }[];
+
+  // Which rule an elimination answers (a line reward takes one ring, other
+  // contexts take the whole cap), and the recovery choice. Without these a
+  // replay takes the wrong number of rings or cannot apply recovery moves.
+  eliminationContext?: NonNullable<Move['eliminationContext']>;
+  recoveryMode?: NonNullable<Move['recoveryMode']>;
+  collapsePositions?: Position[];
+  extractionStacks?: string[];
 
   // Timing
   thinkTimeMs: number;
@@ -136,6 +155,11 @@ export function moveToMoveRecord(move: Move): MoveRecord {
       disconnectedRegions: move.disconnectedRegions,
     }),
     ...(move.eliminatedRings !== undefined && { eliminatedRings: move.eliminatedRings }),
+    ...(move.eliminationContext !== undefined && { eliminationContext: move.eliminationContext }),
+    ...(move.recoveryOption !== undefined && { recoveryOption: move.recoveryOption }),
+    ...(move.recoveryMode !== undefined && { recoveryMode: move.recoveryMode }),
+    ...(move.collapsePositions !== undefined && { collapsePositions: move.collapsePositions }),
+    ...(move.extractionStacks !== undefined && { extractionStacks: move.extractionStacks }),
   };
 }
 
@@ -199,6 +223,8 @@ export interface GameRecord {
   numPlayers: number;
   rngSeed?: number;
   isRated: boolean;
+  /** Rules variants the game was played with (swap rule, rings per player, ...). */
+  rulesOptions?: RulesOptions;
 
   // Players
   players: PlayerRecordInfo[];
@@ -259,7 +285,7 @@ export interface RRNCoordinate {
  * Convert a Position to RRN coordinate notation.
  */
 export function positionToRRN(pos: Position, boardType: BoardType): string {
-  if (boardType === 'hexagonal') {
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
     if (pos.z !== undefined) {
       return `(${pos.x},${pos.y},${pos.z})`;
     }
@@ -277,9 +303,9 @@ export function positionToRRN(pos: Position, boardType: BoardType): string {
 export function rrnToPosition(notation: string, boardType: BoardType): Position {
   const trimmed = notation.trim();
 
-  if (boardType === 'hexagonal') {
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
     // Hex notation: (x,y) or (x,y,z)
-    if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+    if (/^\(-?\d+,-?\d+(,-?\d+)?\)$/.test(trimmed)) {
       const parts = trimmed.slice(1, -1).split(',');
       if (parts.length === 2) {
         return { x: parseInt(parts[0]), y: parseInt(parts[1]) };
@@ -291,7 +317,7 @@ export function rrnToPosition(notation: string, boardType: BoardType): Position 
   }
 
   // Square notation: letter + number (e.g., a1, h8, s19)
-  if (trimmed.length < 2) {
+  if (!/^[a-s][1-9]\d?$/.test(trimmed)) {
     throw new Error(`Invalid square coordinate: ${notation}`);
   }
   const col = trimmed.charCodeAt(0) - 'a'.charCodeAt(0);
@@ -407,7 +433,18 @@ export function moveRecordToRRN(record: MoveRecord, boardType: BoardType): strin
     return `E${posToStr(record.to)}`;
   }
 
-  // Fallback for legacy/unknown move types
+  if (t === 'forced_elimination') return 'F' + posToStr(record.to);
+  if (t === 'recovery_slide') {
+    return (
+      'R' +
+      posToStr(record.from) +
+      '-' +
+      posToStr(record.to) +
+      (record.recoveryOption === 2 ? '/2' : '')
+    );
+  }
+
+  // Non-spatial canonical actions use their explicit type.
   return `?${t}`;
 }
 
@@ -416,6 +453,10 @@ export function moveRecordToRRN(record: MoveRecord, boardType: BoardType): strin
  */
 export interface ParsedRRNMove {
   moveType: MoveType;
+  captureTarget?: Position;
+  placementCount?: number;
+  option?: 1 | 2;
+  recoveryOption?: 1 | 2;
   from?: Position;
   to?: Position;
 }
@@ -441,10 +482,29 @@ export function parseRRNMove(notation: string, boardType: BoardType): ParsedRRNM
   }
 
   if (trimmed.startsWith('P')) {
-    const rest = trimmed.slice(1);
-    const coordPart = rest.includes('x') ? rest.split('x')[0] : rest;
-    const pos = rrnToPosition(coordPart, boardType);
-    return { moveType: 'place_ring', to: pos };
+    const [coord, count, ...extra] = trimmed.slice(1).split('x');
+    if (extra.length || (count !== undefined && !/^[1-3]$/.test(count)))
+      throw new Error('Invalid placement count');
+    return {
+      moveType: 'place_ring',
+      to: rrnToPosition(coord, boardType),
+      ...(count && { placementCount: Number(count) }),
+    };
+  }
+  if (trimmed.startsWith('F'))
+    return { moveType: 'forced_elimination', to: rrnToPosition(trimmed.slice(1), boardType) };
+  if (trimmed.startsWith('?')) {
+    const actions: MoveType[] = [
+      'skip_recovery',
+      'skip_capture',
+      'skip_territory_processing',
+      'no_line_action',
+      'no_movement_action',
+      'no_territory_action',
+      'no_placement_action',
+    ];
+    const moveType = actions.find((t) => t === trimmed.slice(1));
+    if (moveType) return { moveType };
   }
 
   if (trimmed.startsWith('L')) {
@@ -463,31 +523,36 @@ export function parseRRNMove(notation: string, boardType: BoardType): ParsedRRNM
   }
 
   if (trimmed === 'O1' || trimmed === 'O2') {
-    return { moveType: 'choose_line_option' };
+    return { moveType: 'choose_line_option', option: trimmed === 'O1' ? 1 : 2 };
   }
 
-  // Movement or capture: {from}-{to} or {from}x{target}-{to}
-  if (trimmed.includes('x')) {
-    const cleaned = trimmed.replace('+', '');
-    const [fromStr, rest] = cleaned.split('x');
-    const targetTo = rest.split('-');
-    const toStr = targetTo.length > 1 ? targetTo[1] : targetTo[0];
-
-    const fromPos = rrnToPosition(fromStr, boardType);
-    const toPos = rrnToPosition(toStr, boardType);
-
-    const moveType: MoveType = trimmed.endsWith('+')
-      ? 'continue_capture_segment'
-      : 'overtaking_capture';
-
-    return { moveType, from: fromPos, to: toPos };
-  }
-
-  if (trimmed.includes('-')) {
-    const [fromStr, toStr] = trimmed.split('-');
-    const fromPos = rrnToPosition(fromStr, boardType);
-    const toPos = rrnToPosition(toStr, boardType);
-    return { moveType: 'move_stack', from: fromPos, to: toPos };
+  // A negative cube coordinate also contains a minus sign.
+  const recovery = trimmed.startsWith('R');
+  const chain = trimmed.endsWith('+');
+  const text = recovery ? trimmed.slice(1).replace(/\/2$/, '') : trimmed.replace(/\+$/, '');
+  const endpoints = text.split(/(?<=[\d)])-(?=[a-z(])/);
+  if (endpoints.length === 2) {
+    const [source, target, ...extra] = endpoints[0].split('x');
+    const from = rrnToPosition(source, boardType);
+    const to = rrnToPosition(endpoints[1], boardType);
+    if (target && !extra.length && !recovery) {
+      return {
+        moveType: chain ? 'continue_capture_segment' : 'overtaking_capture',
+        from,
+        to,
+        captureTarget: rrnToPosition(target, boardType),
+      };
+    }
+    if (target === undefined && !chain) {
+      if (recovery)
+        return {
+          moveType: 'recovery_slide',
+          from,
+          to,
+          recoveryOption: trimmed.endsWith('/2') ? 2 : 1,
+        };
+      return { moveType: 'move_stack', from, to };
+    }
   }
 
   if (trimmed.includes('>')) {
@@ -610,9 +675,9 @@ export const CoordinateUtils = {
           positions.push({ x, y });
         }
       }
-    } else if (boardType === 'hexagonal') {
-      // Hexagonal board with radius 11 using axial coordinates
-      const radius = 11;
+    } else if (boardType === 'hexagonal' || boardType === 'hex8') {
+      // Hexagonal boards using axial coordinates
+      const radius = (BOARD_CONFIGS[boardType].size - 1) / 2;
       for (let q = -radius; q <= radius; q++) {
         for (let r = Math.max(-radius, -q - radius); r <= Math.min(radius, -q + radius); r++) {
           const s = -q - r;
@@ -632,9 +697,9 @@ export const CoordinateUtils = {
       return pos.x >= 0 && pos.x < 8 && pos.y >= 0 && pos.y < 8;
     } else if (boardType === 'square19') {
       return pos.x >= 0 && pos.x < 19 && pos.y >= 0 && pos.y < 19;
-    } else if (boardType === 'hexagonal') {
+    } else if (boardType === 'hexagonal' || boardType === 'hex8') {
       // Hexagonal validation using cube coordinates
-      const radius = 11;
+      const radius = (BOARD_CONFIGS[boardType].size - 1) / 2;
       const q = pos.x;
       const r = pos.y;
       const s = pos.z ?? -q - r;
@@ -650,7 +715,7 @@ export const CoordinateUtils = {
    * or hex distance for hexagonal boards.
    */
   distance(a: Position, b: Position, boardType: BoardType): number {
-    if (boardType === 'hexagonal') {
+    if (boardType === 'hexagonal' || boardType === 'hex8') {
       // Hex distance using cube coordinates
       const aq = a.x,
         ar = a.y,
@@ -670,7 +735,7 @@ export const CoordinateUtils = {
   getAdjacent(pos: Position, boardType: BoardType): Position[] {
     const adjacent: Position[] = [];
 
-    if (boardType === 'hexagonal') {
+    if (boardType === 'hexagonal' || boardType === 'hex8') {
       // 6 hex directions
       const hexDirs = [
         { dq: 1, dr: 0 },

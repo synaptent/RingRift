@@ -36,11 +36,16 @@ from ..core.zobrist import ZobristHash
 from ..rules.mutable_state import MutableGameState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .heuristic_ai import HeuristicAI
+from .tt_key import tt_key
 
 if TYPE_CHECKING:
     import torch
 
 logger = logging.getLogger(__name__)
+
+# Most consecutive single-move positions searched without spending depth;
+# chains of forced moves can cycle and recursed until RecursionError.
+MAX_FORCED_EXTENSIONS = 8
 
 # Environment variable controls
 _GPU_MAXN_DISABLE = os.environ.get("RINGRIFT_GPU_MAXN_DISABLE", "").lower() in (
@@ -605,7 +610,7 @@ class MaxNAI(HeuristicAI):
             return self._evaluate_all_players(state)
 
         # Transposition table lookup
-        state_hash = state.zobrist_hash
+        state_hash = tt_key(state, state.zobrist_hash)
         entry = self.transposition_table.get(state_hash)
         if entry is not None and entry.get('depth', 0) >= depth:
             return entry['scores']
@@ -618,9 +623,19 @@ class MaxNAI(HeuristicAI):
             return self._evaluate_all_players(state)
 
         # Forced move extension (Dec 2025): Single move = play without depth cost
-        if self.forced_move_extension and len(valid_moves) == 1:
+        # Capped: chains of single forced moves can cycle (blocked seats
+        # passing in turn), which recursed until RecursionError.
+        if (
+            self.forced_move_extension
+            and len(valid_moves) == 1
+            and getattr(self, "_forced_ext_chain", 0) < MAX_FORCED_EXTENSIONS
+        ):
             undo = state.make_move(valid_moves[0])
-            result = self._maxn_search(state, depth)  # Don't decrement depth
+            self._forced_ext_chain = getattr(self, "_forced_ext_chain", 0) + 1
+            try:
+                result = self._maxn_search(state, depth)  # Don't decrement depth
+            finally:
+                self._forced_ext_chain -= 1
             state.unmake_move(undo)
             return result
 
@@ -737,7 +752,7 @@ class MaxNAI(HeuristicAI):
                     scores[p] = 0.0
             return scores
 
-        state_hash = state.zobrist_hash
+        state_hash = tt_key(state, state.zobrist_hash)
 
         # Check if we already have cached GPU results
         if state_hash in self._leaf_results:
@@ -1026,13 +1041,21 @@ class BRSAI(HeuristicAI):
 
         # Forced move extension (Dec 2025): If only one legal move, play it
         # without consuming a round. This accelerates forced phase sequences.
-        if self.forced_move_extension and len(valid_moves) == 1:
+        if (
+            self.forced_move_extension
+            and len(valid_moves) == 1
+            and getattr(self, "_forced_ext_chain", 0) < MAX_FORCED_EXTENSIONS
+        ):
             move = valid_moves[0]
             undo = state.make_move(move)
             player_after = state.current_player
             # Don't decrement round if player didn't change (still same player's turn)
             next_rounds = remaining_rounds if player_after == current_player else remaining_rounds - 1
-            result = self._simulate_brs_rounds(state, next_rounds)
+            self._forced_ext_chain = getattr(self, "_forced_ext_chain", 0) + 1
+            try:
+                result = self._simulate_brs_rounds(state, next_rounds)
+            finally:
+                self._forced_ext_chain -= 1
             state.unmake_move(undo)
             return result
 

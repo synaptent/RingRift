@@ -188,4 +188,52 @@ describe('ClientSandboxEngine placement parity with shared PlacementAggregate', 
       /Cannot skip placement.*no rings in hand|no_placement_action/
     );
   });
+
+  it('records a direct count choice as a single canonical move', async () => {
+    const engine = createEngine();
+    expect(await engine.tryPlaceRings({ x: 3, y: 3 }, 3)).toBe(true);
+    const state = engine.getGameState();
+    expect(state.currentPhase).toBe('movement');
+    expect(state.moveHistory).toHaveLength(1);
+    expect(state.moveHistory[0]).toMatchObject({
+      type: 'place_ring',
+      placementCount: 3,
+      moveNumber: 1,
+    });
+    expect(state.board.stacks.get('3,3')?.stackHeight).toBe(3);
+  });
+
+  it('never records repeated placement actions on the same turn', async () => {
+    const engine = createEngine();
+    const pos = { x: 3, y: 3 };
+    await engine.handleHumanCellClick(pos);
+    await engine.handleHumanCellClick(pos);
+    const state = engine.getGameState();
+    expect(state.moveHistory).toHaveLength(1);
+    expect(state.currentPhase).toBe('movement');
+    expect(state.moveHistory[0]).toMatchObject({ type: 'place_ring', placementCount: 2 });
+    expect(state.board.stacks.get('3,3')?.stackHeight).toBe(2);
+  });
+
+  it('records no_placement_action before a fast human move with empty supply', async () => {
+    const engine = createEngine();
+    const state = (engine as any).gameState as GameState;
+    const pos = { x: 3, y: 3 };
+    state.players[0].ringsInHand = 0;
+    state.board.stacks.set('3,3', {
+      position: pos,
+      controllingPlayer: 1,
+      stackHeight: 1,
+      capHeight: 1,
+      rings: [1],
+    });
+    await engine.handleHumanCellClick(pos);
+    await engine.handleHumanCellClick({ x: 4, y: 3 });
+    const after = engine.getGameState();
+    expect(after.moveHistory.slice(0, 2).map((m) => m.type)).toEqual([
+      'no_placement_action',
+      'move_stack',
+    ]);
+    expect(after.board.stacks.has('4,3')).toBe(true);
+  });
 });

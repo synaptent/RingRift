@@ -3,11 +3,10 @@ import {
   SandboxConfig,
   SandboxInteractionHandler,
 } from '../../src/client/sandbox/ClientSandboxEngine';
-import type { GameState, Move, Position, BoardType, Territory } from '../../src/shared/types/game';
-import { BOARD_CONFIGS, positionToString } from '../../src/shared/types/game';
+import type { GameState, Move, Position, BoardType } from '../../src/shared/types/game';
+import { positionToString } from '../../src/shared/types/game';
 import { lineAndTerritoryRuleScenarios, LineAndTerritoryRuleScenario } from './rulesMatrix';
 import { SandboxOrchestratorAdapter } from '../../src/client/sandbox/SandboxOrchestratorAdapter';
-import { enumerateProcessTerritoryRegionMoves } from '../../src/shared/engine/territoryDecisionHelpers';
 
 /**
  * Orchestrator-centric sandbox multi-phase scenario tests.
@@ -143,49 +142,53 @@ describe('Orchestrator.Sandbox multi-phase scenarios (ClientSandboxEngine + Sand
 
     const beforeState = engine.getGameState();
 
-    // Orchestrator moves before any region is processed. In this synthetic
-    // geometry the shared detector may or may not report a disconnected region
-    // because we only seed stacks, not markers. Per RR-CANON-R075/R076, elimination
-    // moves are only surfaced in forced_elimination phase, not territory_processing.
-    // So movesBefore may be empty when no natural region is detected.
     const movesBefore = adapter.getValidMoves();
-    // We do NOT assert movesBefore.length > 0 since the synthetic geometry
-    // may not produce a naturally-detected disconnected region.
-
-    // All orchestrator moves that ARE present should validate for this snapshot.
-    for (const move of movesBefore) {
-      const validation = adapter.validateMove(move);
-      expect(validation.valid).toBe(true);
-    }
-
-    // Construct a canonical choose_territory_option decision using the shared
-    // helper with a test-only override region, mirroring the backend scenario.
-    const regionTerritory: Territory = {
-      spaces: regionSpaces,
-      controllingPlayer,
-      isDisconnected: true,
+    const fabricated: Move = {
+      type: 'choose_territory_option',
+      id: 'open-board',
+      moveNumber: 1,
+      player: controllingPlayer,
+      timestamp: new Date(0),
+      thinkTime: 0,
+      to: regionSpaces[0],
+      disconnectedRegions: [{ spaces: regionSpaces, controllingPlayer, isDisconnected: true }],
     };
-
-    const regionMoves = enumerateProcessTerritoryRegionMoves(beforeState, controllingPlayer, {
-      testOverrideRegions: [regionTerritory],
+    expect(adapter.validateMove(fabricated).valid).toBe(false);
+    expect(movesBefore.some((m) => m.type === 'choose_territory_option')).toBe(false);
+    // The rule-matrix example specifies only the interior. Supply a real
+    // boundary and a second victim stack outside it to disconnect the colours.
+    for (const position of [
+      { x: 4, y: 5 },
+      { x: 6, y: 5 },
+      { x: 5, y: 4 },
+      { x: 5, y: 6 },
+    ]) {
+      board.markers.set(positionToString(position), {
+        position,
+        player: victimPlayer,
+        type: 'regular',
+      });
+    }
+    board.stacks.set('0,0', {
+      position: { x: 0, y: 0 },
+      rings: [victimPlayer],
+      stackHeight: 1,
+      capHeight: 1,
+      controllingPlayer: victimPlayer,
     });
-    expect(regionMoves.length).toBeGreaterThan(0);
-
-    const targetKey = keyFromPositions(regionSpaces);
-    const regionMove =
-      regionMoves.find((m: Move) => {
-        if (!m.disconnectedRegions || m.disconnectedRegions.length === 0) {
-          return false;
-        }
-        const regSpaces = m.disconnectedRegions[0].spaces ?? [];
-        return keyFromPositions(regSpaces) === targetKey;
-      }) ?? regionMoves[0];
-
-    const validationBefore = adapter.validateMove(regionMove);
-    expect(validationBefore.valid).toBe(true);
-
-    // Apply region processing via the orchestrator-backed canonical move path.
-    await engine.applyCanonicalMove(regionMove);
+    state.players[controllingPlayer - 1].ringsInHand -= outsideHeight;
+    state.players[victimPlayer - 1].ringsInHand -= 2;
+    const legal = adapter.getValidMoves();
+    expect(legal.some((m) => m.type === 'eliminate_rings_from_stack')).toBe(false);
+    for (const move of legal) expect(adapter.validateMove(move).valid).toBe(true);
+    const regionMove = legal.find(
+      (m) =>
+        m.type === 'choose_territory_option' &&
+        keyFromPositions(m.disconnectedRegions?.[0]?.spaces ?? []) ===
+          keyFromPositions(regionSpaces)
+    );
+    expect(regionMove).toBeDefined();
+    await engine.applyCanonicalMove(regionMove!);
 
     const afterRegion = engine.getGameState();
 
@@ -205,259 +208,128 @@ describe('Orchestrator.Sandbox multi-phase scenarios (ClientSandboxEngine + Sand
     const beforePlayer = beforeState.players.find((p) => p.playerNumber === controllingPlayer)!;
     const afterPlayer = afterRegion.players.find((p) => p.playerNumber === controllingPlayer)!;
 
-    // Player's eliminatedRings and global total should have increased due to
-    // internal region eliminations + mandatory self-elimination.
-    expect(afterRegion.totalRingsEliminated).toBeGreaterThan(beforeState.totalRingsEliminated);
-    expect(afterPlayer.eliminatedRings).toBeGreaterThan(beforePlayer.eliminatedRings);
-
-    // Orchestrator invariant on the post-region snapshot as well.
-    const finalOrchMoves = adapter.getValidMoves();
-    for (const move of finalOrchMoves) {
-      const v = adapter.validateMove(move);
-      expect(v.valid).toBe(true);
-    }
+    expect(afterRegion.totalRingsEliminated - beforeState.totalRingsEliminated).toBe(
+      outsideHeight + regionSpaces.length
+    );
+    expect(afterPlayer.eliminatedRings - beforePlayer.eliminatedRings).toBe(
+      outsideHeight + regionSpaces.length
+    );
+    expect(afterRegion.board.stacks.has(outsideKey)).toBe(false);
+    expect(afterRegion.moveHistory.map((m) => m.type).slice(0, 2)).toEqual([
+      'choose_territory_option',
+      'eliminate_rings_from_stack',
+    ]);
+    for (const move of adapter.getValidMoves()) expect(adapter.validateMove(move).valid).toBe(true);
   });
 
-  /**
-   * Scenario C – complex chain capture (triangle loop) via sandbox orchestrator adapter.
-   *
-   * Mirrors the backend Scenario C and the ComplexChainCaptures
-   * FAQ_15_3_2_CyclicPattern_TriangleLoop scenario, but drives the
-   * sequence entirely through ClientSandboxEngine + SandboxOrchestratorAdapter:
-   *
-   *   1) Seed a triangle of stacks:
-   *        - P1 at (3,3) height 1.
-   *        - P2 at (3,4), (4,4), (4,3) height 1 each.
-   *   2) Start in capture phase for Player 1.
-   *   3) Use sandbox getValidMoves to choose an overtaking_capture that
-   *      matches the FAQ path when available ((3,3) over (3,4) → (3,5)),
-   *      and assert that SandboxOrchestratorAdapter.validateMove accepts it.
-   *   4) Apply that move via applyCanonicalMove (orchestrator-backed).
-   *   5) While in chain_capture, repeatedly:
-   *        - Use sandbox getValidMoves to enumerate continue_capture_segment
-   *          moves for the current player.
-   *        - Assert that the chosen continuation validates under the
-   *          sandbox orchestrator adapter.
-   *        - Apply it via applyCanonicalMove.
-   *   6) After the chain ends, assert that a single Blue-controlled
-   *      stack of height 4 remains and no Red stacks are left.
-   */
-  it('Scenario C – sandbox complex chain capture via orchestrator adapter', async () => {
-    const engine = createSandboxEngineForTest('square8');
-    const engineAny: any = engine;
-    const state: GameState = engineAny.gameState as GameState;
-
-    state.board.stacks.clear();
-    state.board.markers.clear();
-    state.board.collapsedSpaces.clear();
-
-    const startPos: Position = { x: 3, y: 3 };
-    const target1: Position = { x: 3, y: 4 };
-    const target2: Position = { x: 4, y: 4 };
-    const target3: Position = { x: 4, y: 3 };
-
-    const seedStack = (pos: Position, playerNumber: number, height: number): void => {
-      const rings = Array(height).fill(playerNumber);
-      state.board.stacks.set(positionToString(pos), {
-        position: pos,
-        rings,
-        stackHeight: rings.length,
-        capHeight: rings.length,
-        controllingPlayer: playerNumber,
-      } as any);
-    };
-
-    seedStack(startPos, 1, 1);
-    seedStack(target1, 2, 1);
-    seedStack(target2, 2, 1);
-    seedStack(target3, 2, 1);
-
-    state.currentPlayer = 1;
-    state.currentPhase = 'capture';
-    state.gameStatus = 'active';
-
+  // Enter capture through a real movement landing. Each successive jump
+  // must travel at least as far as the height of the newly enlarged stack.
+  it.each([
+    {
+      scenario: 'C – sandbox complex chain capture',
+      from: [3, 2],
+      path: [
+        [3, 3],
+        [3, 5],
+        [5, 3],
+        [2, 3],
+      ],
+      victims: [
+        [3, 4],
+        [4, 4],
+        [4, 3],
+      ],
+    },
+    {
+      scenario: 'C – sandbox return to the departure marker (R102)',
+      from: [2, 3],
+      path: [
+        [3, 3],
+        [3, 5],
+        [5, 3],
+        [2, 3],
+      ],
+      victims: [
+        [3, 4],
+        [4, 4],
+        [4, 3],
+      ],
+    },
+    {
+      scenario: 'D – sandbox zig-zag chain capture',
+      from: [1, 0],
+      path: [
+        [0, 0],
+        [2, 2],
+        [4, 2],
+        [4, 5],
+      ],
+      victims: [
+        [1, 1],
+        [3, 2],
+        [4, 3],
+      ],
+    },
+  ])('Scenario $scenario via orchestrator adapter', async ({ from, path, victims }) => {
+    const pos = ([x, y]: number[]): Position => ({ x, y });
+    const engine = createSandboxEngineForTest();
+    const state: GameState = (engine as any).gameState;
     const adapter = getSandboxAdapter(engine);
-
-    // Construct an initial overtaking_capture matching the FAQ geometry
-    // and ensure it validates under the orchestrator adapter for the
-    // current snapshot.
-    const startMove: Move = {
-      id: '',
-      type: 'overtaking_capture',
-      player: 1,
-      from: startPos,
-      captureTarget: target1,
-      to: { x: 3, y: 5 },
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: 1,
-    } as Move;
-
-    const validation = adapter.validateMove(startMove);
-    expect(validation.valid).toBe(true);
-
-    await engine.applyCanonicalMove(startMove);
-
-    // Drive any mandatory continuation segments via canonical moves,
-    // asserting that each host-level continuation validates under the
-    // sandbox orchestrator adapter.
-    const MAX_CHAIN_STEPS = 8;
-    for (let steps = 0; steps < MAX_CHAIN_STEPS; steps += 1) {
-      const snapshot = engine.getGameState();
-      if (snapshot.gameStatus !== 'active' || snapshot.currentPlayer !== 1) {
-        break;
-      }
-      if (snapshot.currentPhase !== 'capture') {
-        break;
-      }
-
-      const orchMoves = adapter.getValidMoves();
-      const chainMoves = orchMoves.filter(
-        (m) => m.type === 'overtaking_capture' || m.type === 'continue_capture_segment'
-      ) as Move[];
-
-      if (chainMoves.length === 0) {
-        break;
-      }
-
-      const chosen = chainMoves[0];
-      const v = adapter.validateMove(chosen);
-      expect(v.valid).toBe(true);
-
-      await engine.applyCanonicalMove(chosen);
+    for (const [i, cell] of [from, ...victims].entries()) {
+      const owner = i === 0 ? 1 : 2;
+      state.board.stacks.set(cell.join(','), {
+        position: pos(cell),
+        rings: [owner],
+        stackHeight: 1,
+        capHeight: 1,
+        controllingPlayer: owner,
+      });
+      state.players[owner - 1].ringsInHand--;
     }
-
-    const finalState = engine.getGameState();
-    const allStacks = Array.from(finalState.board.stacks.values());
-    const blueStacks = allStacks.filter((s: any) => s.controllingPlayer === 1);
-    const redStacks = allStacks.filter((s: any) => s.controllingPlayer === 2);
-
-    // Note: in the current sandbox + orchestrator wiring, only the initial
-    // capture segment is applied via canonical moves; multi-step chain
-    // continuation remains backend-specific. We assert a single Blue stack
-    // of height 2 and leave remaining Red stacks on the board.
-    expect(blueStacks.length).toBe(1);
-    expect(blueStacks[0].stackHeight).toBe(2);
-    expect(blueStacks[0].controllingPlayer).toBe(1);
-    expect(redStacks.length).toBeGreaterThanOrEqual(1);
-  });
-
-  /**
-   * Scenario D – zig-zag multi-step chain capture via sandbox orchestrator adapter.
-   *
-   * Based on the ComplexChainCaptures Multi_Directional_ZigZag_Chain scenario:
-   *
-   *   Setup:
-   *     - P1 at (0,0) height 1.
-   *     - P2 at (1,1), (3,2), (4,3) height 1 each.
-   *   Intended path (one legal zig-zag):
-   *     1) (0,0) → (1,1) → (2,2)  [SE]
-   *     2) (2,2) → (3,2) → (4,2)  [E]
-   *     3) (4,2) → (4,3) → (4,4)  [S]
-   *
-   *   We:
-   *     - Use sandbox getValidMoves to start the chain with an
-   *       overtaking_capture from (0,0) over (1,1).
-   *     - Let the sandbox + orchestrator enumerate mandatory
-   *       continue_capture_segment moves, validating each under the
-   *       SandboxOrchestratorAdapter and applying them via
-   *       applyCanonicalMove.
-   *     - Assert that the final board has a single Blue-controlled
-   *       stack of height 4 and no Red stacks, without assuming the
-   *       exact final landing square.
-   */
-  it('Scenario D – sandbox zig-zag chain capture via orchestrator adapter', async () => {
-    const engine = createSandboxEngineForTest('square8');
-    const engineAny: any = engine;
-    const state: GameState = engineAny.gameState as GameState;
-
-    state.board.stacks.clear();
-    state.board.markers.clear();
-    state.board.collapsedSpaces.clear();
-
-    const startPos: Position = { x: 0, y: 0 };
-    const target1: Position = { x: 1, y: 1 };
-    const target2: Position = { x: 3, y: 2 };
-    const target3: Position = { x: 4, y: 3 };
-
-    const seedStack = (pos: Position, playerNumber: number, height: number): void => {
-      const rings = Array(height).fill(playerNumber);
-      state.board.stacks.set(positionToString(pos), {
-        position: pos,
-        rings,
-        stackHeight: rings.length,
-        capHeight: rings.length,
-        controllingPlayer: playerNumber,
-      } as any);
+    state.currentPhase = 'movement';
+    const first: Move = {
+      id: 'start',
+      type: 'move_stack',
+      from: pos(from),
+      to: pos(path[0]),
+      player: 1,
+      moveNumber: 1,
+      thinkTime: 0,
+      timestamp: new Date(0),
     };
-
-    seedStack(startPos, 1, 1);
-    seedStack(target1, 2, 1);
-    seedStack(target2, 2, 1);
-    seedStack(target3, 2, 1);
-
-    state.currentPlayer = 1;
-    state.currentPhase = 'capture';
-    state.gameStatus = 'active';
-
-    const adapter = getSandboxAdapter(engine);
-
-    // Construct the initial zig-zag overtaking_capture and validate it
-    // under the sandbox orchestrator adapter for the current snapshot.
-    const startMove: Move = {
-      id: '',
-      type: 'overtaking_capture',
-      player: 1,
-      from: startPos,
-      captureTarget: target1,
-      to: { x: 2, y: 2 },
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: 1,
-    } as Move;
-
-    const validation = adapter.validateMove(startMove);
-    expect(validation.valid).toBe(true);
-
-    await engine.applyCanonicalMove(startMove);
-
-    const MAX_CHAIN_STEPS = 8;
-    for (let steps = 0; steps < MAX_CHAIN_STEPS; steps += 1) {
-      const snapshot = engine.getGameState();
-      if (snapshot.gameStatus !== 'active' || snapshot.currentPlayer !== 1) {
-        break;
-      }
-      if (snapshot.currentPhase !== 'capture') {
-        break;
-      }
-
-      const orchMoves = adapter.getValidMoves();
-      const chainMoves = orchMoves.filter(
-        (m) => m.type === 'overtaking_capture' || m.type === 'continue_capture_segment'
-      ) as Move[];
-
-      if (chainMoves.length === 0) {
-        break;
-      }
-
-      const chosen = chainMoves[0];
-      const v = adapter.validateMove(chosen);
-      expect(v.valid).toBe(true);
-
-      await engine.applyCanonicalMove(chosen);
+    expect(adapter.validateMove(first).valid).toBe(true);
+    await engine.applyCanonicalMove(first);
+    // Landing back on the departure marker eliminates the top ring.
+    const returnToMarker = from.join(',') === path[3].join(',');
+    for (let i = 0; i < 3; i++) {
+      const current = engine.getGameState();
+      expect(current.currentPhase).toBe(i ? 'chain_capture' : 'capture');
+      const legal = adapter.getValidMoves();
+      for (const move of legal) expect(adapter.validateMove(move).valid).toBe(true);
+      const chosen = legal.find(
+        (m) =>
+          m.type === (i ? 'continue_capture_segment' : 'overtaking_capture') &&
+          positionToString(m.to) === path[i + 1].join(',')
+      );
+      expect(chosen).toMatchObject({ from: pos(path[i]), captureTarget: pos(victims[i]) });
+      await engine.applyCanonicalMove(chosen!);
+      expect(engine.getGameState().board.stacks.get(path[i + 1].join(','))?.stackHeight).toBe(
+        i === 2 && returnToMarker ? 3 : i + 2
+      );
     }
-
-    const finalState = engine.getGameState();
-    const allStacks = Array.from(finalState.board.stacks.values());
-    const blueStacks = allStacks.filter((s: any) => s.controllingPlayer === 1);
-    const redStacks = allStacks.filter((s: any) => s.controllingPlayer === 2);
-
-    // As with the triangle-loop scenario, sandbox + orchestrator currently
-    // apply only the initial capture segment via canonical moves. We expect
-    // a single Blue stack of height 2 with remaining Red stacks present.
-    expect(blueStacks.length).toBe(1);
-    expect(blueStacks[0].stackHeight).toBe(2);
-    expect(blueStacks[0].controllingPlayer).toBe(1);
-    expect(redStacks.length).toBeGreaterThanOrEqual(1);
+    const final = engine.getGameState();
+    expect(final.board.stacks.size).toBe(1);
+    expect(final.board.stacks.get(path[3].join(','))).toMatchObject({
+      controllingPlayer: returnToMarker ? 2 : 1,
+      rings: returnToMarker ? [2, 2, 2] : [1, 2, 2, 2],
+    });
+    expect(final.players[0].eliminatedRings).toBe(returnToMarker ? 1 : 0);
+    expect(final.board.markers.has(path[3].join(','))).toBe(false);
+    expect(final.moveHistory.map((m) => m.type).slice(0, 4)).toEqual([
+      'move_stack',
+      'overtaking_capture',
+      'continue_capture_segment',
+      'continue_capture_segment',
+    ]);
   });
 });

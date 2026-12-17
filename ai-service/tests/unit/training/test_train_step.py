@@ -150,6 +150,22 @@ class TestBatchData:
 class TestParseBatch:
     """Tests for parse_batch function."""
 
+    def test_extra_fields_must_be_handled_before_parsing(self, simple_batch):
+        with pytest.raises(ValueError, match="after removing weights"):
+            parse_batch((*simple_batch, torch.ones(1), torch.ones(1), torch.ones(1)))
+
+    def test_streaming_multiplayer_values_and_fallback(self, simple_batch):
+        features, globals_vec, targets, policy = simple_batch
+        mp, counts = torch.ones(2, 4), torch.tensor([2, 3])
+        for values in (mp, None):
+            parsed = parse_batch(
+                ((features, globals_vec), (targets, policy), values, counts),
+                is_streaming=True, has_mp_values=True,
+            )
+            assert parsed.num_players is counts
+            assert parsed.value_targets is (targets if values is None else mp)
+            assert parsed.policy_targets is policy
+
     def test_parse_4_tuple(self, simple_batch):
         """Test parsing a 4-tuple batch."""
         batch = parse_batch(simple_batch, is_streaming=False)

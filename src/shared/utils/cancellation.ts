@@ -12,6 +12,13 @@
 
 export type CancellationReason = unknown;
 
+/** AbortSignal.throwIfAborted is missing on some supported signal implementations. */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Operation canceled');
+  }
+}
+
 /**
  * Read-only view of a cancellation token.
  */

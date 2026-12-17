@@ -19,6 +19,7 @@ function buildLineRewardChoice(): LineRewardChoice {
 describe('ChoiceDialog countdown + server cap styling', () => {
   it('renders countdown with warning severity and server-cap label', () => {
     const choice = buildLineRewardChoice();
+    choice.timeoutAction = 'keep your rings';
 
     render(
       <ChoiceDialog
@@ -33,6 +34,7 @@ describe('ChoiceDialog countdown + server cap styling', () => {
 
     const countdown = screen.getByTestId('choice-countdown');
     expect(countdown).toBeInTheDocument();
+    expect(screen.getByText(/when time runs out, the game will keep your rings/i)).toBeVisible();
     expect(countdown).toHaveAttribute('data-severity', 'warning');
     expect(countdown).toHaveAttribute('data-server-capped', 'true');
     expect(screen.getByText(/Server deadline – respond within/i)).toBeInTheDocument();

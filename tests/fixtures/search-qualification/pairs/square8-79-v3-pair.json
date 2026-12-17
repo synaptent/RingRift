@@ -1,0 +1,1574 @@
+{
+  "plan": {
+    "format": 3,
+    "fractions": {
+      "ring_placement": 0.45,
+      "movement": 0.75,
+      "capture": 0.4,
+      "chain_capture": 0.4,
+      "line_processing": 0.4,
+      "territory_processing": 0.4,
+      "forced_elimination": 0.75
+    },
+    "board": "square8",
+    "players": 2,
+    "swap": false,
+    "turn_ms": 9600,
+    "incumbent": {
+      "name": "level7",
+      "level": 7,
+      "engine": "mcts",
+      "mode": "legacy",
+      "sha256": null,
+      "eval": "heuristic",
+      "profile": "heuristic_v1_sq8_2p",
+      "randomness": 0.0
+    },
+    "candidate": {
+      "name": "neural-mcts",
+      "level": 8,
+      "engine": "mcts",
+      "mode": "legacy",
+      "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+      "eval": "nn",
+      "profile": "heuristic_v1_sq8_2p",
+      "randomness": 0.0
+    },
+    "source": "b9752e8ef51a6febc95833a871f1280184fc192a2311d83d1c09f3bc4405b408",
+    "rules": "c64c345a254163c6e2b36a9e5c888a6c4418154b6aa7a663467f1c0a95c6e53a",
+    "openings": "b515439517cfd6ee25c2d182a7f46214719149258eff955e07ab370c70960885",
+    "device": "cpu",
+    "threads": 1,
+    "workers": 1,
+    "python": "3.13.0",
+    "torch": "2.6.0",
+    "numpy": "2.2.1",
+    "machine": "arm64",
+    "os": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "search_env": {
+      "RINGRIFT_FORCE_CPU": "1",
+      "RINGRIFT_GPU_MCTS_DISABLE": "1",
+      "RINGRIFT_USE_PARALLEL_EVAL": "false",
+      "RINGRIFT_GPU_GUMBEL_DISABLE": "1"
+    }
+  },
+  "index": 0,
+  "legs": [
+    {
+      "candidate_seat": 1,
+      "opening": "2a5166a04b1669901073b3a4d82d6799cfdd87ea7a471e3d3a1036ffdb33dbfd",
+      "plan": "942fa84bd7fc9d49c5c5f2fca78b086d4dfea55c7949895a45bfe6ab88320188",
+      "seed": 2000,
+      "steps": [
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 114,
+          "phase": "ring_placement",
+          "remaining_ms": 9598,
+          "allowance_ms": 4319,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 1555,
+            "total_simulations": 1555,
+            "candidates_visited": 114,
+            "depth_counts": {
+              "1": 114,
+              "2": 668,
+              "3": 322,
+              "4": 142,
+              "5": 134,
+              "6": 111,
+              "7": 30,
+              "8": 7,
+              "9": 18,
+              "10": 8,
+              "11": 1
+            },
+            "opponent_turn_counts": {
+              "0": 1555
+            }
+          },
+          "search_ms": 4324.522541020997,
+          "move": {
+            "id": "simulated",
+            "type": "place_ring",
+            "player": 2,
+            "to": {
+              "x": 6,
+              "y": 1
+            },
+            "placedOnStack": false,
+            "placementCount": 3,
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 80,
+            "phase": "ring_placement"
+          },
+          "hash": "2:movement:active:0#1:1:3:6|2:0:3:5#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,2:2:2:2|3,3:2:2:2|4,7:1:2:2|6,0:2:5:5|6,1:2:3:3|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,1:1|3,5:1|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 4326.066082925536
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 6,
+          "phase": "movement",
+          "remaining_ms": 5273,
+          "allowance_ms": 3954,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 307,
+            "total_simulations": 1142,
+            "candidates_visited": 5,
+            "depth_counts": {
+              "9": 65,
+              "10": 48,
+              "8": 1,
+              "5": 14,
+              "7": 23,
+              "6": 32,
+              "4": 2,
+              "11": 949,
+              "12": 8
+            },
+            "opponent_turn_counts": {
+              "0": 1142
+            }
+          },
+          "search_ms": 3957.867666031234,
+          "move": {
+            "id": "simulated",
+            "type": "move_stack",
+            "player": 2,
+            "from": {
+              "x": 6,
+              "y": 1
+            },
+            "to": {
+              "x": 6,
+              "y": 6
+            },
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 81,
+            "phase": "movement"
+          },
+          "hash": "2:capture:active:0#1:1:3:6|2:0:3:6#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,2:2:2:2|3,3:2:2:2|4,7:1:2:2|6,0:2:5:5|6,6:2:3:3|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,1:1|3,5:1|4,6:2|6,1:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|6,3:2|7,3:1|7,4:1",
+          "turn_ms": 8284.189332975075
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 2,
+          "phase": "capture",
+          "remaining_ms": 1315,
+          "allowance_ms": 526,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 26,
+            "total_simulations": 150,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "10": 135,
+              "8": 4,
+              "9": 4,
+              "4": 1,
+              "6": 2,
+              "11": 1,
+              "5": 3
+            },
+            "opponent_turn_counts": {
+              "0": 150
+            }
+          },
+          "search_ms": 526.5819579362869,
+          "move": {
+            "id": "capture-6,6-3,3-2,2-82",
+            "type": "overtaking_capture",
+            "player": 2,
+            "from": {
+              "x": 6,
+              "y": 6
+            },
+            "to": {
+              "x": 2,
+              "y": 2
+            },
+            "captureTarget": {
+              "x": 3,
+              "y": 3
+            },
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 82,
+            "phase": "capture"
+          },
+          "hash": "2:chain_capture:active:0#1:1:3:6|2:0:3:6#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|2,2:2:4:4|3,2:2:2:2|3,3:2:1:1|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,1:1|3,5:1|4,6:2|6,1:2|6,6:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|6,3:2|7,3:1|7,4:1",
+          "turn_ms": 8811.058499966748
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 2,
+          "phase": "chain_capture",
+          "remaining_ms": 788,
+          "allowance_ms": 315,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 9,
+            "total_simulations": 86,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "9": 83,
+              "7": 2,
+              "5": 1
+            },
+            "opponent_turn_counts": {
+              "0": 86
+            }
+          },
+          "search_ms": 317.6549170166254,
+          "move": {
+            "id": "capture-2,2-3,3-7,7-83",
+            "type": "continue_capture_segment",
+            "player": 2,
+            "from": {
+              "x": 2,
+              "y": 2
+            },
+            "to": {
+              "x": 7,
+              "y": 7
+            },
+            "captureTarget": {
+              "x": 3,
+              "y": 3
+            },
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 83,
+            "phase": "chain_capture"
+          },
+          "hash": "2:chain_capture:active:0#1:1:3:6|2:0:4:7#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,2:2:2:2|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2|7,7:2:4:4#2,0:2|2,1:2|2,2:2|2,5:2|3,1:1|3,5:1|4,6:2|6,1:2|7,0:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9128.97595798131
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 1,
+          "phase": "chain_capture",
+          "move": {
+            "id": "capture-7,7-4,7-3,7-84",
+            "type": "continue_capture_segment",
+            "player": 2,
+            "from": {
+              "x": 7,
+              "y": 7
+            },
+            "to": {
+              "x": 3,
+              "y": 7
+            },
+            "captureTarget": {
+              "x": 4,
+              "y": 7
+            },
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 84,
+            "phase": "chain_capture"
+          },
+          "hash": "2:chain_capture:active:0#1:1:3:6|2:0:4:7#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,2:2:2:2|3,7:2:5:4|4,7:1:1:1|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,2:2|2,5:2|3,1:1|3,5:1|4,6:2|6,1:2|7,0:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9129.192082909867
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 2,
+          "phase": "chain_capture",
+          "remaining_ms": 470,
+          "allowance_ms": 188,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 5,
+            "total_simulations": 68,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "7": 65,
+              "5": 1,
+              "6": 2
+            },
+            "opponent_turn_counts": {
+              "0": 68
+            }
+          },
+          "search_ms": 189.82400000095367,
+          "move": {
+            "id": "capture-3,7-3,2-3,1-85",
+            "type": "continue_capture_segment",
+            "player": 2,
+            "from": {
+              "x": 3,
+              "y": 7
+            },
+            "to": {
+              "x": 3,
+              "y": 1
+            },
+            "captureTarget": {
+              "x": 3,
+              "y": 2
+            },
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 85,
+            "phase": "chain_capture"
+          },
+          "hash": "2:chain_capture:active:0#1:1:3:6|2:0:5:7#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:5:3|3,2:2:1:1|4,7:1:1:1|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,2:2|2,5:2|3,5:2|3,7:2|4,6:2|6,1:2|7,0:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9319.338458008133
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 2,
+          "phase": "chain_capture",
+          "remaining_ms": 280,
+          "allowance_ms": 112,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 5,
+            "total_simulations": 35,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "6": 32,
+              "5": 1,
+              "4": 2
+            },
+            "opponent_turn_counts": {
+              "0": 35
+            }
+          },
+          "search_ms": 112.81012499239296,
+          "move": {
+            "id": "capture-3,1-3,2-3,6-86",
+            "type": "continue_capture_segment",
+            "player": 2,
+            "from": {
+              "x": 3,
+              "y": 1
+            },
+            "to": {
+              "x": 3,
+              "y": 6
+            },
+            "captureTarget": {
+              "x": 3,
+              "y": 2
+            },
+            "timestamp": "2026-12-16T02:55:17.212663",
+            "thinkTime": 0,
+            "moveNumber": 86,
+            "phase": "chain_capture"
+          },
+          "hash": "2:line_processing:active:0#1:1:3:6|2:0:5:8#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,6:2:6:3|4,7:1:1:1|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,2:2|2,5:2|3,1:2|3,7:2|4,6:2|6,1:2|7,0:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|3,5:2|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9432.56758293137
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 1,
+          "phase": "line_processing",
+          "move": {
+            "id": "no-line-action-87",
+            "type": "no_line_action",
+            "player": 2,
+            "to": {
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": "2026-12-16T02:55:27.041112",
+            "thinkTime": 0,
+            "moveNumber": 87,
+            "phase": "line_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:1:3:6|2:0:5:8#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,6:2:6:3|4,7:1:1:1|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,2:2|2,5:2|3,1:2|3,7:2|4,6:2|6,1:2|7,0:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|3,5:2|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9433.405499905348
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 3,
+          "phase": "territory_processing",
+          "remaining_ms": 166,
+          "allowance_ms": 66,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 4,
+            "total_simulations": 35,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "4": 34,
+              "5": 1
+            },
+            "opponent_turn_counts": {
+              "0": 35
+            }
+          },
+          "search_ms": 66.40312494710088,
+          "move": {
+            "id": "choose-territory-option-1-2,6",
+            "type": "choose_territory_option",
+            "player": 2,
+            "to": {
+              "x": 2,
+              "y": 6
+            },
+            "disconnectedRegions": [
+              {
+                "spaces": [
+                  {
+                    "x": 2,
+                    "y": 6
+                  },
+                  {
+                    "x": 3,
+                    "y": 6
+                  }
+                ],
+                "controllingPlayer": 2,
+                "isDisconnected": true
+              }
+            ],
+            "timestamp": "2026-12-16T02:55:27.041112",
+            "thinkTime": 0,
+            "moveNumber": 88,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:1:3:6|2:0:11:13#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|4,7:1:1:1|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,2:2|3,1:2|6,1:2|7,0:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,5:2|3,6:2|3,7:2|4,6:2|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9500.221582944505
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 2,
+          "phase": "territory_processing",
+          "remaining_ms": 99,
+          "allowance_ms": 39,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 2,
+            "total_simulations": 16,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "3": 16
+            },
+            "opponent_turn_counts": {
+              "0": 16
+            }
+          },
+          "search_ms": 39.33887497987598,
+          "move": {
+            "id": "eliminate-rings-from-stack-89-6,0",
+            "type": "eliminate_rings_from_stack",
+            "player": 2,
+            "to": {
+              "x": 6,
+              "y": 0
+            },
+            "eliminatedRings": [
+              {
+                "player": 2,
+                "count": 5
+              }
+            ],
+            "eliminationContext": "territory",
+            "timestamp": "2026-12-16T02:55:27.041112",
+            "thinkTime": 0,
+            "moveNumber": 89,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:1:3:6|2:0:16:13#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|4,7:1:1:1|7,2:1:2:2#2,0:2|2,1:2|2,2:2|3,1:2|6,1:2|7,0:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,5:2|3,6:2|3,7:2|4,6:2|5,2:2|6,3:2|6,6:2|7,3:1|7,4:1",
+          "turn_ms": 9539.896541973576
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 2,
+          "phase": "territory_processing",
+          "remaining_ms": 60,
+          "allowance_ms": 24,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 2,
+            "total_simulations": 10,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "2": 10
+            },
+            "opponent_turn_counts": {
+              "0": 10
+            }
+          },
+          "search_ms": 24.147082935087383,
+          "move": {
+            "id": "choose-territory-option-0-7,2",
+            "type": "choose_territory_option",
+            "player": 2,
+            "to": {
+              "x": 7,
+              "y": 2
+            },
+            "disconnectedRegions": [
+              {
+                "spaces": [
+                  {
+                    "x": 7,
+                    "y": 2
+                  },
+                  {
+                    "x": 6,
+                    "y": 2
+                  },
+                  {
+                    "x": 7,
+                    "y": 1
+                  }
+                ],
+                "controllingPlayer": 2,
+                "isDisconnected": true
+              }
+            ],
+            "timestamp": "2026-12-16T02:55:27.041112",
+            "thinkTime": 0,
+            "moveNumber": 90,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:1:3:6|2:0:18:18#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|4,7:1:1:1#2,0:2|2,1:2|2,2:2|3,1:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,5:2|3,6:2|3,7:2|4,6:2|5,2:2|6,1:2|6,2:2|6,3:2|6,6:2|7,0:2|7,1:2|7,2:2|7,3:1|7,4:1",
+          "turn_ms": 9564.360416959971
+        },
+        {
+          "seat": 2,
+          "arm": "incumbent",
+          "legal": 1,
+          "phase": "territory_processing",
+          "move": {
+            "id": "eliminate-rings-from-stack-91-1,0",
+            "type": "eliminate_rings_from_stack",
+            "player": 2,
+            "to": {
+              "x": 1,
+              "y": 0
+            },
+            "eliminatedRings": [
+              {
+                "player": 2,
+                "count": 1
+              }
+            ],
+            "eliminationContext": "territory",
+            "timestamp": "2026-12-16T02:55:27.041112",
+            "thinkTime": 0,
+            "moveNumber": 91,
+            "phase": "territory_processing"
+          },
+          "hash": "0:game_over:completed:0#1:1:3:6|2:0:19:18#0,0:1:3:1|0,4:1:2:2|1,1:1:7:6|4,7:1:1:1#2,0:2|2,1:2|2,2:2|3,1:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,5:2|3,6:2|3,7:2|4,6:2|5,2:2|6,1:2|6,2:2|6,3:2|6,6:2|7,0:2|7,1:2|7,2:2|7,3:1|7,4:1",
+          "turn_ms": 9564.560957951471
+        }
+      ],
+      "error": null,
+      "setup_ms": 395.32829099334776,
+      "winner": 2,
+      "outcome": "incumbent",
+      "hash": "0:game_over:completed:0#1:1:3:6|2:0:19:18#0,0:1:3:1|0,4:1:2:2|1,1:1:7:6|4,7:1:1:1#2,0:2|2,1:2|2,2:2|3,1:2|7,7:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,5:2|3,6:2|3,7:2|4,6:2|5,2:2|6,1:2|6,2:2|6,3:2|6,6:2|7,0:2|7,1:2|7,2:2|7,3:1|7,4:1"
+    },
+    {
+      "candidate_seat": 2,
+      "opening": "2a5166a04b1669901073b3a4d82d6799cfdd87ea7a471e3d3a1036ffdb33dbfd",
+      "plan": "942fa84bd7fc9d49c5c5f2fca78b086d4dfea55c7949895a45bfe6ab88320188",
+      "seed": 2000,
+      "steps": [
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 114,
+          "phase": "ring_placement",
+          "remaining_ms": 9599,
+          "allowance_ms": 4319,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 160,
+            "inference_positions": 1268,
+            "search_mode": "legacy",
+            "nodes_expanded": 1267,
+            "total_simulations": 1267,
+            "candidates_visited": 114,
+            "depth_counts": {
+              "1": 114,
+              "2": 98,
+              "3": 45,
+              "4": 38,
+              "5": 249,
+              "6": 216,
+              "7": 404,
+              "8": 95,
+              "9": 8
+            },
+            "opponent_turn_counts": {
+              "0": 1267
+            }
+          },
+          "search_ms": 4326.871291035786,
+          "move": {
+            "id": "simulated",
+            "type": "place_ring",
+            "player": 2,
+            "to": {
+              "x": 3,
+              "y": 2
+            },
+            "placedOnStack": true,
+            "placementCount": 1,
+            "timestamp": "2026-12-16T02:55:27.231604",
+            "thinkTime": 0,
+            "moveNumber": 80,
+            "phase": "ring_placement"
+          },
+          "hash": "2:movement:active:0#1:1:3:6|2:2:3:5#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,2:2:3:3|3,3:2:2:2|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,1:1|3,5:1|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 4327.87279097829
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 6,
+          "phase": "movement",
+          "remaining_ms": 5271,
+          "allowance_ms": 3953,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 123,
+            "inference_positions": 978,
+            "search_mode": "legacy",
+            "nodes_expanded": 978,
+            "total_simulations": 978,
+            "candidates_visited": 5,
+            "depth_counts": {
+              "8": 162,
+              "7": 431,
+              "6": 119,
+              "5": 29,
+              "4": 24,
+              "9": 92,
+              "10": 121
+            },
+            "opponent_turn_counts": {
+              "0": 765,
+              "1": 213
+            }
+          },
+          "search_ms": 3960.422084084712,
+          "move": {
+            "id": "capture-3,2-3,3-3,6-81",
+            "type": "overtaking_capture",
+            "player": 2,
+            "from": {
+              "x": 3,
+              "y": 2
+            },
+            "to": {
+              "x": 3,
+              "y": 6
+            },
+            "captureTarget": {
+              "x": 3,
+              "y": 3
+            },
+            "timestamp": "2026-12-16T02:55:27.231604",
+            "thinkTime": 0,
+            "moveNumber": 81,
+            "phase": "movement"
+          },
+          "hash": "2:chain_capture:active:0#1:1:3:6|2:2:3:5#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,3:2:1:1|3,6:2:4:4|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,1:1|3,2:2|3,5:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8288.809665944427
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 3,
+          "phase": "chain_capture",
+          "remaining_ms": 1311,
+          "allowance_ms": 524,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 16,
+            "inference_positions": 128,
+            "search_mode": "legacy",
+            "nodes_expanded": 128,
+            "total_simulations": 128,
+            "candidates_visited": 3,
+            "depth_counts": {
+              "8": 17,
+              "6": 36,
+              "7": 40,
+              "9": 27,
+              "5": 7,
+              "4": 1
+            },
+            "opponent_turn_counts": {
+              "1": 45,
+              "0": 83
+            }
+          },
+          "search_ms": 538.6532089905813,
+          "move": {
+            "id": "capture-3,6-3,3-3,1-82",
+            "type": "continue_capture_segment",
+            "player": 2,
+            "from": {
+              "x": 3,
+              "y": 6
+            },
+            "to": {
+              "x": 3,
+              "y": 1
+            },
+            "captureTarget": {
+              "x": 3,
+              "y": 3
+            },
+            "timestamp": "2026-12-16T02:55:27.231604",
+            "thinkTime": 0,
+            "moveNumber": 82,
+            "phase": "chain_capture"
+          },
+          "hash": "2:line_processing:active:0#1:1:3:6|2:2:4:7#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,6:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|3,2:2|3,5:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8827.877833042294
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 1,
+          "phase": "line_processing",
+          "move": {
+            "id": "no-line-action-83",
+            "type": "no_line_action",
+            "player": 2,
+            "to": {
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": "2026-12-16T02:55:36.070938",
+            "thinkTime": 0,
+            "moveNumber": 83,
+            "phase": "line_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:1:3:6|2:2:4:7#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|2,5:2|3,6:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,7:1|3,2:2|3,5:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8828.677500016056
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 2,
+          "phase": "territory_processing",
+          "remaining_ms": 771,
+          "allowance_ms": 308,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 13,
+            "inference_positions": 97,
+            "search_mode": "legacy",
+            "nodes_expanded": 96,
+            "total_simulations": 96,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "4": 30,
+              "5": 23,
+              "7": 27,
+              "3": 3,
+              "6": 13
+            },
+            "opponent_turn_counts": {
+              "0": 56,
+              "1": 40
+            }
+          },
+          "search_ms": 321.4129999978468,
+          "move": {
+            "id": "choose-territory-option-0-2,6",
+            "type": "choose_territory_option",
+            "player": 2,
+            "to": {
+              "x": 2,
+              "y": 6
+            },
+            "disconnectedRegions": [
+              {
+                "spaces": [
+                  {
+                    "x": 2,
+                    "y": 6
+                  }
+                ],
+                "controllingPlayer": 2,
+                "isDisconnected": true
+              }
+            ],
+            "timestamp": "2026-12-16T02:55:36.070938",
+            "thinkTime": 0,
+            "moveNumber": 84,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:1:3:6|2:2:4:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|6,0:2:5:5|7,2:1:2:2#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 9150.57049994357
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 3,
+          "phase": "territory_processing",
+          "remaining_ms": 449,
+          "allowance_ms": 179,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 5,
+            "inference_positions": 33,
+            "search_mode": "legacy",
+            "nodes_expanded": 32,
+            "total_simulations": 32,
+            "candidates_visited": 3,
+            "depth_counts": {
+              "6": 11,
+              "4": 5,
+              "5": 7,
+              "3": 9
+            },
+            "opponent_turn_counts": {
+              "1": 18,
+              "0": 14
+            }
+          },
+          "search_ms": 248.00412508193403,
+          "move": {
+            "id": "eliminate-rings-from-stack-85-6,0",
+            "type": "eliminate_rings_from_stack",
+            "player": 2,
+            "to": {
+              "x": 6,
+              "y": 0
+            },
+            "eliminatedRings": [
+              {
+                "player": 2,
+                "count": 5
+              }
+            ],
+            "eliminationContext": "territory",
+            "timestamp": "2026-12-16T02:55:36.070938",
+            "thinkTime": 0,
+            "moveNumber": 85,
+            "phase": "territory_processing"
+          },
+          "hash": "1:ring_placement:active:0#1:1:3:6|2:2:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|7,2:1:2:2#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 9399.193916004151
+        },
+        {
+          "seat": 1,
+          "arm": "incumbent",
+          "legal": 41,
+          "phase": "ring_placement",
+          "remaining_ms": 9599,
+          "allowance_ms": 4319,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 1504,
+            "total_simulations": 1504,
+            "candidates_visited": 41,
+            "depth_counts": {
+              "1": 41,
+              "2": 474,
+              "3": 413,
+              "4": 193,
+              "5": 383
+            },
+            "opponent_turn_counts": {
+              "0": 1504
+            }
+          },
+          "search_ms": 4333.750999998301,
+          "move": {
+            "id": "simulated",
+            "type": "place_ring",
+            "player": 1,
+            "to": {
+              "x": 7,
+              "y": 6
+            },
+            "placedOnStack": false,
+            "placementCount": 1,
+            "timestamp": "2026-12-16T02:55:36.070938",
+            "thinkTime": 0,
+            "moveNumber": 86,
+            "phase": "ring_placement"
+          },
+          "hash": "1:movement:active:0#1:0:3:6|2:2:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|7,2:1:2:2|7,6:1:1:1#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 4334.3589999713
+        },
+        {
+          "seat": 1,
+          "arm": "incumbent",
+          "legal": 9,
+          "phase": "movement",
+          "remaining_ms": 5265,
+          "allowance_ms": 3948,
+          "work": {
+            "sha256": null,
+            "engine": "mcts",
+            "eval": "heuristic",
+            "fallback": null,
+            "inference_calls": 0,
+            "inference_positions": 0,
+            "search_mode": "legacy",
+            "nodes_expanded": 1103,
+            "total_simulations": 1104,
+            "candidates_visited": 9,
+            "depth_counts": {
+              "4": 520,
+              "5": 194,
+              "6": 80,
+              "7": 84,
+              "8": 56,
+              "9": 38,
+              "10": 117,
+              "11": 14,
+              "12": 1
+            },
+            "opponent_turn_counts": {
+              "0": 865,
+              "1": 239
+            }
+          },
+          "search_ms": 3952.894375077449,
+          "move": {
+            "id": "simulated",
+            "type": "move_stack",
+            "player": 1,
+            "from": {
+              "x": 7,
+              "y": 6
+            },
+            "to": {
+              "x": 6,
+              "y": 5
+            },
+            "timestamp": "2026-12-16T02:55:36.070938",
+            "thinkTime": 0,
+            "moveNumber": 87,
+            "phase": "movement"
+          },
+          "hash": "1:line_processing:active:0#1:0:3:6|2:2:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|6,5:1:1:1|7,2:1:2:2#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,6:1|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8287.550374981947
+        },
+        {
+          "seat": 1,
+          "arm": "incumbent",
+          "legal": 1,
+          "phase": "line_processing",
+          "move": {
+            "id": "no-line-action-88",
+            "type": "no_line_action",
+            "player": 1,
+            "to": {
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": "2026-12-16T02:55:44.929683",
+            "thinkTime": 0,
+            "moveNumber": 88,
+            "phase": "line_processing"
+          },
+          "hash": "1:territory_processing:active:0#1:0:3:6|2:2:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|6,5:1:1:1|7,2:1:2:2#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,6:1|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8288.315832964145
+        },
+        {
+          "seat": 1,
+          "arm": "incumbent",
+          "legal": 1,
+          "phase": "territory_processing",
+          "move": {
+            "id": "no-territory-action-89",
+            "type": "no_territory_action",
+            "player": 1,
+            "to": {
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": "2026-12-16T02:55:44.930471",
+            "thinkTime": 0,
+            "moveNumber": 89,
+            "phase": "territory_processing"
+          },
+          "hash": "2:ring_placement:active:0#1:0:3:6|2:2:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|6,5:1:1:1|7,2:1:2:2#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,6:1|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8288.937999983318
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 73,
+          "phase": "ring_placement",
+          "remaining_ms": 9599,
+          "allowance_ms": 4319,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 165,
+            "inference_positions": 856,
+            "search_mode": "legacy",
+            "nodes_expanded": 862,
+            "total_simulations": 1133,
+            "candidates_visited": 73,
+            "depth_counts": {
+              "1": 73,
+              "2": 167,
+              "3": 154,
+              "4": 91,
+              "5": 39,
+              "6": 124,
+              "7": 100,
+              "8": 293,
+              "9": 28,
+              "10": 20,
+              "11": 33,
+              "12": 11
+            },
+            "opponent_turn_counts": {
+              "0": 1100,
+              "1": 33
+            }
+          },
+          "search_ms": 4324.980917037465,
+          "move": {
+            "id": "simulated",
+            "type": "place_ring",
+            "player": 2,
+            "to": {
+              "x": 3,
+              "y": 4
+            },
+            "placedOnStack": false,
+            "placementCount": 1,
+            "timestamp": "2026-12-16T02:55:44.930471",
+            "thinkTime": 0,
+            "moveNumber": 90,
+            "phase": "ring_placement"
+          },
+          "hash": "2:movement:active:0#1:0:3:6|2:1:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|3,4:2:1:1|4,7:1:2:2|6,5:1:1:1|7,2:1:2:2#2,0:2|2,1:2|4,6:2|6,3:2|7,0:2|7,6:1|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 4325.742583954707
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 12,
+          "phase": "movement",
+          "remaining_ms": 5274,
+          "allowance_ms": 3955,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 66,
+            "inference_positions": 75,
+            "search_mode": "legacy",
+            "nodes_expanded": 81,
+            "total_simulations": 514,
+            "candidates_visited": 1,
+            "depth_counts": {
+              "7": 452,
+              "11": 45,
+              "8": 11,
+              "10": 3,
+              "12": 3
+            },
+            "opponent_turn_counts": {
+              "0": 473,
+              "1": 41
+            }
+          },
+          "search_ms": 3956.5879999427125,
+          "move": {
+            "id": "simulated",
+            "type": "move_stack",
+            "player": 2,
+            "from": {
+              "x": 3,
+              "y": 4
+            },
+            "to": {
+              "x": 4,
+              "y": 3
+            },
+            "timestamp": "2026-12-16T02:55:44.930471",
+            "thinkTime": 0,
+            "moveNumber": 91,
+            "phase": "movement"
+          },
+          "hash": "2:capture:active:0#1:0:3:6|2:1:9:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,3:2:1:1|4,7:1:2:2|6,5:1:1:1|7,2:1:2:2#2,0:2|2,1:2|3,4:2|4,6:2|6,3:2|7,0:2|7,6:1|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8282.61145891156
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 2,
+          "phase": "capture",
+          "remaining_ms": 1317,
+          "allowance_ms": 526,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 9,
+            "inference_positions": 10,
+            "search_mode": "legacy",
+            "nodes_expanded": 11,
+            "total_simulations": 76,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "6": 69,
+              "10": 6,
+              "11": 1
+            },
+            "opponent_turn_counts": {
+              "0": 70,
+              "1": 6
+            }
+          },
+          "search_ms": 527.6740840636194,
+          "move": {
+            "id": "capture-4,3-6,5-7,6-92",
+            "type": "overtaking_capture",
+            "player": 2,
+            "from": {
+              "x": 4,
+              "y": 3
+            },
+            "to": {
+              "x": 7,
+              "y": 6
+            },
+            "captureTarget": {
+              "x": 6,
+              "y": 5
+            },
+            "timestamp": "2026-12-16T02:55:44.930471",
+            "thinkTime": 0,
+            "moveNumber": 92,
+            "phase": "capture"
+          },
+          "hash": "2:line_processing:active:0#1:0:3:6|2:1:10:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|7,2:1:2:2|7,6:1:1:1#2,0:2|2,1:2|3,4:2|4,3:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8810.6280840002
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 1,
+          "phase": "line_processing",
+          "move": {
+            "id": "no-line-action-93",
+            "type": "no_line_action",
+            "player": 2,
+            "to": {
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": "2026-12-16T02:55:53.741644",
+            "thinkTime": 0,
+            "moveNumber": 93,
+            "phase": "line_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:0:3:6|2:1:10:10#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|4,7:1:2:2|7,2:1:2:2|7,6:1:1:1#2,0:2|2,1:2|3,4:2|4,3:2|4,6:2|6,3:2|7,0:2|7,7:1#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,5:2|3,6:2|5,2:2|7,3:1|7,4:1",
+          "turn_ms": 8811.611999990419
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 2,
+          "phase": "territory_processing",
+          "remaining_ms": 788,
+          "allowance_ms": 315,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 8,
+            "inference_positions": 8,
+            "search_mode": "legacy",
+            "nodes_expanded": 8,
+            "total_simulations": 73,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "4": 67,
+              "8": 5,
+              "9": 1
+            },
+            "opponent_turn_counts": {
+              "0": 69,
+              "1": 4
+            }
+          },
+          "search_ms": 316.39924994669855,
+          "move": {
+            "id": "choose-territory-option-0-5,3",
+            "type": "choose_territory_option",
+            "player": 2,
+            "to": {
+              "x": 5,
+              "y": 3
+            },
+            "disconnectedRegions": [
+              {
+                "spaces": [
+                  {
+                    "x": 5,
+                    "y": 3
+                  },
+                  {
+                    "x": 4,
+                    "y": 4
+                  },
+                  {
+                    "x": 5,
+                    "y": 4
+                  },
+                  {
+                    "x": 6,
+                    "y": 4
+                  },
+                  {
+                    "x": 4,
+                    "y": 5
+                  },
+                  {
+                    "x": 5,
+                    "y": 5
+                  },
+                  {
+                    "x": 6,
+                    "y": 5
+                  },
+                  {
+                    "x": 7,
+                    "y": 5
+                  },
+                  {
+                    "x": 5,
+                    "y": 6
+                  },
+                  {
+                    "x": 6,
+                    "y": 6
+                  },
+                  {
+                    "x": 7,
+                    "y": 6
+                  },
+                  {
+                    "x": 3,
+                    "y": 7
+                  },
+                  {
+                    "x": 4,
+                    "y": 7
+                  },
+                  {
+                    "x": 5,
+                    "y": 7
+                  },
+                  {
+                    "x": 6,
+                    "y": 7
+                  },
+                  {
+                    "x": 7,
+                    "y": 7
+                  }
+                ],
+                "controllingPlayer": 2,
+                "isDisconnected": true
+              }
+            ],
+            "timestamp": "2026-12-16T02:55:53.741644",
+            "thinkTime": 0,
+            "moveNumber": 94,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:0:3:6|2:1:13:30#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|3,1:2:4:4|7,2:1:2:2#2,0:2|2,1:2|7,0:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,4:2|3,5:2|3,6:2|3,7:2|4,3:2|4,4:2|4,5:2|4,6:2|4,7:2|5,2:2|5,3:2|5,4:2|5,5:2|5,6:2|5,7:2|6,3:2|6,4:2|6,5:2|6,6:2|6,7:2|7,3:1|7,4:1|7,5:2|7,6:2|7,7:2",
+          "turn_ms": 9128.684541909024
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 2,
+          "phase": "territory_processing",
+          "remaining_ms": 471,
+          "allowance_ms": 188,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 4,
+            "inference_positions": 4,
+            "search_mode": "legacy",
+            "nodes_expanded": 4,
+            "total_simulations": 66,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "3": 62,
+              "7": 3,
+              "8": 1
+            },
+            "opponent_turn_counts": {
+              "0": 62,
+              "1": 4
+            }
+          },
+          "search_ms": 188.88008303474635,
+          "move": {
+            "id": "eliminate-rings-from-stack-95-3,1",
+            "type": "eliminate_rings_from_stack",
+            "player": 2,
+            "to": {
+              "x": 3,
+              "y": 1
+            },
+            "eliminatedRings": [
+              {
+                "player": 2,
+                "count": 4
+              }
+            ],
+            "eliminationContext": "territory",
+            "timestamp": "2026-12-16T02:55:53.741644",
+            "thinkTime": 0,
+            "moveNumber": 95,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:0:3:6|2:1:17:30#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6|7,2:1:2:2#2,0:2|2,1:2|7,0:2#0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,5:2|2,6:2|2,7:1|3,2:2|3,4:2|3,5:2|3,6:2|3,7:2|4,3:2|4,4:2|4,5:2|4,6:2|4,7:2|5,2:2|5,3:2|5,4:2|5,5:2|5,6:2|5,7:2|6,3:2|6,4:2|6,5:2|6,6:2|6,7:2|7,3:1|7,4:1|7,5:2|7,6:2|7,7:2",
+          "turn_ms": 9317.983958986588
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 2,
+          "phase": "territory_processing",
+          "remaining_ms": 281,
+          "allowance_ms": 112,
+          "work": {
+            "sha256": "29efec7b2f64d00cab0aea64898ac5dd2921041343fb953e6bbe0b4d23107e8f",
+            "engine": "mcts",
+            "eval": "nn",
+            "fallback": null,
+            "inference_calls": 8,
+            "inference_positions": 8,
+            "search_mode": "legacy",
+            "nodes_expanded": 7,
+            "total_simulations": 35,
+            "candidates_visited": 2,
+            "depth_counts": {
+              "2": 28,
+              "6": 6,
+              "8": 1
+            },
+            "opponent_turn_counts": {
+              "0": 29,
+              "1": 6
+            }
+          },
+          "search_ms": 112.55229101516306,
+          "move": {
+            "id": "choose-territory-option-0-3,0",
+            "type": "choose_territory_option",
+            "player": 2,
+            "to": {
+              "x": 3,
+              "y": 0
+            },
+            "disconnectedRegions": [
+              {
+                "spaces": [
+                  {
+                    "x": 3,
+                    "y": 0
+                  },
+                  {
+                    "x": 4,
+                    "y": 0
+                  },
+                  {
+                    "x": 5,
+                    "y": 0
+                  },
+                  {
+                    "x": 6,
+                    "y": 0
+                  },
+                  {
+                    "x": 3,
+                    "y": 1
+                  },
+                  {
+                    "x": 4,
+                    "y": 1
+                  },
+                  {
+                    "x": 5,
+                    "y": 1
+                  },
+                  {
+                    "x": 6,
+                    "y": 1
+                  },
+                  {
+                    "x": 7,
+                    "y": 1
+                  },
+                  {
+                    "x": 4,
+                    "y": 2
+                  },
+                  {
+                    "x": 6,
+                    "y": 2
+                  },
+                  {
+                    "x": 7,
+                    "y": 2
+                  }
+                ],
+                "controllingPlayer": 2,
+                "isDisconnected": true
+              }
+            ],
+            "timestamp": "2026-12-16T02:55:53.741644",
+            "thinkTime": 0,
+            "moveNumber": 96,
+            "phase": "territory_processing"
+          },
+          "hash": "2:territory_processing:active:0#1:0:3:6|2:1:19:45#0,0:1:3:1|0,4:1:2:2|1,0:2:1:1|1,1:1:7:6##0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,0:2|2,1:2|2,5:2|2,6:2|2,7:1|3,0:2|3,1:2|3,2:2|3,4:2|3,5:2|3,6:2|3,7:2|4,0:2|4,1:2|4,2:2|4,3:2|4,4:2|4,5:2|4,6:2|4,7:2|5,0:2|5,1:2|5,2:2|5,3:2|5,4:2|5,5:2|5,6:2|5,7:2|6,0:2|6,1:2|6,2:2|6,3:2|6,4:2|6,5:2|6,6:2|6,7:2|7,0:2|7,1:2|7,2:2|7,3:1|7,4:1|7,5:2|7,6:2|7,7:2",
+          "turn_ms": 9431.015999987721
+        },
+        {
+          "seat": 2,
+          "arm": "candidate",
+          "legal": 1,
+          "phase": "territory_processing",
+          "move": {
+            "id": "eliminate-rings-from-stack-97-1,0",
+            "type": "eliminate_rings_from_stack",
+            "player": 2,
+            "to": {
+              "x": 1,
+              "y": 0
+            },
+            "eliminatedRings": [
+              {
+                "player": 2,
+                "count": 1
+              }
+            ],
+            "eliminationContext": "territory",
+            "timestamp": "2026-12-16T02:55:53.741644",
+            "thinkTime": 0,
+            "moveNumber": 97,
+            "phase": "territory_processing"
+          },
+          "hash": "0:game_over:completed:0#1:0:3:6|2:1:20:45#0,0:1:3:1|0,4:1:2:2|1,1:1:7:6##0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,0:2|2,1:2|2,5:2|2,6:2|2,7:1|3,0:2|3,1:2|3,2:2|3,4:2|3,5:2|3,6:2|3,7:2|4,0:2|4,1:2|4,2:2|4,3:2|4,4:2|4,5:2|4,6:2|4,7:2|5,0:2|5,1:2|5,2:2|5,3:2|5,4:2|5,5:2|5,6:2|5,7:2|6,0:2|6,1:2|6,2:2|6,3:2|6,4:2|6,5:2|6,6:2|6,7:2|7,0:2|7,1:2|7,2:2|7,3:1|7,4:1|7,5:2|7,6:2|7,7:2",
+          "turn_ms": 9431.145333917812
+        }
+      ],
+      "error": null,
+      "setup_ms": 10.972458054311574,
+      "winner": 2,
+      "outcome": "candidate",
+      "hash": "0:game_over:completed:0#1:0:3:6|2:1:20:45#0,0:1:3:1|0,4:1:2:2|1,1:1:7:6##0,1:1|0,2:1|0,6:2|0,7:2|1,5:2|1,6:2|1,7:1|2,0:2|2,1:2|2,5:2|2,6:2|2,7:1|3,0:2|3,1:2|3,2:2|3,4:2|3,5:2|3,6:2|3,7:2|4,0:2|4,1:2|4,2:2|4,3:2|4,4:2|4,5:2|4,6:2|4,7:2|5,0:2|5,1:2|5,2:2|5,3:2|5,4:2|5,5:2|5,6:2|5,7:2|6,0:2|6,1:2|6,2:2|6,3:2|6,4:2|6,5:2|6,6:2|6,7:2|7,0:2|7,1:2|7,2:2|7,3:1|7,4:1|7,5:2|7,6:2|7,7:2"
+    }
+  ]
+}

@@ -228,6 +228,10 @@ export interface AiOpponentsConfig {
  * changing core engine semantics.
  */
 export interface RulesOptions {
+  /** Opt-in qualification protocol only. Absent on historical games and public defaults. */
+  turnProtocol?: 'explicit-v2';
+  /** Private recorded seat departures. Never generated as interactive choices. */
+  departureProtocol?: 'r185-v1';
   /**
    * When true, enables the 2-player pie rule (swap_sides meta-move)
    * for this game. Hosts are expected to only expose this for
@@ -282,13 +286,16 @@ export interface AIProfile {
   /**
    * How this AI makes decisions about moves:
    * - 'service': rely primarily on the Python AI service via AIServiceClient/globalAIEngine.
-   * - 'local_heuristic': use local TypeScript heuristics (future extension for moves).
+   * - 'local_heuristic': use local TypeScript heuristics after consent.
    *
    * Note: Regardless of this mode, PlayerChoices are currently answered via
    * AIInteractionHandler (local heuristics) with the service as an optional
    * future enhancement.
    */
   mode?: AIControlMode;
+  /** Recorded actions before consent to local play (zero for a pregame choice).
+   * When local, difficulty is the originally requested service tier only. */
+  localAfterMove?: number;
   /** The underlying tactical engine type (random, heuristic, minimax, mcts). */
   aiType?: AITacticType;
   /**
@@ -492,6 +499,8 @@ export interface Move {
    * exact-length lines implicitly use Option 1.
    */
   recoveryOption?: 1 | 2;
+  /** Preserve the selected recovery action when recording and replaying a turn. */
+  recoveryMode?: 'line' | 'fallback' | 'stack_strike';
   /**
    * For Option 2 recovery slides: specific positions to collapse (subset of
    * the formed line). When omitted, defaults to collapsing all markers.
@@ -806,7 +815,19 @@ export interface TimeControl {
   increment: number; // seconds per move
   type: 'blitz' | 'rapid' | 'classical';
 }
+/** Bit zero denotes seat one. A pending turn has -1 in both closing fields. */
+export type TurnEvidence = [
+  actor: number,
+  rotation: number,
+  available: number,
+  acted: number,
+  remaining: number,
+  following: number,
+];
+
 export interface GameState {
+  /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
+  turnEvidence?: TurnEvidence[];
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */
@@ -1058,6 +1079,8 @@ export interface PlayerChoiceBase {
   type: PlayerChoiceType;
   prompt: string;
   timeoutMs?: number;
+  /** Human-readable consequence of letting this prompt expire. */
+  timeoutAction?: string;
   /**
    * Intermediate game state at the point when this choice was surfaced.
    * This allows choice handlers to broadcast the state with the triggering

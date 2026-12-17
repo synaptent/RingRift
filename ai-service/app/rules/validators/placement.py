@@ -5,8 +5,7 @@ and SKIP_PLACEMENT moves during the ring placement phase, delegating board
 geometry and ring cap validation to the canonical placement module.
 """
 
-from app.models import GamePhase, GameState, Move, MoveType
-from app.rules.core import BOARD_CONFIGS
+from app.models import BoardType, GamePhase, GameState, Move, MoveType
 from app.rules.interfaces import Validator
 from app.rules.placement import (
     PlacementContextPy,
@@ -76,16 +75,21 @@ class PlacementValidator(Validator):
         if move.to is None:
             return False
 
-        count = move.placement_count or 1
+        # An omitted count means one. An explicit zero is an invalid receipt.
+        count = 1 if move.placement_count is None else move.placement_count
+        if type(count) is not int or count < 1:
+            return False
 
         board_type = state.board.type
-        board_config = BOARD_CONFIGS[board_type]
+        if (move.to.z is not None) != (board_type in (BoardType.HEX8, BoardType.HEXAGONAL)):
+            return False
+        from app.game_engine import GameEngine
 
         ctx = PlacementContextPy(
             board_type=board_type,
             player=move.player,
             rings_in_hand=player.rings_in_hand,
-            rings_per_player_cap=board_config.rings_per_player,
+            rings_per_player_cap=GameEngine._estimate_rings_per_player(state),
         )
 
         result = validate_placement_on_board_py(

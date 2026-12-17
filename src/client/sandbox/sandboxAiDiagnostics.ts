@@ -16,6 +16,7 @@
  */
 
 import type { GameState } from '../../shared/types/game';
+import { describeAiFallback } from '../../shared/utils/aiFallbackText';
 
 export type SandboxAiDecisionSource = 'service' | 'local' | 'unavailable' | 'mismatch';
 
@@ -40,6 +41,11 @@ export interface SandboxAiDiagnosticEntry {
   device?: string | null;
   searchStatsSummary?: Record<string, unknown> | null;
   thinkingTimeMs?: number | null;
+  /**
+   * Set when the service answered but not with the engine this level is
+   * meant to use (e.g. its neural network could not be loaded).
+   */
+  fallbackReason?: string | null;
   error?: string;
 }
 
@@ -68,4 +74,15 @@ export function getSandboxAiDiagnostics(): SandboxAiDiagnosticStore {
     return {};
   }
   return window.__RINGRIFT_SANDBOX_AI_META__ ?? {};
+}
+
+/**
+ * Player-facing description of a service-side engine downgrade, or null when
+ * the move was served by the engine the level is meant to use.
+ */
+export function describeSandboxAiFallback(entry: SandboxAiDiagnosticEntry): string | null {
+  if (entry.source !== 'service' || !entry.fallbackReason) {
+    return null;
+  }
+  return describeAiFallback(entry.requestedDifficulty, entry.fallbackReason);
 }

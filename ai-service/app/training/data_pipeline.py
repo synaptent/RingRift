@@ -31,6 +31,7 @@ from app.training.distributed import (
     get_rank,
     get_world_size,
 )
+from app.training.game_split import build_train_val_subsets
 from app.training.train_dataset_inference import infer_dataset_metadata
 from app.utils.numpy_utils import safe_load_npz
 
@@ -72,6 +73,9 @@ class TrainingDataPipelineContext:
     total_samples: int
     num_data_files: int
     value_only_training: bool
+    # True when every batch carries a trailing per-sample value-loss weight
+    # (per-game weighting, see app.training.game_split).
+    value_weights_in_batch: bool = False
 
 
 def validate_training_data(npz_path: Path, board_type: str, num_players: int) -> None:
@@ -648,6 +652,16 @@ def prepare_training_data_pipeline(
         val_split = 0.2
         val_samples = int(total_samples * val_split)
         train_samples = total_samples - val_samples
+        # Dec 2026 (value-head survey F): the validation loader used to read the
+        # same rows as training. Hold out whole games instead, and weight the
+        # value loss per game.
+        split_by_game = bool(getattr(config, "val_split_by_game", True))
+        per_game_vw = bool(getattr(config, "per_game_value_weighting", True))
+        holdout_kwargs = {
+            "val_fraction": val_split,
+            "split_seed": int(getattr(config, "seed", 0) or 0),
+            "return_value_weights": per_game_vw,
+        }
         if distributed:
             stream_rank = get_rank()
             stream_world_size = get_world_size()
@@ -667,6 +681,8 @@ def prepare_training_data_pipeline(
                 world_size=stream_world_size,
                 filter_empty_policies=filter_empty_policies,
                 sampling_weights=sampling_weights,
+                holdout="train" if split_by_game else None,
+                **holdout_kwargs,
             )
             if is_main:
                 logger.info(
@@ -684,6 +700,8 @@ def prepare_training_data_pipeline(
                 rank=stream_rank,
                 world_size=stream_world_size,
                 filter_empty_policies=filter_empty_policies,
+                holdout="train" if split_by_game else None,
+                **holdout_kwargs,
             )
 
         val_streaming_loader = StreamingDataLoader(
@@ -696,7 +714,19 @@ def prepare_training_data_pipeline(
             rank=stream_rank,
             world_size=stream_world_size,
             filter_empty_policies=filter_empty_policies,
+            holdout="val" if split_by_game else None,
+            **holdout_kwargs,
         )
+        if split_by_game:
+            train_samples = train_streaming_loader.total_samples
+            val_samples = val_streaming_loader.total_samples
+            if is_main:
+                logger.info(
+                    "Streaming train/val split by %s: %d / %d positions",
+                    "game" if (train_streaming_loader.holdout_by_game and val_streaming_loader.holdout_by_game)
+                    else "contiguous row blocks (some files lack game_ids)",
+                    train_samples, val_samples,
+                )
 
         if train_streaming_loader.has_multi_player_values and not multi_player and is_main:
             logger.info(
@@ -735,6 +765,7 @@ def prepare_training_data_pipeline(
             total_samples=total_samples,
             num_data_files=num_data_files,
             value_only_training=value_only_training,
+            value_weights_in_batch=per_game_vw,
         )
 
     if isinstance(data_path, list):
@@ -915,9 +946,32 @@ def prepare_training_data_pipeline(
         height, width = shape
         logger.info("Dataset spatial feature shape inferred as %dx%d.", height, width)
 
-    train_size = int(0.8 * len(full_dataset))
-    val_size = len(full_dataset) - train_size
-    train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
+    value_weights_in_batch = False
+    split_by_game = bool(getattr(config, "val_split_by_game", True))
+    per_game_vw = bool(getattr(config, "per_game_value_weighting", True))
+    if split_by_game or per_game_vw:
+        # Dec 2026 (value-head survey F): hold out whole games and weight the
+        # value loss per game; a per-position split let value memorisation pass
+        # as validation progress.
+        train_dataset, val_dataset, value_weights_in_batch = build_train_val_subsets(
+            full_dataset,
+            data_path_str,
+            val_fraction=0.2,
+            seed=int(getattr(config, "seed", 0) or 0),
+            split_by_game=split_by_game,
+            per_game_value_weighting=per_game_vw,
+        )
+        train_size, val_size = len(train_dataset), len(val_dataset)
+        if is_main:
+            logger.info(
+                "Train/val split %s: %d / %d positions; per-game value weights %s",
+                "by game" if split_by_game else "by position",
+                train_size, val_size, "on" if value_weights_in_batch else "off",
+            )
+    else:
+        train_size = int(0.8 * len(full_dataset))
+        val_size = len(full_dataset) - train_size
+        train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
 
     if distributed:
         train_sampler = get_distributed_sampler(train_dataset, shuffle=True)
@@ -1037,6 +1091,7 @@ def prepare_training_data_pipeline(
         total_samples=0,
         num_data_files=0,
         value_only_training=value_only_training,
+        value_weights_in_batch=value_weights_in_batch,
     )
 
 

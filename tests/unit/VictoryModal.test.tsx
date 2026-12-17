@@ -163,7 +163,7 @@ describe('VictoryModal', () => {
 
     expect(screen.getByText(/Alice Wins!/)).toBeInTheDocument();
     expect(
-      screen.getByText(/Victory by controlling the majority of territory/)
+      screen.getByText(/Victory by Territory Control: reached the territory target/)
     ).toBeInTheDocument();
   });
 

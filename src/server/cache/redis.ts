@@ -8,6 +8,7 @@ type RedisClient = ReturnType<typeof createClient>;
 let redisClient: RedisClient | null = null;
 
 export const connectRedis = async (): Promise<RedisClient> => {
+  let everConnected = false;
   try {
     const clientOptions: Parameters<typeof createClient>[0] = {
       url: config.redis.url,
@@ -18,6 +19,12 @@ export const connectRedis = async (): Promise<RedisClient> => {
       socket: {
         connectTimeout: 60000,
         reconnectStrategy: (retries: number) => {
+          // In development, Redis is optional (see startServer): if it has
+          // never connected, give up after a few tries so startup can finish
+          // without it instead of waiting forever.
+          if (config.isDevelopment && !everConnected && retries >= 3) {
+            return new Error('Redis not reachable; continuing without it (development)');
+          }
           // Never give up on Redis - use exponential backoff with cap at 30 seconds
           // This ensures the application can recover from Redis outages automatically
           const delay = Math.min(retries * 100, 30000);
@@ -44,6 +51,7 @@ export const connectRedis = async (): Promise<RedisClient> => {
     });
 
     client.on('ready', () => {
+      everConnected = true;
       logger.info('Redis client ready');
     });
 
@@ -348,11 +356,14 @@ export class CacheService {
   }
 
   // Locking operations
-  async acquireLock(key: string, ttlSeconds: number): Promise<boolean> {
+  /**
+   * SET key token NX EX ttlSeconds. Pass a token unique to the holder so
+   * that only the holder can release or extend the lock.
+   */
+  async acquireLock(key: string, ttlSeconds: number, token = 'locked'): Promise<boolean> {
     try {
-      // SET key value NX EX ttlSeconds
       // Returns 'OK' if set, null if not set (already exists)
-      const result = await this.client.set(key, 'locked', {
+      const result = await this.client.set(key, token, {
         NX: true,
         EX: ttlSeconds,
       });
@@ -363,12 +374,38 @@ export class CacheService {
     }
   }
 
-  async releaseLock(key: string): Promise<boolean> {
+  /**
+   * Release a lock. With a token, delete only if we still hold it: after
+   * the TTL lapsed someone else may hold the key, and an unconditional DEL
+   * would free their lock.
+   */
+  async releaseLock(key: string, token?: string): Promise<boolean> {
     try {
-      await this.client.del(key);
-      return true;
+      if (token === undefined) {
+        await this.client.del(key);
+        return true;
+      }
+      const released = await this.client.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        { keys: [key], arguments: [token] }
+      );
+      return Number(released) === 1;
     } catch (error) {
       logger.error(`Cache releaseLock error for key ${key}:`, error);
+      return false;
+    }
+  }
+
+  /** Push a held lock's expiry out again, only if we still hold it. */
+  async extendLock(key: string, token: string, ttlSeconds: number): Promise<boolean> {
+    try {
+      const extended = await this.client.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end",
+        { keys: [key], arguments: [token, String(ttlSeconds)] }
+      );
+      return Number(extended) === 1;
+    } catch (error) {
+      logger.error(`Cache extendLock error for key ${key}:`, error);
       return false;
     }
   }

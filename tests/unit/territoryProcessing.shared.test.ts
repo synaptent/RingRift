@@ -38,9 +38,7 @@ describe('territoryProcessing.shared', () => {
       // Outside stack for the moving player to satisfy self-elimination prerequisite.
       addStack(board, pos(0, 0), movingPlayer, 3);
 
-      const expectedBorderMarkers = getBorderMarkerPositionsForRegion(board, regionSpaces, {
-        mode: 'rust_aligned',
-      });
+      const expectedBorderMarkers = getBorderMarkerPositionsForRegion(board, regionSpaces);
       expect(expectedBorderMarkers.length).toBeGreaterThan(0);
 
       const ctx: TerritoryProcessingContext = { player: movingPlayer };
@@ -143,9 +141,7 @@ describe('territoryProcessing.shared', () => {
       };
       const ctx: TerritoryProcessingContext = { player: movingPlayer };
 
-      const expectedBorder = getBorderMarkerPositionsForRegion(board, regionSpaces, {
-        mode: 'rust_aligned',
-      });
+      const expectedBorder = getBorderMarkerPositionsForRegion(board, regionSpaces);
       expect(expectedBorder.length).toBeGreaterThan(0);
 
       const outcome = applyTerritoryRegion(board, region, ctx);

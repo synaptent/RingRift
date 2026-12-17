@@ -606,7 +606,8 @@ describe('AIInteractionHandler', () => {
     expect(mockEngine.getLineRewardChoice).toHaveBeenCalledWith(
       choice.playerNumber,
       null,
-      choice.options
+      choice.options,
+      choice.gameId
     );
     // Service choice should override the local "prefer option 2" heuristic
     expect(selected).toBe('option_1_collapse_all_and_eliminate');
@@ -675,7 +676,8 @@ describe('AIInteractionHandler', () => {
       choice.playerNumber,
       null,
       choice.options,
-      undefined
+      undefined,
+      choice.gameId
     );
     expect(selected.lineId).toBe('short');
   });
@@ -754,7 +756,8 @@ describe('AIInteractionHandler', () => {
       choice.playerNumber,
       null,
       choice.options,
-      undefined
+      undefined,
+      choice.gameId
     );
     expect(selected).toBe(choice.options[0]);
   });

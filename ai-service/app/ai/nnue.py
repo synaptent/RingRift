@@ -34,7 +34,9 @@ import torch.nn as nn
 
 from ..models import BoardType, GameState, Position
 from ..rules.mutable_state import MutableGameState
-from ..utils.torch_utils import safe_load_checkpoint
+from ..utils.torch_utils import force_cpu_inference, safe_load_checkpoint
+from .inference_evidence import record_nnue_forward
+from .serving_checkpoint import checkpoint_digest, checkpoint_permitted
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,7 @@ logger = logging.getLogger(__name__)
 # Model Cache
 # =============================================================================
 
-_NNUE_CACHE: dict[tuple[str, str], nn.Module] = {}
+_NNUE_CACHE: dict[tuple[str, int, str | None, str], nn.Module] = {}
 
 
 def clear_nnue_cache() -> None:
@@ -180,6 +182,9 @@ def detect_feature_version_from_accumulator(
 
     Returns:
         Detected feature version (1, 2, or 3)
+
+    Raises:
+        ValueError: No layout for the selected board has this width.
     """
     input_size = acc_weight_shape[1] if len(acc_weight_shape) >= 2 else 0
     spatial_v1 = SPATIAL_DIMS_V1.get(board_type, SPATIAL_DIMS_V1[BoardType.SQUARE8])
@@ -192,10 +197,7 @@ def detect_feature_version_from_accumulator(
         return NNUE_FEATURE_V2
     elif input_size == v3_size:
         return NNUE_FEATURE_V3
-    else:
-        # Unknown size - assume latest version
-        logger.warning(f"Unknown accumulator input size {input_size} for {board_type}, assuming V{CURRENT_NNUE_FEATURE_VERSION}")
-        return CURRENT_NNUE_FEATURE_VERSION
+    raise ValueError(f"Unknown NNUE accumulator width {input_size} for {board_type}")
 
 
 def get_feature_dim(board_type: BoardType) -> int:
@@ -1288,10 +1290,24 @@ def extract_features_from_mutable(
 # Model Loading
 # =============================================================================
 
+def nnue_checkpoint_metadata(board_type: BoardType, num_players: int) -> dict[str, str | int]:
+    """Declare the layout and training seat count for every NNUE export."""
+    if type(num_players) is not int or num_players not in (2, 3, 4):
+        raise ValueError("NNUE requires two to four players")
+    return {
+        "board_type": board_type.value,
+        "num_players": num_players,
+        "feature_version": CURRENT_NNUE_FEATURE_VERSION,
+        "input_dim": FEATURE_DIMS[board_type],
+    }
+
+
 def get_nnue_model_path(
     board_type: BoardType,
     num_players: int = 2,
     model_id: str | None = None,
+    *,
+    models_root: Path | None = None,
 ) -> Path:
     """Get the default NNUE model checkpoint path.
 
@@ -1303,10 +1319,11 @@ def get_nnue_model_path(
     Returns:
         Path to the model checkpoint
     """
-    models_dir = Path(__file__).parent.parent.parent / "models" / "nnue"
+    root = models_root if models_root is not None else Path(__file__).parent.parent.parent / "models"
+    models_dir = root / "nnue"
 
     if model_id:
-        return models_dir / f"{model_id}.pt"
+        return models_dir / (model_id if model_id.endswith(".pt") else f"{model_id}.pt")
 
     # Default model naming: nnue_{board_type}_{num_players}p.pt
     board_name = board_type.value.lower()
@@ -1373,22 +1390,101 @@ def _migrate_legacy_state_dict(
         new_state_dict = migrated
         logger.info(f"Migrated hidden layer structure from {architecture_version} to v1.3.0")
 
-    # Handle accumulator weight size mismatch (768 -> 788 for global features)
-    # Old models were trained without GLOBAL_FEATURES, new models include them
+    # V3 inserts fourteen spatial planes *before* the global features. The
+    # first 12 planes and the first 20 globals keep their original meanings.
     if "accumulator.weight" in new_state_dict and target_input_size is not None:
-        acc_weight = new_state_dict["accumulator.weight"]
-        current_size = acc_weight.shape[1]
-        if current_size < target_input_size:
-            padding_size = target_input_size - current_size
-            # Pad with zeros for the new global features
-            padding = torch.zeros(acc_weight.shape[0], padding_size, device=acc_weight.device, dtype=acc_weight.dtype)
-            new_state_dict["accumulator.weight"] = torch.cat([acc_weight, padding], dim=1)
-            logger.info(
-                f"Migrated NNUE features V{detected_feature_version} -> V{CURRENT_NNUE_FEATURE_VERSION}: "
-                f"padded accumulator {current_size} -> {target_input_size} (+{padding_size} global features)"
-            )
+        old = new_state_dict["accumulator.weight"]
+        if old.shape[1] != target_input_size:
+            if board_type is None or target_input_size != FEATURE_DIMS[board_type]:
+                raise ValueError("NNUE migration requires a known target layout")
+            spatial = SPATIAL_DIMS_V1[board_type]
+            migrated_weight = old.new_zeros((old.shape[0], target_input_size))
+            migrated_weight[:, :spatial] = old[:, :spatial]
+            if detected_feature_version == NNUE_FEATURE_V2:
+                start = target_input_size - GLOBAL_FEATURES
+                migrated_weight[:, start:start + GLOBAL_FEATURES_V2] = old[:, spatial:]
+            new_state_dict["accumulator.weight"] = migrated_weight
 
     return new_state_dict, detected_feature_version
+
+
+def _collapse_multiplayer_output(
+    state_dict: dict[str, torch.Tensor],
+) -> tuple[dict[str, torch.Tensor], int]:
+    """Fold a MultiPlayerNNUE output layer into RingRiftNNUE's single output.
+
+    The 3- and 4-player NNUE checkpoints are MultiPlayerNNUE models with one
+    output per player. Training gives every output the same target (+1 if
+    the player whose perspective was encoded went on to win, else -1), and
+    on real positions the outputs agree closely (correlation >= 0.997).
+    Averaging the output rows therefore gives a single-output network with
+    the meaning minimax expects. Without this, loading failed with a size
+    mismatch and level 4 fell back to the hand-written evaluation in every
+    3- and 4-player game.
+
+    Returns the (possibly) rewritten state dict and the original output count.
+    """
+    weight = state_dict.get("output.weight")
+    if weight is None or weight.dim() != 2 or weight.shape[0] <= 1:
+        return state_dict, 1
+    outputs = int(weight.shape[0])
+    new_state_dict = dict(state_dict)
+    new_state_dict["output.weight"] = weight.mean(dim=0, keepdim=True)
+    bias = state_dict.get("output.bias")
+    if bias is not None:
+        new_state_dict["output.bias"] = bias.mean(dim=0, keepdim=True)
+    return new_state_dict, outputs
+
+
+def _read_verified_nnue(
+    path: Path, board_type: BoardType, num_players: int, digest: str,
+) -> RingRiftNNUE:
+    """Share the same artifact and parameter checks for single and batched inference."""
+    if not checkpoint_permitted(path, digest):
+        raise ValueError("NNUE checkpoint blocked or checksum mismatch")
+    # Verify on CPU before moving any weights to the inference device.
+    checkpoint = safe_load_checkpoint(path, map_location="cpu", warn_on_unsafe=False)
+    if not isinstance(checkpoint, dict):
+        raise ValueError("Expected an NNUE state dictionary")
+    if checkpoint.get("board_type", board_type.value) != board_type.value:
+        raise ValueError("NNUE board does not match selection")
+    seats = checkpoint.get("num_players", num_players)
+    if type(seats) is not int or seats != num_players:
+        raise ValueError("NNUE player count does not match selection")
+
+    state = checkpoint.get("model_state_dict", checkpoint)
+    weight = state.get("accumulator.weight") if isinstance(state, dict) else None
+    if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+        raise ValueError("Missing or malformed NNUE accumulator")
+    # A smaller foreign board must never be interpreted as a legacy layout.
+    version = detect_feature_version_from_accumulator(weight.shape, board_type)
+    for field, expected in (("input_dim", weight.shape[1]), ("feature_version", version)):
+        declared = checkpoint.get(field, expected)
+        if type(declared) is not int or declared != expected:
+            raise ValueError(f"NNUE {field} does not match accumulator")
+
+    if "model_state_dict" in checkpoint:
+        state, _ = _migrate_legacy_state_dict(
+            state,
+            checkpoint.get("architecture_version", "v1.0.0"),
+            FEATURE_DIMS[board_type],
+            board_type,
+        )
+    state, outputs = _collapse_multiplayer_output(state)
+    if outputs not in (1, num_players):
+        raise ValueError("NNUE output count does not match selection")
+
+    model = RingRiftNNUE(board_type=board_type)
+    # A partial load otherwise leaves trainable parameters randomly initialized.
+    model.load_state_dict(state, strict=True)
+    if not all(torch.isfinite(param).all().item() for param in model.parameters()):
+        raise ValueError("Non-finite NNUE parameters")
+    if checkpoint_digest(path) != digest or not checkpoint_permitted(path, digest):
+        raise ValueError("NNUE checkpoint changed during load")
+    model.loaded_checkpoint_path = str(path)
+    model.loaded_checkpoint_sha256 = digest
+    model.used_fresh_weights = False
+    return model
 
 
 def load_nnue_model(
@@ -1411,8 +1507,10 @@ def load_nnue_model(
         Loaded NNUE model or None if unavailable
     """
 
-    # Determine device
-    if device is None:
+    # Apply the process-wide override before discovery and the cache lookup.
+    if force_cpu_inference() and (device is None or torch.device(device).type != "meta"):
+        device = "cpu"
+    elif device is None:
         if torch.cuda.is_available():
             device = "cuda"
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
@@ -1420,59 +1518,46 @@ def load_nnue_model(
         else:
             device = "cpu"
 
-    # Check cache - include num_players in cache key
-    cache_key = (board_type.value, num_players, model_id or "default")
-    if cache_key in _NNUE_CACHE:
-        model = _NNUE_CACHE[cache_key]
-        return model.to(device)
-
-    # Try to load checkpoint
     model_path = get_nnue_model_path(board_type, num_players, model_id)
+    if model_id == f"canonical_{board_type.value}_{num_players}p" and not model_path.exists():
+        # Only the exact historical full-network alias means "use this
+        # board and seat count’s default NNUE". Other names are literal.
+        default_path = get_nnue_model_path(board_type, num_players)
+        logger.warning(
+            "NNUE model id %s not found at %s; using board default %s",
+            model_id, model_path, default_path,
+        )
+        model_path = default_path
 
-    model = RingRiftNNUE(board_type=board_type)
-    loaded_checkpoint_path: str | None = None
-    used_fresh_weights: bool = False
+    # Keep one module per selection and device. Re-resolve the alias on
+    # every lookup, including after an offline request allowed fresh weights.
+    model_path = Path(model_path)
+    digest = checkpoint_digest(model_path)
+    if digest and not checkpoint_permitted(model_path, digest):
+        logger.warning("NNUE checkpoint blocked or checksum mismatch at %s", model_path)
+        return None
+    cache_key = (board_type.value, num_players, model_id, str(device))
+    cached = _NNUE_CACHE.get(cache_key)
+    if (
+        digest and cached is not None
+        and cached.loaded_checkpoint_path == str(model_path)
+        and cached.loaded_checkpoint_sha256 == digest
+    ):
+        return cached
 
-    if model_path.exists():
+    model = None
+    if digest:
         try:
-            checkpoint = safe_load_checkpoint(model_path, map_location=device, warn_on_unsafe=False)
-            if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-                state_dict = checkpoint["model_state_dict"]
-                arch_version = checkpoint.get("architecture_version", "v1.0.0")
-
-                # Migrate legacy state dicts if needed (including accumulator weight padding)
-                target_input_size = FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8])
-                state_dict, detected_version = _migrate_legacy_state_dict(
-                    state_dict, arch_version, target_input_size, board_type
-                )
-                if detected_version != CURRENT_NNUE_FEATURE_VERSION:
-                    logger.info(f"Loaded NNUE checkpoint with feature version V{detected_version}")
-
-                # Use strict=False to allow for minor structural differences
-                model.load_state_dict(state_dict, strict=False)
-            else:
-                model.load_state_dict(checkpoint, strict=False)
-            loaded_checkpoint_path = str(model_path)
-            logger.info(f"Loaded NNUE model from {model_path}")
+            model = _read_verified_nnue(model_path, board_type, num_players, digest)
         except Exception as e:
-            logger.warning(f"Failed to load NNUE model from {model_path}: {e}")
-            if not allow_fresh:
-                return None
-            used_fresh_weights = True
-            logger.info("Using fresh NNUE weights")
-    else:
+            logger.warning("Failed to load NNUE model from %s: %s", model_path, e)
+    if model is None:
         if not allow_fresh:
-            logger.debug(f"NNUE model not found at {model_path}")
             return None
-        used_fresh_weights = True
-        logger.info(f"NNUE model not found at {model_path}, using fresh weights")
-
-    # Attach lightweight observability metadata for API consumers.
-    try:
-        model.loaded_checkpoint_path = loaded_checkpoint_path
-        model.used_fresh_weights = used_fresh_weights
-    except AttributeError:
-        pass
+        model = RingRiftNNUE(board_type=board_type)
+        model.loaded_checkpoint_path = None
+        model.loaded_checkpoint_sha256 = None
+        model.used_fresh_weights = True
 
     model = model.to(device)
     model.eval()
@@ -1493,7 +1578,8 @@ def load_nnue_model(
         logger.debug(f"torch.compile() skipped for NNUE: {e}")
 
     # Cache the model
-    _NNUE_CACHE[cache_key] = model
+    if not model.used_fresh_weights:
+        _NNUE_CACHE[cache_key] = model
 
     return model
 
@@ -1537,10 +1623,16 @@ class NNUEEvaluator:
         self.board_type = board_type
         self.player_number = player_number
         self.num_players = num_players
+        # Minimax evaluates one position at a time. For this small network a
+        # GPU round trip per position costs far more than the math: on Apple
+        # MPS level 4 managed 205 evaluations/s against 1,654 on CPU and ran
+        # about 3x over its time budget. Default to CPU; override with
+        # RINGRIFT_NNUE_EVAL_DEVICE.
         self.model = load_nnue_model(
             board_type=board_type,
             num_players=num_players,
             model_id=model_id,
+            device=os.getenv("RINGRIFT_NNUE_EVAL_DEVICE", "cpu"),
             allow_fresh=allow_fresh,
         )
         self.available = self.model is not None
@@ -1550,21 +1642,27 @@ class NNUEEvaluator:
             'RINGRIFT_NNUE_ZERO_SUM_EVAL', 'true'
         ).lower() in ('true', '1', 'yes')
 
+    def _score_features(self, features: np.ndarray) -> float:
+        value = self.model.forward_single(features)
+        # Validate each perspective before max() can hide a NaN opponent.
+        if not -1.0 <= value <= 1.0:
+            raise ValueError("Invalid NNUE tanh output")
+        record_nnue_forward()
+        return value * self.SCORE_SCALE
+
     def _raw_evaluate_mutable(
         self, state: MutableGameState, player_number: int
     ) -> float:
         """Raw NNUE evaluation for a specific player (NOT zero-sum)."""
         features = extract_features_from_mutable(state, player_number)
-        value = self.model.forward_single(features)
-        return value * self.SCORE_SCALE
+        return self._score_features(features)
 
     def _raw_evaluate_gamestate(
         self, state: GameState, player_number: int
     ) -> float:
         """Raw NNUE evaluation for a specific player (NOT zero-sum)."""
         features = extract_features_from_gamestate(state, player_number)
-        value = self.model.forward_single(features)
-        return value * self.SCORE_SCALE
+        return self._score_features(features)
 
     def evaluate_mutable(self, state: MutableGameState) -> float:
         """Evaluate a mutable game state with zero-sum normalization.
@@ -1723,7 +1821,7 @@ class BatchNNUEEvaluator:
     ):
         self.board_type = board_type
         self.num_players = num_players
-        self.device = device or torch.device("cpu")
+        self.device = torch.device("cpu") if force_cpu_inference() or device is None else torch.device(device)
 
         # Load NNUE model
         self.model: RingRiftNNUE | None = None
@@ -1732,32 +1830,15 @@ class BatchNNUEEvaluator:
         if model_path is None:
             model_path = get_nnue_model_path(board_type, num_players)
 
-        if model_path and Path(model_path).exists():
+        path = Path(model_path)
+        digest = checkpoint_digest(path)
+        if digest:
             try:
-                self.model = RingRiftNNUE(
-                    board_type=board_type,
-                    hidden_dim=256,
-                    num_hidden_layers=2,
-                )
-                checkpoint = safe_load_checkpoint(model_path, map_location=self.device, warn_on_unsafe=False)
-                if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-                    state_dict = checkpoint["model_state_dict"]
-                    arch_version = checkpoint.get("architecture_version", "v1.0.0")
-
-                    # Apply migration for legacy models (including feature version padding)
-                    target_input_size = FEATURE_DIMS.get(board_type, FEATURE_DIMS[BoardType.SQUARE8])
-                    state_dict, detected_version = _migrate_legacy_state_dict(
-                        state_dict, arch_version, target_input_size, board_type
-                    )
-                    self.model.load_state_dict(state_dict, strict=False)
-                else:
-                    self.model.load_state_dict(checkpoint, strict=False)
-                self.model.to(self.device)
-                self.model.eval()
+                model = _read_verified_nnue(path, board_type, num_players, digest)
+                self.model = model.to(self.device).eval()
                 self.available = True
-                logger.info(f"BatchNNUEEvaluator loaded model from {model_path}")
             except Exception as e:
-                logger.warning(f"Failed to load NNUE model: {e}")
+                logger.warning("Failed to load NNUE model from %s: %s", path, e)
 
     def evaluate_batch(
         self,

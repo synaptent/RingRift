@@ -1,6 +1,10 @@
+import { recordedDeparture } from './recordedDeparture';
+import { createLpsTrackingState } from './lpsTracking';
+import { startsNextTurn, trackTurnStartLps } from './turnStartLps';
 import type { GameState, Move, BoardType, Player, TimeControl } from '../types/game';
 import type { GameRecord, MoveRecord } from '../types/gameRecord';
 import { BOARD_CONFIGS } from '../types/game';
+import { matchesFinalScore, readFinalScore, scorePosition } from './finalScore';
 import { createInitialGameState } from './initialState';
 import { processTurn, type ProcessTurnOptions } from './orchestration/turnOrchestrator';
 
@@ -38,7 +42,10 @@ type ReplayReconstructOptions = Pick<
   | 'skipAutoLineProcessing'
   | 'breakOnDecisionRequired'
   | 'replayCompatibility'
->;
+> & {
+  /** Read-only diagnostics before each action, without re-running every prefix. */
+  onBeforeMove?: (state: GameState, applied: number) => void;
+};
 
 /**
  * Shared reconstruction helper with explicit replay options.
@@ -53,13 +60,16 @@ export function reconstructStateAtMoveWithOptions(
   moveIndex: number,
   options: ReplayReconstructOptions
 ): GameState {
-  if (moveIndex < 0) {
+  if (!Number.isInteger(moveIndex) || moveIndex < 0) {
     throw new Error(`moveIndex must be non-negative, got ${moveIndex}`);
   }
 
   const { boardType, numPlayers, rngSeed, isRated, players, moves } = record;
   const clampedIndex = Math.min(moveIndex, moves.length);
 
+  if (!Number.isInteger(numPlayers) || numPlayers < 2 || numPlayers > 4) {
+    throw new Error('Expected two to four replay seats.');
+  }
   const config = BOARD_CONFIGS[boardType];
   if (!config) {
     throw new Error(`Unknown boardType in GameRecord: ${boardType}`);
@@ -74,17 +84,40 @@ export function reconstructStateAtMoveWithOptions(
   };
 
   const playerStates: Player[] = [];
+  // Changes refer to the original bot identity even after swap_sides.
+  const substitutions = new Map<number, Set<string>>();
   for (let i = 0; i < numPlayers; i += 1) {
-    const seat = players[i];
+    const seat = players.find((p) => p.playerNumber === i + 1);
     const playerNumber = i + 1;
+    const id = seat?.id ?? `player${playerNumber}`;
+    let username = seat?.username ?? `Player ${playerNumber}`;
+    if (seat?.aiMode === 'local_heuristic' && seat.localAfterMove !== undefined) {
+      const after = seat.localAfterMove;
+      if (
+        seat.playerType !== 'ai' ||
+        !Number.isSafeInteger(after) ||
+        after < 0 ||
+        after > moves.length
+      )
+        throw new Error('Invalid replay opponent change.');
+      if (after > 0) {
+        username =
+          seat.requestedDifficulty !== undefined
+            ? 'AI (Level ' + seat.requestedDifficulty + ')'
+            : 'AI Player ' + playerNumber;
+        const changes = substitutions.get(after) ?? new Set<string>();
+        changes.add(id);
+        substitutions.set(after, changes);
+      } else username = 'Local AI (weaker)';
+    }
     playerStates.push({
-      id: `player${playerNumber}`,
-      username: seat?.username ?? `Player ${playerNumber}`,
+      id,
+      username,
       type: seat?.playerType ?? 'ai',
       playerNumber,
       isReady: true,
       timeRemaining: timeControl.initialTime * 1000,
-      ringsInHand: config.ringsPerPlayer,
+      ringsInHand: record.rulesOptions?.ringsPerPlayer ?? config.ringsPerPlayer,
       eliminatedRings: 0,
       territorySpaces: 0,
     });
@@ -96,10 +129,53 @@ export function reconstructStateAtMoveWithOptions(
     playerStates,
     timeControl,
     isRated,
-    rngSeed
+    rngSeed,
+    record.rulesOptions
   );
 
-  if (clampedIndex === 0) {
+  return applyRecordedMoves(record, initialState, clampedIndex, options, substitutions);
+}
+
+type RecordedActions = Pick<
+  GameRecord,
+  'id' | 'numPlayers' | 'winner' | 'outcome' | 'moves' | 'totalMoves' | 'finalScore'
+>;
+
+/** An offline sandbox can start from a custom opening, including a lesson.
+ * Always use the full strict path, with no legacy options or outcome bypass. */
+export function replaySandboxActions(
+  record: RecordedActions,
+  opening: GameState,
+  onBeforeMove: (state: GameState) => void
+): GameState {
+  if (
+    opening.moveHistory.length !== 0 ||
+    opening.gameStatus !== 'active' ||
+    opening.id !== record.id ||
+    opening.players.length !== record.numPlayers
+  )
+    throw new Error('Invalid replay opening.');
+  return applyRecordedMoves(
+    { ...record, metadata: undefined },
+    opening,
+    record.moves.length,
+    { onBeforeMove },
+    new Map()
+  );
+}
+
+function applyRecordedMoves(
+  record: RecordedActions & { metadata: GameRecord['metadata'] | undefined },
+  initialState: GameState,
+  clampedIndex: number,
+  options: ReplayReconstructOptions,
+  substitutions: Map<number, Set<string>>
+): GameState {
+  const { moves, numPlayers } = record;
+  // Frame zero of a strict recording is the position before the first action.
+  // Use the same active state as onBeforeMove. A zero-action ending must still
+  // reach the terminal checks below (for example resignation before placement).
+  if (clampedIndex === 0 && options.replayCompatibility) {
     return initialState;
   }
 
@@ -115,9 +191,21 @@ export function reconstructStateAtMoveWithOptions(
   };
 
   // Convert MoveRecord entries into engine Moves and apply them.
-  let state: GameState = initialState;
+  let state: GameState = { ...initialState, gameStatus: 'active' };
+  const lps = createLpsTrackingState();
+  let terminalReason: string | undefined;
   for (let i = 0; i < clampedIndex; i += 1) {
+    options.onBeforeMove?.(state, i);
     const rec: MoveRecord = record.moves[i];
+    if (
+      !options.replayCompatibility &&
+      (!rec ||
+        rec.moveNumber !== i + 1 ||
+        (rec.player !== state.currentPlayer && !recordedDeparture(state, rec.type)) ||
+        state.gameStatus !== 'active')
+    ) {
+      throw new Error(`Cannot replay move ${i + 1}. Unexpected number, actor or game status.`);
+    }
 
     const move: Move = {
       id: `record-${record.id}-${i}`,
@@ -140,6 +228,13 @@ export function reconstructStateAtMoveWithOptions(
         ? { disconnectedRegions: rec.disconnectedRegions }
         : {}),
       ...(rec.eliminatedRings !== undefined ? { eliminatedRings: rec.eliminatedRings } : {}),
+      ...(rec.eliminationContext !== undefined
+        ? { eliminationContext: rec.eliminationContext }
+        : {}),
+      ...(rec.recoveryOption !== undefined ? { recoveryOption: rec.recoveryOption } : {}),
+      ...(rec.recoveryMode !== undefined ? { recoveryMode: rec.recoveryMode } : {}),
+      ...(rec.collapsePositions !== undefined ? { collapsePositions: rec.collapsePositions } : {}),
+      ...(rec.extractionStacks !== undefined ? { extractionStacks: rec.extractionStacks } : {}),
       // Replay-focused timing metadata. We do not attempt to reconstruct real
       // wall-clock timestamps; thinkTime is preserved when available.
       timestamp: new Date(0),
@@ -147,20 +242,103 @@ export function reconstructStateAtMoveWithOptions(
       moveNumber: rec.moveNumber,
     } as Move;
 
-    const result = processTurn(state, move, replayOptions);
-    state = result.nextState;
+    let result: ReturnType<typeof processTurn>;
+    try {
+      result = processTurn(state, move, replayOptions);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Illegal action';
+      throw new Error(`Cannot replay move ${i + 1}. ${reason}`);
+    }
+    terminalReason = result.victoryResult?.reason;
+    // processTurn does not record the move; hosts append it. Without the
+    // history the end-of-turn checks saw a turn with no action and sent the
+    // player to forced elimination, so every later move failed.
+    state =
+      result.nextState.moveHistory.length > state.moveHistory.length
+        ? result.nextState
+        : { ...result.nextState, moveHistory: [...state.moveHistory, move] };
+    if (!options.replayCompatibility && startsNextTurn(state, move) && !terminalReason) {
+      const winner = trackTurnStartLps(state, lps);
+      if (winner !== undefined) {
+        terminalReason = 'last_player_standing';
+        state = { ...state, winner, gameStatus: 'completed', currentPhase: 'game_over' };
+      }
+    }
+    const changed = substitutions.get(i + 1);
+    if (changed)
+      state = {
+        ...state,
+        players: state.players.map((p) =>
+          changed.has(p.id) && p.type === 'ai' ? { ...p, username: 'Local AI (weaker)' } : p
+        ),
+      };
   }
 
-  // When we've applied the full recorded move list, treat the reconstructed
-  // state as terminal for golden-replay invariants and analysis tooling. The
-  // host is responsible for richer end-of-game semantics; here we only need a
-  // structurally "finished" game so that INV-FINAL-STATE passes.
-  if (clampedIndex === moves.length) {
-    state = {
+  if (!options.replayCompatibility && clampedIndex === moves.length) {
+    if (record.totalMoves !== moves.length) {
+      throw new Error(
+        `Cannot replay move ${Math.min(record.totalMoves, moves.length) + 1}. Inconsistent length.`
+      );
+    }
+    if (
+      record.winner !== undefined &&
+      state.gameStatus === 'completed' &&
+      state.winner !== record.winner
+    ) {
+      throw new Error(
+        `Cannot replay move ${moves.length}. Recorded winner disagrees with the board.`
+      );
+    }
+    if (!record.metadata?.tags?.includes('result_unavailable')) {
+      const score = readFinalScore(record.finalScore, numPlayers);
+      if (score && !matchesFinalScore(score, scorePosition(state)))
+        throw new Error(
+          `Cannot replay move ${moves.length}. Recorded score disagrees with the board.`
+        );
+      const external = ['timeout', 'resignation', 'abandonment'].includes(record.outcome);
+      if (
+        external &&
+        state.rulesOptions?.departureProtocol === 'r185-v1' &&
+        state.gameStatus !== 'completed'
+      )
+        throw new Error('Missing effective departure event for recorded outcome.');
+      if (
+        external &&
+        (record.winner === undefined
+          ? record.outcome !== 'abandonment'
+          : !state.players.some((p) => p.playerNumber === record.winner))
+      )
+        throw new Error('Invalid winner for external outcome.');
+      // Some diagnostic prefixes have neither a result nor a score. Real
+      // history records must end for the reason the engine reproduced.
+      if (score || record.metadata?.tags?.includes('backend_history') || external) {
+        if (state.gameStatus === 'completed') {
+          const reason = terminalReason === 'stalemate_resolution' ? 'draw' : terminalReason;
+          if (!reason || reason !== record.outcome)
+            throw new Error(
+              `Cannot replay move ${moves.length}. Recorded outcome reason disagrees with the board.`
+            );
+          if (state.winner !== record.winner)
+            throw new Error('Missing or inconsistent replay winner.');
+        } else if (!external)
+          throw new Error('The recorded moves end while the game is still active.');
+      }
+    }
+  }
+  // A timeout or resignation is an external event. Only a confirmed
+  // terminal record may supply it, never an arbitrary prefix.
+  if (
+    clampedIndex === moves.length &&
+    state.gameStatus === 'active' &&
+    !record.metadata?.tags?.includes('result_unavailable') &&
+    ['timeout', 'resignation', 'abandonment'].includes(record.outcome)
+  ) {
+    return {
       ...state,
-      gameStatus: 'finished',
+      gameStatus: record.outcome === 'abandonment' ? 'abandoned' : 'completed',
+      currentPhase: 'game_over',
+      ...(record.winner !== undefined && { winner: record.winner }),
     };
   }
-
   return state;
 }

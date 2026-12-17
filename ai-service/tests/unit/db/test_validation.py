@@ -157,17 +157,20 @@ class TestValidateGame:
         mock_db.get_moves.return_value = [mock_move]
         mock_db.get_state_at_move.return_value = MagicMock()
 
-        # Mock snapshots with a hash that won't match
+        from app.training.initial_state import create_initial_state
+        saved = create_initial_state()
+        # Supply an actual snapshot and change only its digest.
         mock_conn = MagicMock()
         mock_conn.__enter__ = MagicMock(return_value=mock_conn)
         mock_conn.__exit__ = MagicMock(return_value=False)
         mock_conn.execute.return_value.fetchall.return_value = [
-            {"move_number": 0, "state_hash": "expected_hash", "compressed": False}
+            {"move_number": 0, "state_hash": "expected_hash", "compressed": False,
+             "state_json": saved.model_dump_json(by_alias=True)}
         ]
         mock_db._get_conn.return_value = mock_conn
 
         with patch("app.game_engine.GameEngine") as mock_engine:
-            mock_engine.apply_move.return_value = MagicMock()
+            mock_engine.apply_move.return_value = saved
 
             with patch("app.db.validation._compute_state_hash", return_value="different_hash"):
                 result = validate_game(mock_db, "divergent-game")
@@ -407,8 +410,8 @@ class TestGetSnapshotsWithHashes:
         mock_conn.__enter__ = MagicMock(return_value=mock_conn)
         mock_conn.__exit__ = MagicMock(return_value=False)
         mock_conn.execute.return_value.fetchall.return_value = [
-            {"move_number": 0, "state_hash": "hash0", "compressed": 0},
-            {"move_number": 5, "state_hash": "hash5", "compressed": 1},
+            {"move_number": 0, "state_hash": "hash0", "compressed": 0, "state_json": "{}"},
+            {"move_number": 5, "state_hash": "hash5", "compressed": 1, "state_json": b"data"},
         ]
         mock_db._get_conn.return_value = mock_conn
 

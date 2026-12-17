@@ -73,16 +73,12 @@ async function sendViaSES(options: EmailOptions): Promise<boolean> {
 
     const response = await client.send(command);
     logger.info('Email sent via SES', {
-      to: options.to,
-      subject: options.subject,
       messageId: response.MessageId,
     });
     return true;
   } catch (error) {
     logger.error('Failed to send email via SES', {
-      to: options.to,
-      subject: options.subject,
-      error: error instanceof Error ? error.message : String(error),
+      errorType: error instanceof Error ? error.name : 'UnknownError',
     });
     return false;
   }
@@ -90,15 +86,10 @@ async function sendViaSES(options: EmailOptions): Promise<boolean> {
 
 /**
  * Mock email sender for development/testing
- * Logs the email content instead of sending it
+ * Account links are sensitive even in local logs.
  */
 async function sendViaMock(options: EmailOptions): Promise<boolean> {
-  logger.info('MOCK EMAIL SENT', {
-    to: options.to,
-    subject: options.subject,
-    text: options.text,
-    html: options.html ? `${options.html.substring(0, 100)}...` : undefined,
-  });
+  logger.info('Simulated email delivery', { hasHtml: !!options.html });
 
   // Simulate network delay outside of Jest tests
   if (!config.isTest) {
@@ -119,23 +110,19 @@ async function sendViaMock(options: EmailOptions): Promise<boolean> {
 export const sendEmail = async (options: EmailOptions): Promise<boolean> => {
   const provider = config.email.provider;
 
-  logger.info('sendEmail called', {
-    provider,
-    to: options.to,
-    subject: options.subject,
-    hasSesConfig: !!config.email.ses,
-  });
+  if (config.isProduction && provider !== 'ses') {
+    logger.error('Email delivery requires a configured SES provider');
+    return false;
+  }
 
   switch (provider) {
     case 'ses':
       return sendViaSES(options);
-    case 'smtp':
-      // SMTP not implemented yet - fall back to mock
-      logger.warn('SMTP provider not implemented, using mock', { to: options.to });
-      return sendViaMock(options);
     case 'mock':
-    default:
       return sendViaMock(options);
+    default:
+      logger.error('Unsupported email provider');
+      return false;
   }
 };
 
@@ -143,7 +130,7 @@ export const sendEmail = async (options: EmailOptions): Promise<boolean> => {
  * Send verification email
  */
 export const sendVerificationEmail = async (email: string, token: string): Promise<boolean> => {
-  const verificationLink = `${config.server.publicClientUrl}/verify-email?token=${token}`;
+  const verificationLink = `${config.server.publicClientUrl}/verify-email?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,
@@ -162,7 +149,7 @@ export const sendVerificationEmail = async (email: string, token: string): Promi
  * Send password reset email
  */
 export const sendPasswordResetEmail = async (email: string, token: string): Promise<boolean> => {
-  const resetLink = `${config.server.publicClientUrl}/reset-password?token=${token}`;
+  const resetLink = `${config.server.publicClientUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,

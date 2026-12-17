@@ -20,7 +20,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  importVectorBundle,
   validateAgainstAssertions,
   type ContractTestVector,
 } from '../../src/shared/engine/contracts';
@@ -28,7 +27,8 @@ import {
   deserializeGameState,
   serializeGameState,
 } from '../../src/shared/engine/contracts/serialization';
-import { processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { validateMoveWithFSM } from '../../src/shared/engine/fsm/FSMAdapter';
 import type { Move } from '../../src/shared/types/game';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -56,6 +56,8 @@ function loadAllVectors(): ContractTestVector[] {
 
   for (const file of files) {
     const bundle = loadVectorFile(file);
+    if (bundle.count !== bundle.vectors.length)
+      throw new Error('Incorrect vector count in ' + file);
     allVectors.push(...bundle.vectors);
   }
 
@@ -134,21 +136,20 @@ function convertVectorMove(vectorMove: ContractTestVector['input']['move']): Mov
 /**
  * Create a NO_LINE_ACTION or NO_TERRITORY_ACTION move for auto-completing phases.
  */
-function createAutoCompleteMove(phase: string, player: number): Move {
-  const moveType =
-    phase === 'line_processing'
-      ? 'no_line_action'
-      : phase === 'territory_processing'
-        ? 'no_territory_action'
-        : 'skip_placement'; // fallback
-
+function createAutoCompleteMove(
+  phase: 'line_processing' | 'territory_processing',
+  player: number,
+  moveNumber: number
+): Move {
   return {
-    type: moveType,
+    id: `auto-${moveNumber}-${phase}`,
+    moveNumber,
+    type: phase === 'line_processing' ? 'no_line_action' : 'no_territory_action',
     player,
-    position: { x: 0, y: 0 },
-    timestamp: new Date(),
+    to: { x: 0, y: 0 },
+    timestamp: new Date(0),
     thinkTime: 0,
-  } as Move;
+  };
 }
 
 /**
@@ -198,7 +199,11 @@ function autoCompleteTurn(
       return { ...result, nextState: stateWithHistory };
     }
 
-    const autoMove = createAutoCompleteMove(phase, stateWithHistory.currentPlayer);
+    const autoMove = createAutoCompleteMove(
+      phase,
+      stateWithHistory.currentPlayer,
+      stateWithHistory.moveHistory.length + 1
+    );
     result = processTurn(stateWithHistory, autoMove);
     lastMove = autoMove;
     iterations++;
@@ -267,7 +272,8 @@ function runVector(vector: ContractTestVector): {
     // Validate assertions against the result state
     const validation = validateAgainstAssertions(
       result.nextState,
-      vector.expectedOutput.assertions
+      vector.expectedOutput.assertions,
+      inputState
     );
 
     // Also check status if expected
@@ -447,11 +453,27 @@ describe('Contract Test Vectors', () => {
       expect(vectors.every((v) => v.category === 'territory')).toBe(true);
     });
 
-    // SKIP 2025-12-06: Territory vectors have phase/move mismatches (eliminate_rings_from_stack
-    // and choose_territory_option moves in wrong phases). Vector data needs regeneration.
-    // See: docs/testing/SKIPPED_TESTS_TRIAGE.md, PA-1 task
-    // SKIP-REASON: REWRITE - territory vectors need regeneration with multi-phase turn model (PA-1)
-    it.skip('should pass all territory vectors', () => {
+    const rejected: ContractTestVector[] = JSON.parse(
+      fs.readFileSync(path.join(VECTORS_DIR, 'rejected_territory.reference.json'), 'utf8')
+    );
+    it.each(rejected)('rejects the original invalid $id', (vector) => {
+      const state = deserializeGameState(vector.input.state);
+      const move = convertVectorMove(vector.input.move);
+      expect(() => processTurn(state, move)).toThrow(
+        /Invalid territory decision|Not your turn|Non-canonical record/
+      );
+    });
+
+    const originalMultiRegion = loadVectorFile('rejected_multi_region.reference.json')!.vectors;
+    it.each(originalMultiRegion)('rejects the original invalid $id', (vector) => {
+      const state = deserializeGameState(vector.input.state);
+      const move = convertVectorMove(vector.input.move);
+      expect(() => processTurn(state, move)).toThrow(
+        /Invalid territory decision|Invalid line decision|Non-canonical record/
+      );
+    });
+
+    it('should pass all territory vectors', () => {
       for (const vector of vectors) {
         const result = runVector(vector);
         if (!result.passed) {
@@ -461,6 +483,30 @@ describe('Contract Test Vectors', () => {
         expect(result.passed).toBe(true);
       }
     });
+  });
+
+  it('rejects an incorrect progress change or missing seat even when board counts agree', () => {
+    const vector = loadVectorFile('meta_moves.vectors.json')!.vectors[0];
+    const inherited = vector.expectedOutput.assertions;
+    const forged = {
+      ...vector,
+      expectedOutput: {
+        ...vector.expectedOutput,
+        assertions: { ...inherited, sInvariantDelta: 1 },
+      },
+    };
+    expect(runVector(forged)).toMatchObject({
+      passed: false,
+      skipped: false,
+      failures: [expect.stringContaining('sInvariantDelta')],
+    });
+    const state = deserializeGameState(vector.input.state);
+    expect(
+      validateAgainstAssertions(
+        { ...state, players: state.players.slice(0, 1) },
+        { player2RingsInHand: 18 }
+      ).valid
+    ).toBe(false);
   });
 
   describe('Smoke Tests', () => {
@@ -485,17 +531,83 @@ describe('Contract Test Vectors', () => {
     });
   });
 
-  describe('Meta-move vectors', () => {
-    it('includes the swap_sides pie-rule meta-move vector when present', () => {
-      const bundlePath = path.join(VECTORS_DIR, 'meta_moves.vectors.json');
-      if (!fs.existsSync(bundlePath)) {
-        // Optional bundle: do not fail when meta_moves have not been generated yet.
-        return;
+  describe('Line and recovery bookkeeping', () => {
+    const recoveries = loadVectorFile('recovery_action.vectors.json')!.vectors;
+    it.each(recoveries.map((v) => [v.id, v] as const))(
+      'plays %s through the terminal check',
+      (_, vector) => {
+        const input = vector.input as typeof vector.input & { initialMove: Move };
+        const move = convertVectorMove(input.initialMove);
+        const state = deserializeGameState(input.state);
+        const first = processTurn(state, move);
+        expect(first.status).toBe('awaiting_decision');
+        expect(
+          validateAgainstAssertions(first.nextState, vector.expectedOutput.assertions, state)
+            .failures
+        ).toEqual([]);
+        const end = autoCompleteTurn(first, move);
+        expect(end.status).toBe('complete');
+        expect(end.nextState.moveHistory.map((m) => m.type)).toEqual([
+          'recovery_slide',
+          'no_line_action',
+          'no_territory_action',
+        ]);
+        const expected = (
+          vector as typeof vector & { afterBookkeeping: typeof vector.expectedOutput.assertions }
+        ).afterBookkeeping;
+        expect(validateAgainstAssertions(end.nextState, expected, state).failures).toEqual([]);
       }
+    );
+    it('executes all four offered collapses and rejects the old unbound line index', () => {
+      const cases = loadVectorFile('territory_line_endgame.vectors.json')!.vectors.filter((v) =>
+        v.id.startsWith('territory_line.overlong_line.')
+      );
+      expect(cases).toHaveLength(4);
+      const segments = new Set<string>();
+      for (const v of cases) {
+        expect(runVector(v)).toEqual({ passed: true, skipped: false, failures: [] });
+        segments.add(v.input.move.collapsedMarkers!.map((p) => p.x).join(','));
+      }
+      expect(segments).toEqual(new Set(['0,1,2,3,4,5', '0,1,2,3', '1,2,3,4', '2,3,4,5']));
+      const old = loadVectorFile('rejected_overlong.reference.json')!.vectors[0];
+      expect(() =>
+        processTurn(deserializeGameState(old.input.state), convertVectorMove(old.input.move))
+      ).toThrow(/Invalid line/);
+    });
+  });
 
+  describe('Meta-move vectors', () => {
+    it('swaps identities once after a complete opening and keeps seat 2 to move', () => {
       const bundle = loadVectorFile('meta_moves.vectors.json');
-      const ids = new Set(bundle.vectors.map((v) => v.id));
-      expect(ids.has('meta.swap_sides.after_p1_first_move.square8')).toBe(true);
+      expect(bundle).not.toBeNull();
+      const vector = bundle!.vectors.find(
+        (v) => v.id === 'meta.swap_sides.after_p1_first_move.square8'
+      )!;
+      expect(runVector(vector)).toEqual({ passed: true, failures: [], skipped: false });
+      const state = deserializeGameState(vector.input.state);
+      expect(state.moveHistory.map((m) => m.type)).toEqual([
+        'place_ring',
+        'move_stack',
+        'no_line_action',
+        'no_territory_action',
+      ]);
+      const swap = convertVectorMove(vector.input.move);
+      const after = addMoveToHistory(processTurn(state, swap).nextState, swap);
+      expect(after.players.map((p) => p.id)).toEqual([state.players[1].id, state.players[0].id]);
+      expect(after.currentPlayer).toBe(2);
+      expect(validateMoveWithFSM(state, swap).valid).toBe(true);
+      expect(validateMoveWithFSM(after, swap).valid).toBe(false);
+      expect(
+        validateMoveWithFSM({ ...state, rulesOptions: { swapRuleEnabled: false } }, swap).valid
+      ).toBe(false);
+      expect(() => processTurn(after, swap)).toThrow();
+    });
+
+    it('rejects the historic movement-phase swap without a completed first turn', () => {
+      const vector = loadVectorFile('rejected_swap.reference.json')!.vectors[0];
+      const state = deserializeGameState(vector.input.state);
+      expect(state.currentPhase).toBe('movement');
+      expect(() => processTurn(state, convertVectorMove(vector.input.move))).toThrow(/swap_sides/);
     });
   });
 });
@@ -505,35 +617,86 @@ describe('Contract Test Vectors', () => {
  * Auto-complete logic handles multi-phase turns where movement/capture triggers
  * line_processing → territory_processing phases.
  *
- * @skip FSM orchestration is now canonical. Contract vectors were generated with
- * legacy orchestration and produce different phase sequences under FSM.
- * Enable once contract vectors are regenerated with FSM orchestration.
+ * Check complete segment geometry independently of the FSM event.
  */
-// SKIP-REASON: REWRITE - contract vectors generated with legacy orchestration; needs FSM regeneration
-describe.skip('Multi-step contract sequences', () => {
+describe('Multi-step contract sequences', () => {
   const allVectors = loadAllVectors();
   const sequences = groupVectorsBySequenceTag(allVectors);
   const sequenceEntries = Array.from(sequences.entries());
 
-  if (sequenceEntries.length === 0) {
-    it('has no multi-step contract sequences defined', () => {
-      expect(sequenceEntries.length).toBe(0);
-    });
-    return;
-  }
+  it('executes every single-action vector, including every orchestrator family', () => {
+    expect(new Set(allVectors.map((v) => v.id)).size).toBe(allVectors.length);
+    expect(sequenceEntries.length).toBeGreaterThan(0);
+    const single = allVectors.filter((v) => v.input.move);
+    expect(single.length).toBeGreaterThanOrEqual(152);
+    expect(allVectors.filter((v) => 'skip' in v && v.skip)).toEqual([]);
+    for (const vector of single) {
+      const result = runVector(vector);
+      expect({ id: vector.id, ...result }).toMatchObject({
+        id: vector.id,
+        passed: true,
+        skipped: false,
+        failures: [],
+      });
+    }
+  });
+
+  const invalid: ContractTestVector[] = JSON.parse(
+    fs.readFileSync(path.join(VECTORS_DIR, 'rejected_orchestrator.reference.json'), 'utf8')
+  );
+  it.each(invalid)('rejects obsolete orchestrator action $id', (vector) => {
+    const state = deserializeGameState(vector.input.state);
+    const move = convertVectorMove(vector.input.move);
+    expect(() => processTurn(state, move)).toThrow(
+      /Invalid territory decision|Non-canonical record|Invalid forced elimination/
+    );
+  });
+
+  it('replays three blocked seats from one starting state, including every forced action', () => {
+    const steps = allVectors.filter((v) => v.tags.includes('blocked_rotation'));
+    expect(steps).toHaveLength(12);
+    let state = deserializeGameState(steps[0].input.state);
+    for (const [i, step] of steps.entries()) {
+      expect(JSON.parse(JSON.stringify(serializeGameState(state)))).toEqual(step.input.state);
+      const move = convertVectorMove(step.input.move);
+      expect(move.type).toBe(
+        ['no_placement_action', 'no_movement_action', 'no_line_action', 'forced_elimination'][i % 4]
+      );
+      expect(state.currentPlayer).toBe(1 + Math.floor(i / 4));
+      const next = processTurn(state, move).nextState;
+      expect(next.totalRingsEliminated).toBe(40 + 8 * Math.floor((i + 1) / 4));
+      expect(next.winner).toBe(i === 11 ? 4 : undefined);
+      state = { ...next, moveHistory: [...state.moveHistory, move] };
+    }
+  });
+
+  it('checks the optional capture from the landing of the prior movement', () => {
+    const vector = loadVectorFile('chain_capture.vectors.json').vectors.find(
+      (v) => v.id === 'chain_capture.depth2.segment1.capture_phase.square19'
+    )!;
+    const state = deserializeGameState(vector.input.state);
+    const move = convertVectorMove(vector.input.move);
+    expect(getValidMoves(state)).toContainEqual(
+      expect.objectContaining({
+        type: move.type,
+        player: move.player,
+        from: move.from,
+        captureTarget: move.captureTarget,
+        to: move.to,
+      })
+    );
+    expect(runVector(vector)).toMatchObject({ passed: true, skipped: false });
+  });
 
   for (const [sequenceId, seqVectors] of sequenceEntries) {
-    // Check if any vector in the sequence has a skip field
-    const hasSkippedVector = seqVectors.some((v) => (v as any).skip);
-
-    if (hasSkippedVector) {
-      // SKIP-REASON: vector-dependent - vector has skip field pending implementation
-      it.skip(`sequence ${sequenceId} is internally consistent across steps`, () => {
-        // Skipped due to pending implementation
-      });
-      continue;
-    }
-
+    // Decision sequences include their complete history. Older isolated
+    // capture segments deliberately store only the board and chain cursor.
+    const keepsHistory = seqVectors.every(
+      (v) =>
+        v.tags.includes('explicit_payment') ||
+        v.tags.includes('capture_to_victory') ||
+        v.tags.includes('rotation')
+    );
     it(`sequence ${sequenceId} is internally consistent across steps`, () => {
       expect(seqVectors.length).toBeGreaterThan(1);
 
@@ -545,20 +708,53 @@ describe.skip('Multi-step contract sequences', () => {
         // previous step's nextState (round-tripped through serialization).
         if (index > 0) {
           const serialized = serializeGameState(currentState);
-          expect(serialized).toEqual(vector.input.state);
+          expect(keepsHistory ? JSON.parse(JSON.stringify(serialized)) : serialized).toEqual(
+            vector.input.state
+          );
         }
 
         const move = convertVectorMove(vector.input.move);
+        if (move.type === 'no_line_action' || move.type === 'no_territory_action') {
+          expect(currentState.currentPhase).toBe(
+            move.type === 'no_line_action' ? 'line_processing' : 'territory_processing'
+          );
+          expect(currentState.pendingLineRewardElimination).toBeFalsy();
+          expect(getValidMoves(currentState)).toEqual([]);
+        } else {
+          expect(getValidMoves(currentState)).toContainEqual(
+            expect.objectContaining({
+              type: move.type,
+              player: move.player,
+              ...(move.captureTarget ? { from: move.from, captureTarget: move.captureTarget } : {}),
+              ...(move.formedLines ? { formedLines: move.formedLines } : {}),
+              ...(move.disconnectedRegions
+                ? { disconnectedRegions: move.disconnectedRegions }
+                : {}),
+              ...(move.eliminationContext
+                ? {
+                    eliminationContext: move.eliminationContext,
+                    eliminatedRings: move.eliminatedRings,
+                  }
+                : {}),
+              to: move.to,
+            })
+          );
+        }
         let result = processTurn(currentState, move);
 
         // Auto-complete multi-phase turns if vector expects 'complete' status
-        if (vector.expectedOutput.status === 'complete' && result.status === 'awaiting_decision') {
+        if (
+          !keepsHistory &&
+          vector.expectedOutput.status === 'complete' &&
+          result.status === 'awaiting_decision'
+        ) {
           result = autoCompleteTurn(result, move);
         }
 
         const validation = validateAgainstAssertions(
           result.nextState,
-          vector.expectedOutput.assertions
+          vector.expectedOutput.assertions,
+          currentState
         );
 
         if (vector.expectedOutput.status && vector.expectedOutput.status !== result.status) {
@@ -575,7 +771,9 @@ describe.skip('Multi-step contract sequences', () => {
           );
         }
 
-        currentState = result.nextState;
+        currentState = keepsHistory
+          ? { ...result.nextState, moveHistory: [...currentState.moveHistory, move] }
+          : result.nextState;
       });
     });
   }

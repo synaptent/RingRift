@@ -1514,9 +1514,20 @@ def play_single_game(
         move_count += 1
 
     # Determine outcome
-    victory_reason = getattr(state, 'victory_reason', 'unknown')
+    # GameState has no victory_reason field, so this was always "unknown".
+    # Derive it from the final state like tournaments do.
+    victory_reason = getattr(state, 'victory_reason', None)
+    if victory_reason is None and state.winner is not None:
+        try:
+            from app.training.tournament import infer_victory_reason
+
+            victory_reason = infer_victory_reason(state)
+        except Exception:  # noqa: BLE001 - labelling only
+            victory_reason = None
     if hasattr(victory_reason, 'value'):
         victory_reason = victory_reason.value
+    if victory_reason is None:
+        victory_reason = 'unknown'
 
     winner = state.winner
     candidate_won = winner == candidate_player if winner is not None else False

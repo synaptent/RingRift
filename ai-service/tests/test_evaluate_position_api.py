@@ -109,3 +109,31 @@ class TestEvaluatePositionAPI(unittest.TestCase):
       total_sum = float(per_player["1"]["totalEval"]) + float(per_player["2"]["totalEval"])
       self.assertAlmostEqual(total_sum, 0.0, places=3)
 
+
+
+def test_profile_reports_actual_heuristic_and_does_not_score_every_player_twice(monkeypatch):
+    from app.ai.heuristic_ai import HeuristicAI
+
+    calls = []
+
+    def breakdown(ai, state):
+        calls.append(ai.player_number)
+        sign = 1 if ai.player_number == 1 else -1
+        return {"total": 25.8 * sign, "territory": -24 * sign, "eliminated_rings": -7.5 * sign}
+
+    def redundant(*args):
+        raise AssertionError("the breakdown already included a total")
+
+    monkeypatch.setattr(HeuristicAI, "get_evaluation_breakdown", breakdown)
+    monkeypatch.setattr(HeuristicAI, "evaluate_position", redundant)
+    response = TestClient(app).post("/ai/evaluate_position", json={
+        "game_state": make_initial_state().model_dump(mode="json", by_alias=True),
+        "engine_profile": "neural-d10",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["engine_profile"] == "heuristic_v1_d5"
+    assert calls == [1, 2]
+    assert data["per_player"]["1"]["totalEval"] == 25.8
+    assert data["per_player"]["1"]["territoryEval"] == -24
+    assert data["per_player"]["1"]["ringEval"] == -7.5

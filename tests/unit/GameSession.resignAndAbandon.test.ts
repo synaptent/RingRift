@@ -88,6 +88,44 @@ describe('GameSession resign and abandonment helpers', () => {
     };
   }
 
+  it('cannot finalize an abandonment for a missing or non-human seat', async () => {
+    const session = new GameSession('departure', createMockIo(), {} as any, new Map());
+    const state = createBaseState();
+    state.players[1].type = 'ai';
+    const abandonPlayer = jest.fn();
+    const abandonGameAsDraw = jest.fn();
+    Object.assign(session, {
+      gameEngine: { getGameState: () => state, abandonPlayer, abandonGameAsDraw },
+    });
+    for (const seat of [2, 3]) {
+      expect(await session.handleAbandonmentForDisconnectedPlayer(seat, true)).toBeNull();
+      expect(await session.handleAbandonmentForDisconnectedPlayer(seat, false)).toBeNull();
+    }
+    expect(abandonPlayer).not.toHaveBeenCalled();
+    expect(abandonGameAsDraw).not.toHaveBeenCalled();
+    expect(mockFinishGame).not.toHaveBeenCalled();
+  });
+
+  it('stops before saving or broadcasting a rejected departure', async () => {
+    const session = new GameSession('departure', createMockIo(), {} as any, new Map());
+    const state = createBaseState();
+    const decline = () => ({ success: false });
+    Object.assign(session, {
+      gameEngine: {
+        getGameState: () => state,
+        resignPlayer: decline,
+        abandonPlayer: decline,
+        abandonGameAsDraw: decline,
+      },
+    });
+    const send = jest.spyOn(session as any, 'broadcastUpdate').mockResolvedValue(undefined);
+    expect(await session.handlePlayerResignationByUserId('p1')).toBeNull();
+    expect(await session.handleAbandonmentForDisconnectedPlayer(1, true)).toBeNull();
+    expect(await session.handleAbandonmentForDisconnectedPlayer(1, false)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(mockFinishGame).not.toHaveBeenCalled();
+  });
+
   it('handlePlayerResignationByUserId routes through GameEngine.resignPlayer and finishGame with resignation', async () => {
     const io = createMockIo();
     const session = new GameSession('test-game-id', io, {} as any, new Map());
@@ -169,7 +207,6 @@ describe('GameSession resign and abandonment helpers', () => {
 
     const state = createBaseState({ id: 'abandon-unrated', isRated: false });
     const gameResult: GameResult = {
-      winner: undefined,
       reason: 'abandonment',
       finalScore: {
         ringsEliminated: {},

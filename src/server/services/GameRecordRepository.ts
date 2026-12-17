@@ -22,7 +22,10 @@ import {
   PlayerRecordInfo,
   gameRecordToJsonlLine,
 } from '../../shared/types/gameRecord';
-import { GameState, MoveType, Position, LineInfo, Territory } from '../../shared/types/game';
+import { verifyHostedHistory } from './hostedHistory';
+import { readStoredMove } from '../../shared/replay/storedMove';
+import { replayOpponents, replayMetadata } from './replayMetadata';
+import { GameState } from '../../shared/types/game';
 import { logger } from '../utils/logger';
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -71,6 +74,19 @@ type GameWithRelations = Prisma.GameGetPayload<{
 }>;
 
 /**
+ * JSON-copy a value, writing Maps as plain objects keyed by their keys.
+ * A plain JSON copy turns every Map into {}, which stored every finished
+ * game's final board (stacks, markers, collapsed spaces, territories) empty.
+ */
+export function toJsonWithMaps(value: unknown): Prisma.InputJsonValue {
+  return JSON.parse(
+    JSON.stringify(value, (_key, v: unknown) =>
+      v instanceof Map ? Object.fromEntries(v as Map<string, unknown>) : v
+    )
+  ) as Prisma.InputJsonValue;
+}
+
+/**
  * Type guard to check if a game has complete record data
  */
 function isCompletedGameRecord(
@@ -82,6 +98,41 @@ function isCompletedGameRecord(
 // ────────────────────────────────────────────────────────────────────────────
 // Repository
 // ────────────────────────────────────────────────────────────────────────────
+
+// Shared with the transaction that commits the last move. A completed row
+// must already be a usable record if the API exits immediately after commit.
+export function buildGameRecordFields(
+  finalState: GameState,
+  outcome: GameOutcome,
+  finalScore: FinalScore,
+  metadata: Partial<GameRecordMetadata> = {}
+) {
+  const recordMetadata: GameRecordMetadata = {
+    recordVersion: '1.0.0',
+    createdAt: new Date(),
+    source: metadata.source ?? 'online_game',
+    tags: metadata.tags ?? [],
+    ...(metadata.sourceId !== undefined && { sourceId: metadata.sourceId }),
+    ...(metadata.generation !== undefined && { generation: metadata.generation }),
+    ...(metadata.candidateId !== undefined && { candidateId: metadata.candidateId }),
+    // Human vs AI training metadata (January 2026)
+    ...(metadata.humanPlayer !== undefined && { humanPlayer: metadata.humanPlayer }),
+    ...(metadata.aiDifficulty !== undefined && { aiDifficulty: metadata.aiDifficulty }),
+    ...(metadata.aiType !== undefined && { aiType: metadata.aiType }),
+    ...(metadata.humanWon !== undefined && { humanWon: metadata.humanWon }),
+    ...(metadata.eligibleForTraining !== undefined && {
+      eligibleForTraining: metadata.eligibleForTraining,
+    }),
+  };
+
+  return {
+    finalState: toJsonWithMaps(finalState),
+    finalScore: JSON.parse(JSON.stringify(finalScore)),
+    outcome,
+    recordMetadata: JSON.parse(JSON.stringify(recordMetadata)),
+    endedAt: new Date(),
+  };
+}
 
 export class GameRecordRepository {
   private getDb(): PrismaClient {
@@ -106,43 +157,17 @@ export class GameRecordRepository {
     finalState: GameState,
     outcome: GameOutcome,
     finalScore: FinalScore,
-    metadata: Partial<GameRecordMetadata> = {}
+    metadata: Partial<GameRecordMetadata> = {},
+    transaction?: Prisma.TransactionClient
   ): Promise<void> {
-    const db = this.getDb();
+    const db = transaction ?? this.getDb();
 
-    const recordMetadata: GameRecordMetadata = {
-      recordVersion: '1.0.0',
-      createdAt: new Date(),
-      source: metadata.source ?? 'online_game',
-      tags: metadata.tags ?? [],
-      ...(metadata.sourceId !== undefined && { sourceId: metadata.sourceId }),
-      ...(metadata.generation !== undefined && { generation: metadata.generation }),
-      ...(metadata.candidateId !== undefined && { candidateId: metadata.candidateId }),
-      // Human vs AI training metadata (January 2026)
-      ...(metadata.humanPlayer !== undefined && { humanPlayer: metadata.humanPlayer }),
-      ...(metadata.aiDifficulty !== undefined && { aiDifficulty: metadata.aiDifficulty }),
-      ...(metadata.aiType !== undefined && { aiType: metadata.aiType }),
-      ...(metadata.humanWon !== undefined && { humanWon: metadata.humanWon }),
-      ...(metadata.eligibleForTraining !== undefined && {
-        eligibleForTraining: metadata.eligibleForTraining,
-      }),
-    };
-
-    // Use type assertion to work around Prisma client not yet having
-    // the new record fields in its generated types. The actual database
-    // schema has these fields after migration.
     await db.game.update({
       where: { id: gameId },
-      data: {
-        finalState: JSON.parse(JSON.stringify(finalState)),
-        finalScore: JSON.parse(JSON.stringify(finalScore)),
-        outcome,
-        recordMetadata: JSON.parse(JSON.stringify(recordMetadata)),
-        endedAt: new Date(),
-      } as Parameters<typeof db.game.update>[0]['data'],
+      data: buildGameRecordFields(finalState, outcome, finalScore, metadata),
     });
 
-    logger.info('Game record saved', { gameId, outcome, source: recordMetadata.source });
+    logger.info('Game record saved', { gameId, outcome, source: metadata.source ?? 'online_game' });
   }
 
   /**
@@ -174,6 +199,7 @@ export class GameRecordRepository {
     }
 
     // At this point, TypeScript knows game has the required fields
+    await verifyHostedHistory(game, game.moves);
     return this.gameToGameRecord(game as GameWithRelations);
   }
 
@@ -189,8 +215,9 @@ export class GameRecordRepository {
       where,
       include: {
         _count: { select: { moves: true } },
+        moves: { where: { moveType: 'swap_sides' }, select: { moveNumber: true } },
       },
-      orderBy: { endedAt: 'desc' },
+      orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
       take: filter.limit ?? 50,
       skip: filter.offset ?? 0,
     });
@@ -231,7 +258,7 @@ export class GameRecordRepository {
           player4: { select: { username: true, rating: true } },
           winner: { select: { username: true } },
         },
-        orderBy: { endedAt: 'desc' },
+        orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
         take,
         skip: offset,
       });
@@ -241,6 +268,7 @@ export class GameRecordRepository {
       for (const game of games) {
         // Use type guard to verify complete record data
         if (isCompletedGameRecord(game)) {
+          await verifyHostedHistory(game, game.moves);
           const record = this.gameToGameRecord(game as GameWithRelations);
           yield gameRecordToJsonlLine(record);
 
@@ -276,11 +304,12 @@ export class GameRecordRepository {
 
     const where: Prisma.GameWhereInput = {
       endedAt: { lt: beforeDate },
-      finalState: { not: Prisma.DbNull },
+      status: { in: ['completed', 'finished', 'abandoned'] },
+      finalState: { not: Prisma.AnyNull },
     };
 
-    // Note: Filtering by source in JSON requires raw query or jsonPath
-    // For now, delete all records before the date (source param logged for future use)
+    // Never broaden a scoped cleanup to games from other sources.
+    if (source !== undefined) where.recordMetadata = { path: ['source'], equals: source };
 
     const result = await db.game.deleteMany({ where });
     logger.info('Deleted old game records', {
@@ -297,7 +326,8 @@ export class GameRecordRepository {
 
   private buildCompletedGamesWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
     const where: Prisma.GameWhereInput = {
-      finalState: { not: Prisma.DbNull },
+      status: { in: ['completed', 'finished', 'abandoned'] },
+      finalState: { not: Prisma.AnyNull },
       outcome: { not: null },
     };
 
@@ -322,8 +352,10 @@ export class GameRecordRepository {
       ];
     }
 
-    // Note: Filtering by source/tags in JSON recordMetadata would require
-    // JSON-path queries; export helpers currently ignore these filters.
+    if (filter.source !== undefined)
+      where.recordMetadata = { path: ['source'], equals: filter.source };
+    if (filter.tags?.length)
+      where.AND = [{ recordMetadata: { path: ['tags'], array_contains: filter.tags } }];
     return where;
   }
 
@@ -338,17 +370,11 @@ export class GameRecordRepository {
     const players: PlayerRecordInfo[] = [];
     const playerRefs = [game.player1, game.player2, game.player3, game.player4];
 
-    // Extract AI opponents config from gameState for populating AI player metadata
-    const gameStateRaw = game.gameState as Record<string, unknown> | null;
-    const aiOpponents = gameStateRaw?.aiOpponents as
-      | { count: number; difficulty: number[]; mode?: string; aiType?: string; aiTypes?: string[] }
-      | undefined;
-
-    // Track AI slot index for mapping to difficulty array
-    let aiSlotIndex = 0;
-
+    const opponents = replayOpponents(game, game.moves.length);
     for (let i = 0; i < game.maxPlayers; i++) {
       const user = playerRefs[i];
+      const opponent = opponents.find((p) => p.playerNumber === i + 1);
+      if (user && opponent) throw new Error('Conflicting replay opponent seat');
       if (user) {
         // Human player
         players.push({
@@ -358,84 +384,47 @@ export class GameRecordRepository {
           ratingBefore: user.rating,
         });
       } else {
-        // AI player - extract difficulty and type from aiOpponents config
-        const aiDifficulty = aiOpponents?.difficulty?.[aiSlotIndex];
-        // Use per-player AI type from aiTypes array if available, falling back to shared aiType
-        const aiType = aiOpponents?.aiTypes?.[aiSlotIndex] ?? aiOpponents?.aiType;
-        players.push({
-          playerNumber: i + 1,
-          username: `AI Player ${i + 1}`,
-          playerType: 'ai',
-          ...(aiDifficulty !== undefined && { aiDifficulty }),
-          ...(aiType !== undefined && { aiType }),
-        });
-        aiSlotIndex++;
+        players.push(
+          opponent ?? { playerNumber: i + 1, username: 'AI Player ' + (i + 1), playerType: 'ai' }
+        );
       }
     }
 
-    const moves: MoveRecord[] = game.moves.map((move) => {
-      const raw = (move.moveData ?? {}) as Record<string, unknown>;
+    // Older saves can claim a numbered win after a substitution. Keep the
+    // requested tier only on the relevant seat, never as a match result.
+    const publicMetadata = { ...metadata };
+    if (players.some((p) => p.playerType === 'human')) publicMetadata.eligibleForTraining = false;
+    if (opponents.some((p) => p.aiMode === 'local_heuristic')) {
+      publicMetadata.eligibleForTraining = false;
+      publicMetadata.tags = Array.from(new Set([...(metadata.tags ?? []), 'local_opponent']));
+      delete publicMetadata.aiType;
+      delete publicMetadata.aiDifficulty;
+    }
 
-      const seatFromMove = typeof raw.player === 'number' ? (raw.player as number) : undefined;
-      const playerNumber =
-        seatFromMove && seatFromMove >= 1 && seatFromMove <= game.maxPlayers
-          ? seatFromMove
-          : players.findIndex((p) => p.username === move.player.username) + 1 || 1;
-
-      const thinkTimeMs = typeof raw.thinkTime === 'number' ? (raw.thinkTime as number) : 0;
-
-      const from = raw.from as Position | undefined;
-      const to = raw.to as Position | undefined;
-      const captureTarget = raw.captureTarget as Position | undefined;
-
-      const placementCount =
-        typeof raw.placementCount === 'number' ? (raw.placementCount as number) : undefined;
-      const placedOnStack =
-        typeof raw.placedOnStack === 'boolean' ? (raw.placedOnStack as boolean) : undefined;
-
-      const formedLines =
-        Array.isArray(raw.formedLines) && raw.formedLines.length > 0
-          ? (raw.formedLines as LineInfo[])
-          : undefined;
-      const collapsedMarkers =
-        Array.isArray(raw.collapsedMarkers) && raw.collapsedMarkers.length > 0
-          ? (raw.collapsedMarkers as Position[])
-          : undefined;
-      const disconnectedRegions =
-        Array.isArray(raw.disconnectedRegions) && raw.disconnectedRegions.length > 0
-          ? (raw.disconnectedRegions as Territory[])
-          : undefined;
-      const eliminatedRings =
-        Array.isArray(raw.eliminatedRings) && raw.eliminatedRings.length > 0
-          ? (raw.eliminatedRings as { player: number; count: number }[])
-          : undefined;
-
-      const rrn =
-        typeof raw.rrn === 'string' && (raw.rrn as string).length > 0
-          ? (raw.rrn as string)
-          : undefined;
-
-      return {
-        moveNumber: move.moveNumber,
-        player: playerNumber,
-        type: move.moveType as MoveType,
-        thinkTimeMs,
-        ...(from !== undefined && { from }),
-        ...(to !== undefined && { to }),
-        ...(captureTarget !== undefined && { captureTarget }),
-        ...(placementCount !== undefined && { placementCount }),
-        ...(placedOnStack !== undefined && { placedOnStack }),
-        ...(formedLines !== undefined && { formedLines }),
-        ...(collapsedMarkers !== undefined && { collapsedMarkers }),
-        ...(disconnectedRegions !== undefined && { disconnectedRegions }),
-        ...(eliminatedRings !== undefined && { eliminatedRings }),
-        ...(rrn !== undefined && { rrn }),
-      };
+    const ids = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
+    // Foreign keys refer to the original identities even after a pie-rule swap.
+    let swapped = false;
+    const currentSeat = (id?: string | null) => {
+      if (!id) return undefined;
+      const index = ids.indexOf(id);
+      if (index < 0) return undefined;
+      return swapped ? 2 - index : index + 1;
+    };
+    const moves: MoveRecord[] = game.moves.map((move, i) => {
+      const record = readStoredMove(move, i + 1, game.maxPlayers, currentSeat(move.playerId));
+      if (record.type === 'swap_sides') swapped = true;
+      return record;
     });
-
-    const winnerIndex = game.winner
-      ? players.findIndex((p) => p.username === game.winner?.username) + 1
-      : undefined;
+    const inputs = replayMetadata(game);
+    const byName = game.winner ? players.filter((p) => p.username === game.winner?.username) : [];
+    const winnerIndex =
+      ('result' in inputs ? inputs.result?.winner : undefined) ??
+      currentSeat(game.winnerId) ??
+      (byName.length === 1
+        ? swapped
+          ? 3 - byName[0].playerNumber
+          : byName[0].playerNumber
+        : undefined);
 
     const startedAt = game.startedAt ?? game.createdAt;
     const endedAt = game.endedAt ?? new Date();
@@ -448,7 +437,7 @@ export class GameRecordRepository {
       isRated: game.isRated,
       players,
       outcome: game.outcome as GameOutcome,
-      finalScore: (game.finalScore ?? {
+      finalScore: (('result' in inputs ? inputs.result.finalScore : undefined) ?? {
         ringsEliminated: {},
         territorySpaces: {},
         ringsRemaining: {},
@@ -458,21 +447,32 @@ export class GameRecordRepository {
       totalMoves: moves.length,
       totalDurationMs: durationMs,
       moves,
-      metadata,
+      metadata: publicMetadata,
     };
 
     // Only add optional fields if they have values
-    if (game.rngSeed !== null) {
-      record.rngSeed = game.rngSeed;
-    }
-    if (winnerIndex !== undefined) {
-      record.winner = winnerIndex;
-    }
+    if (inputs.rngSeed !== undefined) record.rngSeed = inputs.rngSeed;
+    if (inputs.rulesOptions) record.rulesOptions = inputs.rulesOptions;
+    if (typeof winnerIndex === 'number') record.winner = winnerIndex;
 
     return record;
   }
 
-  private gameToSummary(game: Game & { _count: { moves: number } }): GameRecordSummary {
+  private gameToSummary(
+    game: Game & { _count: { moves: number }; moves: { moveNumber: number }[] }
+  ): GameRecordSummary {
+    const inputs = replayMetadata(game);
+    const recorded = 'result' in inputs ? inputs.result.winner : undefined;
+    const seat = game.winnerId
+      ? [game.player1Id, game.player2Id, game.player3Id, game.player4Id].indexOf(game.winnerId) + 1
+      : 0;
+    const inferred = seat
+      ? game.maxPlayers === 2 && game.moves.length === 1
+        ? 3 - seat
+        : seat
+      : null;
+    if (recorded !== undefined && inferred !== null && recorded !== inferred)
+      throw new Error('Summary winner disagrees with recorded account');
     const metadata = (game.recordMetadata ?? {}) as Partial<GameRecordMetadata>;
     const startedAt = game.startedAt ?? game.createdAt;
     const endedAt = game.endedAt ?? new Date();
@@ -481,7 +481,7 @@ export class GameRecordRepository {
       id: game.id,
       boardType: game.boardType,
       numPlayers: game.maxPlayers,
-      winner: null, // Would need to resolve from winnerId
+      winner: recorded ?? inferred,
       outcome: (game.outcome ?? 'abandonment') as GameOutcome,
       totalMoves: game._count.moves,
       totalDurationMs: endedAt.getTime() - startedAt.getTime(),
@@ -496,47 +496,26 @@ export class GameRecordRepository {
   // Used by training cluster to import valuable human game data
   // ────────────────────────────────────────────────────────────────────────────
 
-  /**
-   * Build a where clause for human vs AI games.
-   * Human vs AI = at least one player slot is null (AI) and at least one is not null (human)
-   */
+  /** Only spectator-visible review games with a declared mixed roster.
+   * Inactive slots beyond maxPlayers say nothing about AI participation.
+   * The lobby fills human seats first and AI seats last. */
   private buildHumanVsAiWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
-    const where: Prisma.GameWhereInput = {
-      // Game must be completed
+    return {
       status: 'completed',
-      outcome: { not: null },
-      finalState: { not: Prisma.JsonNull },
-      // At least one human player (non-null player slot)
-      OR: [
-        { player1Id: { not: null } },
-        { player2Id: { not: null } },
-        { player3Id: { not: null } },
-        { player4Id: { not: null } },
-      ],
-      // At least one AI player (null player slot for an active position)
-      // This is approximated by checking that not all slots are filled
+      allowSpectators: true,
+      player1Id: { not: null },
+      recordMetadata: { path: ['source'], equals: 'human_vs_ai' },
       AND: [
+        this.buildCompletedGamesWhereClause(filter),
         {
-          OR: [{ player1Id: null }, { player2Id: null }, { player3Id: null }, { player4Id: null }],
+          OR: [
+            { maxPlayers: 2, player2Id: null },
+            { maxPlayers: 3, player3Id: null },
+            { maxPlayers: 4, player4Id: null },
+          ],
         },
       ],
     };
-
-    // Apply optional filters
-    if (filter.boardType) {
-      where.boardType = filter.boardType;
-    }
-    if (filter.numPlayers) {
-      where.maxPlayers = filter.numPlayers;
-    }
-    if (filter.fromDate) {
-      where.endedAt = { ...(where.endedAt as object), gte: filter.fromDate };
-    }
-    if (filter.toDate) {
-      where.endedAt = { ...(where.endedAt as object), lte: filter.toDate };
-    }
-
-    return where;
   }
 
   /**
@@ -549,7 +528,7 @@ export class GameRecordRepository {
   }
 
   /**
-   * Export human vs AI games as a JSONL async generator.
+   * Export held-out human vs AI games for administrative review only.
    * Each yielded line is a JSON string representing a complete game record.
    */
   async *exportHumanVsAiGamesAsJsonl(
@@ -561,7 +540,8 @@ export class GameRecordRepository {
 
     const games = await db.game.findMany({
       where,
-      orderBy: { endedAt: 'asc' },
+      orderBy: [{ endedAt: 'asc' }, { id: 'asc' }],
+      skip: filter.offset ?? 0,
       take: limit,
       include: {
         moves: {
@@ -582,10 +562,28 @@ export class GameRecordRepository {
       }
 
       try {
+        await verifyHostedHistory(game, game.moves);
         const record = this.gameToGameRecord(game as GameWithRelations);
-        if (record) {
-          yield gameRecordToJsonlLine(record);
-        }
+        // This feed is for evaluation. Do not send account details or
+        // arbitrary metadata from the original save to the review tool.
+        const { recordVersion, createdAt } = record.metadata;
+        record.metadata = {
+          recordVersion,
+          createdAt,
+          source: 'human_vs_ai',
+          tags: ['evaluation'],
+          eligibleForTraining: false,
+        };
+        record.players = record.players.map((p) =>
+          p.playerType === 'human'
+            ? {
+                playerNumber: p.playerNumber,
+                playerType: 'human',
+                username: 'Player ' + p.playerNumber,
+              }
+            : p
+        );
+        yield gameRecordToJsonlLine(record);
       } catch (error) {
         logger.warn(`[GameRecordRepository] Failed to convert game ${game.id} to record: ${error}`);
       }
@@ -616,9 +614,22 @@ export class GameRecordRepository {
       where: { ...where, winnerId: { not: null } },
     });
 
-    // AI wins = game completed but winner is null (AI won)
+    // The winner FK points only to humans. A decisive result with no
+    // human winner represents an AI win. An abandoned game can be unawarded.
     const aiWins = await db.game.count({
-      where: { ...where, winnerId: null, outcome: 'elimination' },
+      where: {
+        ...where,
+        winnerId: null,
+        outcome: {
+          in: [
+            'ring_elimination',
+            'territory_control',
+            'last_player_standing',
+            'timeout',
+            'resignation',
+          ],
+        },
+      },
     });
 
     // Draws
@@ -640,7 +651,7 @@ export class GameRecordRepository {
     // Get latest game timestamp
     const latestGame = await db.game.findFirst({
       where,
-      orderBy: { endedAt: 'desc' },
+      orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
       select: { endedAt: true },
     });
 

@@ -134,6 +134,42 @@ describe('GameEngine utility methods', () => {
     });
   });
 
+  describe('protect the result against stale departure callbacks', () => {
+    it.each(['resignPlayer', 'abandonPlayer'] as const)(
+      'rejects %s for a missing seat without ending play',
+      (method) => {
+        engine.startGame();
+        for (const absent of [0, -1, 1.5, 3, Number.NaN]) {
+          expect(engine[method](absent)).toEqual({ success: false });
+        }
+        expect(engine.getGameState()).toMatchObject({ gameStatus: 'active', currentPlayer: 1 });
+        expect(engine.getGameState().winner).toBeUndefined();
+      }
+    );
+
+    it('refuses late departures and preserves the first winner and stopped clock', () => {
+      engine.startGame();
+      const first = engine.resignPlayer(1);
+      expect(first.gameResult?.winner).toBe(2);
+      const finished = engine.getGameState();
+      expect(engine.resignPlayer(2)).toEqual({ success: false });
+      expect(engine.abandonPlayer(2)).toEqual({ success: false });
+      expect(engine.abandonGameAsDraw()).toEqual({ success: false });
+      expect(engine.forfeitGame('2')).toEqual({ success: false });
+      expect(engine.getGameState()).toEqual(finished);
+      expect(engine.getGameState().winner).toBe(2);
+    });
+
+    it('cannot end an unstarted or paused game through a stale callback', () => {
+      expect(engine.resignPlayer(1)).toEqual({ success: false });
+      expect(engine.abandonGameAsDraw()).toEqual({ success: false });
+      engine.startGame();
+      expect(engine.pauseGame()).toBe(true);
+      expect(engine.abandonPlayer(2)).toEqual({ success: false });
+      expect(engine.getGameState().gameStatus).toBe('paused');
+    });
+  });
+
   describe('resignPlayer', () => {
     beforeEach(() => {
       engine.startGame();
@@ -143,8 +179,8 @@ describe('GameEngine utility methods', () => {
       const result = engine.resignPlayer(1);
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.reason).toBe('resignation');
-      expect(result.gameResult.winner).toBe(2); // Other player wins
+      expect(result.gameResult?.reason).toBe('resignation');
+      expect(result.gameResult?.winner).toBe(2); // Other player wins
       expect(engine.getGameState().gameStatus).toBe('completed');
     });
 
@@ -152,7 +188,7 @@ describe('GameEngine utility methods', () => {
       const result = engine.resignPlayer(2);
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.winner).toBe(1);
+      expect(result.gameResult?.winner).toBe(1);
     });
   });
 
@@ -165,8 +201,8 @@ describe('GameEngine utility methods', () => {
       const result = engine.abandonPlayer(1);
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.reason).toBe('abandonment');
-      expect(result.gameResult.winner).toBe(2);
+      expect(result.gameResult?.reason).toBe('abandonment');
+      expect(result.gameResult?.winner).toBe(2);
       expect(engine.getGameState().gameStatus).toBe('completed');
     });
 
@@ -174,7 +210,7 @@ describe('GameEngine utility methods', () => {
       const result = engine.abandonPlayer(2);
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.winner).toBe(1);
+      expect(result.gameResult?.winner).toBe(1);
     });
   });
 
@@ -187,8 +223,8 @@ describe('GameEngine utility methods', () => {
       const result = engine.abandonGameAsDraw();
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.reason).toBe('abandonment');
-      expect(result.gameResult.winner).toBeUndefined();
+      expect(result.gameResult?.reason).toBe('abandonment');
+      expect(result.gameResult?.winner).toBeUndefined();
       expect(engine.getGameState().gameStatus).toBe('completed');
     });
   });
@@ -233,7 +269,7 @@ describe('GameEngine utility methods', () => {
       const result = ratedEngine.resignPlayer(1);
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.reason).toBe('resignation');
+      expect(result.gameResult?.reason).toBe('resignation');
       // Rating update is logged but not directly testable without mocking
     });
 
@@ -241,7 +277,7 @@ describe('GameEngine utility methods', () => {
       const result = ratedEngine.abandonPlayer(1);
 
       expect(result.success).toBe(true);
-      expect(result.gameResult.reason).toBe('abandonment');
+      expect(result.gameResult?.reason).toBe('abandonment');
     });
   });
 });

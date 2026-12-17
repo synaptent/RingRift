@@ -22,7 +22,7 @@ import {
   type CliArgs,
 } from '../../scripts/export-game-records-jsonl';
 import * as SelfPlayService from '../../src/server/services/SelfPlayGameService';
-import type { SelfPlayGameDetail } from '../../src/server/services/SelfPlayGameService';
+import { selfPlayFixture } from '../utils/selfPlayDetail';
 
 // Mock database client used by GameRecordRepository and self-play import
 // to avoid touching a real database.
@@ -30,11 +30,19 @@ const mockGameFindMany = jest.fn();
 const mockGameCreate = jest.fn();
 const mockGameUpdate = jest.fn();
 const mockMoveCreate = jest.fn();
+const mockReplayBatch = jest.fn();
+const mockTransaction = jest.fn((execute) =>
+  execute({
+    game: { create: mockGameCreate, update: mockGameUpdate },
+    move: { createMany: mockReplayBatch },
+  })
+);
 const mockUserFindUnique = jest.fn();
 const mockUserCreate = jest.fn();
 
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: () => ({
+    $transaction: mockTransaction,
     game: {
       findMany: mockGameFindMany,
       create: mockGameCreate,
@@ -88,6 +96,10 @@ describe('GameRecordRepository.exportAsJsonl mapping', () => {
       startedAt,
       endedAt,
       finalState: { some: 'state' },
+      gameState: JSON.stringify({
+        rulesOptions: { lpsRoundsRequired: 4 },
+        result: { winner: 1, reason: 'ring_elimination' },
+      }),
       finalScore: {
         ringsEliminated: { 1: 5, 2: 3 },
         territorySpaces: { 1: 8, 2: 4 },
@@ -122,12 +134,17 @@ describe('GameRecordRepository.exportAsJsonl mapping', () => {
           moveData: {
             player: 2,
             type: 'move_stack',
+            eliminationContext: 'line',
+            extractionStacks: [],
             from: { x: 3, y: 3 },
             to: { x: 4, y: 4 },
             thinkTime: 700,
             captureTarget: { x: 4, y: 4 },
             formedLines: [
               {
+                player: 2,
+                length: 2,
+                direction: { x: 1, y: 1 },
                 positions: [
                   { x: 4, y: 4 },
                   { x: 5, y: 5 },
@@ -188,6 +205,8 @@ describe('GameRecordRepository.exportAsJsonl mapping', () => {
     expect(record.numPlayers).toBe(2);
     expect(record.isRated).toBe(true);
     expect(record.rngSeed).toBe(123);
+    expect(record.rulesOptions).toEqual({ lpsRoundsRequired: 4 });
+    expect(record.moves[1]).toMatchObject({ eliminationContext: 'line', extractionStacks: [] });
 
     // Players
     expect(record.players).toHaveLength(2);
@@ -306,65 +325,7 @@ describe('export-game-records-jsonl CLI helpers', () => {
 
 describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
   it('imports a self-play game and saves a GameRecord with source "self_play"', async () => {
-    const createdAtIso = '2024-01-01T00:00:00Z';
-    const completedAtIso = '2024-01-01T00:05:00Z';
-
-    const detail: SelfPlayGameDetail = {
-      gameId: 'sp-1',
-      boardType: 'square8',
-      numPlayers: 2,
-      winner: 1,
-      totalMoves: 1,
-      totalTurns: 1,
-      createdAt: createdAtIso,
-      completedAt: completedAtIso,
-      source: 'self_play_pipeline',
-      terminationReason: 'ring_elimination',
-      durationMs: 5 * 60 * 1000,
-      initialState: {},
-      moves: [
-        {
-          moveNumber: 1,
-          turnNumber: 1,
-          player: 1,
-          phase: 'ring_placement',
-          moveType: 'place_ring',
-          // Minimal canonical Move payload; SelfPlay import will normalise
-          // timestamps, thinkTime, moveNumber, and player.
-          move: {
-            id: 'm1',
-            type: 'place_ring',
-            player: 1,
-            to: { x: 3, y: 3 },
-            timestamp: new Date(createdAtIso),
-            thinkTime: 100,
-            moveNumber: 1,
-          } as any,
-          thinkTimeMs: 100,
-          engineEval: null,
-        },
-      ],
-      players: [
-        {
-          playerNumber: 1,
-          playerType: 'ai',
-          aiType: 'heuristic',
-          aiDifficulty: 5,
-          aiProfileId: null,
-          finalEliminatedRings: 10,
-          finalTerritorySpaces: 20,
-        },
-        {
-          playerNumber: 2,
-          playerType: 'ai',
-          aiType: 'heuristic',
-          aiDifficulty: 5,
-          aiProfileId: null,
-          finalEliminatedRings: 5,
-          finalTerritorySpaces: 10,
-        },
-      ],
-    };
+    const { detail, final } = selfPlayFixture();
 
     // Arrange database mocks for create/update/move + AI user.
     mockGameCreate.mockResolvedValue({ id: 'imported-game-1' } as any);
@@ -382,8 +343,38 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
 
     const stubService = {
       getGame: jest.fn().mockReturnValue(detail),
-      getStateAtMove: jest.fn().mockReturnValue({} as any),
+      getStateAtMove: jest.fn().mockReturnValue(final),
     };
+
+    stubService.getGame.mockReturnValueOnce({ ...detail, terminationReason: null });
+    await expect(
+      SelfPlayService.importSelfPlayGameAsGameRecord(
+        { dbPath: '/tmp/selfplay/games.db', gameId: 'sp-1' },
+        stubService
+      )
+    ).rejects.toThrow('termination reason');
+    expect(mockTransaction).not.toHaveBeenCalled();
+
+    stubService.getStateAtMove.mockReturnValueOnce(null);
+    await expect(
+      SelfPlayService.importSelfPlayGameAsGameRecord(
+        { dbPath: '/tmp/selfplay/games.db', gameId: 'sp-1' },
+        stubService
+      )
+    ).rejects.toThrow('terminal result');
+    expect(mockGameCreate).not.toHaveBeenCalled();
+
+    mockReplayBatch
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: detail.totalMoves });
+    await expect(
+      SelfPlayService.importSelfPlayGameAsGameRecord(
+        { dbPath: '/tmp/selfplay/games.db', gameId: 'sp-1' },
+        stubService
+      )
+    ).rejects.toThrow('Incomplete replay import');
+    expect(updateCalls).toHaveLength(0);
+    mockUserFindUnique.mockResolvedValue({ id: 'ai-user-1' });
 
     const gameId = await SelfPlayService.importSelfPlayGameAsGameRecord(
       {
@@ -394,6 +385,13 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
     );
 
     expect(gameId).toBe('imported-game-1');
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+    expect(mockReplayBatch).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({ moveNumber: 1, gameId, playerId: 'ai-user-1' }),
+        expect.objectContaining({ moveNumber: detail.totalMoves, gameId, playerId: 'ai-user-1' }),
+      ]),
+    });
 
     // One of the Game.update calls should be the GameRecordRepository.saveGameRecord
     // write, which includes recordMetadata with source/tags for self-play.
@@ -420,5 +418,100 @@ describe('SelfPlayGameService.importSelfPlayGameAsGameRecord', () => {
         'termination:ring_elimination',
       ])
     );
+  });
+});
+
+describe('Hosted opponent identity in game exports', () => {
+  const read = async (mode: string, local: boolean, changed: boolean) => {
+    const stamp = new Date('2026-12-16T00:00:00Z');
+    const id = 'g-a1';
+    const playerId = 'ai-g-a1-2';
+    mockGameFindMany.mockReset().mockResolvedValueOnce([
+      {
+        id,
+        boardType: 'hex8',
+        maxPlayers: 3,
+        createdAt: stamp,
+        endedAt: stamp,
+        isRated: false,
+        status: 'completed',
+        player1: { username: 'Human', rating: 1200 },
+        player2: null,
+        player3: null,
+        gameState: JSON.stringify({
+          aiOpponents: { count: 2, difficulty: [8, 7], mode, aiTypes: ['mcts', 'heuristic'] },
+          _localOpponents: local ? [playerId] : [],
+          _opponentChanges: changed
+            ? [{ playerId, afterMove: 1, playerNumber: 2, aiTier: 8, reason: 'timeout' }]
+            : [],
+          _pendingAI: { offer: { hostId: 'private-host', offerId: 'private-nonce' } },
+          result: { reason: 'resignation', winner: 2 },
+        }),
+        finalState: {},
+        outcome: 'resignation',
+        recordMetadata: {
+          source: 'human_vs_ai',
+          recordVersion: '1',
+          createdAt: stamp,
+          tags: ['unrated'],
+          aiDifficulty: 8,
+          aiType: 'mcts',
+          eligibleForTraining: true,
+        },
+        moves: [
+          {
+            moveNumber: 1,
+            moveType: 'place_ring',
+            moveData: {
+              player: 1,
+              type: 'place_ring',
+              placementCount: 1,
+              to: { x: 0, y: 0, z: 0 },
+            },
+            timestamp: stamp,
+          },
+        ],
+      },
+    ]);
+    const lines = [];
+    for await (const line of gameRecordRepository.exportAsJsonl({ limit: 1 })) lines.push(line);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toMatch(/private-host|private-nonce/);
+    return jsonlLineToGameRecord(lines[0]);
+  };
+  it('keeps a change scoped to the actual AI seat and removes numbered level claims', async () => {
+    const r = await read('service', true, true);
+    expect(r.players[1]).toMatchObject({
+      playerNumber: 2,
+      aiMode: 'local_heuristic',
+      requestedDifficulty: 8,
+      localAfterMove: 1,
+    });
+    expect(r.players[1].aiDifficulty).toBeUndefined();
+    expect(r.players[1].aiType).toBeUndefined();
+    expect(r.players[2]).toMatchObject({
+      playerNumber: 3,
+      aiMode: 'service',
+      aiDifficulty: 7,
+      aiType: 'heuristic',
+    });
+    expect(r.metadata.tags).toContain('local_opponent');
+    expect(r.metadata.aiDifficulty).toBeUndefined();
+    expect(r.metadata.aiType).toBeUndefined();
+    expect(r.metadata.eligibleForTraining).toBe(false);
+  });
+  it('distinguishes local setup from a legacy substitution without a known action', async () => {
+    const setup = await read('local_heuristic', false, false);
+    for (const seat of setup.players.slice(1))
+      expect(seat).toMatchObject({ aiMode: 'local_heuristic', localAfterMove: 0 });
+    const legacy = await read('service', true, false);
+    expect(legacy.players[1].aiMode).toBe('local_heuristic');
+    expect(legacy.players[1].localAfterMove).toBeUndefined();
+  });
+  it('keeps numbered opponents when no substitution occurred', async () => {
+    const r = await read('service', false, false);
+    expect(r.players[1]).toMatchObject({ aiMode: 'service', aiDifficulty: 8, aiType: 'mcts' });
+    expect(r.metadata.tags).not.toContain('local_opponent');
+    expect(r.metadata.eligibleForTraining).toBe(false);
   });
 });

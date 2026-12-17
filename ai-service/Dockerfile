@@ -27,6 +27,11 @@ RUN pip install --no-cache-dir torch==2.13.0 && \
 
 # Copy application code
 COPY app/ ./app/
+COPY scripts/check_playable_ladder.py ./scripts/check_playable_ladder.py
+# app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks.
+COPY archive/deprecated_ai/ ./archive/deprecated_ai/
+RUN python -m scripts.check_playable_ladder --help && \
+    python -c "from app.main import app; assert '/ai/move' in app.openapi()['paths']"
 
 # Expose port (container-internal; host mapping is controlled by docker-compose)
 EXPOSE 8001

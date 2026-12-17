@@ -2,6 +2,7 @@
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
 generator client {
+  previewFeatures = ["partialIndexes"]
   provider = "prisma-client-js"
   output   = "../node_modules/.prisma/client"
 }
@@ -102,6 +103,7 @@ model Game {
   moves           Move[]
   chatMessages    ChatMessage[]
   rematchRequests RematchRequest[]
+  ratingJob       GameRatingJob?
 
   // Indexes for efficient querying of game lists
   @@index([status])
@@ -259,7 +261,7 @@ model RematchRequest {
   createdAt     DateTime            @default(now())
 
   // Only one pending rematch request per game at a time
-  @@unique([gameId, status])
+  @@unique([gameId], map: "rematch_requests_one_pending", where: raw("(status = 'pending'::\"RematchRequestStatus\")"))
   @@index([gameId, status])
   @@map("rematch_requests")
 }
@@ -269,6 +271,17 @@ enum RematchRequestStatus {
   accepted
   declined
   expired
+}
+
+// Created with a new rated result. Consumed atomically with all counters
+// and history entries. Pre-existing games never acquire a job on upgrade.
+model GameRatingJob {
+  gameId      String   @id
+  game        Game     @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  availableAt DateTime @default(now())
+
+  @@index([availableAt, gameId])
+  @@map("game_rating_jobs")
 }
 
 // Rating history for tracking player rating changes over time
@@ -291,7 +304,8 @@ model RatingHistory {
 model MatchmakingQueue {
   id              String              @id @default(cuid())
   ticketId        String              @unique  // External reference ID
-  userId          String
+  // Only pending tickets compete. Completed or cancelled searches are history.
+  userId         String                 @unique(map: "matchmaking_queue_one_active", where: raw("(status = ANY (ARRAY['searching'::\"MatchmakingQueueStatus\", 'matching'::\"MatchmakingQueueStatus\"]))"))
   user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Preferences
@@ -314,7 +328,6 @@ model MatchmakingQueue {
   serverId        String?             // Which server instance owns this entry
   lastHeartbeat   DateTime            @default(now())
 
-  @@unique([userId, status])  // Only one active queue entry per user
   @@index([status, boardType])
   @@index([status, rating])
   @@index([joinedAt])
@@ -347,7 +360,7 @@ model MatchmakingMetrics {
   matchQualityScore Float?  // 0-1 score based on various factors
 
   // Outcome
-  outcome         MatchmakingOutcome
+  outcome         MatchmakingOutcome?  // null until the ticket is resolved
 
   // Context
   queueSizeAtJoin Int?      // How many were in queue when joined

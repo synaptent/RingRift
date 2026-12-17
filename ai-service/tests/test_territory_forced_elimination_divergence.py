@@ -16,6 +16,7 @@ from app.models import (
     GamePhase,
     GameState,
     GameStatus,
+    MarkerInfo,
     Move,
     MoveType,
     Player,
@@ -46,12 +47,30 @@ def _make_time_control() -> TimeControl:
     return TimeControl(initialTime=600, increment=0, type="blitz")
 
 
+def _claim_before_payment(state: GameState) -> tuple[GameState, Move]:
+    # Enclose the empty top-right corner so only the subsequent payment
+    # eliminates a ring. The other player's stack must not be touched.
+    for x, y in ((6, 7), (7, 6)):
+        pos = Position(x=x, y=y)
+        state.board.markers[pos.to_key()] = MarkerInfo(position=pos, player=1, type="regular")
+    claim = next(
+        m for m in GameEngine.get_valid_moves(state, 1)
+        if m.type == MoveType.CHOOSE_TERRITORY_OPTION and m.to.to_key() == "7,7"
+    )
+    pending = GameEngine.apply_move(state, claim)
+    assert pending.total_rings_eliminated == 0
+    payment = next(
+        m for m in GameEngine.get_valid_moves(pending, 1)
+        if m.type == MoveType.ELIMINATE_RINGS_FROM_STACK and m.to.to_key() == "5,5"
+    )
+    return pending, payment
+
+
 def _make_forced_elimination_state() -> tuple[GameState, Move]:
     """State where P1 eliminates from their own stack and P2 is blocked.
 
-    After the ELIMINATE_RINGS_FROM_STACK move, GameEngine._update_phase
-    delegates to _end_turn, which may apply an extra forced elimination for
-    the next player via _perform_forced_elimination_for_player.
+    R205 requires a separate forced elimination action if P2 is blocked
+    on the next turn. Resolving P1's payment must not remove P2's cap.
     """
     now = datetime.now(timezone.utc)
 
@@ -109,17 +128,7 @@ def _make_forced_elimination_state() -> tuple[GameState, Move]:
         territoryVictoryThreshold=33,
     )
 
-    move = Move(  # type: ignore[call-arg]
-        id="eliminate-5,5",
-        type=MoveType.ELIMINATE_RINGS_FROM_STACK,
-        player=1,
-        to=Position(x=5, y=5),
-        timestamp=now,
-        thinkTime=0,
-        moveNumber=1,
-    )
-
-    return state, move
+    return _claim_before_payment(state)
 
 
 def _make_non_forced_elimination_state() -> tuple[GameState, Move]:
@@ -172,17 +181,7 @@ def _make_non_forced_elimination_state() -> tuple[GameState, Move]:
         territoryVictoryThreshold=33,
     )
 
-    move = Move(  # type: ignore[call-arg]
-        id="eliminate-5,5",
-        type=MoveType.ELIMINATE_RINGS_FROM_STACK,
-        player=1,
-        to=Position(x=5, y=5),
-        timestamp=now,
-        thinkTime=0,
-        moveNumber=1,
-    )
-
-    return state, move
+    return _claim_before_payment(state)
 
 
 def test_territory_forced_elimination_divergence_pattern() -> None:
@@ -229,11 +228,7 @@ def test_default_engine_no_forced_elim_strict_contract() -> None:
 
 
 def test_default_engine_forced_elim_escape_hatch() -> None:
-    """When host-level forced elimination occurs during _end_turn after an
-    ELIMINATE_RINGS_FROM_STACK move, DefaultRulesEngine.apply_move must:
-    - not raise a RuntimeError about TerritoryMutator divergence, and
-    - still return the canonical GameEngine.apply_move result.
-    """
+    """P1 pays once and P2 retains the blocked stack until their own turn."""
     state, move = _make_forced_elimination_state()
 
     canonical = GameEngine.apply_move(state, move)
@@ -242,3 +237,4 @@ def test_default_engine_forced_elim_escape_hatch() -> None:
     next_state = engine.apply_move(state, move)
 
     assert next_state == canonical
+    assert next_state.board.stacks["0,0"].rings == [2]

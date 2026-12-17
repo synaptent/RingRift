@@ -1,0 +1,119 @@
+import { useEffect, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import type { Game } from '../../shared/types/game';
+import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
+import { gameApi, type GameSummary } from '../services/api';
+import { bindSocketSession } from '../services/socketSession';
+import { getSocketBaseUrl } from '../utils/socketBaseUrl';
+
+type LobbyActions = { refresh: () => Promise<void>; remove: (id: string) => void };
+
+export function useLobbyGames(userId: string) {
+  const [activeGames, setActiveGames] = useState<GameSummary[]>([]);
+  const [availableGames, setAvailableGames] = useState<Game[]>([]);
+  const [isLoadingGames, setLoading] = useState(true);
+  const actions = useRef<LobbyActions | null>(null);
+  useEffect(() => {
+    let closed = false;
+    let loading: Set<string> | undefined;
+    const pending = new Map<string, symbol>();
+    setAvailableGames([]);
+    setActiveGames([]);
+    setLoading(true);
+
+    // A live update after a list request takes precedence over that list.
+    // A newer event also invalidates an outstanding lookup of the same room.
+    function replace(id: string, game?: Game) {
+      if (closed) return;
+      loading?.add(id);
+      pending.delete(id);
+      setAvailableGames((previous) => {
+        const rest = previous.filter((g) => g.id !== id);
+        return game && game.status === 'waiting' ? [game, ...rest] : rest;
+      });
+    }
+
+    async function refresh() {
+      const changed = new Set<string>();
+      loading = changed;
+      pending.clear();
+      // Public discovery excludes participants. Fetch the signed-in
+      // player's own waiting rooms separately, including private invitations.
+      const [available, own, active] = await Promise.allSettled([
+        gameApi.getAvailableGames(),
+        userId ? gameApi.getGames({ status: 'waiting' }) : Promise.resolve(undefined),
+        userId
+          ? gameApi.getUserGames(userId, { status: 'active', limit: 20 })
+          : Promise.resolve(undefined),
+      ]);
+      if (closed || changed !== loading) return;
+      loading = undefined;
+      if (active.status === 'fulfilled')
+        setActiveGames((active.value?.games ?? []).filter((game) => game.status === 'active'));
+      const byId = new Map<string, Game>();
+      for (const result of [available, own]) {
+        if (result.status === 'rejected') {
+          console.error('Failed to fetch games:', result.reason);
+          continue;
+        }
+        for (const game of result.value?.games ?? []) {
+          if (!changed.has(game.id)) byId.set(game.id, game);
+        }
+      }
+      setAvailableGames((previous) => [
+        ...previous.filter((g) => changed.has(g.id)),
+        ...byId.values(),
+      ]);
+      setLoading(false);
+    }
+
+    async function refreshSeats({ gameId }: { gameId: string }) {
+      // The count alone cannot identify the new host after a departure.
+      const request = Symbol();
+      pending.set(gameId, request);
+      try {
+        const game = await gameApi.getGame(gameId);
+        if (pending.get(gameId) === request)
+          replace(gameId, game?.id === gameId ? game : undefined);
+      } catch {
+        if (pending.get(gameId) === request) replace(gameId);
+      }
+    }
+
+    actions.current = { refresh, remove: replace };
+    void refresh();
+    const token = localStorage.getItem('token');
+    let socket: Socket<ServerToClientEvents, ClientToServerEvents> | undefined;
+    let stopSession: (() => void) | undefined;
+    if (token) {
+      socket = io(getSocketBaseUrl(), { transports: ['websocket', 'polling'], auth: { token } });
+      let subscribed = false;
+      socket.on('connect', () => {
+        socket?.emit('lobby:subscribe');
+        if (subscribed) void refresh();
+        subscribed = true;
+      });
+      stopSession = bindSocketSession(socket, (err) => console.error('Lobby socket error:', err));
+      socket.on('lobby:my_games_changed', refresh);
+      socket.on('lobby:game_created', (game) => replace(game.id, game));
+      socket.on('lobby:game_joined', refreshSeats);
+      socket.on('lobby:game_started', ({ gameId }) => replace(gameId));
+      socket.on('lobby:game_cancelled', ({ gameId }) => replace(gameId));
+    }
+    return () => {
+      closed = true;
+      actions.current = null;
+      pending.clear();
+      stopSession?.();
+      socket?.emit('lobby:unsubscribe');
+      socket?.disconnect();
+    };
+  }, [userId]);
+  return {
+    availableGames,
+    activeGames,
+    isLoadingGames,
+    fetchAvailableGames: () => actions.current?.refresh(),
+    removeGame: (id: string) => actions.current?.remove(id),
+  };
+}

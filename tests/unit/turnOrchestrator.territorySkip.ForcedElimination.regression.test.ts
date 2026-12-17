@@ -1,3 +1,4 @@
+import { addCornerClaim } from '../helpers/territoryChoices';
 import type { GameState, Move } from '../../src/shared/types/game';
 import { processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { createSquare19TwoRegionTerritoryScenario } from '../helpers/squareTerritoryScenario';
@@ -29,6 +30,7 @@ describe('turnOrchestrator territorySkip → ForcedElimination regression', () =
       ),
     };
 
+    addCornerClaim(state, false);
     const skipMove: Move = {
       id: 'skip-territory-1',
       type: 'skip_territory_processing',

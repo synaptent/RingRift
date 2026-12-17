@@ -75,7 +75,7 @@ export function useBackendTelemetry(
   const weirdStateResignReportedRef = useRef<Set<string>>(new Set());
 
   // Calibration tracking
-  const calibrationEventReportedRef = useRef(false);
+  const reportedGame = useRef<string | null>(null);
 
   // Mark weird state as reported for resignation
   const markWeirdStateResignReported = useCallback((type: string) => {
@@ -129,22 +129,32 @@ export function useBackendTelemetry(
     }
   }, [gameState, victoryState]);
 
-  // Emit a single difficulty_calibration_game_completed event for calibration games
-  // that have a stored session (created from the Lobby). This remains purely
-  // client-driven for now and does not depend on server-side calibration flags.
+  // On a route change, the last game's state can outlive its URL. Only
+  // attribute completion to the selected service opponent in the same game.
   useEffect(() => {
-    if (!victoryState || calibrationEventReportedRef.current) {
+    if (
+      !victoryState ||
+      !gameState ||
+      gameState.id !== routeGameId ||
+      reportedGame.current === routeGameId
+    )
       return;
-    }
-
     const session = getDifficultyCalibrationSession(routeGameId);
-    if (!session || !session.isCalibrationOptIn) {
+    if (
+      !session?.isCalibrationOptIn ||
+      session.boardType !== gameState.boardType ||
+      session.numPlayers !== gameState.players.length
+    )
       return;
-    }
-
-    if (!gameState) {
+    const opponents = gameState.players.filter((player) => player.type === 'ai');
+    const opponent = opponents[0];
+    if (
+      opponents.length !== 1 ||
+      !opponent ||
+      opponent.aiProfile?.mode === 'local_heuristic' ||
+      (opponent.aiProfile?.difficulty ?? opponent.aiDifficulty) !== session.difficulty
+    )
       return;
-    }
 
     let result: 'win' | 'loss' | 'draw' | 'abandoned' = 'abandoned';
 
@@ -166,7 +176,7 @@ export function useBackendTelemetry(
         ? gameState.moveHistory.length
         : undefined;
 
-    calibrationEventReportedRef.current = true;
+    reportedGame.current = routeGameId;
     clearDifficultyCalibrationSession(routeGameId);
 
     void sendDifficultyCalibrationEvent({
@@ -186,7 +196,7 @@ export function useBackendTelemetry(
     weirdStateResignReported: weirdStateResignReportedRef.current,
     markWeirdStateResignReported,
     getWeirdStateContext,
-    isCalibrationEventReported: calibrationEventReportedRef.current,
+    isCalibrationEventReported: reportedGame.current === routeGameId,
   };
 }
 

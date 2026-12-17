@@ -34,6 +34,7 @@ services:
       - DATABASE_URL=${DATABASE_URL:?DATABASE_URL is required}
       - REDIS_URL=${REDIS_URL:?REDIS_URL is required}
       - AI_SERVICE_URL=http://ai-service:8001
+      - ENABLE_SANDBOX_AI_ENDPOINTS=${ENABLE_SANDBOX_AI_ENDPOINTS:-true}
       # Auth - NO DEFAULTS (will fail if not set)
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
@@ -244,20 +245,16 @@ services:
         max-file: '3'
 
   # ===========================================================================
-  # AI Inference Service (Minimal - NO training infrastructure)
-  # ===========================================================================
-  # This is the PRODUCTION ai service. It only serves moves, no training.
-  # For training new models, use ai-service/ with docker-compose.yml
-  # ===========================================================================
+  # Use the same /ai/move and ladder contract as staging and development.
   ai-service:
     build:
-      context: .
-      dockerfile: ai-inference/Dockerfile
+      context: ./ai-service
+      dockerfile: Dockerfile
     environment:
-      - RINGRIFT_MODELS_PATH=/app/ai-inference/models
+      - RINGRIFT_MODELS_PATH=/app/models
       - RINGRIFT_LOG_LEVEL=${AI_LOG_LEVEL:-INFO}
     volumes:
-      - ./ai-inference/models:/app/ai-inference/models:ro
+      - ./ai-service/models:/app/models:ro
       - ai_logs:/app/logs
     restart: always
     deploy:
@@ -269,7 +266,7 @@ services:
           cpus: '0.5'
           memory: 512M
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:8001/health']
+      test: ["CMD", "python", "-c", "import httpx; r=httpx.get('http://localhost:8001/internal/ladder/health'); assert r.json()['summary']['tiers']==120"]
       interval: 15s
       timeout: 5s
       retries: 3

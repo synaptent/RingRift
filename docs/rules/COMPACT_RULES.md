@@ -65,7 +65,7 @@ At minimum, your engine must maintain:
 - **BoardState**:
   - `stacks: Map<PosKey, RingStack>`
     - `RingStack = { position: Position; rings: PlayerId[]; stackHeight: number; capHeight: number; controllingPlayer: PlayerId }`
-    - `rings` ordered bottom→top; `controllingPlayer = rings[top]`.
+    - `rings` are top first in TypeScript and shared replay JSON, bottom first in Python and raw AI service payloads. Reverse once at the boundary. The top ring determines `controllingPlayer`.
   - `markers: Map<PosKey, MarkerInfo>`
     - `MarkerInfo = { player: PlayerId; position: Position; type: 'regular' }`
   - `collapsedSpaces: Map<PosKey, PlayerId>`
@@ -541,6 +541,8 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
 ---
 
 ## 8. AI/Engine Notes (Implementation-Oriented)
+
+> In the private explicit-v2 replay study, include the empty territory step before forced elimination and check §7.3 after each completed turn. Preserve the protocol and turn evidence in snapshots. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
 - Treat the rules as a pure **state-transition system**:
   - State: `GameState`.

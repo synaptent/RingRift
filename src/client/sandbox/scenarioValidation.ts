@@ -1,0 +1,74 @@
+import {
+  BOARD_CONFIGS,
+  positionToString,
+  stringToPosition,
+  type BoardType,
+} from '../../shared/types/game';
+import { validateSerializedGameState } from '../../shared/engine/contracts/validators';
+import { calculateCapHeight } from '../../shared/engine/core';
+import { isValidPosition } from '../../shared/engine/validators/utils';
+
+function cellKey({ x, y, z }: { x: number; y: number; z?: number | undefined }) {
+  return positionToString(z === undefined ? { x, y } : { x, y, z });
+}
+
+/** Validate a saved position's structure. Teaching positions may start
+ * mid-turn or have custom material, so this makes no claim of reachability. */
+export function scenarioPositionError(
+  state: unknown,
+  boardType: BoardType,
+  playerCount: number
+): string | undefined {
+  const parsed = validateSerializedGameState(state);
+  if (!parsed.success) return 'Invalid saved position. ' + parsed.error.split(';', 1)[0];
+  const { board, players, currentPlayer, winner, moveHistory } = parsed.data;
+  if (board.type !== boardType || board.size !== BOARD_CONFIGS[board.type].size)
+    return 'Board type or size does not match the scenario.';
+  if (
+    players.length !== playerCount ||
+    players.length > 4 ||
+    players.some((p, i) => p.playerNumber !== i + 1) ||
+    currentPlayer > playerCount ||
+    (winner !== undefined && winner > playerCount)
+  )
+    return 'Player numbers do not match the scenario.';
+  const keys = new Set<string>();
+  for (const cells of [board.stacks, board.markers, board.collapsedSpaces]) {
+    for (const key of Object.keys(cells)) {
+      const position = stringToPosition(key);
+      if (
+        keys.has(key) ||
+        positionToString(position) !== key ||
+        !Object.values(position).every(Number.isSafeInteger) ||
+        board.type.startsWith('hex') !== (position.z !== undefined) ||
+        !isValidPosition(position, board.type, board.size)
+      )
+        return 'Invalid or overlapping board cells.';
+      keys.add(key);
+    }
+  }
+  for (const [key, stack] of Object.entries(board.stacks)) {
+    if (
+      cellKey(stack.position) !== key ||
+      stack.stackHeight !== stack.rings.length ||
+      !stack.rings.length ||
+      stack.controllingPlayer !== stack.rings[0] ||
+      stack.capHeight !== calculateCapHeight(stack.rings) ||
+      stack.rings.some((p) => p > playerCount)
+    )
+      return 'Stack data is inconsistent with its cell.';
+  }
+  for (const [key, marker] of Object.entries(board.markers)) {
+    if (cellKey(marker.position) !== key || marker.player > playerCount)
+      return 'Marker data is inconsistent with its cell.';
+  }
+  if (Object.values(board.collapsedSpaces).some((p) => p > playerCount))
+    return 'Invalid territory owner.';
+  if (
+    moveHistory.some(
+      (m) => m.player > playerCount || !Number.isFinite(new Date(m.timestamp).getTime())
+    )
+  )
+    return 'Invalid move history.';
+  return undefined;
+}

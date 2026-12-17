@@ -1,0 +1,2756 @@
+{
+  "historical": {
+    "v1/state_action.square8_2p.choose_line_reward.collapse_all.json": {
+      "sha256": "eef437318a4b088cb1185861728d9103c816342869f1674235a91e9647eab96e",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "legacy"
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.choose_line_reward.json": {
+      "sha256": "535dc2ca02dbf6149aa77a4c39a7c8af80d38705e4daa12142823182f63d9ab4",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "legacy"
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.continue_capture.json": {
+      "sha256": "17d30fd1f3f19988730cbbe1a55a9f1d0408a835cee8fc629079d715adbf42ab",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.eliminate_stack.json": {
+      "sha256": "b34dc493274b63ac6c4153afea71920c6300f2611d0c5ec5551535aa9e8a08f2",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.move_stack_forward.json": {
+      "sha256": "64baed52562e5a6a4a8daf59bedecda2a092312fd589274ace0f69edd55bcbf9",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "waiting",
+            "stateHash": "1:line_processing:waiting:0#1:17:0:0|2:18:0:0#3,4:1:1:1#3,3:1##rings-v2:square8:0:-:-#3,4=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.overtaking_capture.json": {
+      "sha256": "530299462e5c636fa4894c427a094eadc61188025a07d5f1b98b4702337a8c49",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "waiting",
+            "stateHash": "1:line_processing:waiting:0#1:18:0:0|2:18:0:0#3,5:1:3:2#3,3:1##rings-v2:square8:0:-:-#3,5=1,1,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.place_ring_center.json": {
+      "sha256": "d67df9c9121eb1496e441019ad7a0150eac35394eb7117f5619e58feadbdefd4",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "waiting",
+            "stateHash": "1:movement:waiting:0#1:17:0:0|2:18:0:0#3,3:1:1:1###rings-v2:square8:0:-:-#3,3=1",
+            "winner": null,
+            "mustMove": "3,3",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.process_line.json": {
+      "sha256": "8044e2c79d6e0212a761e572385d288b5ced51e177c3adbba59d6c006535fb2b",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.process_territory.json": {
+      "sha256": "144ae8bcea026f09e1c04987ecd5bcf07da0789a256c4925bd1742992d63f589",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "legacy"
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.skip_placement.json": {
+      "sha256": "bf047b3f75eb904f515a37e65ca9990ce31b50705baf4568edf6d14676b62603",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "waiting",
+            "stateHash": "1:movement:waiting:0#1:18:0:0|2:18:0:0#3,3:1:1:1###rings-v2:square8:0:-:-#3,3=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        }
+      ]
+    },
+    "v1/state_action.square8_2p.skip_placement.no_stacks.json": {
+      "sha256": "7cfc2a4fdb96960242a72be97fad372f6490de5074a9b04cfd75bd99537df13d",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.choose_line_reward.collapse_all.json": {
+      "sha256": "3202de1d802e3d266e321c69ace31f8924954f8c589d81eddc312e61442ecd80",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "legacy"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.choose_line_reward.minimum_collapse.json": {
+      "sha256": "389be6f5573caa58fe91bc49ac0342e733b86639f1fa36a6f6f011c95c12d9de",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "legacy"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.continue_capture.json": {
+      "sha256": "bb7528e664a77faf83b992225cc117243aabe3879a442bf0ab5826e13dce95df",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.eliminate_stack.json": {
+      "sha256": "f56b621c319ceb5a71021e6f760b27e81eb98d626cd73961cf70a643e1a8e563",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.overtaking_capture.json": {
+      "sha256": "d68558d36677e89d618fb8cef7899eb9cd29022efa128f5ecd1cb4dcfdcde238",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "waiting",
+            "stateHash": "1:line_processing:waiting:0#1:18:0:0|2:18:0:0#3,5:1:3:2#3,3:1##rings-v2:square8:0:-:-#3,5=1,1,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      ]
+    },
+    "v1/trace.square8_2p.placement_and_movement.json": {
+      "sha256": "415b7e726dd9831ff935cec8445bc4755b91d1657ecefa5607d7d814e09f32b5",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "waiting",
+            "stateHash": "1:movement:waiting:0#1:17:0:0|2:18:0:0#3,3:1:1:1###rings-v2:square8:0:-:-#3,3=1",
+            "winner": null,
+            "mustMove": "3,3",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "waiting",
+            "stateHash": "1:line_processing:waiting:0#1:17:0:0|2:18:0:0#3,4:1:1:1#3,3:1##rings-v2:square8:0:-:-#3,4=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      ]
+    },
+    "v1/trace.square8_2p.process_line.json": {
+      "sha256": "6728d6898bad84381f5ee59db56bbc62c23f78a96739112c644a8903100faa41",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.process_territory.json": {
+      "sha256": "80c4c05bf3ef1b688500bc92a9d0cc020cc1815765a03c98f511e28413194ca3",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v1/trace.square8_2p.skip_placement.json": {
+      "sha256": "1154376d060baa5c3484c607df8042cb3025da5930aadc22e8b755b5d920e5ac",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "waiting",
+            "stateHash": "1:movement:waiting:0#1:18:0:0|2:18:0:0#3,3:1:1:1###rings-v2:square8:0:-:-#3,3=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        }
+      ]
+    },
+    "v2/state_action.hex8_2p.process_line.multiple_lines.json": {
+      "sha256": "39d2c0b3461ba523691bb681a3a6d2a65f8907ae82126951b1b65ad4771e1b50",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.hex8_2p.process_territory.multi_region.json": {
+      "sha256": "aacf4290b2a3a84d3e1d7b0d1e4ec478f7dbd605a61debb191d7dfef3ff73a44",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.hexagonal_2p.process_line.multiple_lines.json": {
+      "sha256": "a37bd60e4131c33330a363250df18e0db5bd2be792195bfbee6b4986e68c95cd",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.hexagonal_2p.process_territory.multi_region.json": {
+      "sha256": "9c8da2517f4739b0f58c5e01dfc221018d210d0ffa9f48fb00978b68b9a8fef6",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.square19_2p.process_line.multiple_lines.json": {
+      "sha256": "87547494078c8fe7b8522e7e15cb68b418acace39e908608e841cd3ceb0dcc3d",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.square19_2p.process_territory.multi_region.json": {
+      "sha256": "15378c054cde40a9843a72b3340c5ae40b01d133b46a1e222e5cd072bdc2a0e0",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.square8_2p.process_line.multiple_lines.json": {
+      "sha256": "e5ed6fe48f40cf5827f480b905dfbd62c50bcc0ef34ca8f1401e36b521f5e8b8",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.square8_2p.process_territory.multi_region.json": {
+      "sha256": "2fb7b195e2f0a1b6dc3e28021aa4fa2846218a36909ed52953781057e4b270a1",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.square8_2p.ringcap_exact_plateau.json": {
+      "sha256": "48393d399d95a86ce7aa6301144515b15369d977b429d47c069ec6b9e0ff06f8",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/state_action.square8_2p.ringcap_mixed_plateau.json": {
+      "sha256": "1bc891e7ba5428514501d5c68aef48a2f8101c616d9318f24a00b35e4b2fb7ff",
+      "steps": [
+        {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "waiting",
+            "stateHash": "1:movement:waiting:0#1:0:0:0|2:18:0:0#0,0:1:26:16|4,4:1:2:2|7,7:2:2:2###rings-v2:square8:0:-:-#0,0=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2|4,4=1,1|7,7=2,2",
+            "winner": null,
+            "mustMove": "4,4",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        }
+      ]
+    },
+    "v2/trace.hex8_2p.process_line.multiple_lines.json": {
+      "sha256": "1ffc97e94b700115e0438d61cc52528b3bc07eece2a812c34f1a3cc16b32c436",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.hex8_2p.process_territory.multi_region.json": {
+      "sha256": "8c29ae3a8ab42c6fc067c7bbe76e82391bc51ed0e9657d3665d824e13fe68983",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.hexagonal_2p.process_line.multiple_lines.json": {
+      "sha256": "d75eb7dc76374339d7682eaaea89cec44cc66881b469f67897aedf5c161b633d",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.hexagonal_2p.process_territory.multi_region.json": {
+      "sha256": "9a22462c37cbb2cc5952485e7178f8ee756490735f0e61035f1e5be79d5612dd",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.square19_2p.process_line.multiple_lines.json": {
+      "sha256": "fabc9d91302940b9f8b08ed67e12bbdaac9c8f08d2f950de434f333567876602",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.square19_2p.process_territory.multi_region.json": {
+      "sha256": "3acfb84e9c11917319b443eab26a89163148eb7a7df72770f909d8d95783db27",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.square8_2p.process_line.multiple_lines.json": {
+      "sha256": "316d0b2a08af9fe39cee45c9e7c246747feba9cdd9273801b6a0fd8639078ff2",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    },
+    "v2/trace.square8_2p.process_territory.multi_region.json": {
+      "sha256": "52a247dd5bd5da1f2205bfd7fa2f47c6fd09e48cd19f428f4733cbc38816c316",
+      "steps": [
+        {
+          "tsValid": false,
+          "rejection": "illegal"
+        }
+      ]
+    }
+  },
+  "contracts": {
+    "capture.vectors.json": {
+      "sha256": "8c9f779c01844a67276b5905bb30297dadaa2e99dd44feae3ffed13128bb1336",
+      "actions": {
+        "capture.overtaking.simple": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:16:0:0|2:17:0:0#3,5:1:3:2#3,3:1##rings-v2:square8:0:-:-#3,5=1,1,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "capture.overtaking.adjacent": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:16:0:0|2:17:0:0#4,5:1:3:2#4,3:1##rings-v2:square8:0:-:-#4,5=1,1,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "capture.overtaking.simple.hex8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:16:0:0|2:17:0:0#2,-2,0:1:3:2#0,0,0:1##rings-v2:hex8:0:-:-#2,-2,0=1,1,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      }
+    },
+    "chain_capture.vectors.json": {
+      "sha256": "b6fd3dc836801fef2cd23ccda8785ed1fa2fbfc6ceed41e9ca71fee591e82e17",
+      "actions": {
+        "chain_capture.depth2.segment1.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:70:0:0|2:70:0:0#11,3:1:3:2|7,3:2:1:1#3,3:1##rings-v2:square19:0:-:11,3#11,3=1,1,2|7,3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "11,3",
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "chain_capture.depth2.segment2.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:70:1:0|2:70:0:0#3,3:1:3:1#11,3:1##rings-v2:square19:0:-:-#3,3=1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "chain_capture.depth2.segment1.capture_phase.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:70:0:0|2:70:0:0#11,3:1:3:2|7,3:2:1:1#1,3:1|3,3:1##rings-v2:square19:0:-:11,3#11,3=1,1,2|7,3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "11,3",
+            "linePayment": false,
+            "S": 2
+          }
+        }
+      }
+    },
+    "chain_capture_extended.vectors.json": {
+      "sha256": "54bf239d8eca442380795da110fccc7556211c2c4a905ee9ccf93c8fddbdd560",
+      "actions": {}
+    },
+    "chain_capture_long_tail.vectors.json": {
+      "sha256": "6a1429dfd387acbdd4ddc4915a18ee0c416ede0af5f811fb785f826b5588eb5a",
+      "actions": {
+        "chain_capture.depth3.segment1.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:15:0:0|2:15:0:0#5,7:2:1:1|7,3:1:4:3|7,5:2:1:1#3,3:1##rings-v2:square8:0:-:7,3#5,7=2|7,3=1,1,1,2|7,5=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "7,3",
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "chain_capture.depth3.segment2.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:15:0:0|2:15:0:0#5,7:2:1:1|7,7:1:5:3#3,3:1|7,3:1##rings-v2:square8:0:-:7,7#5,7=2|7,7=1,1,1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "7,7",
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "chain_capture.depth3.segment3.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:15:0:0|2:15:0:0#2,7:1:6:3#3,3:1|7,3:1|7,7:1##rings-v2:square8:0:-:-#2,7=1,1,1,2,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 3
+          }
+        },
+        "chain_capture.depth3.segment1.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:69:0:0|2:69:0:0#5,7:2:1:1|7,3:1:4:3|7,5:2:1:1#3,3:1##rings-v2:square19:0:-:7,3#5,7=2|7,3=1,1,1,2|7,5=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "7,3",
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "chain_capture.depth3.segment2.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:69:0:0|2:69:0:0#5,7:2:1:1|7,7:1:5:3#3,3:1|7,3:1##rings-v2:square19:0:-:7,7#5,7=2|7,7=1,1,1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "7,7",
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "chain_capture.depth3.segment3.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:69:0:0|2:69:0:0#2,7:1:6:3#3,3:1|7,3:1|7,7:1##rings-v2:square19:0:-:-#2,7=1,1,1,2,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 3
+          }
+        },
+        "chain_capture.depth3.segment1.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:93:0:0|2:93:0:0#3,0,-3:1:4:3|4,0,-4:2:1:1|8,0,-8:2:1:1#0,0,0:1##rings-v2:hexagonal:0:-:3,0,-3#3,0,-3=1,1,1,2|4,0,-4=2|8,0,-8=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "3,0,-3",
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "chain_capture.depth3.segment2.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:93:0:0|2:93:0:0#7,0,-7:1:5:3|8,0,-8:2:1:1#0,0,0:1|3,0,-3:1##rings-v2:hexagonal:0:-:7,0,-7#7,0,-7=1,1,1,2,2|8,0,-8=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "7,0,-7",
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "chain_capture.depth3.segment3.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:93:0:0|2:93:0:0#12,0,-12:1:6:3#0,0,0:1|3,0,-3:1|7,0,-7:1##rings-v2:hexagonal:0:-:-#12,0,-12=1,1,1,2,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 3
+          }
+        }
+      }
+    },
+    "forced_elimination.vectors.json": {
+      "sha256": "4b8a2dbbf15e628bcd9f00d42b1c0b5af2015cb4a611abe861c7885ecb9f566a",
+      "actions": {
+        "forced_elimination.rotation.skip_eliminated.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:17:9:0|2:0:0:0|3:18:9:0#0,0:1:1:1###rings-v2:square8:0:0,0:-#0,0=1",
+            "winner": null,
+            "mustMove": "0,0",
+            "chain": null,
+            "linePayment": false,
+            "S": 18
+          }
+        },
+        "forced_elimination.anm_guard.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:0:2:0|2:95:93:6#0,3,-3:2:2:1##-1,0,1:2|-1,1,0:2|0,-1,1:2|0,1,-1:2|1,-1,0:2|1,0,-1:2#rings-v2:hexagonal:0:-:-#0,3,-3=2,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 101
+          }
+        },
+        "forced_elimination.monotone_chain.step1.square8.no_placement_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:0:10:0|2:0:10:0|3:0:10:0|4:7:10:0#0,0:1:8:8|0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,0=1,1,1,1,1,1,1,1|0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 40
+          }
+        },
+        "forced_elimination.monotone_chain.step1.square8.no_movement_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:0:10:0|2:0:10:0|3:0:10:0|4:7:10:0#0,0:1:8:8|0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,0=1,1,1,1,1,1,1,1|0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 40
+          }
+        },
+        "forced_elimination.monotone_chain.step1.square8.no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "forced_elimination",
+            "gameStatus": "active",
+            "stateHash": "1:forced_elimination:active:0#1:0:10:0|2:0:10:0|3:0:10:0|4:7:10:0#0,0:1:8:8|0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,0=1,1,1,1,1,1,1,1|0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 40
+          }
+        },
+        "forced_elimination.monotone_chain.step1.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:0:18:0|2:0:10:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 48
+          }
+        },
+        "forced_elimination.monotone_chain.step2.square8.no_placement_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "2:movement:active:0#1:0:18:0|2:0:10:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 48
+          }
+        },
+        "forced_elimination.monotone_chain.step2.square8.no_movement_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "2:line_processing:active:0#1:0:18:0|2:0:10:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 48
+          }
+        },
+        "forced_elimination.monotone_chain.step2.square8.no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "forced_elimination",
+            "gameStatus": "active",
+            "stateHash": "2:forced_elimination:active:0#1:0:18:0|2:0:10:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,0:2:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,0=2,2,2,2,2,2,2,2|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 48
+          }
+        },
+        "forced_elimination.monotone_chain.step2.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 3,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "3:ring_placement:active:0#1:0:18:0|2:0:18:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 56
+          }
+        },
+        "forced_elimination.monotone_chain.final.square8.no_placement_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 3,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "3:movement:active:0#1:0:18:0|2:0:18:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 56
+          }
+        },
+        "forced_elimination.monotone_chain.final.square8.no_movement_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 3,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "3:line_processing:active:0#1:0:18:0|2:0:18:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 56
+          }
+        },
+        "forced_elimination.monotone_chain.final.square8.no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 3,
+            "currentPhase": "forced_elimination",
+            "gameStatus": "active",
+            "stateHash": "3:forced_elimination:active:0#1:0:18:0|2:0:18:0|3:0:10:0|4:7:10:0#0,7:3:8:8|7,7:4:1:1###rings-v2:square8:0:-:-#0,7=3,3,3,3,3,3,3,3|7,7=4",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 56
+          }
+        },
+        "forced_elimination.monotone_chain.final.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 4,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:0:18:0|2:0:18:0|3:0:18:0|4:7:10:0#7,7:4:1:1###rings-v2:square8:4:-:-#7,7=4",
+            "winner": 4,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 64
+          }
+        },
+        "forced_elimination.territory_explicit.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:1:3|2:16:0:0#1,1:1:3:3|2,1:2:1:1##6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#1,1=1,1,1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 4
+          }
+        },
+        "forced_elimination.territory_explicit.square8.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:15:4:3|2:16:0:0#2,1:2:1:1##6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 7
+          }
+        },
+        "forced_elimination.territory_no_host_fe.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:18:0:0|2:16:0:0#2,1:2:1:1|7,7:2:1:1#6,7:2|7,6:2##rings-v2:square8:0:-:-#2,1=2|7,7=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "forced_elimination.rotation.skip_eliminated.square8.2_move_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:9:0|2:0:0:0|3:18:9:0#1,0:1:1:1#0,0:1##rings-v2:square8:0:-:-#1,0=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 19
+          }
+        },
+        "forced_elimination.rotation.skip_eliminated.square8.3_no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:17:9:0|2:0:0:0|3:18:9:0#1,0:1:1:1#0,0:1##rings-v2:square8:0:-:-#1,0=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 19
+          }
+        },
+        "forced_elimination.rotation.skip_eliminated.square8.4_no_territory_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 3,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "3:ring_placement:active:0#1:17:9:0|2:0:0:0|3:18:9:0#1,0:1:1:1#0,0:1##rings-v2:square8:0:-:-#1,0=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 19
+          }
+        },
+        "forced_elimination.rotation.retain_buried.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:17:9:0|2:0:0:0|3:17:8:0#0,0:1:1:1|7,6:3:2:1###rings-v2:square8:0:0,0:-#0,0=1|7,6=3,2",
+            "winner": null,
+            "mustMove": "0,0",
+            "chain": null,
+            "linePayment": false,
+            "S": 17
+          }
+        },
+        "forced_elimination.rotation.retain_buried.square8.2_move_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:9:0|2:0:0:0|3:17:8:0#1,0:1:1:1|7,6:3:2:1#0,0:1##rings-v2:square8:0:-:-#1,0=1|7,6=3,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 18
+          }
+        },
+        "forced_elimination.rotation.retain_buried.square8.3_no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:17:9:0|2:0:0:0|3:17:8:0#1,0:1:1:1|7,6:3:2:1#0,0:1##rings-v2:square8:0:-:-#1,0=1|7,6=3,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 18
+          }
+        },
+        "forced_elimination.rotation.retain_buried.square8.4_no_territory_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:17:9:0|2:0:0:0|3:17:8:0#1,0:1:1:1|7,6:3:2:1#0,0:1##rings-v2:square8:0:-:-#1,0=1|7,6=3,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 18
+          }
+        }
+      }
+    },
+    "hex_edge_cases.vectors.json": {
+      "sha256": "1fd882f79abfe10b739c7de34668de339040165112c40b2efb9f4e93a7bca08d",
+      "actions": {
+        "hex_edge_case.edge_chain.segment1.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:94:0:0|2:94:0:0#-10,12,-2:1:3:2|-9,12,-3:2:1:1#-12,12,0:1##rings-v2:hexagonal:0:-:-10,12,-2#-10,12,-2=1,1,2|-9,12,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "-10,12,-2",
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "hex_edge_case.edge_chain.segment2.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:94:0:0|2:94:0:0#-7,12,-5:1:4:2#-10,12,-2:1|-12,12,0:1##rings-v2:hexagonal:0:-:-#-7,12,-5=1,1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "hex_edge_case.corner_region.case1.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:95:1:4|2:94:0:0#1,1,-2:1:1:1|2,1,-3:2:1:1##11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#1,1,-2=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 5
+          }
+        },
+        "hex_edge_case.corner_region.case1.hexagonal.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:95:2:4|2:94:0:0#2,1,-3:2:1:1##11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "hex_edge_case.forced_elim_3p.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:0:13:0|2:95:83:0|3:95:0:0#1,-1,0:3:1:1|1,1,-2:2:1:1###rings-v2:hexagonal:0:-:-#1,-1,0=3|1,1,-2=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 96
+          }
+        }
+      }
+    },
+    "large_board_basics.vectors.json": {
+      "sha256": "6794bcd66db365826a39d25cf4d1ebf61025c72991723ab7dc13594b988c4f01",
+      "actions": {
+        "placement.initial.center.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:71:0:0|2:72:0:0#9,9:1:1:1###rings-v2:square19:0:9,9:-#9,9=1",
+            "winner": null,
+            "mustMove": "9,9",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        "placement.initial.center.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:95:0:0|2:96:0:0#0,0,0:1:1:1###rings-v2:hexagonal:0:0,0,0:-#0,0,0=1",
+            "winner": null,
+            "mustMove": "0,0,0",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        "movement.basic.diagonal.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:71:0:0|2:72:0:0#10,10:1:1:1#9,9:1##rings-v2:square19:0:-:-#10,10=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "movement.basic.axial.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:95:0:0|2:96:0:0#1,-1,0:1:1:1#0,0,0:1##rings-v2:hexagonal:0:-:-#1,-1,0=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "placement.edge.corner.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:71:0:0|2:72:0:0#0,0:1:1:1###rings-v2:square19:0:0,0:-#0,0=1",
+            "winner": null,
+            "mustMove": "0,0",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        "placement.edge.boundary.hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:95:0:0|2:96:0:0#6,0,-6:1:1:1###rings-v2:hexagonal:0:6,0,-6:-#6,0,-6=1",
+            "winner": null,
+            "mustMove": "6,0,-6",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        }
+      }
+    },
+    "line_detection.vectors.json": {
+      "sha256": "93517ab07e3d34df9b45625d4fb3d47fc876adb75a7f931c27d6a335b65873db",
+      "actions": {
+        "line.movement.creates_marker": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#3,4:1:1:1#3,3:1##rings-v2:square8:0:-:-#3,4=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "line.diagonal.no_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#3,3:1:1:1#2,2:1|4,4:1##rings-v2:square8:0:-:-#3,3=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "line.hex8.four_marker_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#0,1,-1:1:1:1#0,0,0:1|1,-1,0:1|2,-2,0:1|3,-3,0:1##rings-v2:hex8:0:-:-#0,1,-1=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 4
+          }
+        }
+      }
+    },
+    "meta_moves.vectors.json": {
+      "sha256": "cf0315c4ffba939c5a062ad2eae18f07b7b412a8f2b47af965bdb4c719269464",
+      "actions": {
+        "meta.swap_sides.after_p1_first_move.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:17:0:0|2:18:0:0#4,3:1:1:1#3,3:1##rings-v2:square8:0:-:-#4,3=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      }
+    },
+    "movement.vectors.json": {
+      "sha256": "2a166d49004e28cec5c4870738d179a72c9a9b0722fba51cd36a785ec50708e8",
+      "actions": {
+        "movement.simple.one_space": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#3,4:1:1:1#3,3:1##rings-v2:square8:0:-:-#3,4=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "movement.diagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#4,4:1:1:1#3,3:1##rings-v2:square8:0:-:-#4,4=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "movement.tall_stack.exact_distance": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:15:0:0|2:18:0:0#3,6:1:3:3#3,3:1##rings-v2:square8:0:-:-#3,6=1,1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "movement.simple.one_space.hex8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#1,-1,0:1:1:1#0,0,0:1##rings-v2:hex8:0:-:-#1,-1,0=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        }
+      }
+    },
+    "multi_phase_turn.vectors.json": {
+      "sha256": "72bc8722fc25de0009fa3600e15612b638d9786ba7ea5c93804c7833f8751d85",
+      "actions": {
+        "multi_phase.line_then_multi_region_territory.square8.step1_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:14:0:4|2:15:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1|3,2:1:1:1|7,7:2:1:1#0,1:2|1,0:2|6,7:2|7,6:2#2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square8:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2|3,2=1|7,7=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 8
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square8.step1_line.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:14:1:4|2:15:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1|7,7:2:1:1#0,1:2|1,0:2|6,7:2|7,6:2#2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square8:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2|7,7=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 9
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square8.step1_line.receipt": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:1:4|2:15:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1|7,7:2:1:1#0,1:2|1,0:2|6,7:2|7,6:2#2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square8:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2|7,7=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 9
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square8.step2_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:2:7|2:15:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#2,4:1|3,4:1|4,4:1|5,4:1|6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square8.step2_regionB.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:4:7|2:15:0:0#0,0:2:1:1|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#2,4:1|3,4:1|4,4:1|5,4:1|6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 13
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square8.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:5:10|2:15:0:0#1,2:1:1:1|2,1:2:1:1##0,0:1|0,1:1|1,0:1|2,4:1|3,4:1|4,4:1|5,4:1|6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 15
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square8.step3_regionA.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:14:6:10|2:15:0:0#2,1:2:1:1##0,0:1|0,1:1|1,0:1|2,4:1|3,4:1|4,4:1|5,4:1|6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 16
+          }
+        },
+        "multi_phase.full_sequence_with_territory": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:15:0:26|2:15:0:0#0,0:2:1:1|2,3:1:2:1|3,3:2:1:1|6,2:1:2:2#0,1:2|0,3:1|1,0:2|2,0:1|2,1:1|2,2:1#0,4:1|0,5:1|0,6:1|0,7:1|1,4:1|1,5:1|1,6:1|1,7:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:2,3#0,0=2|2,3=1,2|3,3=2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": "2,3",
+            "linePayment": false,
+            "S": 32
+          }
+        },
+        "multi_phase.full_sequence_with_territory.02_continue_capture_segment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:15:0:26|2:15:0:0#0,0:2:1:1|4,3:1:3:1|6,2:1:2:2#0,1:2|0,3:1|1,0:2|2,0:1|2,1:1|2,2:1|2,3:1#0,4:1|0,5:1|0,6:1|0,7:1|1,4:1|1,5:1|1,6:1|1,7:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|4,3=1,2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 33
+          }
+        },
+        "multi_phase.full_sequence_with_territory.03_process_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:15:0:30|2:15:0:0#0,0:2:1:1|4,3:1:3:1|6,2:1:2:2#0,1:2|0,3:1|1,0:2#0,4:1|0,5:1|0,6:1|0,7:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,1:1|2,2:1|2,3:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|4,3=1,2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 33
+          }
+        },
+        "multi_phase.full_sequence_with_territory.04_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:15:1:30|2:15:0:0#0,0:2:1:1|4,3:2:2:2|6,2:1:2:2#0,1:2|0,3:1|1,0:2#0,4:1|0,5:1|0,6:1|0,7:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,1:1|2,2:1|2,3:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|4,3=2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 34
+          }
+        },
+        "multi_phase.full_sequence_with_territory.05_no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:1:30|2:15:0:0#0,0:2:1:1|4,3:2:2:2|6,2:1:2:2#0,1:2|0,3:1|1,0:2#0,4:1|0,5:1|0,6:1|0,7:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,1:1|2,2:1|2,3:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|4,3=2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 34
+          }
+        },
+        "multi_phase.full_sequence_with_territory.06_choose_territory_option": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:2:33|2:15:0:0#4,3:2:2:2|6,2:1:2:2#0,3:1#0,0:1|0,1:1|0,4:1|0,5:1|0,6:1|0,7:1|1,0:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,1:1|2,2:1|2,3:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#4,3=2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 36
+          }
+        },
+        "multi_phase.full_sequence_with_territory.07_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:15:4:33|2:15:0:0#4,3:2:2:2#0,3:1#0,0:1|0,1:1|0,4:1|0,5:1|0,6:1|0,7:1|1,0:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,1:1|2,2:1|2,3:1|2,5:1|2,6:1|2,7:1|3,5:1|3,6:1|3,7:1|4,5:1|4,6:1|4,7:1|5,5:1|5,6:1|5,7:1|6,5:1|6,6:1|6,7:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:1:-:-#4,3=2,2",
+            "winner": 1,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 38
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step1_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:68:0:4|2:69:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|18,18:2:1:1|2,1:2:1:1|3,2:1:1:1#0,1:2|1,0:2|17,18:2|18,17:2#2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#0,0=2|1,1=1,1|1,2=1|18,18=2|2,1=2|3,2=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 8
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step1_line.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:68:1:4|2:69:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|18,18:2:1:1|2,1:2:1:1#0,1:2|1,0:2|17,18:2|18,17:2#2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#0,0=2|1,1=1,1|1,2=1|18,18=2|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 9
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step1_line.receipt": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:68:1:4|2:69:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|18,18:2:1:1|2,1:2:1:1#0,1:2|1,0:2|17,18:2|18,17:2#2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#0,0=2|1,1=1,1|1,2=1|18,18=2|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 9
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step2_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:68:2:7|2:69:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#17,18:1|18,17:1|18,18:1|2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step2_regionB.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:68:4:7|2:69:0:0#0,0:2:1:1|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#17,18:1|18,17:1|18,18:1|2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#0,0=2|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 13
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:68:5:10|2:69:0:0#1,2:1:1:1|2,1:2:1:1##0,0:1|0,1:1|1,0:1|17,18:1|18,17:1|18,18:1|2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 15
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.square19.step3_regionA.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:68:6:10|2:69:0:0#2,1:2:1:1##0,0:1|0,1:1|1,0:1|17,18:1|18,17:1|18,18:1|2,4:1|3,4:1|4,4:1|5,4:1#rings-v2:square19:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 16
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:69:0:174|2:69:0:0#0,0:2:1:1|2,3:1:2:1|3,3:2:1:1|6,2:1:2:2#0,1:2|0,3:1|1,0:2|2,0:1|2,1:1|2,2:1#0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:0:-:2,3#0,0=2|2,3=1,2|3,3=2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": "2,3",
+            "linePayment": false,
+            "S": 180
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19.02_continue_capture_segment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:69:0:174|2:69:0:0#0,0:2:1:1|4,3:1:3:1|6,2:1:2:2#0,1:2|0,3:1|1,0:2|2,0:1|2,1:1|2,2:1|2,3:1#0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:0:-:-#0,0=2|4,3=1,2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 181
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19.03_process_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:69:0:178|2:69:0:0#0,0:2:1:1|4,3:1:3:1|6,2:1:2:2#0,1:2|0,3:1|1,0:2#0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,0:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,1:1|2,2:1|2,3:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:0:-:-#0,0=2|4,3=1,2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 181
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19.04_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:69:1:178|2:69:0:0#0,0:2:1:1|4,3:2:2:2|6,2:1:2:2#0,1:2|0,3:1|1,0:2#0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,0:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,1:1|2,2:1|2,3:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:0:-:-#0,0=2|4,3=2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 182
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19.05_no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:69:1:178|2:69:0:0#0,0:2:1:1|4,3:2:2:2|6,2:1:2:2#0,1:2|0,3:1|1,0:2#0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,0:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,1:1|2,2:1|2,3:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:0:-:-#0,0=2|4,3=2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 182
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19.06_choose_territory_option": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:69:2:181|2:69:0:0#4,3:2:2:2|6,2:1:2:2#0,3:1#0,0:1|0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,1:1|0,9:1|1,0:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,0:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,1:1|2,2:1|2,3:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:0:-:-#4,3=2,2|6,2=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 184
+          }
+        },
+        "multi_phase.full_sequence_with_territory_square19.07_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:69:4:181|2:69:0:0#4,3:2:2:2#0,3:1#0,0:1|0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,18:1|0,1:1|0,9:1|1,0:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,18:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,17:1|10,18:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,17:1|11,18:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,17:1|12,18:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,17:1|13,18:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,17:1|14,18:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,17:1|15,18:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,17:1|16,18:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,17:1|17,18:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|2,0:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,18:1|2,1:1|2,2:1|2,3:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,18:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,18:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,18:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,18:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,17:1|7,18:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,17:1|8,18:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,17:1|9,18:1#rings-v2:square19:1:-:-#4,3=2,2",
+            "winner": 1,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 186
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step1_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:14:0:4|2:15:0:0#-4,0,4:2:1:1|0,-2,2:1:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1|4,0,-4:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2|3,0,-3:2|3,1,-4:2|4,-1,-3:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1#rings-v2:hex8:0:-:-#-4,0,4=2|0,-2,2=1|1,1,-2=1,1|1,2,-3=1|2,1,-3=2|4,0,-4=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 10
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step1_line.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:14:1:4|2:15:0:0#-4,0,4:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1|4,0,-4:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2|3,0,-3:2|3,1,-4:2|4,-1,-3:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1#rings-v2:hex8:0:-:-#-4,0,4=2|1,1,-2=1,1|1,2,-3=1|2,1,-3=2|4,0,-4=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step1_line.receipt": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:1:4|2:15:0:0#-4,0,4:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1|4,0,-4:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2|3,0,-3:2|3,1,-4:2|4,-1,-3:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1#rings-v2:hex8:0:-:-#-4,0,4=2|1,1,-2=1,1|1,2,-3=1|2,1,-3=2|4,0,-4=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step2_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:2:8|2:15:0:0#-4,0,4:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1|3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#-4,0,4=2|1,1,-2=1,1|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 13
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step2_regionB.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:4:8|2:15:0:0#-4,0,4:2:1:1|1,2,-3:1:1:1|2,1,-3:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1|3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#-4,0,4=2|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 15
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:14:5:12|2:15:0:0#1,2,-3:1:1:1|2,1,-3:2:1:1##-1,0,1:1|-2,0,2:1|-3,-1,4:1|-3,0,3:1|-4,0,4:1|-4,1,3:1|0,0,0:1|1,0,-1:1|3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 17
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex8.step3_regionA.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:14:6:12|2:15:0:0#2,1,-3:2:1:1##-1,0,1:1|-2,0,2:1|-3,-1,4:1|-3,0,3:1|-4,0,4:1|-4,1,3:1|0,0,0:1|1,0,-1:1|3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 18
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:15:0:23|2:15:0:0#-1,-2,3:1:2:2|-4,0,4:2:1:1|0,0,0:1:2:1|1,0,-1:2:1:1#-2,0,2:1|-3,-1,4:2|-3,0,3:2|-4,1,3:2|0,-1,1:1|0,-2,2:1|0,-3,3:1#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:0:-:0,0,0#-1,-2,3=1,1|-4,0,4=2|0,0,0=1,2|1,0,-1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "0,0,0",
+            "linePayment": false,
+            "S": 30
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8.02_continue_capture_segment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:15:0:23|2:15:0:0#-1,-2,3:1:2:2|-4,0,4:2:1:1|2,0,-2:1:3:1#-2,0,2:1|-3,-1,4:2|-3,0,3:2|-4,1,3:2|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:0:-:-#-1,-2,3=1,1|-4,0,4=2|2,0,-2=1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 31
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8.03_process_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:15:0:27|2:15:0:0#-1,-2,3:1:2:2|-4,0,4:2:1:1|2,0,-2:1:3:1#-2,0,2:1|-3,-1,4:2|-3,0,3:2|-4,1,3:2#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:0:-:-#-1,-2,3=1,1|-4,0,4=2|2,0,-2=1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 31
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8.04_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:15:1:27|2:15:0:0#-1,-2,3:1:2:2|-4,0,4:2:1:1|2,0,-2:2:2:2#-2,0,2:1|-3,-1,4:2|-3,0,3:2|-4,1,3:2#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:0:-:-#-1,-2,3=1,1|-4,0,4=2|2,0,-2=2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 32
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8.05_no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:1:27|2:15:0:0#-1,-2,3:1:2:2|-4,0,4:2:1:1|2,0,-2:2:2:2#-2,0,2:1|-3,-1,4:2|-3,0,3:2|-4,1,3:2#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:0:-:-#-1,-2,3=1,1|-4,0,4=2|2,0,-2=2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 32
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8.06_choose_territory_option": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:2:31|2:15:0:0#-1,-2,3:1:2:2|2,0,-2:2:2:2#-2,0,2:1#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,-1,4:1|-3,0,3:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,0,4:1|-4,1,3:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:0:-:-#-1,-2,3=1,1|2,0,-2=2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 34
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex8.07_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:15:4:31|2:15:0:0#2,0,-2:2:2:2#-2,0,2:1#-1,1,0:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-2,1,1:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-3,-1,4:1|-3,0,3:1|-3,1,2:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-4,0,4:1|-4,1,3:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|1,1,-2:1|1,2,-3:1|1,3,-4:1|2,2,-4:1#rings-v2:hex8:1:-:-#2,0,-2=2,2",
+            "winner": 1,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 36
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step1_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:92:0:4|2:93:0:0#-12,0,12:2:1:1|0,-2,2:1:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|12,0,-12:2:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2|11,0,-11:2|11,1,-12:2|12,-1,-11:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|0,-2,2=1|1,1,-2=1,1|1,2,-3=1|12,0,-12=2|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 10
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step1_line.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:92:1:4|2:93:0:0#-12,0,12:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|12,0,-12:2:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2|11,0,-11:2|11,1,-12:2|12,-1,-11:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|1,1,-2=1,1|1,2,-3=1|12,0,-12=2|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step1_line.receipt": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:92:1:4|2:93:0:0#-12,0,12:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|12,0,-12:2:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2|11,0,-11:2|11,1,-12:2|12,-1,-11:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|1,1,-2=1,1|1,2,-3=1|12,0,-12=2|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step2_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:92:2:8|2:93:0:0#-12,0,12:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1|11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|1,1,-2=1,1|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 13
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step2_regionB.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:92:4:8|2:93:0:0#-12,0,12:2:1:1|1,2,-3:1:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2#-1,0,1:1|-2,0,2:1|0,0,0:1|1,0,-1:1|11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 15
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:92:5:12|2:93:0:0#1,2,-3:1:1:1|2,1,-3:2:1:1##-1,0,1:1|-11,-1,12:1|-11,0,11:1|-12,0,12:1|-12,1,11:1|-2,0,2:1|0,0,0:1|1,0,-1:1|11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 17
+          }
+        },
+        "multi_phase.line_then_multi_region_territory.hex.step3_regionA.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:92:6:12|2:93:0:0#2,1,-3:2:1:1##-1,0,1:1|-11,-1,12:1|-11,0,11:1|-12,0,12:1|-12,1,11:1|-2,0,2:1|0,0,0:1|1,0,-1:1|11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 18
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "chain_capture",
+            "gameStatus": "active",
+            "stateHash": "1:chain_capture:active:0#1:93:0:227|2:93:0:0#-1,-2,3:1:2:2|-12,0,12:2:1:1|0,0,0:1:2:1|1,0,-1:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2|-2,0,2:1|0,-1,1:1|0,-2,2:1|0,-3,3:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:0:-:0,0,0#-1,-2,3=1,1|-12,0,12=2|0,0,0=1,2|1,0,-1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": "0,0,0",
+            "linePayment": false,
+            "S": 234
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex.02_continue_capture_segment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:93:0:227|2:93:0:0#-1,-2,3:1:2:2|-12,0,12:2:1:1|2,0,-2:1:3:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2|-2,0,2:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:0:-:-#-1,-2,3=1,1|-12,0,12=2|2,0,-2=1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 235
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex.03_process_line": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:1#1:93:0:231|2:93:0:0#-1,-2,3:1:2:2|-12,0,12:2:1:1|2,0,-2:1:3:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2|-2,0,2:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:0:-:-#-1,-2,3=1,1|-12,0,12=2|2,0,-2=1,2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": true,
+            "S": 235
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex.04_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:93:1:231|2:93:0:0#-1,-2,3:1:2:2|-12,0,12:2:1:1|2,0,-2:2:2:2#-11,-1,12:2|-11,0,11:2|-12,1,11:2|-2,0,2:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:0:-:-#-1,-2,3=1,1|-12,0,12=2|2,0,-2=2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 236
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex.05_no_line_action": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:93:1:231|2:93:0:0#-1,-2,3:1:2:2|-12,0,12:2:1:1|2,0,-2:2:2:2#-11,-1,12:2|-11,0,11:2|-12,1,11:2|-2,0,2:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:0:-:-#-1,-2,3=1,1|-12,0,12=2|2,0,-2=2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 236
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex.06_choose_territory_option": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:93:2:235|2:93:0:0#-1,-2,3:1:2:2|2,0,-2:2:2:2#-2,0,2:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,-1,12:1|-11,0,11:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,0,12:1|-12,1,11:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:0:-:-#-1,-2,3=1,1|2,0,-2=2,2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 238
+          }
+        },
+        "multi_phase.full_sequence_with_territory_hex.07_eliminate_rings_from_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:93:4:235|2:93:0:0#2,0,-2:2:2:2#-2,0,2:1#-1,1,0:1|-1,10,-9:1|-1,11,-10:1|-1,12,-11:1|-1,2,-1:1|-1,3,-2:1|-1,4,-3:1|-1,5,-4:1|-1,6,-5:1|-1,7,-6:1|-1,8,-7:1|-1,9,-8:1|-10,0,10:1|-10,1,9:1|-10,10,0:1|-10,11,-1:1|-10,12,-2:1|-10,2,8:1|-10,3,7:1|-10,4,6:1|-10,5,5:1|-10,6,4:1|-10,7,3:1|-10,8,2:1|-10,9,1:1|-11,-1,12:1|-11,0,11:1|-11,1,10:1|-11,10,1:1|-11,11,0:1|-11,12,-1:1|-11,2,9:1|-11,3,8:1|-11,4,7:1|-11,5,6:1|-11,6,5:1|-11,7,4:1|-11,8,3:1|-11,9,2:1|-12,0,12:1|-12,1,11:1|-12,10,2:1|-12,11,1:1|-12,12,0:1|-12,2,10:1|-12,3,9:1|-12,4,8:1|-12,5,7:1|-12,6,6:1|-12,7,5:1|-12,8,4:1|-12,9,3:1|-2,1,1:1|-2,10,-8:1|-2,11,-9:1|-2,12,-10:1|-2,2,0:1|-2,3,-1:1|-2,4,-2:1|-2,5,-3:1|-2,6,-4:1|-2,7,-5:1|-2,8,-6:1|-2,9,-7:1|-3,1,2:1|-3,10,-7:1|-3,11,-8:1|-3,12,-9:1|-3,2,1:1|-3,3,0:1|-3,4,-1:1|-3,5,-2:1|-3,6,-3:1|-3,7,-4:1|-3,8,-5:1|-3,9,-6:1|-4,1,3:1|-4,10,-6:1|-4,11,-7:1|-4,12,-8:1|-4,2,2:1|-4,3,1:1|-4,4,0:1|-4,5,-1:1|-4,6,-2:1|-4,7,-3:1|-4,8,-4:1|-4,9,-5:1|-5,0,5:1|-5,1,4:1|-5,10,-5:1|-5,11,-6:1|-5,12,-7:1|-5,2,3:1|-5,3,2:1|-5,4,1:1|-5,5,0:1|-5,6,-1:1|-5,7,-2:1|-5,8,-3:1|-5,9,-4:1|-6,0,6:1|-6,1,5:1|-6,10,-4:1|-6,11,-5:1|-6,12,-6:1|-6,2,4:1|-6,3,3:1|-6,4,2:1|-6,5,1:1|-6,6,0:1|-6,7,-1:1|-6,8,-2:1|-6,9,-3:1|-7,0,7:1|-7,1,6:1|-7,10,-3:1|-7,11,-4:1|-7,12,-5:1|-7,2,5:1|-7,3,4:1|-7,4,3:1|-7,5,2:1|-7,6,1:1|-7,7,0:1|-7,8,-1:1|-7,9,-2:1|-8,0,8:1|-8,1,7:1|-8,10,-2:1|-8,11,-3:1|-8,12,-4:1|-8,2,6:1|-8,3,5:1|-8,4,4:1|-8,5,3:1|-8,6,2:1|-8,7,1:1|-8,8,0:1|-8,9,-1:1|-9,0,9:1|-9,1,8:1|-9,10,-1:1|-9,11,-2:1|-9,12,-3:1|-9,2,7:1|-9,3,6:1|-9,4,5:1|-9,5,4:1|-9,6,3:1|-9,7,2:1|-9,8,1:1|-9,9,0:1|0,-1,1:1|0,-2,2:1|0,-3,3:1|0,0,0:1|0,1,-1:1|0,10,-10:1|0,11,-11:1|0,12,-12:1|0,2,-2:1|0,3,-3:1|0,4,-4:1|0,5,-5:1|0,6,-6:1|0,7,-7:1|0,8,-8:1|0,9,-9:1|1,1,-2:1|1,10,-11:1|1,11,-12:1|1,2,-3:1|1,3,-4:1|1,4,-5:1|1,5,-6:1|1,6,-7:1|1,7,-8:1|1,8,-9:1|1,9,-10:1|10,1,-11:1|10,2,-12:1|11,1,-12:1|2,1,-3:1|2,10,-12:1|2,2,-4:1|2,3,-5:1|2,4,-6:1|2,5,-7:1|2,6,-8:1|2,7,-9:1|2,8,-10:1|2,9,-11:1|3,1,-4:1|3,2,-5:1|3,3,-6:1|3,4,-7:1|3,5,-8:1|3,6,-9:1|3,7,-10:1|3,8,-11:1|3,9,-12:1|4,1,-5:1|4,2,-6:1|4,3,-7:1|4,4,-8:1|4,5,-9:1|4,6,-10:1|4,7,-11:1|4,8,-12:1|5,1,-6:1|5,2,-7:1|5,3,-8:1|5,4,-9:1|5,5,-10:1|5,6,-11:1|5,7,-12:1|6,1,-7:1|6,2,-8:1|6,3,-9:1|6,4,-10:1|6,5,-11:1|6,6,-12:1|7,1,-8:1|7,2,-9:1|7,3,-10:1|7,4,-11:1|7,5,-12:1|8,1,-9:1|8,2,-10:1|8,3,-11:1|8,4,-12:1|9,1,-10:1|9,2,-11:1|9,3,-12:1#rings-v2:hexagonal:1:-:-#2,0,-2=2,2",
+            "winner": 1,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 240
+          }
+        }
+      }
+    },
+    "multiplayer_line.vectors.json": {
+      "sha256": "19923f027b708e21a8ad43cad2bebb2092e797a03acdda3c18b22cff2ac2e274",
+      "actions": {
+        "multiplayer.line.3marker_forms_line_3p": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:16:0:2|2:17:0:0|3:17:0:0#3,1:1:1:1|5,5:2:1:1|6,6:3:1:1#3,4:1#3,2:1|3,3:1#rings-v2:square8:0:-:-#3,1=1|5,5=2|6,6=3",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 3
+          }
+        },
+        "multiplayer.line.2marker_no_line_3p": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:16:0:1|2:17:0:0|3:17:0:0#3,1:1:1:1|5,5:2:1:1|6,6:3:1:1#3,3:1#3,2:1#rings-v2:square8:0:-:-#3,1=1|5,5=2|6,6=3",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 2
+          }
+        },
+        "multiplayer.line.4marker_line_in_2p": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:14:0:3|2:17:0:0#3,1:1:1:1|5,5:2:1:1#3,5:1#3,2:1|3,3:1|3,4:1#rings-v2:square8:0:-:-#3,1=1|5,5=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 4
+          }
+        }
+      }
+    },
+    "near_victory_territory.vectors.json": {
+      "sha256": "248214e747e5e7ed0cdcaa017b64ab3f63a00e4d0935c6aca6170c7802981989",
+      "actions": {
+        "near_victory_territory.process.single_region": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:10:0:33|2:10:0:0#6,7:2:1:1|7,7:1:2:2##0,0:1|0,1:1|0,2:1|0,3:1|0,4:1|0,5:1|1,0:1|1,1:1|1,2:1|1,3:1|1,4:1|1,5:1|2,0:1|2,1:1|2,2:1|2,3:1|2,4:1|2,5:1|3,0:1|3,1:1|3,2:1|3,3:1|3,4:1|3,5:1|4,0:1|4,1:1|4,2:1|4,3:1|4,4:1|4,5:1|5,0:1|5,1:1|5,2:1#rings-v2:square8:0:-:-#6,7=2|7,7=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 33
+          }
+        },
+        "near_victory_territory.process.multi_cell_region": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:16:0:36|2:17:0:0#3,1:1:1:1|6,1:2:1:1|7,2:1:1:1##0,0:1|0,1:1|0,5:1|0,6:1|0,7:1|1,0:1|1,1:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,4:1|2,5:1|2,6:1|2,7:1|3,4:1|3,5:1|3,6:1|3,7:1|4,4:1|4,5:1|4,6:1|4,7:1|5,4:1|5,5:1|5,6:1|5,7:1|6,4:1|6,5:1|6,6:1|6,7:1|7,4:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#3,1=1|6,1=2|7,2=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 36
+          }
+        },
+        "near_victory_territory.process.multi_cell_region.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:16:1:36|2:17:0:0#6,1:2:1:1|7,2:1:1:1##0,0:1|0,1:1|0,5:1|0,6:1|0,7:1|1,0:1|1,1:1|1,4:1|1,5:1|1,6:1|1,7:1|2,0:1|2,4:1|2,5:1|2,6:1|2,7:1|3,4:1|3,5:1|3,6:1|3,7:1|4,4:1|4,5:1|4,6:1|4,7:1|5,4:1|5,5:1|5,6:1|5,7:1|6,4:1|6,5:1|6,6:1|6,7:1|7,4:1|7,5:1|7,6:1|7,7:1#rings-v2:square8:1:-:-#6,1=2|7,2=1",
+            "winner": 1,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 37
+          }
+        }
+      }
+    },
+    "placement.vectors.json": {
+      "sha256": "874502e7da004c836044d2a60cdb3a0ddf3725953516b7a4d5c64a4ee8bda884",
+      "actions": {
+        "placement.initial.center": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:17:0:0|2:18:0:0#3,3:1:1:1###rings-v2:square8:0:3,3:-#3,3=1",
+            "winner": null,
+            "mustMove": "3,3",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        "placement.skip.with_stacks": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:17:0:0|2:18:0:0#3,3:1:1:1###rings-v2:square8:0:-:-#3,3=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        "placement.onto_existing_stack": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:16:0:0|2:18:0:0#3,3:1:2:2###rings-v2:square8:0:3,3:-#3,3=1,1",
+            "winner": null,
+            "mustMove": "3,3",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        },
+        "placement.initial.center.hex8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "movement",
+            "gameStatus": "active",
+            "stateHash": "1:movement:active:0#1:17:0:0|2:18:0:0#0,0,0:1:1:1###rings-v2:hex8:0:0,0,0:-#0,0,0=1",
+            "winner": null,
+            "mustMove": "0,0,0",
+            "chain": null,
+            "linePayment": false,
+            "S": 0
+          }
+        }
+      }
+    },
+    "recovery_action.vectors.json": {
+      "sha256": "1377ae96b5ae9d782a54e1c8b1111f0198eac9069702adb07e0aa08ebf650c29",
+      "actions": {}
+    },
+    "territory.vectors.json": {
+      "sha256": "1d437019543d39625f7f7149129cea786e2b19a23c09b6bd5657ab21be06e1cc",
+      "actions": {
+        "territory.movement.no_disconnection": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:17:0:0#3,4:1:1:1|5,5:2:1:1#3,3:1##rings-v2:square8:0:-:-#3,4=1|5,5=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "territory.initial_state.empty": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:16:0:0|2:18:0:0#4,6:1:2:2#4,4:1##rings-v2:square8:0:-:-#4,6=1,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "territory.movement.no_disconnection.hex8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "line_processing",
+            "gameStatus": "active",
+            "stateHash": "1:line_processing:active:0#1:17:0:0|2:18:0:0#0,1,-1:1:1:1#0,0,0:1##rings-v2:hex8:0:-:-#0,1,-1=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 1
+          }
+        },
+        "territory.forced_elimination.simple_square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:0:1:0|2:17:16:8#0,3:2:2:1##2,2:2|2,3:2|2,4:2|3,2:2|3,4:2|4,2:2|4,3:2|4,4:2#rings-v2:square8:0:-:-#0,3=2,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 25
+          }
+        },
+        "territory.forced_elimination.simple_hexagonal": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:0:1:0|2:95:94:6#0,3,-3:2:2:1##-1,0,1:2|-1,1,0:2|0,-1,1:2|0,1,-1:2|1,-1,0:2|1,0,-1:2#rings-v2:hexagonal:0:-:-#0,3,-3=2,1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 101
+          }
+        },
+        "territory.square_region_then_elim.step1_region": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:16:1:3|2:16:0:0#1,1:1:2:2|2,1:2:1:1##6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#1,1=1,1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 4
+          }
+        },
+        "territory.square_region_then_elim.step2_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:16:3:3|2:16:0:0#2,1:2:1:1##6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory.hex_region_then_elim.step1_region": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:94:1:4|2:94:0:0#1,1,-2:1:2:2|2,1,-3:2:1:1##11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#1,1,-2=1,1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 5
+          }
+        },
+        "territory.hex_region_then_elim.step2_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:94:3:4|2:94:0:0#2,1,-3:2:1:1##11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 7
+          }
+        },
+        "territory.square_two_regions_then_elim.step1_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:1:3|2:15:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory.square_two_regions_then_elim.step2_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:3:3|2:15:0:0#0,0:2:1:1|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#0,0=2|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 8
+          }
+        },
+        "territory.square_two_regions_then_elim.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:4:6|2:15:0:0#1,2:1:1:1|2,1:2:1:1##0,0:1|0,1:1|1,0:1|6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 10
+          }
+        },
+        "territory.square_two_regions_then_elim.step4_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:15:5:6|2:15:0:0#2,1:2:1:1##0,0:1|0,1:1|1,0:1|6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "territory.square19_two_regions_then_elim.step1_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:69:1:3|2:69:0:0#0,0:2:1:1|1,1:1:2:2|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#17,18:1|18,17:1|18,18:1#rings-v2:square19:0:-:-#0,0=2|1,1=1,1|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory.square19_two_regions_then_elim.step2_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:69:3:3|2:69:0:0#0,0:2:1:1|1,2:1:1:1|2,1:2:1:1#0,1:2|1,0:2#17,18:1|18,17:1|18,18:1#rings-v2:square19:0:-:-#0,0=2|1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 8
+          }
+        },
+        "territory.square19_two_regions_then_elim.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:69:4:6|2:69:0:0#1,2:1:1:1|2,1:2:1:1##0,0:1|0,1:1|1,0:1|17,18:1|18,17:1|18,18:1#rings-v2:square19:0:-:-#1,2=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 10
+          }
+        },
+        "territory.square19_two_regions_then_elim.step4_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:69:5:6|2:69:0:0#2,1:2:1:1##0,0:1|0,1:1|1,0:1|17,18:1|18,17:1|18,18:1#rings-v2:square19:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 11
+          }
+        },
+        "territory.hex8_two_regions_then_elim.step1_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:1:4|2:15:0:0#-4,0,4:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2#3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#-4,0,4=2|1,1,-2=1,1|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 8
+          }
+        },
+        "territory.hex8_two_regions_then_elim.step2_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:3:4|2:15:0:0#-4,0,4:2:1:1|1,2,-3:1:1:1|2,1,-3:2:1:1#-3,-1,4:2|-3,0,3:2|-4,1,3:2#3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#-4,0,4=2|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 10
+          }
+        },
+        "territory.hex8_two_regions_then_elim.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:15:4:8|2:15:0:0#1,2,-3:1:1:1|2,1,-3:2:1:1##-3,-1,4:1|-3,0,3:1|-4,0,4:1|-4,1,3:1|3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 12
+          }
+        },
+        "territory.hex8_two_regions_then_elim.step4_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:15:5:8|2:15:0:0#2,1,-3:2:1:1##-3,-1,4:1|-3,0,3:1|-4,0,4:1|-4,1,3:1|3,0,-3:1|3,1,-4:1|4,-1,-3:1|4,0,-4:1#rings-v2:hex8:0:-:-#2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 13
+          }
+        },
+        "territory.hex_two_regions_then_elim.step1_regionB": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:93:1:4|2:93:0:0#-12,0,12:2:1:1|1,1,-2:1:2:2|1,2,-3:1:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2#11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|1,1,-2=1,1|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 8
+          }
+        },
+        "territory.hex_two_regions_then_elim.step2_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:93:3:4|2:93:0:0#-12,0,12:2:1:1|1,2,-3:1:1:1|2,1,-3:2:1:1#-11,-1,12:2|-11,0,11:2|-12,1,11:2#11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#-12,0,12=2|1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 10
+          }
+        },
+        "territory.hex_two_regions_then_elim.step3_regionA": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:93:4:8|2:93:0:0#1,2,-3:1:1:1|2,1,-3:2:1:1##-11,-1,12:1|-11,0,11:1|-12,0,12:1|-12,1,11:1|11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#1,2,-3=1|2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 12
+          }
+        },
+        "territory.hex_two_regions_then_elim.step4_elim": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:93:5:8|2:93:0:0#2,1,-3:2:1:1##-11,-1,12:1|-11,0,11:1|-12,0,12:1|-12,1,11:1|11,0,-11:1|11,1,-12:1|12,-1,-11:1|12,0,-12:1#rings-v2:hexagonal:0:-:-#2,1,-3=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 13
+          }
+        }
+      }
+    },
+    "territory_line_endgame.vectors.json": {
+      "sha256": "e9549b875df28edf6d87e7baf6ed7e9dd4b4ff4a46a7223b8624d7a8b131a0dc",
+      "actions": {
+        "territory_line.overlong_line.step1.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:18:0:6|2:18:0:0###0,3:1|1,3:1|2,3:1|3,3:1|4,3:1|5,3:1#rings-v2:square8:0:-:-#",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory_line.overlong_line.minimum.1.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:18:0:4|2:18:0:0##4,3:1|5,3:1#0,3:1|1,3:1|2,3:1|3,3:1#rings-v2:square8:0:-:-#",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory_line.overlong_line.minimum.2.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:18:0:4|2:18:0:0##0,3:1|5,3:1#1,3:1|2,3:1|3,3:1|4,3:1#rings-v2:square8:0:-:-#",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory_line.overlong_line.minimum.3.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:18:0:4|2:18:0:0##0,3:1|1,3:1#2,3:1|3,3:1|4,3:1|5,3:1#rings-v2:square8:0:-:-#",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        },
+        "territory_line.single_point_swing.square19": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:70:1:181|2:70:0:0#1,1:1:2:2|2,1:2:1:1##0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,8:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,8:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,8:1|10,9:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,8:1|11,9:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,8:1|12,9:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,8:1|13,9:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,8:1|14,9:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,8:1|15,9:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,8:1|16,9:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,18:1|17,8:1|17,9:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|18,8:1|18,9:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,8:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,8:1|3,9:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,8:1|4,9:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,8:1|5,9:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,8:1|6,9:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,8:1|7,9:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,8:1|8,9:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,8:1|9,9:1#rings-v2:square19:0:-:-#1,1=1,1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 182
+          }
+        },
+        "territory_line.single_point_swing.square19.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "game_over",
+            "gameStatus": "completed",
+            "stateHash": "0:game_over:completed:0#1:70:3:181|2:70:0:0#2,1:2:1:1##0,10:1|0,11:1|0,12:1|0,13:1|0,14:1|0,15:1|0,16:1|0,17:1|0,8:1|0,9:1|1,10:1|1,11:1|1,12:1|1,13:1|1,14:1|1,15:1|1,16:1|1,17:1|1,8:1|1,9:1|10,10:1|10,11:1|10,12:1|10,13:1|10,14:1|10,15:1|10,16:1|10,8:1|10,9:1|11,10:1|11,11:1|11,12:1|11,13:1|11,14:1|11,15:1|11,16:1|11,8:1|11,9:1|12,10:1|12,11:1|12,12:1|12,13:1|12,14:1|12,15:1|12,16:1|12,8:1|12,9:1|13,10:1|13,11:1|13,12:1|13,13:1|13,14:1|13,15:1|13,16:1|13,8:1|13,9:1|14,10:1|14,11:1|14,12:1|14,13:1|14,14:1|14,15:1|14,16:1|14,8:1|14,9:1|15,10:1|15,11:1|15,12:1|15,13:1|15,14:1|15,15:1|15,16:1|15,8:1|15,9:1|16,10:1|16,11:1|16,12:1|16,13:1|16,14:1|16,15:1|16,16:1|16,8:1|16,9:1|17,10:1|17,11:1|17,12:1|17,13:1|17,14:1|17,15:1|17,16:1|17,18:1|17,8:1|17,9:1|18,10:1|18,11:1|18,12:1|18,13:1|18,14:1|18,15:1|18,16:1|18,17:1|18,18:1|18,8:1|18,9:1|2,10:1|2,11:1|2,12:1|2,13:1|2,14:1|2,15:1|2,16:1|2,17:1|2,8:1|2,9:1|3,10:1|3,11:1|3,12:1|3,13:1|3,14:1|3,15:1|3,16:1|3,17:1|3,8:1|3,9:1|4,10:1|4,11:1|4,12:1|4,13:1|4,14:1|4,15:1|4,16:1|4,17:1|4,8:1|4,9:1|5,10:1|5,11:1|5,12:1|5,13:1|5,14:1|5,15:1|5,16:1|5,17:1|5,8:1|5,9:1|6,10:1|6,11:1|6,12:1|6,13:1|6,14:1|6,15:1|6,16:1|6,17:1|6,8:1|6,9:1|7,10:1|7,11:1|7,12:1|7,13:1|7,14:1|7,15:1|7,16:1|7,8:1|7,9:1|8,10:1|8,11:1|8,12:1|8,13:1|8,14:1|8,15:1|8,16:1|8,8:1|8,9:1|9,10:1|9,11:1|9,12:1|9,13:1|9,14:1|9,15:1|9,16:1|9,8:1|9,9:1#rings-v2:square19:1:-:-#2,1=2",
+            "winner": 1,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 184
+          }
+        },
+        "territory_line.decision_auto_exit.square8": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:17:1:3|2:16:0:0#1,1:1:1:1|2,1:2:1:1##6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#1,1=1|2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 4
+          }
+        },
+        "territory_line.decision_auto_exit.square8.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:17:2:3|2:16:0:0#2,1:2:1:1##6,7:1|7,6:1|7,7:1#rings-v2:square8:0:-:-#2,1=2",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 5
+          }
+        }
+      }
+    },
+    "territory_processing.vectors.json": {
+      "sha256": "eec9753529a839b32d33774075932d04ca933e54c2c76d192d110a48580595a4",
+      "actions": {
+        "territory_processing.mizw0rb1.wpbd": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 1,
+            "currentPhase": "territory_processing",
+            "gameStatus": "active",
+            "stateHash": "1:territory_processing:active:0#1:16:0:5|2:17:0:0#3,1:1:1:1|6,1:2:1:1|7,2:1:1:1##0,0:1|0,1:1|1,0:1|1,1:1|2,0:1#rings-v2:square8:0:-:-#3,1=1|6,1=2|7,2=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 5
+          }
+        },
+        "territory_processing.mizw0rb1.wpbd.payment": {
+          "tsValid": true,
+          "tsNext": {
+            "currentPlayer": 2,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "2:ring_placement:active:0#1:16:1:5|2:17:0:0#6,1:2:1:1|7,2:1:1:1##0,0:1|0,1:1|1,0:1|1,1:1|2,0:1#rings-v2:square8:0:-:-#6,1=2|7,2=1",
+            "winner": null,
+            "mustMove": null,
+            "chain": null,
+            "linePayment": false,
+            "S": 6
+          }
+        }
+      }
+    }
+  }
+}

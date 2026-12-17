@@ -1,53 +1,14 @@
-"""Canonical Training Data Sources - Registry and validation utilities.
+"""Validate training inputs against the registry and full canonical gate evidence.
 
-This module provides utilities for working with TRAINING_DATA_REGISTRY.md,
-which is the source of truth for which game databases are approved for
-training. It handles:
-
-1. **Registry Parsing**: Extract database status from the markdown table
-2. **Validation**: Check if databases meet quality gates (parity, move data)
-3. **Discovery**: Find canonical databases by board type and player count
-4. **Cluster Support**: Handle pending_gate status for cluster nodes without npx
-
-Key Functions:
-    parse_registry(path)
-        Parse TRAINING_DATA_REGISTRY.md and return database info.
-
-    get_canonical_db_path(board_type, num_players)
-        Get the canonical database path for a configuration.
-
-    validate_db_for_training(db_path, allow_pending_gate=False)
-        Check if a database is approved for training.
-
-Environment Variables:
-    RINGRIFT_ALLOW_PENDING_GATE
-        Set to "1" or "true" to allow databases with pending_gate status.
-        Needed on cluster nodes that lack npx for parity validation.
-
-Example:
-    from app.training.canonical_sources import (
-        get_canonical_db_path,
-        validate_db_for_training,
-    )
-
-    # Get canonical database for hex8 2-player
-    db_path = get_canonical_db_path("hex8", 2)
-
-    # Validate it's approved for training
-    is_valid, reason = validate_db_for_training(db_path)
-    if not is_valid:
-        raise ValueError(f"Database not approved: {reason}")
-
-See Also:
-    - TRAINING_DATA_REGISTRY.md for the canonical source registry
-    - scripts/export_replay_dataset.py for training data export
+Pending data, missing evidence and changes since validation fail closed.
+Legacy options are retained for callers that explicitly run diagnostics.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
+import hashlib
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -57,56 +18,30 @@ logger = logging.getLogger(__name__)
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
 
-# Environment variable to allow pending_gate databases on cluster nodes without npx
-_explicit_allow_pending_gate = os.environ.get("RINGRIFT_ALLOW_PENDING_GATE", "").lower() in ("1", "true", "yes")
-
-# December 29, 2025: Auto-detect cluster nodes without npx and bypass parity gate
-def _is_cluster_node_without_npx() -> bool:
-    """Detect if running on a cluster node without Node.js/npx.
-
-    Cluster nodes (Vast.ai, RunPod, Lambda, Nebius containers) typically
-    don't have Node.js installed, so parity gate validation always fails
-    with 'pending_gate' status. Auto-bypass for these nodes.
-    """
-    import shutil
-    import socket
-
-    # If npx is available, parity gate can work
-    if shutil.which("npx") is not None:
-        return False
-
-    # Check for cluster-like hostname patterns
-    hostname = socket.gethostname().lower()
-    cluster_patterns = [
-        "vast",           # Vast.ai containers
-        "runpod",         # RunPod pods
-        "lambda",         # Lambda Labs
-        "nebius",         # Nebius VMs
-        "hetzner",        # Hetzner servers
-        "vultr",          # Vultr VMs
-        "container",      # Generic container
-        "gpu",            # GPU nodes
-        "worker",         # Worker nodes
-    ]
-    if any(pattern in hostname for pattern in cluster_patterns):
-        return True
-
-    # Check for common container environment variables
-    container_env_vars = ["KUBERNETES_SERVICE_HOST", "RUNPOD_POD_ID", "VAST_CONTAINERNAME"]
-    if any(os.environ.get(var) for var in container_env_vars):
-        return True
-
-    return False
-
-# Auto-enable for cluster nodes
-_auto_allow_pending_gate = _is_cluster_node_without_npx()
-if _auto_allow_pending_gate:
-    logger.info(
-        "[canonical-sources] Auto-detected cluster node without npx, "
-        "enabling pending_gate bypass"
-    )
-
-ALLOW_PENDING_GATE_ENV = _explicit_allow_pending_gate or _auto_allow_pending_gate
+def stable_database_digest(path: Path) -> str | None:
+    """Fingerprint a closed SQLite snapshot, rejecting uncheckpointed writes."""
+    try:
+        wal = path.with_name(path.name + "-wal")
+        journal = path.with_name(path.name + "-journal")
+        def pending():
+            return any(p.exists() and p.stat().st_size for p in (wal, journal))
+        if pending() or not path.is_file():
+            return None
+        before = path.stat()
+        with path.open("rb") as stream:
+            if stream.read(16) != b"SQLite format 3\x00":
+                return None
+            stream.seek(0)
+            checksum = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(chunk)
+            digest = checksum.hexdigest()
+        after = path.stat()
+        if not pending() and before.st_ino == after.st_ino and before.st_mtime_ns == after.st_mtime_ns:
+            return digest
+    except OSError:
+        pass
+    return None
 
 
 def resolve_registry_path(registry_path: Path | None = None) -> Path:
@@ -141,6 +76,8 @@ def parse_registry(registry_path: Path) -> dict[str, dict[str, str]]:
             continue
 
         result[db_name] = {
+            "board_type": match.group(2).strip(),
+            "num_players": match.group(3).strip(),
             "status": status,
             "gate_summary": gate_summary,
         }
@@ -180,7 +117,7 @@ def check_database_parity_status(db_path: Path) -> tuple[bool, str]:
         (passed, reason) tuple
     """
     try:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
         cursor = conn.cursor()
 
         # Check if parity_status column exists
@@ -191,12 +128,8 @@ def check_database_parity_status(db_path: Path) -> tuple[bool, str]:
             return False, "parity_status column not found"
 
         # Check game counts by parity status
-        cursor.execute("""
-            SELECT parity_status, COUNT(*) as count
-            FROM games
-            WHERE excluded_from_training IS NULL OR excluded_from_training = 0
-            GROUP BY parity_status
-        """)
+        where = "WHERE COALESCE(excluded_from_training, 0) = 0" if "excluded_from_training" in columns else ""
+        cursor.execute(f"SELECT parity_status, COUNT(*) FROM games {where} GROUP BY parity_status")
         status_counts = dict(cursor.fetchall())
         conn.close()
 
@@ -231,33 +164,8 @@ def validate_canonical_sources(
     allow_pending_gate: bool = False,
     check_database_parity: bool = True,
 ) -> dict:
-    """Validate that all referenced DBs have allowed canonical status.
-
-    Args:
-        registry_path: Path to TRAINING_DATA_REGISTRY.md
-        db_paths: Database paths to validate
-        allowed_statuses: List of allowed status values (default: ["canonical"])
-        allow_pending_gate: If True, also allow "pending_gate" status databases.
-            Can also be set via RINGRIFT_ALLOW_PENDING_GATE env var.
-        check_database_parity: If True (default), check database parity_status
-            column as fallback when gate summary files aren't available.
-
-    Returns:
-        Dict with "ok", "problems", and "checked" keys
-    """
-    if allowed_statuses is None:
-        allowed_statuses = ["canonical"]
-
-    allowed_statuses = [s.lower() for s in allowed_statuses]
-
-    # Allow pending_gate status if explicitly requested or via env var
-    if (allow_pending_gate or ALLOW_PENDING_GATE_ENV) and "pending_gate" not in allowed_statuses:
-        allowed_statuses.append("pending_gate")
-        logger.info(
-            "[canonical-sources] Including 'pending_gate' databases "
-            "(RINGRIFT_ALLOW_PENDING_GATE or allow_pending_gate=True)"
-        )
-
+    """Only full, current canonical evidence admits a database."""
+    allowed_statuses = [s.lower() for s in (allowed_statuses or ["canonical"])]
     problems: list[str] = []
     checked: list[str] = []
 
@@ -267,6 +175,8 @@ def validate_canonical_sources(
     # Convert db_paths to list and keep original paths for fallback checks
     db_paths_list = list(db_paths)
 
+    if not db_paths_list:
+        problems.append("No training databases supplied")
     for db_path in db_paths_list:
         db_path = Path(db_path)
         db_name = db_path.name
@@ -280,7 +190,7 @@ def validate_canonical_sources(
         info = registry_info[db_name]
         status = info.get("status", "").lower()
 
-        if status not in allowed_statuses:
+        if status != "canonical" or status not in allowed_statuses:
             problems.append(
                 f"Database '{db_name}' has status '{status}' "
                 f"(allowed: {allowed_statuses})"
@@ -288,54 +198,44 @@ def validate_canonical_sources(
             continue
 
         gate_summary_name = info.get("gate_summary", "")
-        gate_passed = True  # Assume passed unless proven otherwise
-        gate_failure_label = "canonical gate"
-
-        if gate_summary_name and gate_summary_name != "-":
-            gate_data = load_gate_summary(registry_dir, gate_summary_name)
-            if gate_data:
-                if "canonical_ok" in gate_data:
-                    gate_passed = bool(gate_data.get("canonical_ok"))
-                else:
-                    parity_gate = gate_data.get("parity_gate", {})
-                    if parity_gate:
-                        gate_failure_label = "parity gate"
-                        gate_passed = bool(parity_gate.get("passed_canonical_parity_gate", True))
-                    else:
-                        gate_failure_label = "parity gate"
-                        gate_passed = bool(gate_data.get("passed_canonical_parity_gate", True))
-
-                if not gate_passed:
-                    # Gate summary exists but shows failure - try database fallback
-                    if check_database_parity and db_path.exists():
-                        db_passed, reason = check_database_parity_status(db_path)
-                        if db_passed:
-                            logger.info(
-                                f"[canonical-sources] Database '{db_name}' gate summary failed "
-                                f"but database parity_status passed: {reason}"
-                            )
-                            gate_passed = True
-
-                    if not gate_passed:
-                        problems.append(
-                            f"Database '{db_name}' failed {gate_failure_label} "
-                            f"(gate_summary: {gate_summary_name})"
-                        )
-                        continue
-            else:
-                # Gate summary file not found - try database fallback for pending_gate
-                if status == "pending_gate" and check_database_parity and db_path.exists():
-                    db_passed, reason = check_database_parity_status(db_path)
-                    if db_passed:
-                        logger.info(
-                            f"[canonical-sources] Database '{db_name}' validated via "
-                            f"database parity_status: {reason}"
-                        )
-                    else:
-                        logger.debug(
-                            f"[canonical-sources] Database '{db_name}' pending_gate, "
-                            f"database check: {reason}"
-                        )
+        data = load_gate_summary(registry_dir, gate_summary_name)
+        if not isinstance(data, dict) or not data:
+            problems.append(f"Database '{db_name}' missing canonical gate evidence")
+            continue
+        parity = data.get("parity_gate")
+        if not isinstance(parity, dict) or parity.get("passed_canonical_parity_gate") is not True:
+            problems.append(f"Database '{db_name}' failed parity gate")
+            continue
+        summary = parity.get("parity_summary", parity)
+        count = summary.get("total_games_checked") if isinstance(summary, dict) else None
+        if (data.get("canonical_ok") is not True or type(count) is not int or count <= 0
+                or data.get("board_type") != info["board_type"]
+                or str(data.get("num_players")) != info["num_players"]
+                or not all(isinstance(data.get(key), dict)
+                           and data[key].get("games_checked") == count
+                           and data[key].get("non_canonical_games") == 0
+                           for key in ("canonical_config", "canonical_history"))):
+            problems.append(f"Database '{db_name}' failed canonical gate")
+            continue
+        if any(summary.get(key, 0) != 0 for key in (
+            "games_with_semantic_divergence", "games_with_structural_issues",
+            "games_with_non_canonical_history", "games_with_end_of_game_only_divergence",
+        )):
+            problems.append(f"Database '{db_name}' reports unresolved replay issues")
+            continue
+        try:
+            from contextlib import closing
+            with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                if db.execute("SELECT COUNT(*) FROM games").fetchone()[0] != count:
+                    problems.append(f"Database '{db_name}' was only partially checked")
+                    continue
+        except sqlite3.Error:
+            problems.append(f"Database '{db_name}' could not be counted")
+            continue
+        digest = stable_database_digest(db_path)
+        if not digest or digest != data.get("db_sha256"):
+            problems.append(f"Database '{db_name}' changed or lacks a stable, verified digest")
+            continue
 
         checked.append(db_name)
 
@@ -363,8 +263,8 @@ def enforce_canonical_sources(
         registry_path: Path to TRAINING_DATA_REGISTRY.md
         allowed_statuses: List of allowed status values
         allow_noncanonical: Skip all validation if True
-        allow_pending_gate: Allow "pending_gate" status databases
-        check_database_parity: Check database parity_status column as fallback
+        allow_pending_gate: Deprecated, pending sources are never training-approved
+        check_database_parity: Deprecated, per-row status cannot replace full evidence
         error_prefix: Prefix for error messages
     """
     if allow_noncanonical:

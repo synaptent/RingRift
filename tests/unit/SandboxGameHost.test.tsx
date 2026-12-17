@@ -1,13 +1,19 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
 import { useSandboxInteractions } from '../../src/client/hooks/useSandboxInteractions';
+import { checkOpponents } from '../../src/client/utils/aiOpponent';
 import { gameApi } from '../../src/client/services/api';
 import { useFirstTimePlayer } from '../../src/client/hooks/useFirstTimePlayer';
+
+jest.mock('../../src/client/utils/aiOpponent', () => ({
+  ...jest.requireActual('../../src/client/utils/aiOpponent'),
+  checkOpponents: jest.fn(),
+}));
 
 jest.mock('../../src/client/contexts/SandboxContext', () => ({
   useSandbox: jest.fn(),
@@ -59,6 +65,7 @@ let sandboxValue: any;
 describe('SandboxGameHost', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(checkOpponents).mockResolvedValue('service');
 
     mockedUseFirstTimePlayer.mockReturnValue({
       shouldShowWelcome: false,
@@ -140,6 +147,92 @@ describe('SandboxGameHost', () => {
     expect(screen.getAllByText(/Learn the Basics/i).length).toBeGreaterThan(0);
   });
 
+  it('leaves the player on setup when they decline a downgrade', async () => {
+    jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+    render(
+      <MemoryRouter initialEntries={['/sandbox']}>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    await waitFor(() =>
+      expect(checkOpponents).toHaveBeenCalledWith('square8', 2, [5], false, expect.any(AbortSignal))
+    );
+    expect(gameApi.createGame).not.toHaveBeenCalled();
+    expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+  });
+
+  it('does not launch two boards from repeated clicks during readiness', async () => {
+    let finish!: (mode: 'service') => void;
+    const result = new Promise<'service'>((resolve) => {
+      finish = resolve;
+    });
+    jest.mocked(checkOpponents).mockReturnValue(result);
+    (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'one-game' });
+    render(
+      <MemoryRouter initialEntries={['/sandbox']}>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    const start = screen.getByRole('button', { name: /Launch Game/i });
+    fireEvent.click(start);
+    fireEvent.click(start);
+    await act(async () => {
+      finish('service');
+      await result;
+    });
+    expect(checkOpponents).toHaveBeenCalledTimes(1);
+    expect(gameApi.createGame).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a live readiness answer after leaving the setup page', async () => {
+    let finish!: (mode: 'service') => void;
+    const result = new Promise<'service'>((resolve) => {
+      finish = resolve;
+    });
+    jest.mocked(checkOpponents).mockReturnValueOnce(result);
+    (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'stale' });
+    const host = render(
+      <MemoryRouter initialEntries={['/sandbox']}>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    host.unmount();
+    await act(async () => {
+      finish('service');
+      await result;
+    });
+    expect(gameApi.createGame).not.toHaveBeenCalled();
+    expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+  });
+
+  it('lets the player cancel a pending check and start again before it returns', async () => {
+    let finish!: (mode: 'service') => void;
+    const late = new Promise<'service'>((resolve) => {
+      finish = resolve;
+    });
+    jest.mocked(checkOpponents).mockReturnValueOnce(late).mockResolvedValueOnce('service');
+    (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'confirmed' });
+    render(
+      <MemoryRouter initialEntries={['/sandbox']}>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    const start = screen.getByRole('button', { name: /Launch Game/i });
+    fireEvent.click(start);
+    expect(start).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    expect(start).toBeEnabled();
+    fireEvent.click(start);
+    await waitFor(() => expect(gameApi.createGame).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      finish('service');
+      await late;
+    });
+    expect(gameApi.createGame).toHaveBeenCalledTimes(1);
+  });
+
   it('attempts to create backend game when Launch Game is clicked', async () => {
     const createGameMock = gameApi.createGame as jest.Mock;
     createGameMock.mockResolvedValue({ id: 'game-123' } as any);
@@ -162,6 +255,7 @@ describe('SandboxGameHost', () => {
         maxPlayers: 2,
         isRated: false,
         isPrivate: true,
+        aiOpponents: { count: 1, difficulty: [5], mode: 'service' },
       })
     );
   });

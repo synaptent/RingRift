@@ -24,7 +24,7 @@ function exportGames(games: GameSummary[], userId: string | undefined, format: '
     date: new Date(g.createdAt).toISOString(),
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
     players: g.playerCount ?? g.maxPlayers,
-    result: g.winnerId === userId ? 'Win' : !g.winnerId ? 'Draw' : 'Loss',
+    result: g.winnerId === userId ? 'Win' : !g.winnerId && g.winnerSeat == null ? 'Draw' : 'Loss',
     outcome: g.outcome || '',
     moves: g.moveCount,
     rated: g.isRated ? 'Yes' : 'No',
@@ -112,7 +112,7 @@ export default function GameHistoryPage() {
     if (boardFilter !== 'all' && g.boardType !== boardFilter) return false;
     if (resultFilter !== 'all') {
       const isWin = g.winnerId === user?.id;
-      const isDraw = g.status === 'completed' && !g.winnerId;
+      const isDraw = g.status === 'completed' && !g.winnerId && g.winnerSeat == null;
       if (resultFilter === 'wins' && !isWin) return false;
       if (resultFilter === 'losses' && (isWin || isDraw)) return false;
       if (resultFilter === 'draws' && !isDraw) return false;
@@ -196,7 +196,8 @@ export default function GameHistoryPage() {
           <div className="space-y-2">
             {filtered.map((game) => {
               const isWin = game.winnerId === user?.id;
-              const isDraw = game.status === 'completed' && !game.winnerId;
+              const isDraw =
+                game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
               const reason = game.outcome || game.resultReason;
               const reasonLabel = reason
                 ? isVictoryReason(reason)

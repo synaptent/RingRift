@@ -1,5 +1,6 @@
+import { authDestination } from '../utils/authDestination';
 import React, { useState, FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -8,8 +9,8 @@ import { extractErrorMessage, extractErrorCode } from '../utils/errorReporting';
 
 export default function RegisterPage() {
   const { register } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
+  const redirectTo = authDestination(location.state);
   const locationState = location.state as { email?: string } | null;
   const initialEmail = locationState?.email ?? '';
 
@@ -39,9 +40,6 @@ export default function RegisterPage() {
 
     try {
       await register(email, username, password, confirmPassword);
-      // On successful registration, you are logged in via AuthContext
-      // and redirected into the main app shell.
-      navigate('/');
     } catch (err: unknown) {
       const errorCode = extractErrorCode(err);
       const serverMessage = extractErrorMessage(err, '');
@@ -173,6 +171,7 @@ export default function RegisterPage() {
                   Already have an account?{' '}
                   <Link
                     to="/login"
+                    state={{ from: redirectTo }}
                     className="text-emerald-400 hover:text-emerald-300 underline font-medium"
                   >
                     Log in

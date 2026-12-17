@@ -700,6 +700,29 @@ describe('VictoryModal – action buttons', () => {
     expect(rematchButton).toBeInTheDocument();
   });
 
+  it('confirms a saved review without promising training', () => {
+    const players = createPlayers();
+    render(
+      <VictoryModal
+        isOpen
+        gameResult={createGameResult(1, 'ring_elimination')}
+        players={players}
+        gameState={createGameState(players)}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        onSubmitForTraining={jest.fn()}
+        trainingSubmission={{
+          isAvailable: false,
+          isSubmitting: false,
+          wasSubmitted: true,
+          error: null,
+        }}
+      />
+    );
+    expect(screen.getByText(/saved for replay review/i)).toBeInTheDocument();
+    expect(screen.queryByText(/will be used/i)).not.toBeInTheDocument();
+  });
+
   it('shows a training availability note when sharing is unavailable', () => {
     const players = createPlayers();
     const gameState = createGameState(players);
@@ -720,19 +743,15 @@ describe('VictoryModal – action buttons', () => {
           wasSubmitted: false,
           error: null,
           availabilityNote:
-            'This environment does not have the replay service configured, so this win cannot be queued for training review.',
+            'The replay service is unavailable. You can still review your game here.',
         }}
       />
     );
 
-    expect(screen.getByText('Training review unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Replay sharing unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/You can still review your game here/i)).toBeInTheDocument();
     expect(
-      screen.getByText(
-        /This environment does not have the replay service configured, so this win cannot be queued for training review/i
-      )
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: /Share This Win for Training/i })
+      screen.queryByRole('button', { name: /Share this win for review/i })
     ).not.toBeInTheDocument();
   });
 });
@@ -954,4 +973,79 @@ describe('VictoryModal – rematch states', () => {
     await userEvent.click(closeButtons[0]);
     expect(onClose).toHaveBeenCalled();
   });
+});
+
+it('reviews recorded positions from the result and returns without closing the game', async () => {
+  const user = userEvent.setup();
+  const players = createPlayers();
+  const gameState = createGameState(players);
+  const start = createGameState(players).board;
+  const move = {
+    id: 'first',
+    type: 'place_ring',
+    player: 1,
+    to: { x: 3, y: 3 },
+    placementCount: 2,
+    moveNumber: 1,
+    timestamp: new Date(),
+    thinkTime: 0,
+  } as const;
+  const load = jest.fn().mockResolvedValue({
+    moves: [move],
+    boardAt: (i: number) => (i === 0 ? start : gameState.board),
+  });
+  const onClose = jest.fn();
+  render(
+    <VictoryModal
+      isOpen
+      players={players}
+      gameState={gameState}
+      gameResult={createGameResult(1, 'ring_elimination')}
+      onClose={onClose}
+      onReturnToLobby={jest.fn()}
+      onReview={load}
+    />
+  );
+  expect(load).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: 'Review game' }));
+  expect(await screen.findByText(/Starting position/i)).toBeInTheDocument();
+  expect(screen.queryByText('Return to Live')).not.toBeInTheDocument();
+  await user.click(screen.getByLabelText('Step forward'));
+  expect(screen.getByTestId('review-step')).toHaveTextContent(/Player 1.*d5/i);
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+  await user.keyboard('{Escape}');
+  expect(await screen.findByText(/Alice Wins/i)).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+it('explains a failed review and allows retry without reseating the player', async () => {
+  const user = userEvent.setup();
+  const players = createPlayers();
+  const end = createGameState(players);
+  const load = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('Cannot replay move 2.'))
+    .mockResolvedValueOnce({
+      moves: [{ player: 1, type: 'skip_placement' }],
+      boardAt: () => end.board,
+    });
+  render(
+    <VictoryModal
+      isOpen
+      players={players}
+      gameState={end}
+      gameResult={createGameResult(1, 'ring_elimination')}
+      onClose={jest.fn()}
+      onReturnToLobby={jest.fn()}
+      onReview={load}
+    />
+  );
+  await user.click(screen.getByRole('button', { name: 'Review game' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Cannot replay move 2/);
+  expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/Starting position/i)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Back to result' }));
+  expect(await screen.findByText(/Alice Wins/i)).toBeInTheDocument();
 });

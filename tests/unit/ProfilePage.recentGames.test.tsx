@@ -68,15 +68,9 @@ describe('ProfilePage recent games reason labels', () => {
       const game = createMockGame({}, reason);
 
       (authApi.getProfile as jest.Mock).mockResolvedValue(user);
-      (gameApi.getGames as jest.Mock).mockResolvedValue({
-        games: [game],
-        total: 1,
-        page: 1,
-        totalPages: 1,
-      });
       (gameApi.getUserGames as jest.Mock).mockResolvedValue({
-        games: [],
-        pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
+        games: [game],
+        pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
       });
       (userApi.getStats as jest.Mock).mockResolvedValue({ ratingHistory: [] });
 
@@ -89,6 +83,12 @@ describe('ProfilePage recent games reason labels', () => {
       await waitFor(() => {
         expect(screen.getByText(/Recent Games/i)).toBeInTheDocument();
       });
+
+      expect(gameApi.getUserGames).toHaveBeenCalledWith(user.id, {
+        limit: 100,
+        status: 'completed',
+      });
+      expect(gameApi.getGames).not.toHaveBeenCalled();
 
       // Victory/Defeat label still present (may also match "First Victory" achievement)
       expect(screen.getAllByText(/Victory/i).length).toBeGreaterThanOrEqual(1);

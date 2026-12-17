@@ -29,6 +29,8 @@ export interface HistoryPlaybackPanelProps {
    * scrubbing that cannot change the board state.
    */
   hasSnapshots?: boolean;
+  /** Finished games have no live position to return to. */
+  reviewOnly?: boolean;
 }
 
 type PlaybackSpeed = 0.5 | 1 | 2 | 5;
@@ -43,6 +45,7 @@ export function HistoryPlaybackPanel({
   onEnterHistoryView,
   visible = true,
   hasSnapshots = true,
+  reviewOnly = false,
 }: HistoryPlaybackPanelProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
@@ -57,20 +60,28 @@ export function HistoryPlaybackPanel({
 
   // Handle auto-play
   useEffect(() => {
-    if (isPlaying && isViewingHistory) {
+    if (visible && hasSnapshots && isPlaying && isViewingHistory) {
       const intervalMs = 1000 / playbackSpeed;
       playIntervalRef.current = window.setInterval(() => {
         onMoveIndexChange(currentMoveIndex + 1);
       }, intervalMs);
     }
-  
+
     return () => {
       if (playIntervalRef.current !== null) {
         window.clearInterval(playIntervalRef.current);
         playIntervalRef.current = null;
       }
     };
-  }, [isPlaying, isViewingHistory, currentMoveIndex, playbackSpeed, onMoveIndexChange]);
+  }, [
+    visible,
+    hasSnapshots,
+    isPlaying,
+    isViewingHistory,
+    currentMoveIndex,
+    playbackSpeed,
+    onMoveIndexChange,
+  ]);
 
   // Stop playback when exiting history view
   useEffect(() => {
@@ -98,12 +109,21 @@ export function HistoryPlaybackPanel({
   }, [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handlePlayPause = useCallback(() => {
-    if (!isViewingHistory) {
+    if (reviewOnly && currentMoveIndex === totalMoves) {
+      onMoveIndexChange(0);
+    } else if (!isViewingHistory) {
       onEnterHistoryView();
       onMoveIndexChange(0); // Start from beginning
     }
     setIsPlaying((prev) => !prev);
-  }, [isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+  }, [
+    reviewOnly,
+    currentMoveIndex,
+    totalMoves,
+    isViewingHistory,
+    onEnterHistoryView,
+    onMoveIndexChange,
+  ]);
 
   const handleJumpToStart = useCallback(() => {
     if (!isViewingHistory) {
@@ -117,10 +137,10 @@ export function HistoryPlaybackPanel({
     onMoveIndexChange(totalMoves);
     setIsPlaying(false);
     // If at end, can exit history view
-    if (currentMoveIndex === totalMoves - 1) {
+    if (!reviewOnly && currentMoveIndex === totalMoves - 1) {
       onExitHistoryView();
     }
-  }, [totalMoves, currentMoveIndex, onMoveIndexChange, onExitHistoryView]);
+  }, [reviewOnly, totalMoves, currentMoveIndex, onMoveIndexChange, onExitHistoryView]);
 
   const handleScrubberChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
@@ -135,12 +155,20 @@ export function HistoryPlaybackPanel({
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      // A hidden sidebar timeline must never steal keys from a modal.
+      if (!reviewOnly && document.querySelector('[aria-modal="true"]')) return;
       const target = e.target as HTMLElement | null;
-      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
+      if (
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable
+      )
+        return;
+      if (e.key === ' ' && target?.tagName === 'BUTTON') return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -176,6 +204,9 @@ export function HistoryPlaybackPanel({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     visible,
+    reviewOnly,
+    hasSnapshots,
+    totalMoves,
     isViewingHistory,
     handleStepBack,
     handleStepForward,
@@ -193,7 +224,7 @@ export function HistoryPlaybackPanel({
     <div className="p-3 border border-slate-700 rounded-2xl bg-slate-900/60 space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="font-semibold text-sm text-slate-200">History Playback</h2>
-        {isViewingHistory && hasSnapshots && (
+        {!reviewOnly && isViewingHistory && hasSnapshots && (
           <button
             type="button"
             onClick={onExitHistoryView}
@@ -235,7 +266,9 @@ export function HistoryPlaybackPanel({
         <button
           type="button"
           onClick={hasSnapshots ? handlePlayPause : undefined}
-          disabled={!hasSnapshots || (currentMoveIndex >= totalMoves && isViewingHistory)}
+          disabled={
+            !hasSnapshots || (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory)
+          }
           className="p-2 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition"
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
           aria-label={isPlaying ? 'Pause' : 'Play'}
@@ -290,7 +323,7 @@ export function HistoryPlaybackPanel({
           aria-label="Move scrubber"
           disabled={!hasSnapshots}
         />
-        <div className="flex justify-between text-[10px] text-slate-400">
+        <div className="flex justify-between text-xs text-slate-400">
           <span>Start</span>
           <span>
             Move {isViewingHistory ? currentMoveIndex : totalMoves} / {totalMoves}
@@ -301,14 +334,15 @@ export function HistoryPlaybackPanel({
 
       {/* Speed control */}
       <div className="flex items-center justify-between">
-        <span className="text-[10px] text-slate-400">Speed:</span>
+        <span className="text-xs text-slate-400">Speed</span>
         <div className="flex gap-1">
           {PLAYBACK_SPEEDS.map((speed) => (
             <button
               key={speed}
               type="button"
               onClick={() => setPlaybackSpeed(speed)}
-              className={`px-2 py-0.5 rounded text-[10px] font-medium transition ${
+              aria-pressed={playbackSpeed === speed}
+              className={`px-2 py-1 rounded text-xs font-medium transition ${
                 playbackSpeed === speed
                   ? 'bg-emerald-900/40 text-emerald-300 border border-emerald-700'
                   : 'bg-slate-800 text-slate-400 border border-slate-600 hover:border-slate-500'
@@ -327,7 +361,7 @@ export function HistoryPlaybackPanel({
       )}
 
       {/* Keyboard hints */}
-      <div className="text-[9px] text-slate-500 flex flex-wrap gap-x-3 gap-y-1">
+      <div className="text-xs text-slate-400 flex flex-wrap gap-x-3 gap-y-1">
         <span>
           <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-400">←</kbd>
           <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-400 ml-0.5">→</kbd> Step

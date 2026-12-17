@@ -22,6 +22,9 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { startsNextTurn } from '../../shared/engine/turnStartLps';
+import { v4 as uuid } from 'uuid';
+import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import type {
   BoardState,
@@ -68,7 +71,6 @@ import {
   // Canonical placement aggregate API (TS SSOT)
   enumeratePlacementPositions,
   validatePlacementAggregate,
-  applyPlacementMoveAggregate,
   // Type guards for move narrowing
   isCaptureMove,
   type PlaceRingAction,
@@ -104,6 +106,7 @@ import {
   rebuildSnapshotsFromMoveHistory as rebuildSnapshotsFromMoveHistoryFromManager,
 } from './sandboxHistoryManager';
 import { getSerializedState } from './sandboxStateManager';
+import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
   hasAnyPlacementForPlayer,
@@ -142,6 +145,7 @@ import {
   hasAnyLegalMoveOrCaptureFrom,
   PlacementBoardView,
 } from './sandboxPlacement';
+import { SandboxOpponents } from '../utils/aiOpponent';
 import { maybeRunAITurnSandbox, SandboxAIHooks } from './sandboxAI';
 import {
   SandboxOrchestratorAdapter,
@@ -154,6 +158,7 @@ import {
   buildCaptureDirectionChoice,
   type DecisionMappingContext,
 } from './sandboxDecisionMapping';
+import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
 
 const SANDBOX_AI_STALL_DIAGNOSTICS = isSandboxAiStallDiagnosticsEnabled();
 const normalizeMoveType = (moveType: Move['type']): Move['type'] =>
@@ -262,10 +267,11 @@ export class ClientSandboxEngine {
   // Internal turn-level state for sandbox per-turn flow.
   private _hasPlacedThisTurn: boolean = false;
   private _mustMoveFromStackKey: string | undefined;
+  // A click on the newly placed stack may amend its count before movement.
+  // Keep the original position so the amended action can be validated in full.
+  private editablePlacement?: { before: GameState; counts: number[]; key: string } | undefined;
   // Track rings placed this turn for the 3-ring-per-turn limit
   private _ringsPlacedThisTurn: number = 0;
-  // Track the position where rings were placed this turn (all must go to same position)
-  private _placementPositionThisTurn: string | undefined;
 
   // Internal selection state for movement. This is intentionally kept off of
   // GameState to avoid diverging the shared type.
@@ -452,16 +458,6 @@ export class ClientSandboxEngine {
       const kind = config.playerKinds[idx] ?? 'human';
       const aiDifficulty = this.aiDifficulties[idx];
 
-      // Map difficulty to the underlying AI tactic type so the UI can
-      // display the correct label instead of falling back to "Heuristic".
-      const aiTypeForDifficulty = (d: number) => {
-        if (d <= 1) return 'random' as const;
-        if (d <= 3) return 'heuristic' as const;
-        if (d <= 6) return 'descent' as const;
-        if (d <= 7) return 'mcts' as const;
-        return 'gumbel_mcts' as const;
-      };
-
       return {
         id: `sandbox-${playerNumber}`,
         username: `Player ${playerNumber}`,
@@ -475,7 +471,6 @@ export class ClientSandboxEngine {
               aiProfile: {
                 difficulty: aiDifficulty,
                 mode: 'service' as const,
-                aiType: aiTypeForDifficulty(aiDifficulty),
               },
             }
           : {}),
@@ -493,7 +488,8 @@ export class ClientSandboxEngine {
     this.rng = new SeededRNG(gameSeed);
 
     this.gameState = {
-      id: 'sandbox-local',
+      // Recordings and rematches need independent, stable retry keys.
+      id: `sandbox-${uuid()}`,
       boardType: config.boardType,
       rngSeed: gameSeed,
       board,
@@ -573,6 +569,7 @@ export class ClientSandboxEngine {
    */
   private createOrchestratorAdapter(): SandboxOrchestratorAdapter {
     const stateAccessor: SandboxStateAccessor = {
+      opponents: () => this.opponents,
       getGameState: () => this.getGameState(),
       updateGameState: (state: GameState) => {
         this.gameState = state;
@@ -623,6 +620,22 @@ export class ClientSandboxEngine {
           };
         }
 
+        // Line decisions: which line, then (overlength) which reward, so the
+        // player can keep their rings by collapsing a minimum segment.
+        if (decision.type === 'line_order' && decision.options.length > 1) {
+          const gameId = this.gameState.id;
+          let n = 0;
+          return chooseLineDecisionMove(
+            decision.options,
+            (choice) => this.interactionHandler.requestChoice(choice),
+            {
+              gameId,
+              playerNumber: decision.player,
+              makeId: (kind) => `${kind}-${Date.now()}-${n++}`,
+            }
+          );
+        }
+
         // Map PendingDecision to sandbox interaction handler format
         // The sandbox interaction handler uses PlayerChoice format
         const playerChoice = this.mapPendingDecisionToPlayerChoice(decision);
@@ -635,6 +648,9 @@ export class ClientSandboxEngine {
       stateAccessor,
       decisionHandler,
       callbacks: {
+        onIntermediatePosition: (initial, after) => {
+          recordHistorySnapshotsOnlyFromManager(this.getHistoryManagerHooks(), initial, after);
+        },
         ...(this._debugCheckpointHook && {
           debugHook: (label: string, state: GameState) => {
             this._debugCheckpointHook?.(label, state);
@@ -765,16 +781,13 @@ export class ClientSandboxEngine {
     // The orchestrator handles turn advancement internally, but the sandbox's
     // internal flags need to be reset to match the new player's ring_placement phase.
     const currentState = this.getGameState();
-    if (
-      currentState.currentPhase === 'ring_placement' &&
-      currentState.currentPlayer !== move.player
-    ) {
+    if (currentState.currentPhase === 'ring_placement' && startsNextTurn(currentState, move)) {
       // Turn has advanced to the next player's ring_placement phase
       this._hasPlacedThisTurn = false;
       this._mustMoveFromStackKey = undefined;
       this._selectedStackKey = undefined;
+      this.editablePlacement = undefined;
       this._ringsPlacedThisTurn = 0;
-      this._placementPositionThisTurn = undefined;
       this.handleStartOfInteractiveTurn();
     }
 
@@ -828,7 +841,7 @@ export class ClientSandboxEngine {
       return undefined;
     }
     // Use stored difficulties array (0-indexed)
-    return this.aiDifficulties[playerNumber - 1];
+    return player.aiDifficulty ?? this.aiDifficulties[playerNumber - 1];
   }
 
   public getGameState(): GameState {
@@ -850,9 +863,36 @@ export class ClientSandboxEngine {
       board: clonedBoard,
       moveHistory: [...state.moveHistory],
       history: [...state.history],
-      players: state.players.map((p) => ({ ...p })),
+      players: state.players.map((p): Player => {
+        const localAfterMove = p.type === 'ai' ? this.opponents?.localAfterMove(p.id) : undefined;
+        if (localAfterMove === undefined) return { ...p };
+        return {
+          ...p,
+          aiProfile: {
+            mode: 'local_heuristic',
+            difficulty: p.aiProfile?.difficulty ?? p.aiDifficulty ?? 4,
+            localAfterMove,
+          },
+        };
+      }),
       spectators: [...state.spectators],
     };
+  }
+
+  /** Clock expiry is an external result. It does not insert a board move. */
+  public forfeitOnTime(playerNumber: number): boolean {
+    const state = this.gameState;
+    if (
+      state.gameStatus !== 'active' ||
+      state.currentPlayer !== playerNumber ||
+      !state.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')
+    )
+      return false;
+    const winner = winnerAfterDeparture(state, playerNumber);
+    if (winner === undefined) return false;
+    this.gameState = { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner };
+    this.victoryResult = { ...buildLpsVictoryResult(state, winner), reason: 'timeout' };
+    return true;
   }
 
   /**
@@ -959,23 +999,25 @@ export class ClientSandboxEngine {
     serializedState: SerializedGameState,
     playerKinds: SandboxPlayerKind[],
     interactionHandler: SandboxInteractionHandler,
-    aiDifficulties?: number[]
+    aiDifficulties?: number[],
+    playback?: RecordedPlayback
   ): void {
     // 1. Deserialize the game state using existing utility
-    let gameState = deserializeGameState(serializedState);
+    let gameState = playback?.final ?? deserializeGameState(serializedState);
+    this.editablePlacement = undefined;
 
     // 1a. Normalise structurally completed but mid-capture states that may
     // have been produced by older sandbox AI stall behaviour or imported
     // ringrift_sandbox_fixture_v1 snapshots. Completed games should not
     // present as if they were still in a capture/decision phase.
-    if (gameState.gameStatus === 'completed') {
+    if (['completed', 'finished', 'abandoned'].includes(gameState.gameStatus)) {
       const hasLegacyMustMoveCursor =
         (gameState as unknown as { mustMoveFromStackKey?: string | undefined })
           .mustMoveFromStackKey !== undefined;
 
       gameState = {
         ...gameState,
-        currentPhase: 'ring_placement',
+        currentPhase: 'game_over',
         chainCapturePosition: undefined,
         ...(hasLegacyMustMoveCursor ? { mustMoveFromStackKey: undefined } : {}),
       } as GameState;
@@ -1005,14 +1047,11 @@ export class ClientSandboxEngine {
           ...p,
           type: kind,
           aiDifficulty: clampDifficulty(desired),
+          aiProfile: { difficulty: clampDifficulty(desired), mode: 'service' as const },
         };
       }
 
-      return {
-        ...p,
-        type: kind,
-        aiDifficulty: undefined,
-      };
+      return humanSeat(p);
     });
 
     // 3. Update the interaction handler
@@ -1027,7 +1066,6 @@ export class ClientSandboxEngine {
     this._mustMoveFromStackKey = loadedMustMove;
     this._selectedStackKey = loadedMustMove;
     this._ringsPlacedThisTurn = loadedMustMove ? 1 : 0;
-    this._placementPositionThisTurn = loadedMustMove;
     this._movementInvocationContext = null;
     this._lastAIMove = null;
     this._pendingLineRewardElimination = false;
@@ -1038,9 +1076,9 @@ export class ClientSandboxEngine {
     // 5b. Rebuild state snapshots from move history for playback support.
     // When loading a fixture with move history, we reconstruct snapshots by
     // replaying all moves from the initial state.
-    this._stateSnapshots = [];
-    this._initialStateSnapshot = null;
-    this.rebuildSnapshotsFromMoveHistory(gameState);
+    this._stateSnapshots = playback?.snapshots ?? [];
+    this._initialStateSnapshot = playback?.initial ?? null;
+    if (!playback) this.rebuildSnapshotsFromMoveHistory(gameState);
 
     // 6. Clear victory result
     this.victoryResult = null;
@@ -1056,8 +1094,43 @@ export class ClientSandboxEngine {
     // 8. Set the game state
     this.gameState = gameState;
 
+    // 8b. Rebuild last-player-standing round tracking from the saved history
+    // (it used to restart from zero, so LPS progress was lost on resume),
+    // and the line-reward flag from the state.
+    this.rebuildLpsStateFromSnapshots();
+    this._pendingLineRewardElimination = !!gameState.pendingLineRewardElimination;
+
     // 9. Reset orchestrator adapter to pick up new state
     this.orchestratorAdapter = null;
+  }
+
+  /**
+   * Live interactive play registers a round participant when control
+   * passes after a move. The opening board is only the predecessor of
+   * the first move. Treating it as a turn event adds a phantom round.
+   */
+  private rebuildLpsStateFromSnapshots(): void {
+    this._lpsState = createLpsTrackingState();
+    const states = this._stateSnapshots;
+    // Never credit a partial reconstruction with exclusive rounds.
+    if (!this._initialStateSnapshot || states.length !== this.gameState.moveHistory.length) return;
+    const loaded = this.gameState;
+    try {
+      for (const [i, state] of states.entries()) {
+        const recorded = loaded.moveHistory[i];
+        if (
+          !recorded ||
+          !startsNextTurn(state, recorded) ||
+          state.currentPhase !== 'ring_placement'
+        ) {
+          continue;
+        }
+        this.gameState = state;
+        this.updateLpsRoundTrackingForCurrentPlayer();
+      }
+    } finally {
+      this.gameState = loaded;
+    }
   }
 
   /**
@@ -1185,46 +1258,18 @@ export class ClientSandboxEngine {
 
     const phase = this.gameState.currentPhase;
 
+    const edit = this.editablePlacement;
+    if (edit && this.canAdjustPlacement(pos)) {
+      const next = edit.counts.find((n) => n > this._ringsPlacedThisTurn);
+      if (next !== undefined) await this.placeForHuman(edit.before, pos, next, true);
+      return;
+    }
+
     if (phase === 'ring_placement') {
       const beforeState = this.getGameState();
       const playerNumber = beforeState.currentPlayer;
-
       const key = positionToString(pos);
       const existingBefore = beforeState.board.stacks.get(key);
-
-      // If we've already placed rings this turn, check if clicking on a valid
-      // landing target to trigger movement
-      if (this._ringsPlacedThisTurn > 0 && this._placementPositionThisTurn) {
-        const placementPos = stringToPosition(this._placementPositionThisTurn);
-        if (!positionsEqual(pos, placementPos)) {
-          // Check if this is a valid landing from our placement position
-          const landingPositions = this.getValidLandingPositionsForCurrentPlayer(placementPos);
-          const isValidLanding = landingPositions.some((t) => positionsEqual(t, pos));
-
-          if (isValidLanding) {
-            // User wants to move after placing - transition to movement and apply
-            this.gameState = {
-              ...this.gameState,
-              currentPhase: 'movement',
-            };
-
-            // RR-FIX-2026-01-11: Reset _selectedStackKey to placement position before
-            // calling handleMovementClick. Exploratory clicks during ring_placement
-            // (at line 1188) may have changed _selectedStackKey to a different position,
-            // causing handleMovementClick to look for moves from the wrong stack.
-            this._selectedStackKey = this._placementPositionThisTurn;
-
-            // Apply the movement move
-            this._movementInvocationContext = 'human';
-            try {
-              await this.handleMovementClick(pos);
-            } finally {
-              this._movementInvocationContext = null;
-            }
-            return;
-          }
-        }
-      }
 
       // RR-FIX-2026-01-11: Handle movement when player has 0 rings in hand.
       // When the player can't place rings (ringsInHand == 0), they're still in
@@ -1238,11 +1283,16 @@ export class ClientSandboxEngine {
         const isValidLanding = landingPositions.some((t) => positionsEqual(t, pos));
 
         if (isValidLanding) {
-          // User wants to move from selected stack - transition to movement and apply
-          this.gameState = {
-            ...this.gameState,
-            currentPhase: 'movement',
-          };
+          // A click may beat the deferred no-placement step. Record it
+          // through the same adapter before acting on the selected stack.
+          await this.recordEmptyHandPlacement(playerNumber);
+          if (
+            this.gameState.currentPlayer !== playerNumber ||
+            this.gameState.currentPhase !== 'movement' ||
+            this.gameState.gameStatus !== 'active'
+          )
+            return;
+          this._selectedStackKey = positionToString(selectedPos);
 
           // Apply the movement move
           this._movementInvocationContext = 'human';
@@ -1255,118 +1305,22 @@ export class ClientSandboxEngine {
         }
       }
 
-      // Preserve placed-on-stack metadata for history, mirroring the backend
-      // place_ring representation.
-      const placedOnStack = !!existingBefore && existingBefore.rings.length > 0;
-
-      // Check if we've already placed rings this turn at a different position
-      // All rings in a turn must go to the same position
-      if (this._placementPositionThisTurn && this._placementPositionThisTurn !== key) {
-        // Clicking on a different position after placing - just select it (don't place)
-        // This allows the user to select a different stack to see its movement options
+      // First click on an occupied cell selects the stack. A second
+      // click places the sole ring allowed by RR-CANON-R082.
+      if (this._ringsPlacedThisTurn >= 3 || (existingBefore && this._selectedStackKey !== key)) {
         this._selectedStackKey = key;
         return;
       }
-
-      // Check if we've reached the 3-ring-per-turn limit
-      if (this._ringsPlacedThisTurn >= 3) {
-        // Already placed 3 rings, can't place more - just select
-        this._selectedStackKey = key;
-        return;
-      }
-
-      // Selection logic for stacking on existing stacks:
-      // - Click on ANY stack (own or opponent) not yet selected → just select it (don't place)
-      // - Click on selected stack → place ring on top (taking control if opponent's)
-      // - Click on empty space → place ring there
-      // Rules §2.1: "On existing stack (any owner)" - placing on opponent stacks takes control
-      // Exception: if this is the position we've been placing at, always allow placement
-      if (existingBefore && this._placementPositionThisTurn !== key) {
-        // Clicking on any existing stack that's not our placement position
-        if (this._selectedStackKey !== key) {
-          // Not currently selected → select it and return (don't place yet)
-          this._selectedStackKey = key;
-          return;
+      const counts = this.getLegalPlacementCounts(pos);
+      if (!counts.length) {
+        if (canPlaceRings && !existingBefore) {
+          throw new Error(`Invalid placement position (${pos.x}, ${pos.y})`);
         }
-        // Already selected → fall through to place ring on top
-      }
-
-      const moveNumber = beforeState.history.length + 1;
-
-      const move: Move = {
-        id: '',
-        type: 'place_ring',
-        player: playerNumber,
-        to: pos,
-        placementCount: 1,
-        placedOnStack,
-        timestamp: new Date(),
-        thinkTime: 0,
-        moveNumber,
-      } as Move;
-
-      // Apply via the canonical Move-applier with no-dead-placement enforced,
-      // so that human sandbox placements share the same semantics as AI
-      // placements and backend RuleEngine validation.
-      const changed = await this.applyCanonicalMoveInternal(move, {
-        bypassNoDeadPlacement: false,
-      });
-
-      if (!changed) {
         return;
       }
-
-      // Track placement for 3-ring-per-turn limit
-      this._ringsPlacedThisTurn += 1;
-      this._placementPositionThisTurn = key;
-
-      // After successful placement, set _selectedStackKey so clicking the same
-      // cell again will place another ring (instead of just selecting it).
-      this._selectedStackKey = key;
-
-      // Mark that we've placed this turn and set the must-move key
-      this._hasPlacedThisTurn = true;
-      this._mustMoveFromStackKey = key;
-
-      // Check if player still has rings available for additional placements
-      const currentPlayer = this.gameState.players.find((p) => p.playerNumber === playerNumber);
-      const hasRingsRemaining = currentPlayer && currentPlayer.ringsInHand > 0;
-
-      // Keep phase as ring_placement if we can still place more rings (up to 3)
-      // AND the player has rings remaining in hand.
-      // The adapter may have transitioned to 'movement', but we override that
-      // so humans can continue placing rings with subsequent clicks.
-      if (this._ringsPlacedThisTurn < 3 && hasRingsRemaining) {
-        this.gameState = {
-          ...this.gameState,
-          currentPhase: 'ring_placement',
-        };
-      } else if (
-        !hasRingsRemaining &&
-        this._mustMoveFromStackKey &&
-        this.gameState.currentPhase === 'ring_placement'
-      ) {
-        // RR-FIX-2026-01-12: Player placed their last ring and has no rings remaining.
-        // Auto-advance to movement phase so they can move from the placed stack.
-        // Emit no_placement_action to properly advance the phase via the orchestrator.
-        // Only do this if we're still in ring_placement phase (orchestrator may have
-        // already advanced the phase).
-        const advanceMoveNumber = this.gameState.history.length + 1;
-        const noPlacementMove: Move = {
-          type: 'no_placement_action',
-          player: playerNumber,
-          id: `no-placement-action-auto-${advanceMoveNumber}`,
-          moveNumber: advanceMoveNumber,
-          timestamp: new Date(),
-          thinkTime: 0,
-          to: { x: 0, y: 0 },
-        } as Move;
-        await this.applyCanonicalMove(noPlacementMove);
-      }
-
-      // The orchestrator adapter already recorded the canonical Move into
-      // moveHistory/history. Capture snapshots only so HistoryPlayback remains aligned.
-      this.recordHistorySnapshotsOnly(beforeState);
+      const placed = await this.placeForHuman(beforeState, pos, counts[0], false);
+      if (placed && counts.length > 1)
+        this.editablePlacement = { before: beforeState, counts, key };
     } else if (phase === 'movement' || phase === 'capture') {
       // Human-driven movement click. Record canonical history via the
       // movement engine hooks without interfering with canonical replays.
@@ -1395,11 +1349,23 @@ export class ClientSandboxEngine {
    * This keeps local games progressing while remaining aligned with the
    * backend RuleEngine semantics (movement reachability + capture chains).
    */
+  private opponents?: SandboxOpponents;
+
+  public cancelPendingAI(): void {
+    this.opponents?.cancelPending();
+  }
+
+  public configureOpponents(localOnly: boolean): void {
+    this.cancelPendingAI();
+    this.opponents = new SandboxOpponents(localOnly, () => this.gameState.moveHistory.length);
+  }
+
   public async maybeRunAITurn(rng?: LocalAIRng): Promise<void> {
     // Use provided RNG if given (for testing), otherwise use instance RNG
     const effectiveRng = rng ?? (() => this.rng.next());
 
     const hooks: SandboxAIHooks = {
+      opponents: () => this.opponents,
       getPlayerStacks: (playerNumber: number, board: BoardState) =>
         this.getPlayerStacks(playerNumber, board),
       hasAnyLegalMoveOrCaptureFrom: (from: Position, playerNumber: number, board: BoardState) =>
@@ -1873,21 +1839,22 @@ export class ClientSandboxEngine {
         return;
       }
 
-      const moveNumber = this.gameState.history.length + 1;
-      const noPlacementMove: Move = {
-        type: 'no_placement_action',
-        player: playerNumber,
-        id: `no-placement-action-human-0rings-${moveNumber}`,
-        moveNumber,
-        timestamp: new Date(),
-        thinkTime: 0,
-        to: { x: 0, y: 0 },
-      } as Move;
-
-      this.applyCanonicalMove(noPlacementMove).catch((err) => {
+      this.recordEmptyHandPlacement(playerNumber).catch((err) => {
         console.error('[ClientSandboxEngine] Failed to auto-advance human with 0 rings:', err);
       });
     }, 50);
+  }
+
+  private async recordEmptyHandPlacement(playerNumber: number): Promise<void> {
+    const moveNumber = this.gameState.moveHistory.length + 1;
+    await this.applyCanonicalMove({
+      type: 'no_placement_action',
+      player: playerNumber,
+      id: `no-placement-action-human-0rings-${moveNumber}`,
+      moveNumber,
+      timestamp: new Date(),
+      thinkTime: 0,
+    } as Move);
   }
 
   // === Internal helpers ===
@@ -2247,7 +2214,7 @@ export class ClientSandboxEngine {
    */
   private forceEliminateCapSync(playerNumber: number): void {
     // In traceMode (canonical replay), forced elimination must only occur
-    // via explicit recorded moves (normalized as eliminate_rings_from_stack).
+    // via explicit forced_elimination moves.
     // Suppress the implicit helper so that replays do not introduce extra
     // eliminations between moves.
     if (this.traceMode) {
@@ -2927,7 +2894,10 @@ export class ClientSandboxEngine {
     }
 
     if (this.traceMode) {
-      const disconnected = findDisconnectedRegionsOnBoard(this.gameState.board);
+      const disconnected = findDisconnectedRegionsOnBoard(
+        this.gameState.board,
+        this.gameState.currentPlayer
+      );
       const eligible = disconnected.filter((region) =>
         this.canProcessDisconnectedRegion(
           region.spaces,
@@ -2951,7 +2921,7 @@ export class ClientSandboxEngine {
 
     // Keep processing until no further eligible regions remain.
     while (true) {
-      const disconnected = findDisconnectedRegionsOnBoard(state.board);
+      const disconnected = findDisconnectedRegionsOnBoard(state.board, state.currentPlayer);
       if (disconnected.length === 0) {
         break;
       }
@@ -3692,90 +3662,85 @@ export class ClientSandboxEngine {
    * - Never place on collapsed spaces.
    * - Multi-ring placement is only allowed on empty cells.
    * - When placing onto an existing stack, at most one ring is added per
-   *   placement action (additional requested rings are ignored).
+   *   placement action (reject requests for more).
    * - Resulting stack must have at least one legal move/capture
    *   (no-dead-placement).
    *
    * Returns true if the placement was applied, false otherwise.
    */
   public async tryPlaceRings(position: Position, requestedCount: number): Promise<boolean> {
+    const state = this.getGameState();
+    if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return false;
+    return this.placeForHuman(state, position, requestedCount, false);
+  }
+
+  public getLegalPlacementCounts(position: Position): number[] {
     const state = this.gameState;
+    if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return [];
+    return [1, 2, 3].filter(
+      (count) =>
+        validatePlacementAggregate(state, {
+          type: 'PLACE_RING',
+          playerId: state.currentPlayer,
+          position,
+          count,
+        }).valid
+    );
+  }
 
-    if (state.gameStatus !== 'active') {
-      return false;
-    }
+  public canAdjustPlacement(pos: Position): boolean {
+    const edit = this.editablePlacement;
+    const state = this.gameState;
+    return (
+      !!edit &&
+      state.gameStatus === 'active' &&
+      state.currentPhase === 'movement' &&
+      edit.key === positionToString(pos) &&
+      state.currentPlayer === edit.before.currentPlayer &&
+      state.moveHistory.length === edit.before.moveHistory.length + 1 &&
+      state.moveHistory[state.moveHistory.length - 1]?.type === 'place_ring'
+    );
+  }
 
-    if (state.currentPhase !== 'ring_placement') {
-      return false;
-    }
-
-    const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
-    if (!player || player.ringsInHand <= 0) {
-      return false;
-    }
-
-    const count = Math.max(1, requestedCount);
-
-    // Delegate legality (including caps + no-dead-placement) to the canonical
-    // PlacementAggregate validator so sandbox semantics stay aligned with the
-    // shared rules engine and backend RuleEngine.
+  private async placeForHuman(
+    before: GameState,
+    position: Position,
+    count: number,
+    amend: boolean
+  ): Promise<boolean> {
     const action: PlaceRingAction = {
       type: 'PLACE_RING',
-      playerId: state.currentPlayer,
+      playerId: before.currentPlayer,
       position,
       count,
     };
-    const validation = validatePlacementAggregate(state, action);
-
-    if (!validation.valid) {
-      return false;
-    }
-
-    const beforeState = state;
+    if (!validatePlacementAggregate(before, action).valid) return false;
     const key = positionToString(position);
-
-    const placementMove: Move = {
-      id: '',
+    const move: Move = {
       type: 'place_ring',
-      player: state.currentPlayer,
-      from: undefined,
+      id: '',
+      player: before.currentPlayer,
       to: position,
       placementCount: count,
+      placedOnStack: before.board.stacks.has(key),
       timestamp: new Date(),
       thinkTime: 0,
-      moveNumber: beforeState.moveHistory.length + 1,
-    } as Move;
-
-    const outcome = applyPlacementMoveAggregate(beforeState, placementMove);
-
-    if (hashGameState(outcome.nextState) === hashGameState(beforeState)) {
-      return false;
-    }
-
-    this.gameState = {
-      ...outcome.nextState,
-      currentPhase: 'movement',
+      moveNumber: before.moveHistory.length + 1,
     };
-
-    this._hasPlacedThisTurn = true;
-    this._mustMoveFromStackKey = key;
-    this._selectedStackKey = key;
-
-    // Process automatic post-placement consequences (lines, territory, victory)
-    // using the same helpers as the movement pipeline so placement-only turns
-    // share the canonical processing order.
-    await this.processLinesForCurrentPlayer();
-    if (this.gameState.currentPhase === 'line_processing') {
-      return true;
+    // Reapply from the unmodified pre-placement state. The adapter records one
+    // action and advances to movement, regardless of the number of clicks.
+    const previous = this.gameState;
+    if (amend) this.gameState = before;
+    let changed = false;
+    try {
+      changed = await this.applyCanonicalMoveInternal(move);
+    } finally {
+      if (!changed) this.gameState = previous;
     }
-
-    await this.processDisconnectedRegionsForCurrentPlayer();
-    if (this.gameState.currentPhase === 'territory_processing') {
-      return true;
-    }
-
-    this.checkAndApplyVictory();
-
+    if (!changed) return false;
+    this._ringsPlacedThisTurn = count;
+    if (amend) this._stateSnapshots.pop();
+    this.recordHistorySnapshotsOnly(before);
     return true;
   }
 
@@ -3841,6 +3806,44 @@ export class ClientSandboxEngine {
     });
   }
 
+  private static readonly supportedTypes: readonly Move['type'][] = [
+    'place_ring',
+    'skip_placement',
+    'move_stack',
+    'recovery_slide',
+    'skip_recovery',
+    'overtaking_capture',
+    'continue_capture_segment',
+    'skip_capture',
+    'process_line',
+    'choose_line_option',
+    'choose_territory_option',
+    'eliminate_rings_from_stack',
+    // Legacy replay compatibility
+    'line_formation',
+    'territory_claim',
+    // Forced-elimination phase moves (canonical 7th phase). These are emitted
+    // by the shared orchestrator for players who are blocked with stacks but
+    // have no legal placement/movement/capture actions.
+    'forced_elimination',
+    // Meta-move: pie rule (swap colours after Player 1's first turn).
+    // Handled by the shared orchestrator via validateSwapSidesMove/applySwapSidesIdentitySwap.
+    'swap_sides',
+    // Meta-move: skip remaining territory region decisions and advance turn.
+    // Handled by the shared orchestrator which skips territory processing
+    // when it detects this move type.
+    'skip_territory_processing',
+    // No-op actions: emitted when a player has no legal actions in a phase
+    // (e.g., 0 rings in hand during ring_placement, no stacks during movement).
+    // These advance the phase without changing board state.
+    'no_placement_action',
+    'no_movement_action',
+    // RR-FIX-2025-12-13: Line/territory no-action moves emitted when the AI
+    // is in line_processing or territory_processing with no interactive moves.
+    'no_line_action',
+    'no_territory_action',
+  ];
+
   /**
    * Test-only helper: apply a backend-style Move into the sandbox engine.
    *
@@ -3856,44 +3859,8 @@ export class ClientSandboxEngine {
 
     const beforeStateForHistory = this.getGameState();
 
-    const supportedTypes: Move['type'][] = [
-      'place_ring',
-      'skip_placement',
-      'move_stack',
-      'overtaking_capture',
-      'continue_capture_segment',
-      'skip_capture',
-      'process_line',
-      'choose_line_option',
-      'choose_territory_option',
-      'eliminate_rings_from_stack',
-      // Legacy replay compatibility
-      'line_formation',
-      'territory_claim',
-      // Forced-elimination phase moves (canonical 7th phase). These are emitted
-      // by the shared orchestrator for players who are blocked with stacks but
-      // have no legal placement/movement/capture actions.
-      'forced_elimination',
-      // Meta-move: pie rule (swap colours after Player 1's first turn).
-      // Handled by the shared orchestrator via validateSwapSidesMove/applySwapSidesIdentitySwap.
-      'swap_sides',
-      // Meta-move: skip remaining territory region decisions and advance turn.
-      // Handled by the shared orchestrator which skips territory processing
-      // when it detects this move type.
-      'skip_territory_processing',
-      // No-op actions: emitted when a player has no legal actions in a phase
-      // (e.g., 0 rings in hand during ring_placement, no stacks during movement).
-      // These advance the phase without changing board state.
-      'no_placement_action',
-      'no_movement_action',
-      // RR-FIX-2025-12-13: Line/territory no-action moves emitted when the AI
-      // is in line_processing or territory_processing with no interactive moves.
-      'no_line_action',
-      'no_territory_action',
-    ];
-
     const canonicalType = normalizeMoveType(move.type);
-    if (!supportedTypes.includes(canonicalType)) {
+    if (!ClientSandboxEngine.supportedTypes.includes(canonicalType)) {
       throw new Error(`ClientSandboxEngine.applyCanonicalMove: unsupported move type ${move.type}`);
     }
 
@@ -3917,7 +3884,10 @@ export class ClientSandboxEngine {
         (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment')
       ) {
         // Check for pending territory regions before advancing
-        const disconnected = findDisconnectedRegionsOnBoard(this.gameState.board);
+        const disconnected = findDisconnectedRegionsOnBoard(
+          this.gameState.board,
+          this.gameState.currentPlayer
+        );
         const eligible = disconnected.filter((region) =>
           this.canProcessDisconnectedRegion(region.spaces, move.player, this.gameState.board)
         );
@@ -3971,36 +3941,8 @@ export class ClientSandboxEngine {
       return;
     }
 
-    const supportedTypes: Move['type'][] = [
-      'place_ring',
-      'skip_placement',
-      'move_stack',
-      'overtaking_capture',
-      'continue_capture_segment',
-      'skip_capture',
-      'process_line',
-      'choose_line_option',
-      'choose_territory_option',
-      'eliminate_rings_from_stack',
-      // Forced-elimination phase moves (canonical 7th phase). These appear in
-      // canonical replay streams for blocked players and must be accepted by
-      // the sandbox replayer so TS↔Python parity holds.
-      'forced_elimination',
-      // Meta-move: pie rule (swap colours after Player 1's first turn).
-      // The shared orchestrator validates and applies this move.
-      'swap_sides',
-      // RR-CANON-R075 no-op markers: record that a phase was visited but
-      // no action was possible. These are generated by Python's GameEngine
-      // when a phase has no available actions. During replay they are
-      // applied as history-only entries that don't modify board state.
-      'no_territory_action',
-      'no_line_action',
-      'no_placement_action',
-      'no_movement_action',
-    ];
-
     const canonicalType = normalizeMoveType(move.type);
-    if (!supportedTypes.includes(canonicalType)) {
+    if (!ClientSandboxEngine.supportedTypes.includes(canonicalType)) {
       throw new Error(
         `ClientSandboxEngine.applyCanonicalMoveForReplay: unsupported move type ${move.type}`
       );
@@ -4089,7 +4031,10 @@ export class ClientSandboxEngine {
         this.gameState.currentPhase === 'territory_processing' &&
         (move.type === 'overtaking_capture' || move.type === 'continue_capture_segment')
       ) {
-        const disconnected = findDisconnectedRegionsOnBoard(this.gameState.board);
+        const disconnected = findDisconnectedRegionsOnBoard(
+          this.gameState.board,
+          this.gameState.currentPlayer
+        );
         const eligible = disconnected.filter((region) =>
           this.canProcessDisconnectedRegion(region.spaces, move.player, this.gameState.board)
         );
@@ -4526,7 +4471,10 @@ export class ClientSandboxEngine {
 
       if (this.gameState.currentPhase === 'territory_processing') {
         // Check if there are pending territory regions to process
-        const regions = findDisconnectedRegionsOnBoard(this.gameState.board);
+        const regions = findDisconnectedRegionsOnBoard(
+          this.gameState.board,
+          this.gameState.currentPlayer
+        );
         const eligible = regions.filter((region) =>
           this.canProcessDisconnectedRegion(
             region.spaces,
@@ -4647,7 +4595,10 @@ export class ClientSandboxEngine {
       let hasPendingLines = false;
 
       if (this.gameState.currentPhase === 'territory_processing') {
-        const regions = findDisconnectedRegionsOnBoard(this.gameState.board);
+        const regions = findDisconnectedRegionsOnBoard(
+          this.gameState.board,
+          this.gameState.currentPlayer
+        );
         const eligible = regions.filter((region) =>
           this.canProcessDisconnectedRegion(
             region.spaces,
@@ -4695,7 +4646,7 @@ export class ClientSandboxEngine {
    */
   private async autoResolveOneTerritoryRegionForReplay(): Promise<boolean> {
     const state = this.gameState;
-    const regions = findDisconnectedRegionsOnBoard(state.board);
+    const regions = findDisconnectedRegionsOnBoard(state.board, state.currentPlayer);
     const eligible = regions.filter((region) =>
       this.canProcessDisconnectedRegion(region.spaces, state.currentPlayer, state.board)
     );

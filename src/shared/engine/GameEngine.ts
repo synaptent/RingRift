@@ -100,6 +100,18 @@ export class GameEngine {
   }
 
   private validateAction(action: GameAction): ValidationResult {
+    if (
+      this.state.currentPhase === 'movement' &&
+      this.state.mustMoveFromStackKey &&
+      (action.type === 'MOVE_STACK' || action.type === 'OVERTAKING_CAPTURE') &&
+      positionToString(action.from) !== this.state.mustMoveFromStackKey
+    ) {
+      return {
+        valid: false,
+        code: 'MOVEMENT_MUST_MOVE_FROM_STACK',
+        reason: 'Move the stack that received the placement',
+      };
+    }
     switch (action.type) {
       case 'PLACE_RING':
         return validatePlacement(this.state, action as PlaceRingAction);
@@ -159,7 +171,13 @@ export class GameEngine {
 
     // Example: After placement, go to movement
     if (action.type === 'PLACE_RING' || action.type === 'SKIP_PLACEMENT') {
-      this.state = mutatePhaseChange(this.state, 'movement');
+      this.state = {
+        ...mutatePhaseChange(this.state, 'movement'),
+        mustMoveFromStackKey:
+          action.type === 'PLACE_RING' ? positionToString(action.position) : undefined,
+      };
+    } else if (action.type === 'MOVE_STACK' || action.type === 'OVERTAKING_CAPTURE') {
+      this.state = { ...this.state, mustMoveFromStackKey: undefined };
     }
 
     // Example: After movement, end turn (unless lines formed)

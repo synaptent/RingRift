@@ -28,8 +28,8 @@ class LineGenerator(Generator):
     Enumerates canonical line-processing **decision** moves for a player.
 
     Per RR-CANON-R076, this returns **only interactive moves**:
-    - One PROCESS_LINE move per player-owned line
-    - CHOOSE_LINE_OPTION moves encoding collapse-all and minimum-collapse
+    - One PROCESS_LINE move per exact-length line
+    - For longer lines, CHOOSE_LINE_OPTION for collapse-all and each minimum segment
 
     It does NOT fabricate NO_LINE_ACTION bookkeeping moves. When the
     player has no lines to process, generate() returns an empty list
@@ -81,7 +81,7 @@ class LineGenerator(Generator):
                         eliminationContext="line",
                         timestamp=state.last_move_at,
                         thinkTime=0,
-                        moveNumber=len(state.move_history),
+                        moveNumber=len(state.move_history) + 1,
                     )
                 )
 
@@ -94,9 +94,9 @@ class LineGenerator(Generator):
     ) -> list[Move]:
         """Enumerate line decision moves (PROCESS_LINE and CHOOSE_LINE_OPTION).
 
-        This mirrors TS enumerateChooseLineRewardMoves semantics:
+        This mirrors TS enumerateLineDecisionMoves semantics:
         - If line_len < required_len: no choose-line-option moves
-        - If line_len == required_len: single collapse-all move
+        - If line_len == required_len: single PROCESS_LINE move
         - If line_len > required_len: collapse-all + minimum-collapse variants
         """
         num_players = len(state.players)
@@ -117,34 +117,20 @@ class LineGenerator(Generator):
             line_key = first_pos.to_key()
 
             # PROCESS_LINE decision for this line
-            moves.append(
-                Move(
-                    id=f"process-line-{idx}-{line_key}",
-                    type=MoveType.PROCESS_LINE,
-                    player=player,
-                    to=first_pos,
-                    formedLines=(line,),
-                    timestamp=state.last_move_at,
-                    thinkTime=0,
-                    moveNumber=move_number,
-                )
-            )
-
-            # CHOOSE_LINE_OPTION moves for lines that meet threshold
             line_len = len(line.positions)
             if line_len < required_len:
                 continue
 
-            # Exact-length line: single collapse-all variant
+            # The older PROCESS_LINE spelling for collapse-all on a long
+            # line remains readable, but cannot be an extra search action.
             if line_len == required_len:
                 moves.append(
                     Move(
-                        id=f"choose-line-option-{idx}-{line_key}-all",
-                        type=MoveType.CHOOSE_LINE_OPTION,
+                        id=f"process-line-{idx}-{line_key}",
+                        type=MoveType.PROCESS_LINE,
                         player=player,
                         to=first_pos,
                         formedLines=(line,),
-                        collapsedMarkers=tuple(line.positions),
                         timestamp=state.last_move_at,
                         thinkTime=0,
                         moveNumber=move_number,

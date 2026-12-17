@@ -37,9 +37,7 @@ export function mutateProcessTerritory(
   let territoryGain = 0;
 
   // 1. Determine border markers for this region
-  const borderMarkers = getBorderMarkerPositionsForRegion(newState.board, region.spaces, {
-    mode: 'rust_aligned',
-  });
+  const borderMarkers = getBorderMarkerPositionsForRegion(newState.board, region.spaces);
   const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
 
   // 2. Process each space in the region

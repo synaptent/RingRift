@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
@@ -69,6 +68,7 @@ jest.mock('../../src/client/components/GameHUD', () => {
   return {
     __esModule: true,
     GameHUD: GameHUDMock,
+    PlayerClockRow: jest.requireActual('../../src/client/components/GameHUD').PlayerClockRow,
     VictoryConditionsPanel: VictoryConditionsPanelMock,
   };
 });

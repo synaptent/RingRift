@@ -1,6 +1,8 @@
+import json
 import os
 import sys
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +26,7 @@ from app.models import (
     TimeControl,
 )
 from app.rules.default_engine import DefaultRulesEngine
+from app.rules.serialization import TestVector as Vector
 
 
 def _make_swap_enabled_state() -> GameState:
@@ -39,7 +42,7 @@ def _make_swap_enabled_state() -> GameState:
             isReady=True,
             timeRemaining=600,
             aiDifficulty=None,
-            ringsInHand=20,
+            ringsInHand=18,
             eliminatedRings=0,
             territorySpaces=0,
         ),
@@ -51,7 +54,7 @@ def _make_swap_enabled_state() -> GameState:
             isReady=True,
             timeRemaining=600,
             aiDifficulty=None,
-            ringsInHand=20,
+            ringsInHand=18,
             eliminatedRings=0,
             territorySpaces=0,
         ),
@@ -72,9 +75,9 @@ def _make_swap_enabled_state() -> GameState:
         lastMoveAt=now,
         isRated=False,
         maxPlayers=2,
-        totalRingsInPlay=40,
+        totalRingsInPlay=36,
         totalRingsEliminated=0,
-        victoryThreshold=21,
+        victoryThreshold=18,
         territoryVictoryThreshold=33,
         chainCaptureState=None,
         mustMoveFromStackKey=None,
@@ -113,10 +116,24 @@ def _dummy_move(
     )
 
 
+def _finish_opening(state: GameState) -> GameState:
+    """Complete P1's turn with explicit decisions before P2 may swap."""
+    step = next(m for m in GameEngine.get_valid_moves(state, 1) if m.type == MoveType.MOVE_STACK)
+    state = GameEngine.apply_move(state, step)
+    for kind in (MoveType.NO_LINE_ACTION, MoveType.NO_TERRITORY_ACTION):
+        assert not GameEngine.get_valid_moves(state, 1)
+        state = GameEngine.apply_move(state, _dummy_move(
+            move_type=kind, player=1, move_number=len(state.move_history) + 1, ts=state.last_move_at
+        ))
+    assert state.current_player == 2
+    assert state.current_phase == GamePhase.RING_PLACEMENT
+    return state
+
+
 def test_swap_rule_offered_exactly_once_for_player_two_after_p1_first_move() -> None:
     """
     GameEngine.get_valid_moves should surface a single SWAP_SIDES move for
-    Player 2 immediately after Player 1's first non-swap move, and never
+    Player 2 immediately after Player 1's first completed turn, and never
     before or after that window.
     """
     state = _make_swap_enabled_state()
@@ -137,14 +154,7 @@ def test_swap_rule_offered_exactly_once_for_player_two_after_p1_first_move() -> 
 
     state_after_p1 = GameEngine.apply_move(state, p1_placement)
 
-    # Synthesise the start of Player 2's interactive turn by updating
-    # current_player while preserving board + history. This mirrors the
-    # TS backend context in which the pie rule is offered.
-    state_for_p2_turn = state_after_p1.model_copy(
-        update={"current_player": 2}
-    )
-
-    # Immediately after P1's first move, P2 should see exactly one SWAP_SIDES move.
+    state_for_p2_turn = _finish_opening(state_after_p1)
     p2_moves_after_p1 = GameEngine.get_valid_moves(state_for_p2_turn, 2)
     assert _count_swap_sides(p2_moves_after_p1) == 1
 
@@ -191,7 +201,7 @@ def test_default_rules_engine_apply_swap_sides_swaps_identities_not_stats() -> N
     assert p1_placement is not None, "Expected at least one PLACE_RING move for P1"
 
     state_after_p1 = GameEngine.apply_move(base_state, p1_placement)
-    state_for_p2_turn = state_after_p1.model_copy(update={"current_player": 2})
+    state_for_p2_turn = _finish_opening(state_after_p1)
     p2_moves = GameEngine.get_valid_moves(state_for_p2_turn, 2)
 
     swap_move = next(
@@ -260,7 +270,7 @@ def test_swap_sides_not_offered_again_after_swap_is_applied() -> None:
     assert p1_placement is not None
     state_after_p1 = GameEngine.apply_move(state, p1_placement)
 
-    state_for_p2_turn = state_after_p1.model_copy(update={"current_player": 2})
+    state_for_p2_turn = _finish_opening(state_after_p1)
     p2_moves = GameEngine.get_valid_moves(state_for_p2_turn, 2)
     swap_move = next((m for m in p2_moves if m.type == MoveType.SWAP_SIDES), None)
     assert swap_move is not None
@@ -287,7 +297,7 @@ def test_swap_sides_cache_key_respects_rules_options_swap_rule_enabled() -> None
     assert p1_placement is not None
     state_after_p1 = GameEngine.apply_move(state, p1_placement)
 
-    state_for_p2_turn = state_after_p1.model_copy(update={"current_player": 2})
+    state_for_p2_turn = _finish_opening(state_after_p1)
     p2_moves_enabled = GameEngine.get_valid_moves(state_for_p2_turn, 2)
     assert _count_swap_sides(p2_moves_enabled) == 1
 
@@ -340,3 +350,47 @@ def test_swap_sides_cache_key_accounts_for_p2_non_swap_move_presence() -> None:
     )
     moves_not_swap_eligible = GameEngine.get_valid_moves(not_swap_eligible, 2)
     assert _count_swap_sides(moves_not_swap_eligible) == 0
+
+
+@pytest.mark.parametrize("phase", [GamePhase.MOVEMENT, GamePhase.CAPTURE, GamePhase.CHAIN_CAPTURE])
+def test_swap_may_not_interrupt_a_turn(phase):
+    vector = _opening_vector("meta_moves.vectors.json")
+    state = vector.input_state.model_copy(update={"current_phase": phase})
+    assert not _contains_swap_sides(GameEngine.get_valid_moves(state, 2))
+    with pytest.raises(ValueError, match="swap_sides"):
+        GameEngine.apply_move(state, vector.input_move)
+
+
+def _opening_vector(filename: str) -> Vector:
+    root = Path(__file__).resolve().parents[2] / "tests/fixtures/contract-vectors/v2"
+    return Vector(json.loads((root / filename).read_text())["vectors"][0])
+
+
+def test_swap_after_replaying_the_shared_opening():
+    vector = _opening_vector("meta_moves.vectors.json")
+    state = _make_swap_enabled_state()
+    for move in vector.input_state.move_history:
+        state = GameEngine.apply_move(state, move)
+    assert state.current_phase == GamePhase.RING_PLACEMENT
+    assert state.current_player == 2
+    assert state.board.stacks == vector.input_state.board.stacks
+    assert set(state.board.markers) == set(vector.input_state.board.markers)
+    swap = vector.input_move
+    after = GameEngine.apply_move(state, swap)
+    assert [p.id for p in after.players] == ["p2", "p1"]
+    assert after.current_player == 2
+    assert _contains_swap_sides(GameEngine.get_valid_moves(state, 2))
+    ended = state.model_copy(update={"game_status": GameStatus.COMPLETED})
+    assert not GameEngine.get_valid_moves(ended, 2)
+    for invalid in (
+        ended,
+        _opening_vector("rejected_swap.reference.json").input_state,
+        after,
+        state.model_copy(update={"rules_options": {"swapRuleEnabled": False}}),
+        state.model_copy(update={"move_history": []}),
+        state.model_copy(update={"players": [*state.players, state.players[1].model_copy(update={"player_number": 3})]}),
+        GameEngine.apply_move(state, next(m for m in GameEngine.get_valid_moves(state, 2)
+                                          if m.type == MoveType.PLACE_RING)),
+    ):
+        with pytest.raises(ValueError, match="swap_sides"):
+            GameEngine.apply_move(invalid, swap, trace_mode=True)

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "2026-07-17",
+  "as_of": "2026-12-15",
   "purpose": "Machine-readable boundary between the supported RingRift AI/training surface and historical, diagnostic, or experimental tooling. This keeps outside review focused on code paths that are current and defended by tests.",
   "supported_ai_surfaces": [
     {
@@ -53,6 +53,18 @@
     }
   ],
   "experimental_or_diagnostic_surfaces": [
+    {
+      "path": "ai-service/scripts/check_playable_ladder.py",
+      "role": "Local readiness and legal-opening diagnostic. Availability and strength are separate."
+    },
+    {
+      "path": "ai-service/scripts/qualify_search.py",
+      "role": "Private paired search comparisons with experimental checkpoints, excluded from training and promotion."
+    },
+    {
+      "path": "ai-service/app/evaluation/search_pairs.py",
+      "role": "Validates experimental search traces in Python. Independent TypeScript replay is still required."
+    },
     {
       "path": "ai-service/scripts/experiments",
       "role": "Active experiments and prototypes. Not public proof-path code unless promoted into the supported surface."

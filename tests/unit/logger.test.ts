@@ -8,7 +8,6 @@ import {
   redactEmail,
   maskSensitiveData,
   maskHeaders,
-  requestContextStorage,
   runWithContext,
   getRequestContext,
   RequestContext,
@@ -47,6 +46,20 @@ describe('Logger Utilities', () => {
   });
 
   describe('maskSensitiveData', () => {
+    it('removes invitation codes in response objects, request URLs and referrers', () => {
+      const masked = maskSensitiveData({
+        data: { inviteCode: 'u_8-EfXz' },
+        path: '/api/games/invite/u_8-EfXz/join',
+        headers: { referer: 'https://example.org/join/u_8-EfXz' },
+        nested: ['/invite/u_8-EfXz?mode=1'],
+      });
+      expect(JSON.stringify(masked)).not.toContain('u_8-EfXz');
+      expect(masked).toMatchObject({
+        path: '/api/games/invite/:code/join',
+        headers: { referer: 'https://example.org/join/:code' },
+      });
+    });
+
     it('should mask password fields', () => {
       const data = { password: 'secret123', username: 'john' };
       const masked = maskSensitiveData(data) as Record<string, unknown>;
@@ -308,6 +321,31 @@ describe('Logger Utilities', () => {
       expect(typeof logger.warn).toBe('function');
       expect(typeof logger.error).toBe('function');
       expect(typeof logger.debug).toBe('function');
+    });
+
+    it('keeps the Winston level while redacting invitation paths on every transport', () => {
+      expect(logger.transports.length).toBeGreaterThan(0);
+      for (const transport of logger.transports) {
+        const format = transport.format;
+        if (!format) throw new Error('Missing transport format');
+        const result = format.transform(
+          {
+            level: 'info',
+            [Symbol.for('level')]: 'info',
+            message: 'GET /invite/opaque-secret/join',
+            path: '/join/opaque-secret',
+            [Symbol.for('message')]: 'raw-opaque-secret',
+            [Symbol.for('splat')]: ['raw-opaque-secret'],
+          },
+          format.options
+        );
+        if (typeof result === 'boolean') throw new Error('Log unexpectedly dropped');
+        expect(result[Symbol.for('level')]).toBe('info');
+        const line = String(result[Symbol.for('message')]);
+        expect(line).toContain('/invite/:code/join');
+        expect(line).not.toContain('opaque-secret');
+        expect(result[Symbol.for('splat')]).toBeUndefined();
+      }
     });
 
     it('should not throw when logging', () => {

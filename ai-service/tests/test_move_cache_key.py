@@ -27,7 +27,8 @@ def _make_state(
     chain_capture_state: ChainCaptureState | None = None,
     current_phase: GamePhase = GamePhase.RING_PLACEMENT,
 ) -> GameState:
-    now = datetime.now()
+    # Keep all non-target key fields equal across independent states.
+    now = datetime(2026, 1, 1)
     board = BoardState(type=board_type, size=board_size)
     players = [
         Player(
@@ -230,3 +231,112 @@ def test_move_cache_bypasses_territory_phase_due_to_turn_context() -> None:
     cache_moves(with_recovery, 1, ["m"])
     assert get_cached_moves(with_recovery, 1) is None
     assert get_cached_moves(without_recovery, 1) is None
+
+def _colliding_walks():
+    # Distinct stacks with the same piece counts collide in slot 909639
+    # of the current Zobrist table. Both stacks have legal landings.
+    from app.core.zobrist import ZobristHash
+    from app.models import RingStack
+    from app.training.initial_state import create_initial_state
+
+    states = []
+    for at, rings, cap in (
+        (Position(x=11, y=8), [2, 1, 1, 1], 3),
+        (Position(x=16, y=14), [1, 1, 2, 1], 1),
+    ):
+        state = create_initial_state(BoardType.SQUARE19)
+        state.current_phase = GamePhase.MOVEMENT
+        state.players[0].rings_in_hand -= 3
+        state.players[1].rings_in_hand -= 1
+        state.board.stacks[at.to_key()] = RingStack(
+            position=at, rings=rings, stackHeight=len(rings), capHeight=cap, controllingPlayer=1,
+        )
+        state.zobrist_hash = ZobristHash().compute_initial_hash(state)
+        states.append(state)
+    b = states[1]
+    b.id = states[0].id
+    b.last_move_at = states[0].last_move_at
+    return states
+
+
+def test_move_cache_checks_the_board_on_a_zobrist_collision():
+    from app.game_engine import GameEngine
+
+    a, b = _colliding_walks()
+    assert a.zobrist_hash == b.zobrist_hash
+    GameEngine.clear_cache()
+    assert {m.from_pos.to_key() for m in GameEngine.get_valid_moves(a, 1)} == {"11,8"}
+    assert {m.from_pos.to_key() for m in GameEngine.get_valid_moves(b, 1)} == {"16,14"}
+    assert {m.from_pos.to_key() for m in GameEngine.get_valid_moves(a, 1)} == {"11,8"}
+
+
+def test_cache_owned_choices_survive_ordering_and_filtering():
+    from app.ai.move_cache import MoveCache
+
+    state = _make_state()
+    supplied = ["a", "b", "c"]
+    cache = MoveCache(2)
+    cache.put(state, 1, supplied)
+    supplied.pop()
+    assert cache.get(state, 1) == ["a", "b", "c"]
+    cache.get(state, 1).reverse()
+    assert cache.get(state, 1) == ["a", "b", "c"]
+
+
+def test_zero_capacity_disables_move_cache():
+    from app.ai.move_cache import MoveCache
+
+    cache = MoveCache(0)
+    state = _make_state()
+    cache.put(state, 1, ["one"])
+    assert cache.get(state, 1) is None
+    assert cache.stats()["size"] == 0
+
+
+def test_refresh_at_capacity_preserves_other_entries():
+    from app.ai.move_cache import MoveCache
+
+    a = _make_state(must_move_from_stack_key="0,0")
+    b = _make_state(must_move_from_stack_key="1,1")
+    cache = MoveCache(2)
+    cache.put(a, 1, ["a"])
+    cache.put(b, 1, ["b"])
+    cache.put(b, 1, ["refreshed"])
+    assert cache.get(a, 1) == ["a"]
+    assert cache.get(b, 1) == ["refreshed"]
+
+
+def test_cached_choices_never_bypass_the_heuristic_rules_adapter(monkeypatch):
+    from app.ai.heuristic_ai import HeuristicAI
+    from app.game_engine import GameEngine
+    from app.models import AIConfig
+
+    state = _make_state()
+    interactive = GameEngine.get_valid_moves(state, 1)
+    assert len(interactive) > 1
+    ai = HeuristicAI(1, AIConfig(difficulty=2, randomness=1.0, rng_seed=20))
+    monkeypatch.setattr(ai, "get_valid_moves", lambda _: [])
+    assert ai.select_move(state) is None
+
+
+def test_cache_never_lends_a_move_timestamp_to_another_request():
+    from app.ai.move_cache import MoveCache
+
+    state = _make_state()
+    cache = MoveCache()
+    cache.put(state, 1, ["original"])
+    later = state.model_copy(update={"last_move_at": datetime(2026, 1, 2)})
+    assert cache.get(later, 1) is None
+    assert cache.get(state.model_copy(update={"id": "unrelated"}), 1) is None
+    assert cache.get(state, 1) == ["original"]
+
+
+def test_same_collision_does_not_reuse_another_stacks_search_value():
+    from app.ai.tt_key import tt_key
+    from app.rules.mutable_state import MutableGameState
+
+    a, b = _colliding_walks()
+    h = a.zobrist_hash
+    assert tt_key(a, h) != tt_key(b, h)
+    assert tt_key(MutableGameState.from_immutable(a), h) == tt_key(a, h)
+    assert tt_key(MutableGameState.from_immutable(b), h) == tt_key(b, h)

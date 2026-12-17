@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
@@ -15,7 +14,7 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
     global.fetch = originalFetch;
   });
 
-  it('normalizes forced_elimination moves to eliminate_rings_from_stack in selfPlayMeta.moves', async () => {
+  it('preserves a dedicated forced_elimination in selfPlayMeta.moves', async () => {
     const databasesResponse = {
       success: true,
       databases: [
@@ -115,7 +114,7 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
       },
     };
 
-    const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.startsWith('/api/selfplay/databases')) {
         return { ok: true, status: 200, json: async () => databasesResponse } as any;
@@ -132,7 +131,7 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (global as any).fetch = fetchMock;
 
-    const handleSelectGame = jest.fn<(scenario: LoadableScenario) => void>();
+    const handleSelectGame = jest.fn<void, [LoadableScenario]>();
 
     render(
       <SelfPlayBrowser isOpen={true} onClose={() => undefined} onSelectGame={handleSelectGame} />
@@ -153,7 +152,7 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
 
     const [first, second] = moves!;
     expect(first.type).toBe('place_ring');
-    expect(second.type).toBe('eliminate_rings_from_stack');
+    expect(second.type).toBe('forced_elimination');
     expect(second.to).toEqual(forcedMove.to);
     expect(first.timestamp).toBeInstanceOf(Date);
     expect(second.timestamp).toBeInstanceOf(Date);

@@ -17,7 +17,9 @@ state+action scenarios and assert full rules parity.
 """
 
 import glob
+import hashlib
 import json
+from pathlib import Path
 import os
 import sys
 from datetime import datetime
@@ -59,6 +61,73 @@ RULES_PARITY_V1_DIR = os.path.join(RULES_PARITY_BASE_DIR, "v1")
 RULES_PARITY_V2_DIR = os.path.join(RULES_PARITY_BASE_DIR, "v2")
 
 
+def _current_turn_input(filename: str) -> dict:
+    """Bind raw historic inputs to processTurn instead of the old action adapter.
+
+    The v1/v2 files and their original expectations remain unchanged. Jest
+    checks the companion reference against the live TypeScript implementation.
+    """
+    path = Path(filename)
+    raw = path.read_bytes()
+    references = json.loads((Path(RULES_PARITY_BASE_DIR) / "turn-orchestrator.json").read_text())
+    ref = references["historical"][f"{path.parent.name}/{path.name}"]
+    assert hashlib.sha256(raw).hexdigest() == ref["sha256"], path.name
+    data = json.loads(raw)
+    steps = data.get("steps", [data])
+    assert len(steps) == len(ref["steps"]) > 0
+    for step, expected in zip(steps, ref["steps"], strict=True):
+        assert not step.get("skip"), path.name
+        step["expected"] = expected
+    return data
+
+
+def _assert_turn(state: GameState, expected: dict) -> None:
+    assert state.current_phase.value == expected["currentPhase"]
+    assert state.current_player == expected["currentPlayer"]
+    assert state.game_status.value == expected["gameStatus"]
+    assert state.winner == expected["winner"]
+    assert state.must_move_from_stack_key == expected["mustMove"]
+    chain = state.chain_capture_state
+    assert (chain.current_position.to_key() if chain else None) == expected["chain"]
+    assert state.pending_line_reward_elimination == expected["linePayment"]
+
+
+def test_all_single_action_contracts_through_rules_http():
+    """Full hash, phase, actor, outcome and obligations on the real response."""
+    from fastapi.encoders import jsonable_encoder
+
+    from app.rules.serialization import ContractVector
+
+    base = Path(RULES_PARITY_BASE_DIR)
+    inputs = base.parent / "contract-vectors" / "v2"
+    refs = json.loads((base / "turn-orchestrator.json").read_text())["contracts"]
+    assert sorted(refs) == sorted(f.name for f in inputs.glob("*.vectors.json"))
+    client = TestClient(app)
+    checked = 0
+    for name, source in refs.items():
+        raw = (inputs / name).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == source["sha256"], name
+        vectors = [v for v in json.loads(raw)["vectors"] if v["input"].get("move")]
+        assert sorted(v["id"] for v in vectors) == sorted(source["actions"])
+        for vector in vectors:
+            record = ContractVector(vector)
+            ref = source["actions"][record.id]
+            assert ref["tsValid"], record.id
+            response = client.post("/rules/evaluate_move", json=jsonable_encoder({
+                "game_state": record.input_state,
+                "move": record.input_move,
+            }, by_alias=True))
+            assert response.status_code == 200, record.id
+            body = response.json()
+            assert body["valid"], record.id
+            expected = ref["tsNext"]
+            assert body["state_hash"] == expected["stateHash"], record.id
+            assert body["s_invariant"] == expected["S"], record.id
+            _assert_turn(GameState(**body["next_state"]), expected)
+            checked += 1
+    assert checked >= 159
+
+
 def _convert_ts_state_to_python(state_dict: dict) -> dict:
     """Convert TS GameState JSON to Python representation.
 
@@ -82,41 +151,6 @@ def _convert_ts_state_to_python(state_dict: dict) -> dict:
                 stack["rings"] = list(reversed(stack["rings"]))
 
     return result
-
-
-def _normalise_hash_for_ts_comparison(raw_hash: str) -> str:
-    """Normalise Python/TS hashes before comparison.
-
-    Normalisation steps:
-
-    1. Strip Python-only ``:must_move=<posKey>`` suffix injected by
-       BoardManager.hash_game_state when ``must_move_from_stack_key`` is set.
-    2. Drop the leading ``currentPlayer:phase:gameStatus`` meta segment so
-       that hash comparisons focus on player/board geometry rather than
-       subtle phase/turn bookkeeping differences between hosts.
-
-    The remaining segments (players meta, stacks, markers, collapsedSpaces)
-    must still match exactly for parity to hold.
-    """
-    base = raw_hash
-
-    # Step 1: strip :must_move=... extension when present.
-    marker = ":must_move="
-    idx = base.find(marker)
-    if idx != -1:
-        rest = base[idx + len(marker):]
-        sep = rest.find("#")
-        if sep == -1:
-            base = base[:idx]
-        else:
-            base = base[:idx] + rest[sep:]
-
-    # Step 2: drop the leading meta segment up to the first '#'.
-    parts = base.split("#", 1)
-    if len(parts) == 2:
-        # Keep everything after the first '#'
-        return parts[1]
-    return base
 
 
 @pytest.mark.skipif(
@@ -183,8 +217,7 @@ def test_state_action_parity(fixture_path: str) -> None:
     3. Assert validation matches expected.tsValid.
     4. If valid, apply move and assert outcome parity (stateHash, S-invariant).
     """
-    with open(fixture_path, encoding="utf-8") as f:
-        payload = json.load(f)
+    payload = _current_turn_input(fixture_path)
 
     state_dict = payload["state"]
     move_dict = payload["move"]
@@ -204,35 +237,14 @@ def test_state_action_parity(fixture_path: str) -> None:
 
     # If valid, verify outcome parity
     if ts_valid:
-        ts_next = expected.get("tsNext")
-        if ts_next:
-            from app.board_manager import BoardManager
-            from app.game_engine import GameEngine
+        from app.board_manager import BoardManager
+        from app.game_engine import GameEngine
 
-            next_state = GameEngine.apply_move(state, move)
-            raw_hash = BoardManager.hash_game_state(next_state)
-            py_hash = _normalise_hash_for_ts_comparison(raw_hash)
-            ts_hash = _normalise_hash_for_ts_comparison(ts_next["stateHash"])
-
-            # Detailed debug if mismatch
-            if py_hash != ts_hash:
-                print(
-                    "\n--- Hash Mismatch in "
-                    f"{os.path.basename(fixture_path)} ---"
-                )
-                print(f"TS Hash: {ts_next['stateHash']}")
-                print(f"TS Hash (normalised): {ts_hash}")
-                print(f"Py Hash (normalised): {py_hash}")
-                print(f"Py Hash (raw): {raw_hash}")
-
-            assert py_hash == ts_hash, (
-                f"stateHash mismatch in {os.path.basename(fixture_path)}"
-            )
-
-            snap = BoardManager.compute_progress_snapshot(next_state)
-            assert ts_next["S"] == snap.S, (
-                f"S-invariant mismatch in {os.path.basename(fixture_path)}"
-            )
+        ts_next = expected["tsNext"]
+        next_state = GameEngine.apply_move(state, move)
+        _assert_turn(next_state, ts_next)
+        assert BoardManager.hash_game_state(next_state) == ts_next["stateHash"], fixture_path
+        assert BoardManager.compute_progress_snapshot(next_state).S == ts_next["S"], fixture_path
 
 
 @pytest.mark.parametrize("fixture_path", _iter_state_action_fixtures())
@@ -247,8 +259,7 @@ def test_state_action_http_parity(fixture_path: str) -> None:
     """
     client = TestClient(app)
 
-    with open(fixture_path, encoding="utf-8") as f:
-        payload = json.load(f)
+    payload = _current_turn_input(fixture_path)
 
     state_dict = payload["state"]
     move_dict = payload["move"]
@@ -286,25 +297,10 @@ def test_state_action_http_parity(fixture_path: str) -> None:
     # match the TS expectations encoded in the fixture.
     assert body.get("next_state") is not None
 
-    ts_next = expected.get("tsNext")
-    if ts_next:
-        if "stateHash" in ts_next:
-            body_hash = body.get("state_hash")
-            norm_body_hash = (
-                _normalise_hash_for_ts_comparison(body_hash)
-                if body_hash is not None
-                else None
-            )
-            ts_hash = _normalise_hash_for_ts_comparison(ts_next["stateHash"])
-            assert norm_body_hash == ts_hash, (
-                "state_hash mismatch in "
-                f"{os.path.basename(fixture_path)}"
-            )
-        if "S" in ts_next:
-            assert body.get("s_invariant") == ts_next["S"], (
-                "s_invariant mismatch in "
-                f"{os.path.basename(fixture_path)}"
-            )
+    ts_next = expected["tsNext"]
+    _assert_turn(GameState(**body["next_state"]), ts_next)
+    assert body["state_hash"] == ts_next["stateHash"], fixture_path
+    assert body["s_invariant"] == ts_next["S"], fixture_path
 
 
 def _iter_trace_fixtures() -> list[str]:
@@ -376,8 +372,7 @@ def test_replay_ts_trace_fixtures_and_assert_python_state_parity() -> None:
 
     for path in trace_paths:
         fixture_path = os.path.abspath(path)
-        with open(fixture_path, encoding="utf-8") as f:
-            payload = json.load(f)
+        payload = _current_turn_input(fixture_path)
 
         board_type = payload.get("boardType")
         initial_state_dict = payload["initialState"]
@@ -390,9 +385,6 @@ def test_replay_ts_trace_fixtures_and_assert_python_state_parity() -> None:
             assert state.board_type.value == board_type
 
         for idx, step in enumerate(steps):
-            # Skip steps marked with skip: true
-            if step.get("skip"):
-                continue
 
             move_dict = step["move"]
             expected = step.get("expected", {}) or {}
@@ -413,43 +405,11 @@ def test_replay_ts_trace_fixtures_and_assert_python_state_parity() -> None:
                 if not expected["tsValid"]:
                     continue
 
-            # Territory-processing numeric parity is currently known to diverge
-            # between Python and the multi-region v2 fixtures (see
-            # test_state_action_parity above). We still replay those moves to
-            # keep subsequent steps well-formed, but intentionally skip strict
-            # hash/S-invariant parity checks for those steps.
-            # NOTE: The v1 process_territory trace also has hash divergence due
-            # to territory encoding differences - skip hash checks for it too.
-            basename = os.path.basename(path)
-            skip_hash_check = "process_territory" in basename
-
-            # Apply move using the Python GameEngine (TS-aligned semantics).
             state = GameEngine.apply_move(state, move)
-
-            # If TS state hash is provided, compare Python's hash.
-            ts_hash_raw = expected.get("tsStateHash") or step.get("stateHash")
-            if ts_hash_raw is not None and not skip_hash_check:
-                py_hash = _normalise_hash_for_ts_comparison(
-                    BoardManager.hash_game_state(state)
-                )
-                ts_hash = _normalise_hash_for_ts_comparison(ts_hash_raw)
-                assert (
-                    py_hash == ts_hash
-                ), (
-                    "stateHash mismatch at step "
-                    f"{idx} in {os.path.basename(path)}"
-                )
-
-            # If TS S-invariant is provided, compare Python's S.
-            ts_S = expected.get("tsS") or step.get("sInvariant")
-            if ts_S is not None and not skip_hash_check:
-                snap = BoardManager.compute_progress_snapshot(state)
-                assert (
-                    ts_S == snap.S
-                ), (
-                    "S-invariant mismatch at step "
-                    f"{idx} in {os.path.basename(path)}"
-                )
+            ts_next = expected["tsNext"]
+            _assert_turn(state, ts_next)
+            assert BoardManager.hash_game_state(state) == ts_next["stateHash"], (path, idx)
+            assert BoardManager.compute_progress_snapshot(state).S == ts_next["S"], (path, idx)
 
 
 @pytest.mark.skipif(
@@ -479,8 +439,7 @@ def test_default_engine_matches_game_engine_when_replaying_ts_traces() -> None:
 
     for path in trace_paths:
         fixture_path = os.path.abspath(path)
-        with open(fixture_path, encoding="utf-8") as f:
-            payload = json.load(f)
+        payload = _current_turn_input(fixture_path)
 
         initial_state_dict = payload["initialState"]
         steps = payload.get("steps", [])
@@ -490,9 +449,6 @@ def test_default_engine_matches_game_engine_when_replaying_ts_traces() -> None:
         rules_state = GameState(**converted_state)
 
         for idx, step in enumerate(steps):
-            # Skip steps marked with skip: true
-            if step.get("skip"):
-                continue
 
             # Skip steps with expected tsValid: false (invalid moves)
             expected = step.get("expected", {}) or {}
@@ -610,8 +566,7 @@ def test_default_engine_mutator_first_matches_game_engine_on_ts_traces() -> None
 
     for path in trace_paths:
         fixture_path = os.path.abspath(path)
-        with open(fixture_path, encoding="utf-8") as f:
-            payload = json.load(f)
+        payload = _current_turn_input(fixture_path)
 
         initial_state_dict = payload["initialState"]
         steps = payload.get("steps", [])
@@ -621,9 +576,6 @@ def test_default_engine_mutator_first_matches_game_engine_on_ts_traces() -> None
         rules_state = GameState(**converted_state)
 
         for idx, step in enumerate(steps):
-            # Skip steps marked with skip: true
-            if step.get("skip"):
-                continue
 
             # Skip steps with expected tsValid: false (invalid moves)
             expected = step.get("expected", {}) or {}

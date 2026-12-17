@@ -1,10 +1,13 @@
+import { verifyHostedHistory, HostedHistoryConflict } from '../services/hostedHistory';
+import { servedModel } from '../services/servedModel';
+import { readGameSnapshot, replayMetadata, replayOpponents } from '../services/replayMetadata';
 import { Router, Response } from 'express';
 import { Prisma, GameStatus as PrismaGameStatus } from '@prisma/client';
 import { getDatabaseClient } from '../database/connection';
 import { AuthenticatedRequest, getAuthUserId } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
 import { adaptiveRateLimiter, sandboxAiRateLimiter } from '../middleware/rateLimiter';
-import { httpLogger, logger } from '../utils/logger';
+import { logger } from '../utils/logger';
 import { ErrorCodes, ErrorCodeMessages } from '../errors';
 import {
   GameIdParamSchema,
@@ -15,8 +18,7 @@ import {
   type MoveInput,
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateQuery, validateParams } from '../middleware/validateRequest';
-import { GameStatus, GameState } from '../../shared/types/game';
-import { GameEngine } from '../game/GameEngine';
+import { GameState } from '../../shared/types/game';
 import { getDisplayUsername } from './user';
 import { config } from '../config';
 import { createDecisionPhaseFixtureGame } from '../game/testFixtures/decisionPhaseFixtures';
@@ -29,6 +31,7 @@ import {
 import type { WebSocketServer } from '../websocket/server';
 import { assertUserCanViewGame } from './game/accessControl';
 import type { GameRouteContext } from './game/routeContext';
+import { joinGame } from './game/joinGame';
 import { registerCreateGameRoute } from './game/createGameRoute';
 import { registerLeaveGameRoute } from './game/leaveGameRoute';
 import { registerUserGamesRoute } from './game/userGamesRoute';
@@ -55,8 +58,6 @@ router.use(adaptiveRateLimiter('apiAuthenticated', 'api'));
 // since AI games can generate many move requests per minute.
 sandboxHelperRoutes.use(sandboxAiRateLimiter);
 
-// Active games storage (in production, this would be in Redis)
-const activeGames = new Map<string, GameEngine>();
 const routeContext: GameRouteContext = {
   getWebSocketServer: () => wsServerInstance,
 };
@@ -414,19 +415,27 @@ sandboxHelperRoutes.post(
       typeof difficultyRaw === 'number' ? Math.max(1, Math.min(10, Math.round(difficultyRaw))) : 5;
 
     const aiClient = getAIServiceClient();
+    const controller = new AbortController();
+    const disconnect = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.once('close', disconnect);
     try {
+      if (res.destroyed) return;
       const requestStart = performance.now();
-      const response = await aiClient.getAIMove(gameState, playerNumber, difficulty);
+      const response = await aiClient.getAIMove(
+        gameState,
+        playerNumber,
+        difficulty,
+        undefined,
+        undefined,
+        {
+          signal: controller.signal,
+        }
+      );
+      if (controller.signal.aborted) return;
       const latencyMs = Math.round(performance.now() - requestStart);
-      const modelVersion = response.nn_model_version ?? response.model_version ?? null;
-      const modelPath =
-        response.nn_model_path ??
-        response.model_path ??
-        response.nn_checkpoint ??
-        response.nnue_checkpoint ??
-        response.model_id ??
-        null;
-
+      const identity = servedModel(response);
       res.status(200).json({
         move: response.move,
         evaluation: response.evaluation,
@@ -434,22 +443,17 @@ sandboxHelperRoutes.post(
         aiType: response.ai_type,
         difficulty: response.difficulty,
         heuristicProfileId: response.heuristic_profile_id,
-        useNeuralNet: response.use_neural_net,
-        nnModelId: response.nn_model_id,
-        nnCheckpoint: response.nn_checkpoint,
-        nnueCheckpoint: response.nnue_checkpoint,
-        modelId: response.model_id,
+        ...identity,
         evalMode: response.eval_mode,
         simulationBudget: response.simulation_budget,
         device: response.device,
         searchStatsSummary: response.search_stats_summary,
-        modelVersion,
-        modelPath,
         aiTier: difficulty,
         latencyMs,
-        fallbackUsed: false,
+        fallbackUsed: identity.fallbackReason !== null,
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       const message =
         err instanceof Error ? err.message : 'AI Service failed to generate sandbox move';
       logger.warn('Sandbox AI move request failed', {
@@ -463,6 +467,8 @@ sandboxHelperRoutes.post(
           'Sandbox AI move is unavailable. Ensure the AI service is running and sandbox AI endpoints are enabled.',
         details: message,
       });
+    } finally {
+      res.off('close', disconnect);
     }
   })
 );
@@ -763,9 +769,11 @@ router.get(
       throw createError('Game not found for this invite code', 404, 'GAME_NOT_FOUND');
     }
 
-    const playerCount = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
+    const humans = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
       Boolean
     ).length;
+    const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
+    const playerCount = humans + (ai?.count ?? 0);
 
     res.json({
       success: true,
@@ -773,6 +781,7 @@ router.get(
         game: {
           id: game.id,
           inviteCode: game.inviteCode,
+          allowSpectators: game.allowSpectators,
           boardType: game.boardType,
           maxPlayers: game.maxPlayers,
           status: game.status,
@@ -811,124 +820,9 @@ router.get(
 router.post(
   '/invite/:inviteCode/join',
   validateParams(InviteCodeParamSchema),
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { inviteCode } = req.params;
-    const userId = getAuthUserId(req);
-
-    const prisma = getDatabaseClient();
-    if (!prisma) {
-      throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
-    }
-
-    const game = await prisma.game.findUnique({
-      where: { inviteCode },
-      include: {
-        player1: true,
-        player2: true,
-        player3: true,
-        player4: true,
-      },
-    });
-
-    if (!game) {
-      throw createError('Game not found for this invite code', 404, 'GAME_NOT_FOUND');
-    }
-
-    if (game.status !== PrismaGameStatus.waiting) {
-      throw createError('Game is not accepting players', 400, 'GAME_NOT_JOINABLE');
-    }
-
-    // Check if user is already in the game
-    const existingPlayerIds = [
-      game.player1Id,
-      game.player2Id,
-      game.player3Id,
-      game.player4Id,
-    ].filter(Boolean);
-
-    if (existingPlayerIds.includes(userId)) {
-      // Already in the game - redirect to it rather than erroring
-      res.json({
-        success: true,
-        data: { game: { id: game.id } },
-        message: 'Already in this game',
-      });
-      return;
-    }
-
-    // Find next available player slot
-    let playerSlot: string | null = null;
-    if (!game.player2Id) playerSlot = 'player2Id';
-    else if (!game.player3Id && game.maxPlayers >= 3) playerSlot = 'player3Id';
-    else if (!game.player4Id && game.maxPlayers >= 4) playerSlot = 'player4Id';
-
-    if (!playerSlot) {
-      throw createError('Game is full', 400, 'GAME_FULL');
-    }
-
-    const updatedGame = await prisma.game.update({
-      where: { id: game.id },
-      data: {
-        [playerSlot]: userId,
-        updatedAt: new Date(),
-      },
-      include: {
-        player1: { select: { id: true, username: true, rating: true } },
-        player2: { select: { id: true, username: true, rating: true } },
-        player3: { select: { id: true, username: true, rating: true } },
-        player4: { select: { id: true, username: true, rating: true } },
-      },
-    });
-
-    const currentPlayerCount = [
-      updatedGame.player1Id,
-      updatedGame.player2Id,
-      updatedGame.player3Id,
-      updatedGame.player4Id,
-    ].filter(Boolean).length;
-
-    if (wsServerInstance) {
-      wsServerInstance.broadcastLobbyEvent('lobby:game_joined', {
-        gameId: game.id,
-        playerCount: currentPlayerCount,
-      });
-    }
-
-    // Check if game should start via engine
-    const gameEngine = activeGames.get(game.id);
-    if (gameEngine && currentPlayerCount >= 2) {
-      const startedGame = await prisma.game.update({
-        where: { id: game.id },
-        data: {
-          status: PrismaGameStatus.active,
-          startedAt: new Date(),
-          updatedAt: new Date(),
-        },
-      });
-
-      if (wsServerInstance) {
-        wsServerInstance.broadcastLobbyEvent('lobby:game_started', {
-          gameId: game.id,
-          status: startedGame.status as GameStatus,
-          startedAt: startedGame.startedAt ?? undefined,
-          playerCount: currentPlayerCount,
-        });
-      }
-    }
-
-    httpLogger.info(req, 'Player joined game via invite code', {
-      gameId: game.id,
-      inviteCode,
-      userId,
-      playerSlot,
-    });
-
-    res.json({
-      success: true,
-      data: { game: updatedGame },
-      message: 'Joined game successfully',
-    });
-  })
+  asyncHandler((req: AuthenticatedRequest, res: Response) =>
+    joinGame(req, res, routeContext, { inviteCode: req.params.inviteCode })
+  )
 );
 
 /**
@@ -1224,123 +1118,9 @@ registerCreateGameRoute(router, routeContext);
 router.post(
   '/:gameId/join',
   validateParams(GameIdParamSchema),
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
-    const userId = getAuthUserId(req);
-    const prisma = getDatabaseClient();
-    if (!prisma) {
-      throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
-    }
-
-    const game = await prisma.game.findUnique({
-      where: { id: gameId },
-      include: {
-        player1: true,
-        player2: true,
-        player3: true,
-        player4: true,
-      },
-    });
-
-    if (!game) {
-      throw createError('Game not found', 404, 'GAME_NOT_FOUND');
-    }
-
-    if (game.status !== PrismaGameStatus.waiting) {
-      throw createError('Game is not accepting players', 400, 'GAME_NOT_JOINABLE');
-    }
-
-    // Check if user is already in the game
-    const existingPlayerIds = [
-      game.player1Id,
-      game.player2Id,
-      game.player3Id,
-      game.player4Id,
-    ].filter(Boolean);
-
-    if (existingPlayerIds.includes(userId)) {
-      throw createError('Already joined this game', 400, 'ALREADY_JOINED');
-    }
-
-    // Find next available player slot
-    let playerSlot: string | null = null;
-    if (!game.player2Id) playerSlot = 'player2Id';
-    else if (!game.player3Id && game.maxPlayers >= 3) playerSlot = 'player3Id';
-    else if (!game.player4Id && game.maxPlayers >= 4) playerSlot = 'player4Id';
-
-    if (!playerSlot) {
-      throw createError('Game is full', 400, 'GAME_FULL');
-    }
-
-    // Update game in database
-    const updatedGame = await prisma.game.update({
-      where: { id: gameId },
-      data: {
-        [playerSlot]: userId,
-        updatedAt: new Date(),
-      },
-      include: {
-        player1: { select: { id: true, username: true, rating: true } },
-        player2: { select: { id: true, username: true, rating: true } },
-        player3: { select: { id: true, username: true, rating: true } },
-        player4: { select: { id: true, username: true, rating: true } },
-      },
-    });
-
-    // Broadcast player joined event to lobby
-    const currentPlayerCount = [
-      updatedGame.player1Id,
-      updatedGame.player2Id,
-      updatedGame.player3Id,
-      updatedGame.player4Id,
-    ].filter(Boolean).length;
-
-    if (wsServerInstance) {
-      wsServerInstance.broadcastLobbyEvent('lobby:game_joined', {
-        gameId,
-        playerCount: currentPlayerCount,
-      });
-    }
-
-    // Update game engine
-    const gameEngine = activeGames.get(gameId);
-    if (gameEngine) {
-      // Add player to game engine (simplified for now)
-
-      // Check if game should start
-      if (currentPlayerCount >= 2) {
-        // Minimum players to start
-        // Update game status in database
-        const startedGame = await prisma.game.update({
-          where: { id: gameId },
-          data: {
-            status: PrismaGameStatus.active,
-            startedAt: new Date(),
-            updatedAt: new Date(),
-          },
-        });
-
-        // Broadcast game started event to remove from lobby and provide
-        // basic metadata for lobby consumers.
-        if (wsServerInstance) {
-          wsServerInstance.broadcastLobbyEvent('lobby:game_started', {
-            gameId,
-            status: startedGame.status as GameStatus,
-            startedAt: startedGame.startedAt ?? undefined,
-            playerCount: currentPlayerCount,
-          });
-        }
-      }
-    }
-
-    httpLogger.info(req, 'Player joined game', { gameId, userId, playerSlot });
-
-    res.json({
-      success: true,
-      data: { game: updatedGame },
-      message: 'Joined game successfully',
-    });
-  })
+  asyncHandler((req: AuthenticatedRequest, res: Response) =>
+    joinGame(req, res, routeContext, { id: req.params.gameId })
+  )
 );
 
 /**
@@ -1370,7 +1150,19 @@ router.post(
  *           type: string
  *           format: uuid
  *         description: Game ID to leave
+ *     requestBody:
+ *       description: Send the observed status so a delayed action cannot turn into a different action.
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               expectedStatus:
+ *                 type: string
+ *                 enum: [waiting, active]
  *     responses:
+ *       409:
+ *         description: The game status or roster changed. The requested action was not applied.
  *       200:
  *         description: Left/resigned from game successfully
  *         content:
@@ -1876,9 +1668,15 @@ router.get(
         player2Id: true,
         player3Id: true,
         player4Id: true,
+        winnerId: true,
         allowSpectators: true,
         status: true,
         finalState: true,
+        gameState: true,
+        rngSeed: true,
+        maxPlayers: true,
+        finalScore: true,
+        outcome: true,
       },
     });
 
@@ -1897,6 +1695,18 @@ router.get(
         player: { select: { id: true, username: true } },
       },
     });
+
+    try {
+      await verifyHostedHistory(game, moves);
+    } catch (error) {
+      if (error instanceof HostedHistoryConflict)
+        throw createError(
+          'Game history is inconsistent. Reload the game to try again.',
+          409,
+          'HISTORY_CONFLICT'
+        );
+      throw error;
+    }
 
     // Format response according to the API specification
     // Player names are transformed to show "Deleted Player" for anonymized users
@@ -1927,35 +1737,15 @@ router.get(
       };
     });
 
-    // When a final GameState snapshot is available for a finished game, surface
-    // the terminal GameResult.reason (and optional winner) so that history
-    // consumers can distinguish timeout, resignation, abandonment, and other
-    // victory conditions without making a separate details request.
-    let result: { reason: string; winner?: number | null } | undefined;
-    if (game.status === 'completed' || game.status === 'abandoned' || game.status === 'finished') {
-      const finalState = game.finalState as Prisma.JsonObject | null | undefined;
-      const gameResult = (finalState?.gameResult ?? null) as {
-        reason?: string;
-        winner?: number | null;
-      } | null;
-      if (gameResult && typeof gameResult.reason === 'string') {
-        // Use spread to conditionally add winner only when valid (exactOptionalPropertyTypes)
-        result = {
-          reason: gameResult.reason,
-          ...(typeof gameResult.winner === 'number' || gameResult.winner === null
-            ? { winner: gameResult.winner }
-            : {}),
-        };
-      }
-    }
-
+    const aiPlayers = replayOpponents(game, moves.length);
     res.json({
       success: true,
       data: {
         gameId,
         moves: formattedMoves,
         totalMoves: moves.length,
-        ...(result && { result }),
+        ...replayMetadata(game),
+        ...(aiPlayers.length > 0 && { aiPlayers }),
       },
     });
   })
@@ -2304,15 +2094,14 @@ router.get(
 
     const whereClause: Prisma.GameWhereInput = {
       status: 'waiting',
-      // Exclude games where user is already a player
-      NOT: {
-        OR: [
-          { player1Id: userId },
-          { player2Id: userId },
-          { player3Id: userId },
-          { player4Id: userId },
-        ],
-      },
+      allowSpectators: true,
+      // Empty seats must still match. SQL NOT (NULL = userId) is unknown.
+      AND: [
+        { OR: [{ player1Id: null }, { player1Id: { not: userId } }] },
+        { OR: [{ player2Id: null }, { player2Id: { not: userId } }] },
+        { OR: [{ player3Id: null }, { player3Id: { not: userId } }] },
+        { OR: [{ player4Id: null }, { player4Id: { not: userId } }] },
+      ],
     };
 
     if (boardType) {
@@ -2398,15 +2187,20 @@ router.get(
       totalWaitTime += now - entry.joinedAt.getTime();
     }
 
-    // Get recent match metrics for average wait time (last 24 hours)
-    const recentMatches = await prisma.matchmakingMetrics.aggregate({
-      where: {
-        outcome: 'matched',
-        createdAt: { gte: new Date(now - 24 * 60 * 60 * 1000) },
-      },
-      _avg: { waitTimeMs: true },
-      _count: true,
-    });
+    // Wait time is measured per player. Match counts are per game,
+    // including only confirmed pairings in the window.
+    const matchedAt = { gte: new Date(now - 24 * 60 * 60 * 1000) };
+    const [recentMatches, pairedGames] = await Promise.all([
+      prisma.matchmakingMetrics.aggregate({
+        where: { outcome: 'matched', matchedAt },
+        _avg: { waitTimeMs: true },
+      }),
+      prisma.matchmakingQueue.findMany({
+        where: { status: 'matched', matchedAt, gameId: { not: null } },
+        select: { gameId: true },
+        distinct: ['gameId'],
+      }),
+    ]);
 
     res.json({
       success: true,
@@ -2416,7 +2210,7 @@ router.get(
         avgWaitTimeMs: searching.length > 0 ? Math.round(totalWaitTime / searching.length) : 0,
         recentStats: {
           avgWaitTimeMs: Math.round(recentMatches._avg.waitTimeMs || 0),
-          matchCount24h: recentMatches._count,
+          matchCount24h: pairedGames.length,
         },
       },
     });

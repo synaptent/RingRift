@@ -167,3 +167,52 @@ class TestSelectMoveEnsemble:
         assert result.agreement_count == 1
         assert result.failures == 0
         assert result.individual_move_repr == ["place_2,3"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["hex8", "square8", "territory"])
+async def test_same_anchor_different_decisions_do_not_vote_together(case):
+    from app.models import BoardType, MoveType
+    from app.rules.default_engine import DefaultRulesEngine
+    from app.training.initial_state import create_initial_state
+
+    if case == "territory":
+        from tests.contracts.test_contract_vectors import load_all_vectors
+
+        state = next(
+            v.input_state for v in load_all_vectors()
+            if v.id == "multi_phase.full_sequence_with_territory.06_choose_territory_option"
+        )
+        kind = MoveType.CHOOSE_TERRITORY_OPTION
+    else:
+        state = create_initial_state(BoardType(case), 2)
+        kind = MoveType.PLACE_RING
+
+    moves = DefaultRulesEngine().get_valid_moves(state, state.current_player)
+    first = next(m for m in moves if m.type == kind)
+    second = next(m for m in moves if m.type == kind and m.to == first.to and (
+        m.placement_count != first.placement_count or m.disconnected_regions != first.disconnected_regions
+    ))
+    copy = second.model_copy(update={"id": "second-voter", "timestamp": None})
+    result = await select_move_ensemble(
+        [_StaticAI(first), _StaticAI(second), _StaticAI(copy)], state, timeout=3
+    )
+    assert result.move is second
+    assert result.agreement_count == 2
+    assert result.ensemble_size == 3
+    assert len(set(result.individual_move_repr)) == 2
+
+
+@pytest.mark.asyncio
+async def test_no_move_and_cancelled_voters_cannot_outvote_a_move():
+    move = _move()
+    result = await select_move_ensemble(
+        [_StaticAI(None), _StaticAI(None), _FailingAI(asyncio.CancelledError()), _StaticAI(move)],
+        None,
+        timeout=3,
+    )
+    assert result.move is move
+    assert result.agreement_count == result.ensemble_size == 1
+    assert result.failures == 3
+    with pytest.raises(EnsembleFailure):
+        await select_move_ensemble([_StaticAI(None)], None, timeout=3)

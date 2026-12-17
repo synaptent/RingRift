@@ -305,6 +305,26 @@ def _evaluation_heuristic_speed_knobs(
     return mode, limit
 
 
+
+def _default_checkpoint_for(board_type: BoardType, num_players: int) -> str:
+    """Pick the canonical checkpoint for this board and player count.
+
+    Previously the alphabetically last ``*.pth`` in models/ or checkpoints/
+    was used, whatever its board or player count, so an evaluation could
+    silently pit the wrong network.
+    """
+    base = os.path.dirname(os.path.dirname(__file__))
+    board = board_type.value if hasattr(board_type, "value") else str(board_type)
+    for name in (f"canonical_{board}_{num_players}p.pth", f"ringrift_best_{board}_{num_players}p.pth"):
+        for sub in ("models", "checkpoints"):
+            path = os.path.join(base, sub, name)
+            if os.path.isfile(path):
+                return path
+    raise RuntimeError(
+        f"No checkpoint given and no canonical_{board}_{num_players}p.pth found; "
+        "pass --checkpoint explicitly."
+    )
+
 def create_ai(
     ai_type: str,
     player_num: int,
@@ -475,15 +495,7 @@ def create_ai(
         # PolicyOnlyAI - uses neural network policy head without search
         ckpt = checkpoint
         if not ckpt:
-            # Try to find a checkpoint in models/ or checkpoints/
-            models_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models")
-            checkpoints_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "checkpoints")
-            for search_dir in [models_dir, checkpoints_dir]:
-                if os.path.exists(search_dir):
-                    checkpoints = sorted([f for f in os.listdir(search_dir) if f.endswith(".pth")])
-                    if checkpoints:
-                        ckpt = os.path.join(search_dir, checkpoints[-1])
-                        break
+            ckpt = _default_checkpoint_for(board_type, num_players)
 
         config = AIConfig(
             difficulty=5,
@@ -502,15 +514,7 @@ def create_ai(
         # GumbelMCTSAI - Gumbel MCTS with neural network
         ckpt = checkpoint
         if not ckpt:
-            # Try to find a checkpoint in models/ or checkpoints/
-            models_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models")
-            checkpoints_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "checkpoints")
-            for search_dir in [models_dir, checkpoints_dir]:
-                if os.path.exists(search_dir):
-                    checkpoints = sorted([f for f in os.listdir(search_dir) if f.endswith(".pth")])
-                    if checkpoints:
-                        ckpt = os.path.join(search_dir, checkpoints[-1])
-                        break
+            ckpt = _default_checkpoint_for(board_type, num_players)
 
         config = AIConfig(
             difficulty=5,

@@ -118,13 +118,15 @@ class TestFingerprintFormat:
     """Test the fingerprint format is consistent."""
 
     def test_fingerprint_format_structure(self):
-        """Fingerprint should have 5 sections separated by #."""
+        """The v1 sections are followed by the versioned cursor and top-first rings."""
         state = _create_test_state()
 
         fingerprint = _fingerprint_state(state)
         parts = fingerprint.split("#")
 
-        assert len(parts) == 5, f"Expected 5 parts, got {len(parts)}: {fingerprint}"
+        assert len(parts) == 7, f"Expected 7 parts, got {len(parts)}: {fingerprint}"
+        assert parts[2:] == ["", "", "", "rings-v2:square8:0:-:-", ""]
+        assert _compute_state_hash(state) == "bf3ae9918eceb56e"
 
         # meta, players, stacks, markers, collapsed
         meta = parts[0]
@@ -153,7 +155,7 @@ class TestCrossEngineParity:
         fingerprint = _fingerprint_state(state)
 
         # Verify format matches expected TypeScript output:
-        # meta#players#stacks#markers#collapsed
+        # meta#players#stacks#markers#collapsed#version-and-cursors#ordered-rings
         # meta: currentPlayer:currentPhase:gameStatus:pendingLineRewardElimination
         # players: sorted playerNumber:ringsInHand:eliminatedRings:territorySpaces
         #

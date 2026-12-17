@@ -9,15 +9,18 @@ See docs/archive/plans/GAME_REPLAY_DB_SANDBOX_INTEGRATION_PLAN.md for specificat
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from app.db.game_replay import GameReplayDB
+from app.db.replay_validation import ReplayIntegrityError, apply_recorded_action
 from app.utils.error_utils import sanitize_error_detail
 
 logger = logging.getLogger(__name__)
@@ -45,6 +48,8 @@ def get_replay_db() -> GameReplayDB:
 def reset_replay_db() -> None:
     """Reset the DB instance (for testing)."""
     global _db_instance
+    if _db_instance is not None:
+        _db_instance.close()
     _db_instance = None
 
 
@@ -60,6 +65,9 @@ class PlayerMetadata(BaseModel):
     playerType: str
     aiType: str | None = None
     aiDifficulty: int | None = None
+    aiMode: str | None = None
+    requestedDifficulty: int | None = None
+    localAfterMove: int | None = None
     finalEliminatedRings: int | None = None
     finalTerritorySpaces: int | None = None
     finalRingsInHand: int | None = None
@@ -169,6 +177,48 @@ class StatsResponse(BaseModel):
 router = APIRouter(prefix="/api/replay", tags=["replay"])
 
 
+def _decoded_metadata(game: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        value = json.loads(game.get("metadata_json") or "null")
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _opponent_seats(metadata: dict[str, Any] | None) -> list[dict[str, Any]]:
+    entries = (metadata or {}).get("players")
+    if not isinstance(entries, list):
+        return []
+    return [
+        seat for seat in entries
+        if isinstance(seat, dict) and seat.get("playerType") == "ai"
+        and seat.get("aiMode") in ("service", "local_heuristic")
+        and isinstance(seat.get("playerId"), str)
+    ]
+
+
+def _with_opponents(state: Any, game: dict[str, Any], move_number: int) -> dict[str, Any]:
+    """Restore UI profiles by identity across swaps, without changing the rules state."""
+    result = state.model_dump(by_alias=True)
+    seats = {s["playerId"]: s for s in _opponent_seats(_decoded_metadata(game))}
+    for player in result["players"]:
+        seat = seats.get(player["id"])
+        if not seat or player["type"] != "ai" or seat["aiMode"] != "local_heuristic":
+            continue
+        after = seat.get("localAfterMove")
+        if type(after) is not int or not 0 <= after <= move_number:
+            continue
+        level = seat.get("requestedDifficulty")
+        if type(level) is int and 1 <= level <= 10:
+            player["aiDifficulty"] = None
+            player["aiProfile"] = {
+                "difficulty": level,
+                "mode": "local_heuristic",
+                "localAfterMove": after,
+            }
+    return result
+
+
 @router.get("/games", response_model=GameListResponse)
 async def list_games(
     board_type: str | None = Query(None, max_length=50, description="Filter by board type"),
@@ -220,17 +270,7 @@ async def list_games(
         # Convert to response format
         game_list = []
         for g in games:
-            raw_metadata_json = g.get("metadata_json")
-            decoded_metadata: dict[str, Any] | None
-            if raw_metadata_json:
-                try:
-                    decoded_val = json.loads(raw_metadata_json)
-                    decoded_metadata = decoded_val if isinstance(decoded_val, dict) else None
-                except json.JSONDecodeError:
-                    decoded_metadata = None
-            else:
-                decoded_metadata = None
-
+            decoded_metadata = _decoded_metadata(g)
             game_list.append(
                 GameMetadata(
                     gameId=g["game_id"],
@@ -284,16 +324,22 @@ async def get_game(game_id: str):
                 )
             )
 
-        raw_metadata_json = game.get("metadata_json")
-        decoded_metadata: dict[str, Any] | None
-        if raw_metadata_json:
-            try:
-                decoded_val = json.loads(raw_metadata_json)
-                decoded_metadata = decoded_val if isinstance(decoded_val, dict) else None
-            except json.JSONDecodeError:
-                decoded_metadata = None
-        else:
-            decoded_metadata = None
+        decoded_metadata = _decoded_metadata(game)
+        by_number = {p.playerNumber: p for p in players}
+        for seat in _opponent_seats(decoded_metadata):
+            number = seat.get("playerNumber")
+            player = by_number.get(number) if type(number) is int else None
+            if not player or player.playerType != "ai":
+                continue
+            player.aiMode = seat["aiMode"]
+            if player.aiMode == "local_heuristic":
+                player.aiDifficulty = player.aiType = None
+                after = seat.get("localAfterMove")
+                level = seat.get("requestedDifficulty")
+                if type(after) is int and 0 <= after <= game["total_moves"]:
+                    player.localAfterMove = after
+                if type(level) is int and 1 <= level <= 10:
+                    player.requestedDifficulty = level
 
         return GameMetadata(
             gameId=game["game_id"],
@@ -335,7 +381,7 @@ async def get_state_at_move(
 ):
     """Get reconstructed game state at a specific move.
 
-    Uses snapshots for fast reconstruction when available.
+    Replays the exact prefix. Only explicit legacy reads may supply missing phases.
     """
     try:
         db = get_replay_db()
@@ -355,13 +401,11 @@ async def get_state_at_move(
             )
 
         # Get state at move - wrap blocking SQLite calls
-        if move_number == 0:
-            state = await asyncio.to_thread(db.get_initial_state, game_id)
-        else:
-            if legacy:
-                state = await asyncio.to_thread(db.get_state_at_move_legacy, game_id, move_number - 1)
-            else:
-                state = await asyncio.to_thread(db.get_state_at_move, game_id, move_number - 1)
+        reader = db.get_state_at_move_legacy if legacy else db.get_state_at_move
+        try:
+            state = await asyncio.to_thread(reader, game_id, move_number - 1)
+        except ReplayIntegrityError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         if state is None:
             raise HTTPException(
@@ -381,7 +425,7 @@ async def get_state_at_move(
                 engine_pv = move_records[0].get("enginePV")
 
         return ReplayStateResponse(
-            gameState=state.model_dump(by_alias=True),
+            gameState=_with_opponents(state, meta, move_number),
             moveNumber=move_number,
             totalMoves=total_moves,
             engineEval=engine_eval,
@@ -539,6 +583,44 @@ class StoreGameResponse(BaseModel):
     acceptedForTraining: bool = False
     parityStatus: str | None = None
     deduplicated: bool = False
+    matchedContent: bool = False
+
+
+def _recording_digest(request: StoreGameRequest) -> str:
+    """Identify the submitted trajectory, independent of key order and upload intent."""
+    recording = [request.initialState, request.moves, request.choices or [], request.finalState]
+    encoded = json.dumps(recording, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _confirm_identical_upload(
+    existing: dict[str, Any], game_id: str, digest: str, move_count: int
+) -> StoreGameResponse:
+    # An acknowledgement allows the client to discard its offline copy. Never
+    # acknowledge a different recording or an older row we cannot verify.
+    try:
+        metadata = json.loads(existing.get("metadata_json") or "{}")
+    except (TypeError, ValueError):
+        metadata = None
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("upload_sha256_v1") != digest
+        or existing.get("total_moves") != move_count
+        or existing.get("game_status") == "in_progress"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Replay ID already exists without matching content. Keep the local copy.",
+        )
+    return StoreGameResponse(
+        gameId=game_id,
+        totalMoves=move_count,
+        success=True,
+        message="Identical recording already saved.",
+        parityStatus=existing.get("parity_status"),
+        deduplicated=True,
+        matchedContent=True,
+    )
 
 
 def _metadata_player_types(metadata: dict[str, Any]) -> list[str]:
@@ -562,7 +644,7 @@ def _metadata_player_types(metadata: dict[str, Any]) -> list[str]:
     return []
 
 
-def _normalize_store_metadata(metadata: dict[str, Any], final_state: Any) -> dict[str, Any]:
+def _normalize_store_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     """Normalize submission metadata so training gates can reason about provenance."""
     normalized = dict(metadata)
     player_types = _metadata_player_types(normalized)
@@ -571,45 +653,88 @@ def _normalize_store_metadata(metadata: dict[str, Any], final_state: Any) -> dic
 
     has_human = "human" in player_types
     has_ai = "ai" in player_types
-    existing_source = str(normalized.get("source") or "").lower()
-
-    if has_human and has_ai:
-        if existing_source in ("", "sandbox"):
-            normalized["source"] = "human_vs_ai"
-        normalized.setdefault("engine_mode", "human_vs_ai")
-    elif has_human and existing_source == "":
-        normalized["source"] = "human"
-        normalized.setdefault("engine_mode", "human")
+    # This HTTP endpoint receives sandbox uploads only. A client-supplied
+    # source or parity label cannot turn an upload into gated self-play.
+    human_source = "human" in str(normalized.get("source", "")).lower()
+    if has_human or human_source:
+        source = "human_vs_ai" if has_ai or normalized.get("source") == "human_vs_ai" else "human"
+        normalized.setdefault("engine_mode", source)
     else:
-        normalized.setdefault("source", "sandbox")
-
-    for player in getattr(final_state, "players", []) or []:
-        player_number = getattr(player, "player_number", None)
-        if player_number is None:
-            continue
-        if getattr(player, "type", None) == "ai":
-            profile = getattr(player, "ai_profile", None)
-            ai_type = getattr(profile, "ai_type", None) if profile is not None else None
-            if hasattr(ai_type, "value"):
-                ai_type = ai_type.value
-            if ai_type:
-                normalized.setdefault(f"player_{player_number}_ai_type", str(ai_type))
+        source = "sandbox"
+    normalized["source"] = source
+    normalized["excluded_from_training"] = True
+    normalized["parity_status"] = "pending"
+    for key in ("parity_checked_at", "parity_divergence_move", "replay_validation_error"):
+        normalized.pop(key, None)
 
     return normalized
 
 
-def _is_human_or_sandbox_source(source: str) -> bool:
-    source = source.lower()
-    return "human" in source or "sandbox" in source
+def _record_opponents(
+    metadata: dict[str, Any], raw: dict[str, Any], final_state: Any, move_count: int
+) -> None:
+    """Keep actual sandbox seats, never a model guess or a stale setup level.
+
+    Profiles are part of the content-hashed final state. The Python rules model
+    drops this UI-only field, so take it from the corresponding raw player.
+    """
+    seats = []
+    local_count = 0
+    for player, entry in zip(final_state.players, raw["players"], strict=True):
+        number = player.player_number
+        seat: dict[str, Any] = {"playerNumber": number, "playerType": player.type}
+        seats.append(seat)
+        if player.type != "ai":
+            continue
+        seat["playerId"] = player.id
+        profile = entry.get("aiProfile")
+        if not isinstance(profile, dict):
+            profile = {}
+        mode = profile.get("mode")
+        # Passing an explicit null also suppresses the historic heuristic default.
+        key = f"player_{number}_ai_type"
+        metadata[key] = None
+        metadata.pop(f"player_{number}_profile_id", None)
+        if mode == "local_heuristic":
+            local_count += 1
+            seat["aiMode"] = mode
+            metadata[f"player_{number}_ai_mode"] = mode
+            level = profile.get("difficulty", player.ai_difficulty)
+            if type(level) is int and 1 <= level <= 10:
+                seat["requestedDifficulty"] = level
+            after = profile.get("localAfterMove")
+            if after is not None:
+                if type(after) is not int or not 0 <= after <= move_count:
+                    raise HTTPException(status_code=400, detail="Invalid local AI switch position")
+                seat["localAfterMove"] = after
+        else:
+            metadata.pop(f"player_{number}_ai_mode", None)
+            if mode == "service":
+                seat["aiMode"] = mode
+            if player.ai_difficulty is not None:
+                seat["aiDifficulty"] = player.ai_difficulty
+            if isinstance(profile.get("aiType"), str):
+                metadata[key] = seat["aiType"] = profile["aiType"]
+    metadata["players"] = seats
+    metadata["playerTypes"] = [seat["playerType"] for seat in seats]
+    if local_count:
+        mode = "local_heuristic" if local_count == metadata["playerTypes"].count("ai") else "mixed"
+        metadata["engine_mode"] = metadata["opponent_type"] = mode
+        metadata.pop("opponent_model_id", None)
+        metadata.pop("aiDiagnostics", None)
 
 
-def _validate_replay_sequence(initial_state: Any, moves: list[Any]) -> tuple[bool, str | None]:
-    """Validate that a submitted game can be replayed by the Python canonical engine."""
-    from app.game_engine import GameEngine
+def _validate_replay_sequence(
+    initial_state: Any, moves: list[Any], final_state: Any
+) -> tuple[bool, str | None]:
+    """Check the submitted trajectory and result before independent TS parity."""
+    from app.rules.core import hash_game_state
     from app.rules.history_contract import validate_canonical_move
 
     state = initial_state
     for move_index, move in enumerate(moves):
+        if move.move_number != move_index + 1 or move.player != state.current_player:
+            return False, f"move {move_index + 1}: wrong action number or player"
         current_phase = getattr(state, "current_phase", None)
         phase_str = current_phase.value if hasattr(current_phase, "value") else str(current_phase)
         move_type = getattr(move, "type", None)
@@ -621,34 +746,47 @@ def _validate_replay_sequence(initial_state: Any, moves: list[Any]) -> tuple[boo
             return (
                 False,
                 (
-                    f"move {move_index}: phase={phase_str} type={move_type} "
+                    f"move {move_index + 1}: phase={phase_str} type={move_type} "
                     f"player={player}: {canonical_check.reason}"
                 ),
             )
         try:
-            state = GameEngine.apply_move(state, move, trace_mode=True)
+            state = apply_recorded_action(state, move, move_index + 1)
         except Exception as exc:
             player = getattr(move, "player", None)
             return (
                 False,
-                f"move {move_index}: type={move_type} player={player}: {exc}",
+                f"move {move_index + 1}: type={move_type} player={player}: {exc}",
             )
+
+    def identities(position: Any) -> list[tuple[int, str, str]]:
+        return sorted((p.player_number, p.id, p.type) for p in position.players)
+
+    if identities(state) != identities(final_state):
+        return False, "final player identities differ from replay"
+    if state.game_status != final_state.game_status:
+        return False, "final status differs from replay"
+    if state.winner != final_state.winner:
+        return False, "final winner differs from replay"
+    # Report the specific mismatch before the ordered fingerprint rejects it.
+    if state.board.stacks.keys() != final_state.board.stacks.keys() or any(
+        stack.rings != final_state.board.stacks[key].rings
+        for key, stack in state.board.stacks.items()
+    ):
+        return False, "final stack contents differ from replay"
+    if (
+        state.board.type != final_state.board.type
+        or state.board.size != final_state.board.size
+        or state.total_rings_eliminated != final_state.total_rings_eliminated
+        or hash_game_state(state) != hash_game_state(final_state)
+    ):
+        return False, "final position differs from replay"
     return True, None
-
-
-def _accepted_for_training(source: str | None, parity_status: str | None) -> bool:
-    source_value = str(source or "").lower()
-    if not _is_human_or_sandbox_source(source_value):
-        return True
-    return str(parity_status or "").lower() in {"passed", "canonical_history_ok"}
 
 
 @router.post("/games", response_model=StoreGameResponse)
 async def store_game(request: StoreGameRequest):
-    """Store a game from the sandbox.
-
-    Used by the sandbox UI to persist AI vs AI games to the database.
-    """
+    """Archive sandbox games for replay only. Uploads never authorize training."""
     try:
         import uuid
 
@@ -657,19 +795,10 @@ async def store_game(request: StoreGameRequest):
         db = get_replay_db()
 
         game_id = request.gameId or str(uuid.uuid4())
+        digest = await asyncio.to_thread(_recording_digest, request)
         existing = await asyncio.to_thread(db.get_game_metadata, game_id)
         if existing is not None:
-            source_type = existing.get("source")
-            parity_status = existing.get("parity_status")
-            return StoreGameResponse(
-                gameId=game_id,
-                totalMoves=int(existing.get("total_moves") or 0),
-                success=True,
-                message="Game was already recorded; duplicate submission ignored.",
-                acceptedForTraining=_accepted_for_training(source_type, parity_status),
-                parityStatus=parity_status,
-                deduplicated=True,
-            )
+            return _confirm_identical_upload(existing, game_id, digest, len(request.moves))
 
         # Parse states. For recording we treat the provided initial state as
         # the start of the stored sequence and rely on the moves list for the
@@ -684,7 +813,8 @@ async def store_game(request: StoreGameRequest):
         moves = [Move.model_validate(m) for m in request.moves]
 
         # Prepare metadata and classify human/sandbox provenance before validation.
-        metadata = _normalize_store_metadata(request.metadata or {}, final_state)
+        metadata = _normalize_store_metadata(request.metadata or {})
+        _record_opponents(metadata, request.finalState, final_state, len(moves))
 
         # Infer a canonical termination reason for completed games when callers
         # omit it. This keeps sandbox callers lightweight while still satisfying
@@ -710,47 +840,35 @@ async def store_game(request: StoreGameRequest):
             logger.warning(f"Game {game_id} rejected by quality gate: {error}")
             raise HTTPException(status_code=400, detail=f"Invalid game data: {error}")
 
-        replay_ok, replay_error = _validate_replay_sequence(initial_state, moves)
-        source_type = str(metadata.get("source", "sandbox"))
-        is_human_or_sandbox = _is_human_or_sandbox_source(source_type)
-
-        store_history_entries = True
-        snapshot_interval = 20
-        if replay_ok:
-            metadata.setdefault(
-                "parity_status",
-                "canonical_history_ok" if is_human_or_sandbox else "pending",
-            )
-            metadata.pop("replay_validation_error", None)
-        elif is_human_or_sandbox:
-            if "quarantine" not in source_type.lower():
-                metadata["source"] = f"{source_type}_quarantine"
-            metadata["parity_status"] = "non_canonical_history"
-            metadata["excluded_from_training"] = True
-            metadata["replay_validation_error"] = replay_error
-            store_history_entries = False
-            snapshot_interval = 0
-            logger.warning(
-                "Recording non-training replay %s with non-canonical history: %s",
-                game_id,
-                replay_error,
-            )
-        else:
-            logger.warning(f"Game {game_id} rejected by replay validation: {replay_error}")
-            raise HTTPException(status_code=400, detail=f"Non-replayable game data: {replay_error}")
-
-        # Store the game - wrap blocking SQLite call
-        await asyncio.to_thread(
-            db.store_game,
-            game_id=game_id,
-            initial_state=initial_state,
-            final_state=final_state,
-            moves=moves,
-            choices=request.choices,
-            metadata=metadata,
-            store_history_entries=store_history_entries,
-            snapshot_interval=snapshot_interval,
+        replay_ok, replay_error = await asyncio.to_thread(
+            _validate_replay_sequence, initial_state, moves, final_state
         )
+        if not replay_ok:
+            metadata["source"] += "_quarantine"
+            metadata["parity_status"] = "non_canonical_history"
+            metadata["replay_validation_error"] = replay_error
+            logger.warning("Recording quarantined replay %s: %s", game_id, replay_error)
+
+        # The server owns this value, even when supplied by an older client.
+        metadata["upload_sha256_v1"] = digest
+        try:
+            await asyncio.to_thread(
+                db.store_game,
+                game_id=game_id,
+                initial_state=initial_state,
+                final_state=final_state,
+                moves=moves,
+                choices=request.choices,
+                metadata=metadata,
+                store_history_entries=replay_ok,
+                snapshot_interval=20 if replay_ok else 0,
+            )
+        except sqlite3.IntegrityError:
+            # A competing save may have committed between the lookup and INSERT.
+            existing = await asyncio.to_thread(db.get_game_metadata, game_id)
+            if existing is None:
+                raise
+            return _confirm_identical_upload(existing, game_id, digest, len(moves))
 
         source_type = metadata.get("source", "sandbox")
         logger.info(f"Stored game {game_id} with {len(moves)} moves (source={source_type})")
@@ -761,11 +879,11 @@ async def store_game(request: StoreGameRequest):
             totalMoves=len(moves),
             success=True,
             message=(
-                "Game recorded for training review."
-                if metadata.get("excluded_from_training")
-                else "Game recorded and accepted for training export."
+                "Replay saved. Independent parity checks are pending."
+                if replay_ok
+                else "Replay saved for review. The recorded game could not be reproduced."
             ),
-            acceptedForTraining=_accepted_for_training(str(source_type), str(parity_status)),
+            acceptedForTraining=False,
             parityStatus=str(parity_status) if parity_status is not None else None,
         )
 

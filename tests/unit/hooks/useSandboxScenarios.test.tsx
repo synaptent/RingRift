@@ -5,7 +5,7 @@ import {
   type LoadedScenario,
   extractChainCapturePath,
 } from '../../../src/client/hooks/useSandboxScenarios';
-import type { ClientSandboxEngine } from '../../../src/client/services/ClientSandboxEngine';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import type { GameState } from '../../../src/shared/types/game';
 
 // Mock toast
@@ -383,6 +383,27 @@ describe('useSandboxScenarios', () => {
       expect(result.current.lastLoadedScenario).toBeNull();
     });
 
+    it('does not replace the reset target or leave history when a second recording fails', () => {
+      mockInitSandboxWithScenario
+        .mockReturnValueOnce(createMockEngine())
+        .mockImplementationOnce(() => {
+          throw new Error('invalid recording');
+        });
+      const { result } = renderHook(() =>
+        useSandboxScenarios({ initSandboxWithScenario: mockInitSandboxWithScenario })
+      );
+      const original = createMockScenario({ id: 'first' });
+      act(() => {
+        result.current.handleLoadScenario(original);
+        result.current.setIsViewingHistory(true);
+      });
+      expect(() => result.current.handleLoadScenario(createMockScenario({ id: 'bad' }))).toThrow(
+        'invalid recording'
+      );
+      expect(result.current.originalScenarioRef.current).toBe(original);
+      expect(result.current.isViewingHistory).toBe(true);
+    });
+
     it('stores scenario in originalScenarioRef for reset', () => {
       const mockEngine = createMockEngine();
       mockInitSandboxWithScenario.mockReturnValue(mockEngine);
@@ -404,6 +425,55 @@ describe('useSandboxScenarios', () => {
   });
 
   describe('handleForkFromReplay', () => {
+    it('transfers the actual map-based position and assigns a fresh game ID on every fork', () => {
+      const handler = { requestChoice: jest.fn() };
+      const game = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'ai'] },
+        interactionHandler: handler,
+      });
+      const position = game.getGameState();
+      position.players[0].ringsInHand -= 2;
+      position.board.stacks.set('3,2', {
+        position: { x: 3, y: 2 },
+        rings: [1, 1],
+        stackHeight: 2,
+        capHeight: 2,
+        controllingPlayer: 1,
+      });
+      position.board.markers.set('2,2', { position: { x: 2, y: 2 }, player: 1, type: 'regular' });
+      position.mustMoveFromStackKey = '3,2';
+      position.currentPhase = 'movement';
+      const init = jest.fn(({ state }) => {
+        game.initFromSerializedState(state, ['human', 'ai'], handler);
+        return game;
+      });
+      const { result } = renderHook(() => useSandboxScenarios({ initSandboxWithScenario: init }));
+      const seen = new Set([position.id]);
+      for (let i = 0; i < 2; i++) {
+        act(() => {
+          result.current.handleForkFromReplay(position, 0);
+        });
+        const fork = game.getGameState();
+        expect(fork.board.stacks.get('3,2')?.rings).toEqual([1, 1]);
+        expect(fork.board.markers.get('2,2')?.player).toBe(1);
+        expect(fork.mustMoveFromStackKey).toBe('3,2');
+        expect(fork.currentPhase).toBe('movement');
+        expect(seen.has(fork.id)).toBe(false);
+        seen.add(fork.id);
+      }
+    });
+    it('cannot turn a finished replay into a fresh turn', () => {
+      const init = jest.fn();
+      const { result } = renderHook(() => useSandboxScenarios({ initSandboxWithScenario: init }));
+      act(() => {
+        result.current.handleForkFromReplay(
+          { gameStatus: 'completed', currentPhase: 'game_over' } as GameState,
+          3
+        );
+      });
+      expect(init).not.toHaveBeenCalled();
+    });
+
     it('calls initSandboxWithScenario with fork scenario', () => {
       const mockEngine = createMockEngine();
       mockInitSandboxWithScenario.mockReturnValue(mockEngine);

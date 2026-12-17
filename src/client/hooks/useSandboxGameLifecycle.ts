@@ -20,6 +20,9 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import type { SandboxTimeControl } from './useSandboxClock';
+import type { useGameLaunch } from './useGameLaunch';
+import { checkOpponents } from '../utils/aiOpponent';
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
@@ -53,6 +56,10 @@ export interface QuickStartPreset {
  * Dependencies required by the useSandboxGameLifecycle hook.
  */
 export interface GameLifecycleDeps {
+  launch: ReturnType<typeof useGameLaunch>;
+  clockEnabled: boolean;
+  timeControl: SandboxTimeControl;
+
   /** Current sandbox configuration */
   config: LocalConfig;
   /** Update sandbox configuration */
@@ -181,6 +188,9 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
   const navigate = useNavigate();
 
   const {
+    launch,
+    clockEnabled,
+    timeControl,
     config,
     setConfig,
     user,
@@ -209,7 +219,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    * Start a game using only the local sandbox engine (no backend attempt).
    */
   const startLocalGame = useCallback(
-    (snapshot: LocalConfig) => {
+    (snapshot: LocalConfig, localOnly = false) => {
       const interactionHandler = createSandboxInteractionHandler(
         snapshot.playerTypes.slice(0, snapshot.numPlayers)
       );
@@ -227,6 +237,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
       // If the first player is an AI, immediately start the sandbox AI turn loop.
       if (engine) {
+        engine.configureOpponents?.(localOnly);
         const state = engine.getGameState();
         const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
         if (current && current.type === 'ai') {
@@ -250,68 +261,78 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    */
   const startGame = useCallback(
     async (snapshot: LocalConfig) => {
-      // Starting a non-scenario sandbox game; clear any prior scenario context so
-      // scenario-specific telemetry does not attribute future victories here.
-      setLastLoadedScenario(null);
-
-      // When not authenticated, skip backend game creation entirely and go
-      // straight to the local sandbox engine to avoid expected 401 noise.
-      if (!user) {
-        startLocalGame(snapshot);
-        return;
-      }
-
-      // First, attempt to create a real backend game using the same CreateGameRequest
-      // shape as the lobby. On success, navigate into the real backend game route.
-      try {
-        const payload: CreateGameRequest = {
-          boardType: snapshot.boardType,
-          maxPlayers: snapshot.numPlayers,
-          isRated: false,
-          isPrivate: true,
-          timeControl: {
-            type: 'rapid',
-            initialTime: 600,
-            increment: 0,
-          },
-          aiOpponents: (() => {
-            const clampDifficulty = (value: number) => Math.max(1, Math.min(10, Math.round(value)));
-            const seatTypes = snapshot.playerTypes.slice(0, snapshot.numPlayers);
-            const aiDifficulties = seatTypes
-              .map((t, idx) =>
-                t === 'ai' ? clampDifficulty(snapshot.aiDifficulties[idx] ?? 5) : null
-              )
-              .filter((d): d is number => d !== null);
-            const aiSeats = aiDifficulties.length;
-            if (aiSeats <= 0) return undefined;
-            return {
-              count: aiSeats,
-              difficulty: aiDifficulties,
-              mode: 'service',
-              aiType: 'heuristic',
-            };
-          })(),
-          // Pie rule (swap sides) is opt-in for 2-player games.
-          // Data shows P2 wins >55% with pie rule enabled by default.
-          rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
-        };
-
-        const game = await gameApi.createGame(payload);
-        navigate(`/game/${game.id}`);
-        return;
-      } catch (err) {
-        console.error(
-          'Failed to create backend sandbox game, falling back to local-only board',
-          err
+      await launch.run(async (signal) => {
+        const seats = snapshot.playerTypes.slice(0, snapshot.numPlayers);
+        const levels = seats.flatMap((type, i) =>
+          type === 'ai' ? [snapshot.aiDifficulties[i] ?? 4] : []
         );
-        setBackendSandboxError(
-          'Backend sandbox game could not be created; falling back to local-only board only.'
+        const mode = await checkOpponents(
+          snapshot.boardType,
+          snapshot.numPlayers,
+          levels,
+          false,
+          signal
         );
-      }
+        if (!mode || signal.aborted) return;
+        setLastLoadedScenario(null);
+        // Hosted games place a single human first. Keep other sandbox layouts intact.
+        if (
+          !clockEnabled ||
+          !user ||
+          seats[0] !== 'human' ||
+          seats.slice(1).some((type) => type !== 'ai')
+        ) {
+          startLocalGame(snapshot, mode === 'local_heuristic');
+          return;
+        }
 
-      startLocalGame(snapshot);
+        // First, attempt to create a real backend game using the same CreateGameRequest
+        // shape as the lobby. On success, navigate into the real backend game route.
+        try {
+          const payload: CreateGameRequest = {
+            boardType: snapshot.boardType,
+            maxPlayers: snapshot.numPlayers,
+            isRated: false,
+            isPrivate: true,
+            timeControl: {
+              type: 'rapid',
+              initialTime: Math.round(timeControl.initialTimeMs / 1000),
+              increment: Math.round(timeControl.incrementMs / 1000),
+            },
+            aiOpponents: { count: levels.length, difficulty: levels, mode },
+            // Pie rule (swap sides) is opt-in for 2-player games.
+            // Data shows P2 wins >55% with pie rule enabled by default.
+            rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
+          };
+
+          launch.submitting(signal);
+          const game = await gameApi.createGame(payload);
+          if (!signal.aborted) navigate(`/game/${game.id}`);
+          return;
+        } catch (err) {
+          if (signal.aborted) return;
+          console.error(
+            'Failed to create backend sandbox game, falling back to local-only board',
+            err
+          );
+          setBackendSandboxError(
+            'Backend sandbox game could not be created; falling back to local-only board only.'
+          );
+        }
+
+        startLocalGame(snapshot, mode === 'local_heuristic');
+      });
     },
-    [user, startLocalGame, setLastLoadedScenario, setBackendSandboxError, navigate]
+    [
+      launch,
+      clockEnabled,
+      timeControl,
+      user,
+      startLocalGame,
+      setLastLoadedScenario,
+      setBackendSandboxError,
+      navigate,
+    ]
   );
 
   /**
@@ -359,6 +380,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    * Reset the sandbox back to the setup/configuration screen.
    */
   const resetToSetup = useCallback(() => {
+    launch.cancel();
     resetSandboxEngine();
     setSelected(undefined);
     setValidTargets([]);
@@ -367,6 +389,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setIsSandboxVictoryModalDismissed(false);
     setLastLoadedScenario(null);
   }, [
+    launch,
     resetSandboxEngine,
     setSelected,
     setValidTargets,
@@ -379,43 +402,53 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
   /**
    * Start a rematch with the same configuration.
    */
-  const rematch = useCallback(() => {
-    // Reset state and start a new game with the same configuration.
-    // Rematches are treated as generic sandbox games rather than
-    // curated teaching scenarios, so we clear any scenario context.
-    setIsSandboxVictoryModalDismissed(false);
-    setSelected(undefined);
-    setValidTargets([]);
-    setSandboxPendingChoice(null);
-    setSandboxCaptureChoice(null);
-    setSandboxCaptureTargets([]);
-    setSandboxStallWarning(null);
-    setSandboxLastProgressAt(null);
-    setLastLoadedScenario(null);
+  const rematch = useCallback(async () => {
+    await launch.run(async (signal) => {
+      const levels = config.playerTypes
+        .slice(0, config.numPlayers)
+        .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
+      const mode = await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
+      if (!mode || signal.aborted) return;
 
-    // Re-initialize with the same config
-    const interactionHandler = createSandboxInteractionHandler(
-      config.playerTypes.slice(0, config.numPlayers)
-    );
-    const engine = initLocalSandboxEngine({
-      boardType: config.boardType,
-      numPlayers: config.numPlayers,
-      playerTypes: config.playerTypes.slice(0, config.numPlayers) as LocalPlayerType[],
-      aiDifficulties: config.aiDifficulties.slice(0, config.numPlayers),
-      interactionHandler,
-    });
+      // Reset state and start a new game with the same configuration.
+      // Rematches are treated as generic sandbox games rather than
+      // curated teaching scenarios, so we clear any scenario context.
+      setIsSandboxVictoryModalDismissed(false);
+      setSelected(undefined);
+      setValidTargets([]);
+      setSandboxPendingChoice(null);
+      setSandboxCaptureChoice(null);
+      setSandboxCaptureTargets([]);
+      setSandboxStallWarning(null);
+      setSandboxLastProgressAt(null);
+      setLastLoadedScenario(null);
 
-    // If the first player is AI, start the AI turn loop
-    if (engine) {
-      const state = engine.getGameState();
-      const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
-      if (current && current.type === 'ai') {
-        maybeRunSandboxAiIfNeeded(engine);
+      // Re-initialize with the same config
+      const interactionHandler = createSandboxInteractionHandler(
+        config.playerTypes.slice(0, config.numPlayers)
+      );
+      const engine = initLocalSandboxEngine({
+        boardType: config.boardType,
+        numPlayers: config.numPlayers,
+        playerTypes: config.playerTypes.slice(0, config.numPlayers) as LocalPlayerType[],
+        aiDifficulties: config.aiDifficulties.slice(0, config.numPlayers),
+        interactionHandler,
+      });
+
+      // If the first player is AI, start the AI turn loop
+      if (engine) {
+        engine.configureOpponents?.(mode === 'local_heuristic');
+        const state = engine.getGameState();
+        const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
+        if (current && current.type === 'ai') {
+          maybeRunSandboxAiIfNeeded(engine);
+        }
       }
-    }
 
-    toast.success('New game started with the same settings!');
+      toast.success('New game started with the same settings!');
+    });
   }, [
+    launch,
     config,
     createSandboxInteractionHandler,
     initLocalSandboxEngine,

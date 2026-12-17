@@ -102,7 +102,7 @@ describe('AIEngine.normalizeServiceMove placement metadata', () => {
     expect(normalized!.placementCount).toBe(1);
   });
 
-  it('clamps placementCount on empties to ringsInHand (and never below 1)', () => {
+  it('rejects a requested count above supply instead of playing a different move', () => {
     const engine = new AIEngine();
 
     const board: BoardState = {
@@ -152,13 +152,7 @@ describe('AIEngine.normalizeServiceMove placement metadata', () => {
       1
     ) as Move | null;
 
-    expect(normalized).not.toBeNull();
-    expect(normalized!.type).toBe('place_ring');
-    expect(normalized!.placedOnStack).toBe(false);
-    // Cannot exceed ringsInHand = 2
-    expect(normalized!.placementCount).toBeLessThanOrEqual(2);
-    // And must be at least 1
-    expect(normalized!.placementCount).toBeGreaterThanOrEqual(1);
+    expect(normalized).toBeNull();
   });
 
   it('chooses a placementCount in [1, min(3, ringsInHand)] on empty cells when service omits it', () => {

@@ -100,7 +100,8 @@ class TestMultiplayerAIRouting(unittest.TestCase):
         ai.hex_encoder = MagicMock()
 
         mock_move = MagicMock()
-        with patch.object(ai, "get_valid_moves", return_value=[mock_move]), patch.object(
+        # Two legal moves: a single legal move is returned without a search.
+        with patch.object(ai, "get_valid_moves", return_value=[mock_move, MagicMock()]), patch.object(
             ai, "should_pick_random_move", return_value=False
         ), patch.object(ai, "_select_move_incremental", return_value=mock_move) as mocked:
             ai.use_incremental_search = True
@@ -122,7 +123,8 @@ class TestMultiplayerAIRouting(unittest.TestCase):
 
         mock_move = MagicMock()
         mock_policy = {"mock": 1.0}
-        with patch.object(ai, "get_valid_moves", return_value=[mock_move]), patch.object(
+        # Two legal moves: a single legal move is returned without a search.
+        with patch.object(ai, "get_valid_moves", return_value=[mock_move, MagicMock()]), patch.object(
             ai, "should_pick_random_move", return_value=False
         ), patch.object(ai, "_search_incremental", return_value=(mock_move, mock_policy)) as mocked:
             ai.use_incremental_search = True
@@ -136,6 +138,9 @@ class TestMultiplayerAIRouting(unittest.TestCase):
 
 class TestDescentParanoidValueConversion(unittest.TestCase):
     def test_descent_negates_nn_value_on_opponent_turn_in_3p(self) -> None:
+        # Column 0 is the value for the side to move; outside a search (no
+        # reference, see app/ai/multiplayer_value.py) an opponent's value v
+        # is -v for the root player.
         config = AIConfig(difficulty=5, think_time=10, use_neural_net=False)
         ai = DescentAI(player_number=1, config=config)
 
@@ -147,7 +152,7 @@ class TestDescentParanoidValueConversion(unittest.TestCase):
 
         self.assertAlmostEqual(ai.evaluate_position(game_state), -0.25, places=6)
 
-    def test_descent_batch_eval_negates_non_root_to_move(self) -> None:
+    def test_descent_batch_eval_converts_non_root_to_move(self) -> None:
         config = AIConfig(difficulty=5, think_time=10, use_neural_net=False)
         ai = DescentAI(player_number=1, config=config)
 
@@ -163,6 +168,13 @@ class TestDescentParanoidValueConversion(unittest.TestCase):
         self.assertEqual(len(values), 2)
         self.assertAlmostEqual(values[0], 0.1, places=6)
         self.assertAlmostEqual(values[1], -0.2, places=6)
+
+        # During a search both are measured from the root player's own value
+        # at the search root (here 0.1): no bonus for passing the turn.
+        ai._mp_search_active, ai._mp_num_players, ai._mp_value_ref = True, 3, 0.1
+        values = ai._batch_evaluate_positions([s_root, s_opp])
+        self.assertAlmostEqual(values[0], 0.0, places=6)
+        self.assertAlmostEqual(values[1], -0.1, places=6)
 
 
 class TestMCTSParanoidBackprop(unittest.TestCase):

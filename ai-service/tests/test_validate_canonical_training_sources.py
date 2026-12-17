@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from app.training.canonical_sources import stable_database_digest
 import os
 import sys
 from pathlib import Path
@@ -66,7 +68,7 @@ def test_validate_canonical_sources_default_rejects_pending_gate(tmp_path: Path)
     assert "pending_gate" in problems
 
 
-def test_validate_canonical_sources_allows_pending_gate_when_configured(tmp_path: Path) -> None:
+def test_pending_gate_cannot_be_promoted_by_a_flag(tmp_path: Path) -> None:
     registry_path = tmp_path / "TRAINING_DATA_REGISTRY.md"
     db_path = tmp_path / "data" / "games" / "canonical_square8.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,7 +98,7 @@ def test_validate_canonical_sources_allows_pending_gate_when_configured(tmp_path
         [db_path],
         allowed_statuses=["canonical", "pending_gate"],
     )
-    assert result["ok"] is True
+    assert result["ok"] is False
 
 
 def test_validate_canonical_sources_finds_gate_summary_under_data_games(tmp_path: Path) -> None:
@@ -107,15 +109,17 @@ def test_validate_canonical_sources_finds_gate_summary_under_data_games(tmp_path
 
     gate_summary_name = "db_health.canonical_square8.json"
     gate_summary_path = tmp_path / "data" / "games" / gate_summary_name
-    gate_summary_path.write_text(
-        json.dumps(
-            {
-                "canonical_ok": True,
-                "parity_gate": {"passed_canonical_parity_gate": True},
-            }
-        ),
-        encoding="utf-8",
-    )
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE games (id INTEGER)")
+        conn.execute("INSERT INTO games VALUES (1)")
+    digest = stable_database_digest(db_path)
+    assert digest
+    evidence = {"games_checked": 1, "non_canonical_games": 0}
+    gate_summary_path.write_text(json.dumps({
+        "canonical_ok": True, "db_sha256": digest, "board_type": "square8", "num_players": 2,
+        "canonical_config": evidence, "canonical_history": evidence,
+        "parity_gate": {"passed_canonical_parity_gate": True, "total_games_checked": 1}
+    }))
 
     _write_registry(
         registry_path,
@@ -126,6 +130,11 @@ def test_validate_canonical_sources_finds_gate_summary_under_data_games(tmp_path
 
     result = validate_canonical_sources(registry_path, [db_path])
     assert result["ok"] is True
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO games VALUES (2)")
+    assert not validate_canonical_sources(registry_path, [db_path])["ok"]
+    gate_summary_path.unlink()
+    assert not validate_canonical_sources(registry_path, [db_path])["ok"]
 
 
 def test_validate_canonical_sources_rejects_failed_canonical_gate(tmp_path: Path) -> None:

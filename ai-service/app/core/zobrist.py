@@ -106,7 +106,13 @@ class ZobristHash:
         return self.table[self._index_for(key)]
 
     def get_phase_hash(self, phase: str) -> int:
-        """Get hash for current phase"""
+        """Get hash for current phase.
+
+        Callers pass either the GamePhase enum or its value. On Python 3.11+
+        f"{GamePhase.MOVEMENT}" is "GamePhase.MOVEMENT", not "movement", so the
+        immutable and mutable engines hashed the same phase differently.
+        """
+        phase = getattr(phase, "value", phase)
         key = f"phase|{phase}"
         return self.table[self._index_for(key)]
 

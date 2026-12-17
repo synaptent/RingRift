@@ -65,18 +65,8 @@ export interface AIQuickPlayOption {
   personaId?: PersonaId;
 }
 
-/**
- * Map difficulty ladder level to AI type for game creation.
- * Based on AI_DIFFICULTY_PRESETS in AIEngine.ts.
- */
-export function getDifficultyAiType(difficulty: number): string {
-  if (difficulty <= 1) return 'random';
-  if (difficulty <= 2) return 'heuristic';
-  if (difficulty <= 4) return 'minimax';
-  if (difficulty <= 6) return 'descent';
-  if (difficulty <= 8) return 'mcts';
-  return 'gumbel_mcts';
-}
+// Opponent selection belongs to the service. Identical level numbers on
+// different boards can name different searches.
 
 /** Board display names for UI */
 export const BOARD_DISPLAY_NAMES: Record<BoardType, string> = {
@@ -144,7 +134,7 @@ function makeOptions(
       difficultyTier: 'hard',
       difficulty: 7,
       displayName: 'Hard',
-      description: 'Strong opponent',
+      description: 'Tree search',
       estimatedElo: 1200,
     },
     {
@@ -154,7 +144,7 @@ function makeOptions(
       difficultyTier: 'expert',
       difficulty: 9,
       displayName: 'Expert',
-      description: 'Near-optimal play',
+      description: 'Experimental search',
       estimatedElo: 1500,
     },
   ];

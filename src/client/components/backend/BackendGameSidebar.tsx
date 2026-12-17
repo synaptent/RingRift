@@ -7,7 +7,6 @@ import { MoveHistory } from '../MoveHistory';
 import { GameEventLog } from '../GameEventLog';
 import { GameHistoryPanel } from '../GameHistoryPanel';
 import { EvaluationPanel } from '../EvaluationPanel';
-import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { ResignButton } from '../ResignButton';
 import { BackendTouchControlsPanel } from './BackendTouchControlsPanel';
 import { VictoryConditionsPanel } from '../GameHUD';
@@ -169,16 +168,6 @@ export interface BackendGameSidebarProps {
   onSkipTerritory?: () => void;
   onSkipRecovery?: () => void;
 
-  // AI think time state
-  /** Whether an AI is currently thinking */
-  isAiThinking?: boolean;
-  /** When the AI started thinking (timestamp) */
-  aiThinkingStartedAt?: number | null;
-  /** AI difficulty level (1-10) */
-  aiDifficulty?: number;
-  /** AI player name for display */
-  aiPlayerName?: string;
-
   // Board overlay state
   /** Whether movement grid overlay is shown */
   showMovementGrid?: boolean;
@@ -277,10 +266,6 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
   onSkipCapture,
   onSkipTerritory,
   onSkipRecovery,
-  isAiThinking,
-  aiThinkingStartedAt,
-  aiDifficulty,
-  aiPlayerName,
   showMovementGrid,
   onToggleMovementGrid,
   showValidTargets,
@@ -318,17 +303,21 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
         />
       )}
 
-      {/* AI Think Time Progress - show when AI is thinking */}
-      {isAiThinking && aiThinkingStartedAt && aiDifficulty !== undefined && (
-        <AIThinkTimeProgress
-          isAiThinking={isAiThinking}
-          thinkingStartedAt={aiThinkingStartedAt}
-          aiDifficulty={aiDifficulty}
-          aiPlayerName={aiPlayerName}
-        />
-      )}
-
       {/* Self-elimination pending alert - matching sandbox pattern */}
+      {isPlayer &&
+        pendingChoice?.timeoutAction &&
+        (isRingEliminationChoice ||
+          isRegionOrderChoice ||
+          (pendingChoice.type === 'line_reward_option' && !!pendingChoice.segments?.length)) && (
+          <p className="rounded-lg border border-amber-500/50 p-2 text-amber-100">
+            {reconciledDecisionTimeRemainingMs !== null && (
+              <strong role="timer">
+                {Math.ceil(Math.max(0, reconciledDecisionTimeRemainingMs) / 1000)}s remaining.{' '}
+              </strong>
+            )}
+            When time runs out, the game will {pendingChoice.timeoutAction}.
+          </p>
+        )}
       {isRingEliminationChoice && (
         <div className="p-3 border-2 border-amber-400 rounded-2xl bg-amber-900/60 text-xs animate-pulse shadow-lg shadow-amber-500/30">
           <div className="font-semibold text-amber-200 mb-1">⚠️ Self-Elimination Required</div>
@@ -345,6 +334,20 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
           <p className="text-emerald-100/90">
             Click on one of the highlighted territory regions on the board to process first.
           </p>
+          {(() => {
+            if (!isPlayer || pendingChoice?.type !== 'region_order') return null;
+            const skipOption = pendingChoice.options.find((opt) => opt.regionId === 'skip');
+            if (!skipOption) return null;
+            return (
+              <button
+                type="button"
+                className="mt-2 w-full px-3 py-1.5 rounded-lg border border-emerald-300/60 bg-emerald-950/60 text-emerald-100 hover:bg-emerald-800/60 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                onClick={() => onRespondToChoice(pendingChoice, skipOption)}
+              >
+                Don&apos;t claim territory this turn
+              </button>
+            );
+          })()}
         </div>
       )}
 

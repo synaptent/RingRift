@@ -201,56 +201,141 @@ describe('WebSocketInteractionHandler', () => {
       expect(status!.choiceId).toBe(choice.id);
     });
 
-    it('marks choice as rejected with INVALID_OPTION when response option is invalid', async () => {
-      const choice = createLineOrderChoice('choice-invalid-option', 1);
-
+    it('rejects invalid replies without consuming the real player’s choice', async () => {
+      const choice = createLineOrderChoice('choice:repeat', 1);
       const promise = handler.requestChoice(choice);
-
-      const invalidOption = {
-        lineId: 'non-existent-line',
-        markerPositions: [],
-        moveId: 'invalid-move-id',
-      };
-
-      const response: import('../../src/shared/types/game').PlayerChoiceResponse = {
+      const answer = {
         choiceId: choice.id,
-        playerNumber: choice.playerNumber,
-        selectedOption: invalidOption,
+        playerNumber: 1,
+        choiceType: choice.type,
+        selectedOption: choice.options[0],
       };
-
-      handler.handleChoiceResponse(response);
-
-      await expect(promise).rejects.toThrow('Invalid selectedOption for choice');
-
-      const status = handler.getLastChoiceStatusSnapshotForTesting(choice.id, choice.playerNumber);
-      expect(status).toBeDefined();
-      expect(status!.kind).toBe('rejected');
-      expect(status!.gameId).toBe(gameId);
-      expect(status!.choiceId).toBe(choice.id);
-      expect(status!.reason).toBe('INVALID_OPTION');
+      for (const invalid of [
+        { ...answer, playerNumber: 2 },
+        { ...answer, selectedOption: { ...answer.selectedOption, moveId: 'bad' } },
+        { ...answer, choiceType: 'region_order' as const },
+        { ...answer, choiceId: 'old' },
+      ]) {
+        expect(handler.handleChoiceResponse(invalid, 'socket-1')).toBe(false);
+        expect(handler.getPendingCount()).toBe(1);
+        expect(handler.getLastChoiceStatusSnapshotForTesting(choice.id, 1)?.kind).toBe('pending');
+      }
+      expect(handler.handleChoiceResponse(answer, 'stale-tab')).toBe(false);
+      expect(handler.handleChoiceResponse(answer, 'socket-1')).toBe(true);
+      expect(handler.handleChoiceResponse(answer, 'socket-1')).toBe(false);
+      await expect(promise).resolves.toEqual(answer);
+      expect(handler.getPendingCount()).toBe(0);
     });
 
-    it('marks choice as rejected with PLAYER_MISMATCH when a different player responds', async () => {
-      const choice = createLineOrderChoice('choice-player-mismatch', 1);
+    it('resends the same prompt only to its seat with the original time remaining', async () => {
+      jest.useFakeTimers();
+      try {
+        const choice = createLineOrderChoice('line:2', 1);
+        const promise = handler.requestChoice(choice);
+        jest.advanceTimersByTime(18000);
+        expect(handler.pendingForPlayer(2)).toBeUndefined();
+        const saved = handler.pendingForPlayer(1)!;
+        expect(saved.choice).toEqual(expect.objectContaining({ id: choice.id, timeoutMs: 12000 }));
+        expect(handler.resumeChoice(1, choice.id, 'new-1')).toBe(true);
+        expect(mockIo.to).toHaveBeenLastCalledWith('new-1');
+        expect(mockIo.emit).toHaveBeenLastCalledWith('player_choice_required', saved.choice);
+        const reply = { choiceId: choice.id, playerNumber: 1, selectedOption: choice.options[0] };
+        expect(handler.handleChoiceResponse(reply, 'socket-1')).toBe(false);
+        expect(handler.handleChoiceResponse(reply, 'new-1')).toBe(true);
+        await expect(promise).resolves.toEqual(reply);
+        expect(handler.resumeChoice(1, choice.id, 'new-1')).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
 
-      const promise = handler.requestChoice(choice);
-
-      const response: import('../../src/shared/types/game').PlayerChoiceResponseFor<LineOrderChoice> =
-        {
-          choiceId: choice.id,
-          playerNumber: choice.playerNumber + 1,
-          choiceType: choice.type,
-          selectedOption: choice.options[0],
+    it('announces the optional territory decline, keeps the move and expires once', async () => {
+      jest.useFakeTimers();
+      try {
+        const live = new WebSocketInteractionHandler(
+          mockIo,
+          gameId,
+          mockGetTargetForPlayer,
+          30000,
+          'announced'
+        );
+        const decline = {
+          regionId: 'skip',
+          size: 0,
+          representativePosition: { x: 0, y: 0 },
+          moveId: 'decline',
         };
+        const promise = live.requestChoice({
+          id: 'territory',
+          gameId,
+          playerNumber: 1,
+          type: 'region_order',
+          prompt: 'Claim?',
+          options: [{ ...decline, regionId: 'a', size: 5, moveId: 'claim' }, decline],
+        });
+        expect(mockIo.emit).toHaveBeenCalledWith(
+          'player_choice_required',
+          expect.objectContaining({
+            timeoutMs: 30000,
+            timeoutAction: expect.stringMatching(/decline/i),
+          })
+        );
+        jest.advanceTimersByTime(30001);
+        await expect(promise).resolves.toMatchObject({ selectedOption: decline });
+        expect(mockIo.emit).toHaveBeenCalledWith('player_choice_canceled', 'territory');
+        expect(live.pendingForPlayer(1)).toBeUndefined();
+        expect(live.getLastChoiceStatusSnapshotForTesting('territory', 1)?.kind).toBe('expired');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
 
-      handler.handleChoiceResponse(response);
-
-      await expect(promise).rejects.toThrow('playerNumber mismatch for choice');
-
-      const status = handler.getLastChoiceStatusSnapshotForTesting(choice.id, choice.playerNumber);
-      expect(status).toBeDefined();
-      expect(status!.kind).toBe('rejected');
-      expect(status!.reason).toBe('PLAYER_MISMATCH');
+    it('keeps disconnected choices until the original deadline and uses the announced free segment', async () => {
+      jest.useFakeTimers();
+      try {
+        const live = new WebSocketInteractionHandler(
+          mockIo,
+          gameId,
+          () => undefined,
+          30000,
+          'announced'
+        );
+        const answer = live.requestChoice({
+          id: 'segments',
+          gameId,
+          playerNumber: 1,
+          type: 'line_reward_option',
+          prompt: 'Choose',
+          options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+          segments: [
+            {
+              optionId: 'all',
+              positions: [
+                { x: 1, y: 2 },
+                { x: 2, y: 2 },
+              ],
+              isCollapseAll: true,
+            },
+            { optionId: 'free', positions: [{ x: 1, y: 2 }], isCollapseAll: false },
+          ],
+        });
+        expect(mockIo.emit).not.toHaveBeenCalled();
+        const pending = live.pendingForPlayer(1)!;
+        expect(pending.choice.timeoutAction).toContain('keep your rings');
+        jest.advanceTimersByTime(15000);
+        expect(live.resumeChoice(1, 'segments', 'new-seat')).toBe(true);
+        jest.advanceTimersByTime(15000);
+        await expect(answer).resolves.toMatchObject({ selectedOption: 'free' });
+        expect(
+          live.handleChoiceResponse(
+            { choiceId: 'segments', playerNumber: 1, selectedOption: 'all' },
+            'new-seat'
+          )
+        ).toBe(false);
+        expect(live.resumeChoice(1, 'segments', 'later-tab')).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('marks choice as expired after the timeout elapses', async () => {

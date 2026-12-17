@@ -558,20 +558,18 @@ describe('BackendGameHost (React host behaviour)', () => {
         ringsRemaining: {},
       },
     };
-    const territoryState = {
-      ...baseState,
-      currentPhase: 'territory_processing' as GamePhase,
-      gameStatus: 'completed' as const,
-    };
+    const territoryState = { ...baseState, currentPhase: 'territory_processing' as GamePhase };
     mockGameState = territoryState;
-    mockVictoryState = victory;
-
     rerender(<BackendGameHost gameId="game-123" />);
+    const claim = 'Territory captured! Choose which region to claim.';
+    expect(screen.getByText(claim)).toBeInTheDocument();
 
-    // Territory instruction
-    expect(
-      screen.getByText('Territory captured! Choose which region to claim.')
-    ).toBeInTheDocument();
+    // The last phase can still be in the snapshot after the result arrived.
+    mockGameState = { ...territoryState, gameStatus: 'completed' };
+    mockVictoryState = victory;
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByText(claim)).toBeNull();
+    expect(screen.getByTestId('hosted-turn-owner')).toHaveTextContent('completed');
 
     // Victory modal should be open (Return to Lobby button visible)
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();

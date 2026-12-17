@@ -10,7 +10,9 @@
 
 import { AIEngine } from '../../src/server/game/ai/AIEngine';
 import { getAIServiceClient, type PersonaId } from '../../src/server/services/AIServiceClient';
-import type { GameState, Move, AIProfile } from '../../src/shared/types/game';
+import { createTestGameState } from '../utils/fixtures';
+import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import type { GameState, AIProfile } from '../../src/shared/types/game';
 
 // Auto-mock the client for getAIMove control, but preserve real
 // constants (ALLOWED_PERSONA_IDS) and type exports so the contract
@@ -28,49 +30,12 @@ jest.mock('../../src/server/utils/logger');
 // the equality contract test below sees the live tuple, not an automock.
 const { ALLOWED_PERSONA_IDS } = jest.requireActual('../../src/server/services/AIServiceClient');
 
-// Shared mutable backing store for the mocked RuleEngine output.
-let mockValidMoves: Move[] = [];
-jest.mock('../../src/server/game/RuleEngine', () => ({
-  RuleEngine: jest.fn().mockImplementation(() => ({
-    getValidMoves: () => mockValidMoves,
-  })),
-}));
-
-function makeMove(x = 0, y = 0): Move {
-  return {
-    id: `place-${x}-${y}`,
-    type: 'place',
-    player: 1,
-    to: { x, y },
-    ringsToPlace: 1,
-    timestamp: new Date(),
-    thinkTime: 0,
-    moveNumber: 1,
-  } as unknown as Move;
-}
-
 function makeGameState(): GameState {
-  return {
-    id: 'test-game',
-    status: 'active',
-    boardType: 'square8',
+  return createTestGameState({
+    currentPhase: 'ring_placement',
     currentPlayer: 1,
-    players: [
-      { playerNumber: 1, name: 'p1' } as unknown as GameState['players'][0],
-      { playerNumber: 2, name: 'p2' } as unknown as GameState['players'][0],
-    ],
-    currentPhase: 'placement',
-    moveHistory: [],
-    board: {
-      type: 'square8',
-      stacks: new Map(),
-      markers: new Map(),
-      collapsedSpaces: new Map(),
-      territories: new Map(),
-      formedLines: [],
-    } as any,
-    rngSeed: 1,
-  } as unknown as GameState;
+    gameStatus: 'active',
+  });
 }
 
 describe('AI persona propagation (C2 phase 2)', () => {
@@ -82,7 +47,7 @@ describe('AI persona propagation (C2 phase 2)', () => {
     engine = new AIEngine();
     mockClient = {
       getAIMove: jest.fn().mockResolvedValue({
-        move: makeMove(),
+        move: getValidMoves(makeGameState())[0],
         evaluation: 0,
         thinking_time_ms: 10,
         ai_type: 'heuristic',
@@ -93,7 +58,6 @@ describe('AI persona propagation (C2 phase 2)', () => {
       getCircuitBreakerStatus: jest.fn(() => ({ isOpen: false, failureCount: 0 })),
     } as unknown as ReturnType<typeof getAIServiceClient>;
     (getAIServiceClient as jest.Mock).mockReturnValue(mockClient);
-    mockValidMoves = [makeMove(0, 0), makeMove(1, 0)];
   });
 
   describe('ALLOWED_PERSONA_IDS export', () => {

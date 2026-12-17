@@ -23,12 +23,15 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+from .inference_evidence import record_fallback
 from ..models import AIConfig, BoardType, GamePhase, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.mutable_state import MutableGameState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .heuristic_ai import HeuristicAI
+from .tt_key import tt_key
+from .turn_budget import check_search_cancelled
 from app.core.zobrist import ZobristHash
 
 # Lazy imports for neural network components to avoid loading torch when not needed
@@ -47,6 +50,9 @@ MINIMAX_ZERO_SUM_EVAL = os.getenv(
 
 logger = logging.getLogger(__name__)
 
+# Most consecutive single-move positions searched without spending depth.
+MAX_FORCED_EXTENSIONS = 8
+
 # Interactive phases where player actions (and thus quiescence search) are valid.
 # Non-interactive phases (LINE_PROCESSING, TERRITORY_PROCESSING, FORCED_ELIMINATION)
 # are bookkeeping phases where get_valid_moves would return inappropriate move types.
@@ -61,7 +67,8 @@ _INTERACTIVE_PHASES = frozenset({
 class MinimaxAI(HeuristicAI):
     """AI that uses minimax with alpha‑beta pruning.
 
-    When ``config.use_incremental_search`` is True (the default),
+    When ``config.use_incremental_search`` is True (default: False, since
+    the make/unmake phase model is simplified and lost 44-76 at level 4),
     :class:`MinimaxAI` uses the make/unmake pattern on
     :class:`MutableGameState` for faster search by avoiding object
     allocation overhead. When False, it falls back to the legacy
@@ -97,9 +104,15 @@ class MinimaxAI(HeuristicAI):
         self.start_time: float = 0.0
         self.time_limit: float = 0.0
         self.nodes_visited: int = 0
+        # Set once the time budget runs out inside a search. Every node then
+        # returns at once (checking the clock only every 100 nodes and
+        # returning from just that node let the other 99 keep searching, so
+        # a level-4 move took ~5 s on a 3.2 s budget).
+        self._search_aborted: bool = False
         # Configuration option for incremental search
-        self.use_incremental_search: bool = getattr(
-            config, 'use_incremental_search', True
+        _incremental = getattr(config, 'use_incremental_search', None)
+        self.use_incremental_search: bool = (
+            False if _incremental is None else bool(_incremental)
         )
 
         # NNUE neural evaluation (D4+ when enabled)
@@ -281,6 +294,14 @@ class MinimaxAI(HeuristicAI):
             else:
                 return 0.0
 
+        # Full-rules minimax calls this path for ordering and search leaves.
+        # The evaluator already combines perspectives on its own score scale.
+        if self.use_nnue and self.nnue_evaluator is not None:
+            try:
+                return self.nnue_evaluator.evaluate_gamestate(game_state)
+            except Exception as exc:
+                self._disable_failed_nnue(exc)
+
         if not MINIMAX_ZERO_SUM_EVAL:
             # Use base evaluation (for A/B testing)
             return super().evaluate_position(game_state)
@@ -306,13 +327,13 @@ class MinimaxAI(HeuristicAI):
         # In paranoid search, all opponents form a coalition against us.
         # We use the MAX of opponent evaluations (worst case for us).
         max_opponent_eval = float('-inf')
-        for opp_num in opponent_players:
-            self.player_number = opp_num
-            opp_eval = super().evaluate_position(game_state)
-            max_opponent_eval = max(max_opponent_eval, opp_eval)
-
-        # Restore original player
-        self.player_number = original_player
+        try:
+            for opp_num in opponent_players:
+                self.player_number = opp_num
+                opp_eval = super().evaluate_position(game_state)
+                max_opponent_eval = max(max_opponent_eval, opp_eval)
+        finally:
+            self.player_number = original_player
 
         # Zero-sum: my advantage = my eval - opponent's best eval
         # Divided by 2 to keep values in similar range
@@ -336,21 +357,11 @@ class MinimaxAI(HeuristicAI):
             moves for this player.
         """
         # Get all valid moves via the canonical rules engine
+        check_search_cancelled()
         valid_moves = self.get_valid_moves(game_state)
 
         if not valid_moves:
             return None
-
-        swap_move = self.maybe_select_swap_move(game_state, valid_moves)
-        if swap_move is not None:
-            self.move_count += 1
-            return swap_move
-
-        # If we decide not to swap, remove the meta-move so search does not
-        # mis-evaluate it under the old seat identity.
-        valid_moves = [
-            m for m in valid_moves if m.type != MoveType.SWAP_SIDES
-        ]
 
         # Multi-player semantics:
         # For 3p/4p, MinimaxAI uses a "Paranoid" reduction:
@@ -387,6 +398,20 @@ class MinimaxAI(HeuristicAI):
             except Exception as e:
                 logger.warning(f"Failed to initialize NNUE evaluator: {e}")
                 self.use_nnue = False
+
+        # On P2's first turn the classifier can decide before any tree
+        # search. Resolve the selected opponent first so the host can tell
+        # a healthy swap (zero forward passes) from unavailable weights.
+        swap_move = self.maybe_select_swap_move(game_state, valid_moves)
+        if swap_move is not None:
+            self.move_count += 1
+            return swap_move
+
+        # If we decide not to swap, remove the meta-move so search does not
+        # mis-evaluate it under the old seat identity.
+        valid_moves = [
+            m for m in valid_moves if m.type != MoveType.SWAP_SIDES
+        ]
 
         # Lazy policy model initialization on first move
         if getattr(self, '_pending_policy_init', False):
@@ -446,7 +471,7 @@ class MinimaxAI(HeuristicAI):
             self.time_limit = 0.5 + (self.config.difficulty * 0.2)
         self.nodes_visited = 0
 
-        best_move = valid_moves[0]
+        best_move = None
         max_depth = self._get_max_depth()
 
         # Sort moves by heuristic score for better pruning
@@ -456,6 +481,7 @@ class MinimaxAI(HeuristicAI):
         self.transposition_table.clear()
         self.killer_moves.clear()
 
+        self._search_aborted = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
                 break
@@ -467,6 +493,7 @@ class MinimaxAI(HeuristicAI):
 
             for _, move in scored_moves:
                 if time.time() - self.start_time > self.time_limit:
+                    self._search_aborted = True
                     break
 
                 # Use apply_move (which now returns a new state).
@@ -478,6 +505,8 @@ class MinimaxAI(HeuristicAI):
                     beta,
                     (next_state.current_player == self.player_number),
                 )
+                if self._search_aborted:
+                    break  # this move's search was cut off; its score is meaningless
 
                 if score > current_best_score:
                     current_best_score = score
@@ -487,9 +516,21 @@ class MinimaxAI(HeuristicAI):
                 if beta <= alpha:
                     break
 
-            if current_best_move:
+            # A depth cut short by the clock only saw some root moves, in
+            # heuristic order rather than best-first, so keep the last
+            # finished depth. Depth 1 is used even when partial: it beats
+            # the unsearched first move.
+            iteration_complete = not self._search_aborted
+            if current_best_move and (iteration_complete or depth == 1):
                 best_move = current_best_move
+            if self._search_aborted:
+                break
 
+        if best_move is None:
+            # No root reply finished. Preserve the best ordering score for
+            # offline callers and let the host reject a degraded move.
+            record_fallback("search_incomplete")
+            return scored_moves[0][1] if scored_moves else valid_moves[0]
         return best_move
 
     def _select_move_incremental(
@@ -512,7 +553,7 @@ class MinimaxAI(HeuristicAI):
             self.time_limit = 0.5 + (self.config.difficulty * 0.2)
         self.nodes_visited = 0
 
-        best_move = valid_moves[0]
+        best_move = None
         max_depth = self._get_max_depth()
 
         # Sort moves by heuristic score for better pruning
@@ -525,6 +566,7 @@ class MinimaxAI(HeuristicAI):
         # Create mutable state once for the entire search
         mutable_state = MutableGameState.from_immutable(game_state)
 
+        self._search_aborted = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
                 break
@@ -536,18 +578,31 @@ class MinimaxAI(HeuristicAI):
 
             for _, move in scored_moves:
                 if time.time() - self.start_time > self.time_limit:
+                    self._search_aborted = True
                     break
 
                 # Use make/unmake pattern
                 undo = mutable_state.make_move(move)
+                # Same depth rule as interior nodes: a move that leaves the
+                # turn with us (placement before movement, chain captures,
+                # line/territory choices) does not use up a depth unit.
+                # Previously the root always did, so depth 1 evaluated right
+                # after a placement, before the turn's movement.
+                root_next_depth = (
+                    depth
+                    if self.turn_based_depth and mutable_state.current_player == self.player_number
+                    else depth - 1
+                )
                 score = self._alpha_beta_mutable(
                     mutable_state,
-                    depth - 1,
+                    root_next_depth,
                     alpha,
                     beta,
                     (mutable_state.current_player == self.player_number),
                 )
                 mutable_state.unmake_move(undo)
+                if self._search_aborted:
+                    break  # this move's search was cut off; its score is meaningless
 
                 if score > current_best_score:
                     current_best_score = score
@@ -557,9 +612,21 @@ class MinimaxAI(HeuristicAI):
                 if beta <= alpha:
                     break
 
-            if current_best_move:
+            # A depth cut short by the clock only saw some root moves, in
+            # heuristic order rather than best-first, so keep the last
+            # finished depth. Depth 1 is used even when partial: it beats
+            # the unsearched first move.
+            iteration_complete = not self._search_aborted
+            if current_best_move and (iteration_complete or depth == 1):
                 best_move = current_best_move
+            if self._search_aborted:
+                break
 
+        if best_move is None:
+            # No root reply finished. Preserve the best ordering score for
+            # offline callers and let the host reject a degraded move.
+            record_fallback("search_incomplete")
+            return scored_moves[0][1] if scored_moves else valid_moves[0]
         return best_move
 
     def _get_max_depth(self) -> int:
@@ -587,6 +654,11 @@ class MinimaxAI(HeuristicAI):
         """
         scored_moves = []
         for move in valid_moves:
+            check_search_cancelled()
+            # A single opening can have over a thousand possible placements.
+            # Charge ordering to the same deadline as tree expansion.
+            if scored_moves and time.time() - self.start_time >= self.time_limit:
+                break
             # Priority bonus for "noisy" moves
             priority_bonus = 0.0
             move_type = self._canonical_move_type(move)
@@ -627,14 +699,23 @@ class MinimaxAI(HeuristicAI):
         """
         Minimax recursive function with Paranoid algorithm support
         """
+        check_search_cancelled()
         self.nodes_visited += 1
-        # Check timeout every 100 nodes for faster response to time limits
-        if self.nodes_visited % 100 == 0 and time.time() - self.start_time > self.time_limit:
-            # Return heuristic to unwind safely, but result will be
-            # discarded by outer loop check
-            return self.evaluate_position(game_state)
+        # The window this node was asked to search, for the transposition
+        # table bound flags below (alpha/beta are narrowed as moves are
+        # searched, so comparing against them afterwards marked exact values
+        # and beta cutoffs as upper bounds).
+        alpha_orig, beta_orig = alpha, beta
+        # Check timeout every 100 nodes; once out of time, unwind at once.
+        # The value is discarded by the root loop.
+        if getattr(self, "_search_aborted", False) or (
+            self.nodes_visited % 100 == 0
+            and time.time() - self.start_time > self.time_limit
+        ):
+            self._search_aborted = True
+            return 0.0
 
-        state_hash = self._get_state_hash(game_state)
+        state_hash = tt_key(game_state, self._get_state_hash(game_state))
         entry = self.transposition_table.get(state_hash)
         if entry is not None and entry['depth'] >= depth:
             if entry['flag'] == 'exact':
@@ -711,6 +792,7 @@ class MinimaxAI(HeuristicAI):
         others = []
 
         for move in valid_moves:
+            check_search_cancelled()
             is_killer = False
             for k in killer_moves_at_depth:
                 # Simple equality check for moves
@@ -785,9 +867,9 @@ class MinimaxAI(HeuristicAI):
                     break
 
             flag = 'exact'
-            if max_eval <= alpha:
+            if max_eval <= alpha_orig:
                 flag = 'upperbound'
-            elif max_eval >= beta:
+            elif max_eval >= beta_orig:
                 flag = 'lowerbound'
 
             self.transposition_table.put(state_hash, {
@@ -834,9 +916,9 @@ class MinimaxAI(HeuristicAI):
                     break
 
             flag = 'exact'
-            if min_eval <= alpha:
+            if min_eval <= alpha_orig:
                 flag = 'upperbound'
-            elif min_eval >= beta:
+            elif min_eval >= beta_orig:
                 flag = 'lowerbound'
 
             self.transposition_table.put(state_hash, {
@@ -865,12 +947,23 @@ class MinimaxAI(HeuristicAI):
         providing significant speedup by avoiding object allocation
         during tree traversal.
         """
+        check_search_cancelled()
         self.nodes_visited += 1
-        # Check timeout every 100 nodes for faster response to time limits
-        if self.nodes_visited % 100 == 0 and time.time() - self.start_time > self.time_limit:
-            return self._evaluate_mutable(state)
+        # The window this node was asked to search, for the transposition
+        # table bound flags below (alpha/beta are narrowed as moves are
+        # searched, so comparing against them afterwards marked exact values
+        # and beta cutoffs as upper bounds).
+        alpha_orig, beta_orig = alpha, beta
+        # Check timeout every 100 nodes; once out of time, unwind at once.
+        # The value is discarded by the root loop.
+        if getattr(self, "_search_aborted", False) or (
+            self.nodes_visited % 100 == 0
+            and time.time() - self.start_time > self.time_limit
+        ):
+            self._search_aborted = True
+            return 0.0
 
-        state_hash = state.zobrist_hash
+        state_hash = tt_key(state, state.zobrist_hash)
         entry = self.transposition_table.get(state_hash)
         if entry is not None and entry['depth'] >= depth:
             if entry['flag'] == 'exact':
@@ -926,12 +1019,22 @@ class MinimaxAI(HeuristicAI):
 
         # Forced move extension (Dec 2025): If only one legal move, play it
         # without decrementing depth. This accelerates forced sequences.
-        if self.forced_move_extension and len(valid_moves) == 1:
+        # Capped: chains of single forced moves can cycle (e.g. blocked seats in
+        # 3-4p passing in turn), which recursed until RecursionError.
+        if (
+            self.forced_move_extension
+            and len(valid_moves) == 1
+            and getattr(self, "_forced_ext_chain", 0) < MAX_FORCED_EXTENSIONS
+        ):
             move = valid_moves[0]
             undo = state.make_move(move)
             next_is_me = (state.current_player == self.player_number)
             # Don't decrement depth for forced moves
-            eval_score = self._alpha_beta_mutable(state, depth, alpha, beta, next_is_me)
+            self._forced_ext_chain = getattr(self, "_forced_ext_chain", 0) + 1
+            try:
+                eval_score = self._alpha_beta_mutable(state, depth, alpha, beta, next_is_me)
+            finally:
+                self._forced_ext_chain -= 1
             state.unmake_move(undo)
             return eval_score
 
@@ -983,9 +1086,9 @@ class MinimaxAI(HeuristicAI):
                     break
 
             flag = 'exact'
-            if max_eval <= alpha:
+            if max_eval <= alpha_orig:
                 flag = 'upperbound'
-            elif max_eval >= beta:
+            elif max_eval >= beta_orig:
                 flag = 'lowerbound'
 
             self.transposition_table.put(state_hash, {
@@ -1031,9 +1134,9 @@ class MinimaxAI(HeuristicAI):
                     break
 
             flag = 'exact'
-            if min_eval <= alpha:
+            if min_eval <= alpha_orig:
                 flag = 'upperbound'
-            elif min_eval >= beta:
+            elif min_eval >= beta_orig:
                 flag = 'lowerbound'
 
             self.transposition_table.put(state_hash, {
@@ -1170,6 +1273,13 @@ class MinimaxAI(HeuristicAI):
                     beta = score
             return beta
 
+    def _disable_failed_nnue(self, exc: Exception) -> None:
+        # A broken evaluator should not run again at every leaf. The service
+        # discards this instance on a degraded move, so a retry starts clean.
+        self.use_nnue = False
+        record_fallback()
+        logger.warning("NNUE evaluation failed, falling back to heuristic: %s", exc)
+
     def _evaluate_mutable(self, state: MutableGameState) -> float:
         """
         Evaluate MutableGameState using NNUE (when available) or heuristic.
@@ -1200,9 +1310,8 @@ class MinimaxAI(HeuristicAI):
                 # NNUE evaluator now applies zero-sum transformation internally
                 # when RINGRIFT_NNUE_ZERO_SUM_EVAL=true (default)
                 return self.nnue_evaluator.evaluate_mutable(state)
-            except Exception as e:
-                # Fallback to heuristic on NNUE error
-                logger.warning(f"NNUE evaluation failed, falling back to heuristic: {e}")
+            except Exception as exc:
+                self._disable_failed_nnue(exc)
 
         # Convert to immutable for heuristic evaluation
         # evaluate_position already applies zero-sum transformation
@@ -1229,6 +1338,7 @@ class MinimaxAI(HeuristicAI):
         others = []
 
         for move in valid_moves:
+            check_search_cancelled()
             is_killer = False
             for k in killer_moves_at_depth:
                 if self._moves_equal(move, k):

@@ -281,7 +281,7 @@ describe('GameEngine line formation scenarios (square8)', () => {
   test('line_processing_getValidMoves_exposes_process_line_and_rich_choose_line_option_moves', () => {
     // Rules reference:
     // - Section 11.2–11.3: when multiple lines exist for the moving player,
-    //   line_processing should surface one process_line move per line.
+    //   exact-length lines have one process_line action each.
     // - Overlength lines expose a richer choose_line_option surface:
     //   - One collapse-all reward (implicit Option 1).
     //   - One or more minimum-collapse contiguous segments of length L
@@ -339,12 +339,17 @@ describe('GameEngine line formation scenarios (square8)', () => {
     const processLineMoves = moves.filter((m) => m.type === 'process_line');
     const rewardMoves = moves.filter((m) => m.type === 'choose_line_option');
 
-    // One process_line per player-owned line.
-    expect(processLineMoves).toHaveLength(2);
+    // RR-CANON-R122 requires an explicit choice for the overlength line.
+    // A legacy process_line would duplicate its collapse-all reward.
+    expect(processLineMoves).toHaveLength(1);
+    expect(processLineMoves[0].formedLines?.[0].positions).toEqual(exactLine);
     expect(processLineMoves.every((m) => m.player === 1)).toBe(true);
 
-    // There should be at least one reward surface for the overlength line.
-    expect(rewardMoves.length).toBeGreaterThanOrEqual(1);
+    expect(rewardMoves.map((move) => move.collapsedMarkers)).toEqual([
+      overlengthLine,
+      overlengthLine.slice(0, requiredLength),
+      overlengthLine.slice(1),
+    ]);
     expect(rewardMoves.every((m) => m.player === 1)).toBe(true);
 
     const overlengthKey = overlengthLine.map((p) => positionToString(p)).join('|');

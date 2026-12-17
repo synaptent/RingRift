@@ -37,6 +37,7 @@ from app.models.core import AIConfig, AIType
 
 if TYPE_CHECKING:
     from app.ai.base import BaseAI
+    from app.models import BoardType
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,26 @@ logger = logging.getLogger(__name__)
 # Type definitions
 # -----------------------------------------------------------------------------
 
+
+
+def _tournament_board_type(board_type: str) -> "BoardType":
+    """Map a tournament board string to a BoardType.
+
+    Previously every non-square8 string became HEXAGONAL, so hex8 and
+    square19 Gumbel/policy agents encoded moves for the wrong board.
+    Unknown strings keep the old HEXAGONAL default.
+    """
+    from app.models import BoardType as BT
+
+    key = (board_type or "").strip().lower()
+    try:
+        return BT(key)
+    except ValueError:
+        pass
+    try:
+        return BT[key.upper()]
+    except KeyError:
+        return BT.HEXAGONAL
 
 class DifficultyProfile(TypedDict):
     """Canonical difficulty profile for a single ladder level.
@@ -998,7 +1019,7 @@ class AIFactory:
         # Policy-only AI (direct NN policy without search)
         if agent_key == "policy_only" or agent_key.startswith("policy_"):
             from app.models import BoardType as BT
-            bt = BT.SQUARE8 if board_type.lower() == "square8" else BT.HEXAGONAL
+            bt = _tournament_board_type(board_type)
 
             # Parse optional temperature: policy_0.5, policy_1.0, etc.
             temperature = 1.0
@@ -1019,7 +1040,7 @@ class AIFactory:
         # Gumbel MCTS AI (sample-efficient search)
         if agent_key == "gumbel_mcts" or agent_key.startswith("gumbel_"):
             from app.models import BoardType as BT
-            bt = BT.SQUARE8 if board_type.lower() == "square8" else BT.HEXAGONAL
+            bt = _tournament_board_type(board_type)
 
             # Parse optional budget: gumbel_100, gumbel_200, etc.
             budget = 150
@@ -1287,17 +1308,10 @@ class AIFactory:
 
         Modes:
         - standard: GumbelMCTSAI (CPU, single game) - Default, most compatible
-        - gpu: GPUGumbelMCTS (GPU simulation, single game) - 264x speedup
-        - batch: BatchedGumbelMCTS (batched NN, multi-game) - 3-4x over single
-        - hybrid: HybridNNValuePlayer (fast heuristic+NN) - 5-10x faster, <500ms
-        - tensor: MultiTreeMCTS (full GPU tree, batch processing) - 6,671x speedup
-
-        Recommended usage by scenario:
-        - Human vs AI games (D1-D7): Use "hybrid" for fast response
-        - Human vs AI games (D8-D11): Use "standard" for maximum strength
-        - Selfplay training: Use "tensor" for maximum throughput
-        - Gauntlet evaluation: Use "batch" for parallel game processing
-        - Testing/debugging: Use "standard" for simplicity
+        - gpu: GPUGumbelMCTS for a single game
+        - batch: real-rules batched search returning moves
+        - hybrid: HybridNNValuePlayer
+        - tensor: real-rules batched search returning moves and policies
 
         Args:
             board_type: Board type string (square8, hex8, square19, hexagonal)
@@ -1341,7 +1355,13 @@ class AIFactory:
         import torch
 
         # Resolve device
-        if device == "auto":
+        from ..utils.torch_utils import cuda_tree_enabled, force_cpu_inference
+
+        if force_cpu_inference():
+            device = "cpu"
+        elif device == "auto" and mode.lower() in {"gpu", "batch", "tensor"}:
+            device = "cuda" if cuda_tree_enabled() else "cpu"
+        elif device == "auto":
             if torch.cuda.is_available():
                 device = "cuda"
             elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
@@ -1393,6 +1413,7 @@ class AIFactory:
 
             return BatchedGumbelMCTS(
                 board_type=board_type_enum,
+                device=device,
                 num_players=num_players,
                 neural_net=neural_net,
                 batch_size=batch_size,

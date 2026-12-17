@@ -24,16 +24,37 @@ import type {
   StoreGameRequest,
   StoreGameResponse,
 } from '../types/replay';
-import type { GameHistoryResponse, GameHistoryMove, GameDetailsResponse } from './api';
+import type { GameHistoryResponse, GameDetailsResponse } from './api';
 import type {
   GameRecord,
   MoveRecord,
   GameRecordMetadata,
-  FinalScore,
   GameOutcome,
   PlayerRecordInfo,
 } from '../../shared/types/gameRecord';
-import type { Move, Position, BoardType, LineInfo, Territory } from '../../shared/types/game';
+import { readFinalScore } from '../../shared/engine/finalScore';
+import { readStoredMove } from '../../shared/replay/storedMove';
+import type { Move, BoardType, GameState } from '../../shared/types/game';
+import { reverseStackOrder } from '../../shared/engine/contracts/ringOrder';
+import {
+  deserializeBoardState,
+  serializeBoardState,
+  type SerializedBoardState,
+} from '../../shared/engine/contracts/serialization';
+
+/** Sandbox and IndexedDB states are TS order. FastAPI expects the top ring last. */
+function toArchiveState(state: GameState) {
+  // Older queued records can already have string keys rather than Map instances.
+  const board =
+    state.board.stacks instanceof Map
+      ? serializeBoardState(state.board)
+      : (state.board as unknown as SerializedBoardState);
+  return {
+    ...state,
+    history: undefined,
+    board: { ...board, stacks: reverseStackOrder(board.stacks) },
+  };
+}
 
 /**
  * Get the AI service URL from environment or use default.
@@ -157,7 +178,23 @@ export class ReplayService {
       throw new Error(`Failed to get state: ${response.status} ${response.statusText}`);
     }
 
-    return response.json();
+    const reply: ReplayStateResponse = await response.json();
+    const state = reply.gameState;
+    const board = state.board as unknown as SerializedBoardState;
+    return {
+      ...reply,
+      gameState: {
+        ...state,
+        board: deserializeBoardState({ ...board, stacks: reverseStackOrder(board.stacks) }),
+        createdAt: new Date(state.createdAt),
+        lastMoveAt: new Date(state.lastMoveAt),
+        moveHistory: (state.moveHistory ?? []).map((move) => ({
+          ...move,
+          timestamp: new Date(move.timestamp),
+        })),
+        history: [],
+      },
+    };
   }
 
   /**
@@ -252,14 +289,39 @@ export class ReplayService {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(request),
+      // Keep the complete seat and timing fields. The smaller engine contract
+      // projection drops these. History snapshots are redundant with moves.
+      body: JSON.stringify(
+        {
+          ...request,
+          initialState: toArchiveState(request.initialState),
+          finalState: toArchiveState(request.finalState),
+        },
+        (_key, value) => {
+          if (value instanceof Map) return Object.fromEntries(value);
+          if (value instanceof Set) return Array.from(value);
+          return value;
+        }
+      ),
     });
 
     if (!response.ok) {
       throw new Error(`Failed to store game: ${response.status} ${response.statusText}`);
     }
 
-    return response.json();
+    const result: StoreGameResponse = await response.json();
+    // Sync deletes its local copy on success. An old ID-only duplicate
+    // response, a different game or an incomplete move count cannot authorize it.
+    if (
+      result.success &&
+      (result.success !== true ||
+        !result.gameId ||
+        (request.gameId && result.gameId !== request.gameId) ||
+        result.totalMoves !== request.moves.length ||
+        (result.deduplicated && result.matchedContent !== true))
+    )
+      throw new Error('Replay acknowledgement did not confirm this recording.');
+    return result;
   }
 
   /**
@@ -305,30 +367,16 @@ export function resetReplayService(): void {
 // Backend history → GameRecord adapter
 // ──────────────────────────────────────────────────────────────────────────────
 
-/**
- * Narrow unknown to Position.
- */
-function isPosition(value: unknown): value is Position {
-  if (!value || typeof value !== 'object') return false;
-  const obj = value as Record<string, unknown>;
-  return typeof obj.x === 'number' && typeof obj.y === 'number';
-}
-
-/**
- * Normalise raw boardType string from the backend into a shared BoardType.
- * Falls back to 'square8' for unknown values.
- */
 function toBoardType(raw: string): BoardType {
   if (raw === 'square8' || raw === 'square19' || raw === 'hex8' || raw === 'hexagonal') {
     return raw;
   }
-  return 'square8';
+  throw new Error('Cannot replay an unknown board.');
 }
 
 /**
  * Map a GameHistoryResponse.result into a GameOutcome for GameRecord.
- * Defaults to 'abandonment' for unknown or missing reasons so that
- * downstream tooling always sees a valid outcome.
+ * A missing result uses the result_unavailable tag. Reject unfamiliar reasons.
  */
 function toGameOutcome(result: GameHistoryResponse['result'] | undefined): GameOutcome {
   if (!result) {
@@ -356,26 +404,7 @@ function toGameOutcome(result: GameHistoryResponse['result'] | undefined): GameO
     return reason as GameOutcome;
   }
 
-  return 'abandonment';
-}
-
-/**
- * Build a minimal but valid FinalScore structure with zeroed fields for all
- * players. Backend history does not currently expose full score breakdown,
- * but replayHelpers only need structural correctness here.
- */
-function createEmptyFinalScore(numPlayers: number): FinalScore {
-  const ringsEliminated: FinalScore['ringsEliminated'] = {};
-  const territorySpaces: FinalScore['territorySpaces'] = {};
-  const ringsRemaining: FinalScore['ringsRemaining'] = {};
-
-  for (let p = 1; p <= numPlayers; p += 1) {
-    ringsEliminated[p] = 0;
-    territorySpaces[p] = 0;
-    ringsRemaining[p] = 0;
-  }
-
-  return { ringsEliminated, territorySpaces, ringsRemaining };
+  throw new Error('Unknown replay outcome reason.');
 }
 
 /**
@@ -391,146 +420,94 @@ export function adaptHistoryToGameRecord(
   details: GameDetailsResponse
 ): { record: GameRecord; movesForDisplay: Move[] } {
   const boardType = toBoardType(details.boardType);
-  const historyMoves = history.moves ?? [];
-
-  // Map backend player IDs to seat indices for robust playerNumber mapping.
+  if (history.gameId !== details.id) throw new Error('Replay metadata belongs to another game.');
+  const historyMoves = history.moves;
+  const numPlayers = details.maxPlayers;
+  if (!Number.isInteger(numPlayers) || numPlayers < 2 || numPlayers > 4)
+    throw new Error('Invalid seat count.');
+  if (
+    !Array.isArray(historyMoves) ||
+    !Number.isSafeInteger(history.totalMoves) ||
+    history.totalMoves < 0
+  )
+    throw new Error('Invalid replay length.');
   const playerIdToSeat = new Map<string, number>();
-  details.players.forEach((p, index) => {
-    if (p && p.id) {
-      playerIdToSeat.set(p.id, index + 1);
+  const players: PlayerRecordInfo[] = Array.from({ length: numPlayers }, (_, i) => ({
+    playerNumber: i + 1,
+    username: `AI Player ${i + 1}`,
+    playerType: 'ai',
+  }));
+  details.players.forEach((p, i) => {
+    const seat = p.playerNumber ?? i + 1;
+    if (
+      !Number.isInteger(seat) ||
+      seat < 1 ||
+      seat > numPlayers ||
+      players[seat - 1].playerType === 'human' ||
+      playerIdToSeat.has(p.id)
+    ) {
+      throw new Error('Invalid or duplicate replay seat.');
     }
-  });
-
-  // Type for raw move data with optional fields
-  interface RawMoveData {
-    player?: number;
-    type?: string;
-    from?: unknown;
-    to?: unknown;
-    captureTarget?: unknown;
-    placementCount?: number;
-    placedOnStack?: boolean;
-    formedLines?: LineInfo[];
-    collapsedMarkers?: Position[];
-    disconnectedRegions?: Territory[];
-    eliminatedRings?: { player: number; count: number }[];
-    thinkTimeMs?: number;
-    thinkTime?: number;
-  }
-
-  // Infer number of players from details first, then from history payload.
-  const distinctSeatsFromHistory = new Set<number>();
-  historyMoves.forEach((entry) => {
-    const raw = (entry.moveData ?? {}) as RawMoveData;
-    const seat = typeof raw.player === 'number' ? raw.player : undefined;
-    if (seat) distinctSeatsFromHistory.add(seat);
-  });
-
-  const numPlayers =
-    details.players.length > 0 ? details.players.length : distinctSeatsFromHistory.size || 2;
-
-  // Build PlayerRecordInfo array from game details, stubbing unknown seats.
-  const players: PlayerRecordInfo[] = [];
-  for (let i = 0; i < numPlayers; i += 1) {
-    const seatIndex = i;
-    const p = details.players[seatIndex];
-    players.push({
-      playerNumber: i + 1,
-      username: p?.username ?? `Player ${i + 1}`,
+    playerIdToSeat.set(p.id, seat);
+    players[seat - 1] = {
+      id: p.id,
+      playerNumber: seat,
+      username: p.username,
       playerType: 'human',
-      ...(typeof p?.rating === 'number' ? { ratingBefore: p.rating } : {}),
-    });
+      ratingBefore: p.rating,
+    };
+  });
+  const opponentSeats = new Set<number>();
+  for (const ai of history.aiPlayers ?? []) {
+    const seat = ai.playerNumber;
+    if (
+      !Number.isInteger(seat) ||
+      seat < 1 ||
+      seat > numPlayers ||
+      ai.playerType !== 'ai' ||
+      players[seat - 1].playerType !== 'ai' ||
+      opponentSeats.has(seat) ||
+      (ai.aiMode === 'local_heuristic' && (ai.aiDifficulty != null || ai.aiType != null)) ||
+      (ai.localAfterMove !== undefined &&
+        (ai.aiMode !== 'local_heuristic' ||
+          !Number.isSafeInteger(ai.localAfterMove) ||
+          ai.localAfterMove < 0 ||
+          ai.localAfterMove > history.totalMoves))
+    ) {
+      throw new Error('Invalid or duplicate replay opponent.');
+    }
+    opponentSeats.add(seat);
+    players[seat - 1] = { ...ai };
   }
-
-  // Helper to choose a player seat for a history entry.
-  const inferPlayerSeat = (entry: GameHistoryMove): number => {
-    const raw = (entry.moveData ?? {}) as RawMoveData;
-    const seatFromMove = typeof raw.player === 'number' ? raw.player : undefined;
-    if (seatFromMove && seatFromMove >= 1 && seatFromMove <= numPlayers) {
-      return seatFromMove;
-    }
-    const seatFromId = playerIdToSeat.get(entry.playerId);
-    if (seatFromId && seatFromId >= 1 && seatFromId <= numPlayers) {
-      return seatFromId;
-    }
-    return 1;
-  };
-
   const moveRecords: MoveRecord[] = [];
   const movesForDisplay: Move[] = [];
-
-  historyMoves.forEach((entry) => {
-    const raw = (entry.moveData ?? {}) as RawMoveData;
-    const type = (raw.type ?? entry.moveType) as MoveRecord['type'];
-
-    const from = isPosition(raw.from) ? (raw.from as Position) : undefined;
-    const to = isPosition(raw.to) ? (raw.to as Position) : undefined;
-    const captureTarget = isPosition(raw.captureTarget)
-      ? (raw.captureTarget as Position)
-      : undefined;
-
-    const placementCount = typeof raw.placementCount === 'number' ? raw.placementCount : undefined;
-    const placedOnStack = typeof raw.placedOnStack === 'boolean' ? raw.placedOnStack : undefined;
-
-    const formedLines =
-      Array.isArray(raw.formedLines) && raw.formedLines.length > 0 ? raw.formedLines : undefined;
-    const collapsedMarkers =
-      Array.isArray(raw.collapsedMarkers) && raw.collapsedMarkers.length > 0
-        ? raw.collapsedMarkers
-        : undefined;
-    const disconnectedRegions =
-      Array.isArray(raw.disconnectedRegions) && raw.disconnectedRegions.length > 0
-        ? raw.disconnectedRegions
-        : undefined;
-    const eliminatedRings =
-      Array.isArray(raw.eliminatedRings) && raw.eliminatedRings.length > 0
-        ? raw.eliminatedRings
-        : undefined;
-
-    const thinkTimeCandidate = raw.thinkTimeMs ?? raw.thinkTime;
-    const thinkTimeMs =
-      typeof thinkTimeCandidate === 'number' && Number.isFinite(thinkTimeCandidate)
-        ? thinkTimeCandidate
-        : 0;
-
-    const player = inferPlayerSeat(entry);
-
-    const recordMove: MoveRecord = {
-      moveNumber: entry.moveNumber,
-      player,
-      type,
-      thinkTimeMs,
-      ...(from ? { from } : {}),
-      ...(to ? { to } : {}),
-      ...(captureTarget ? { captureTarget } : {}),
-      ...(placementCount !== undefined ? { placementCount } : {}),
-      ...(placedOnStack !== undefined ? { placedOnStack } : {}),
-      ...(formedLines ? { formedLines } : {}),
-      ...(collapsedMarkers ? { collapsedMarkers } : {}),
-      ...(disconnectedRegions ? { disconnectedRegions } : {}),
-      ...(eliminatedRings ? { eliminatedRings } : {}),
-    };
-
-    moveRecords.push(recordMove);
-
-    const uiMove: Move = {
+  let swapped = false;
+  for (const [index, entry] of historyMoves.entries()) {
+    if (index >= history.totalMoves) throw new Error(`Unexpected move ${index + 1}.`);
+    const seat = playerIdToSeat.get(entry.playerId);
+    const move = readStoredMove(entry, index + 1, numPlayers, swapped && seat ? 3 - seat : seat);
+    if (move.type === 'swap_sides') swapped = true;
+    moveRecords.push(move);
+    movesForDisplay.push({
+      ...move,
       id: `history-${history.gameId}-${entry.moveNumber}`,
-      type,
-      player,
-      ...(from ? { from } : {}),
-      to: to ?? from ?? { x: 0, y: 0 },
-      ...(captureTarget ? { captureTarget } : {}),
-      ...(formedLines ? { formedLines } : {}),
-      ...(collapsedMarkers ? { collapsedMarkers } : {}),
-      ...(disconnectedRegions ? { disconnectedRegions } : {}),
-      ...(eliminatedRings ? { eliminatedRings } : {}),
+      to: move.to ?? move.from ?? { x: 0, y: 0 },
       timestamp: new Date(entry.timestamp),
-      thinkTime: thinkTimeMs,
-      moveNumber: entry.moveNumber,
-    };
-
-    movesForDisplay.push(uiMove);
-  });
+      thinkTime: move.thinkTimeMs,
+    });
+  }
+  if (history.totalMoves !== historyMoves.length)
+    throw new Error(`Missing move ${historyMoves.length + 1}.`);
+  const outcome = toGameOutcome(history.result);
+  const originalWinner = details.winner ? playerIdToSeat.get(details.winner.id) : undefined;
+  const finalWinner = swapped && originalWinner ? 3 - originalWinner : originalWinner;
+  const winner = history.result?.winner ?? (history.result && finalWinner);
+  if (history.result && details.winner && (!finalWinner || winner !== finalWinner))
+    throw new Error('Inconsistent replay winner.');
+  if (history.result && winner == null && outcome !== 'draw' && outcome !== 'abandonment')
+    throw new Error('Missing replay winner.');
+  if (winner != null && (!Number.isInteger(winner) || winner < 1 || winner > numPlayers))
+    throw new Error('Invalid replay winner.');
 
   const firstHistoryTs = historyMoves[0]?.timestamp;
   const lastHistoryTs = historyMoves[historyMoves.length - 1]?.timestamp ?? firstHistoryTs;
@@ -539,18 +516,19 @@ export function adaptHistoryToGameRecord(
   const endedAt = details.endedAt ?? lastHistoryTs ?? startedAt;
 
   const totalDurationMs = Math.max(0, new Date(endedAt).getTime() - new Date(startedAt).getTime());
-  const outcome = toGameOutcome(history.result);
-  const finalScore = createEmptyFinalScore(numPlayers);
+  const score = readFinalScore(history.result?.finalScore, numPlayers);
 
   const record: GameRecord = {
     id: history.gameId,
+    ...(history.rngSeed !== undefined && { rngSeed: history.rngSeed }),
+    ...(history.rulesOptions && { rulesOptions: history.rulesOptions }),
     boardType,
     numPlayers,
     isRated: details.isRated,
     players,
-    winner: typeof history.result?.winner === 'number' ? history.result.winner : undefined,
+    ...(winner !== undefined && { winner }),
     outcome,
-    finalScore,
+    finalScore: score ?? { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
     startedAt,
     endedAt,
     totalMoves: history.totalMoves,
@@ -559,9 +537,16 @@ export function adaptHistoryToGameRecord(
     metadata: {
       recordVersion: '1.0.0-client-replay',
       createdAt: endedAt,
-      source: 'online_game',
+      source: opponentSeats.size ? 'human_vs_ai' : 'online_game',
       sourceId: history.gameId,
-      tags: ['client_replay', 'backend_history'],
+      eligibleForTraining: false,
+      tags: [
+        'client_replay',
+        'backend_history',
+        ...(players.some((p) => p.aiMode === 'local_heuristic') ? ['local_opponent'] : []),
+        ...(!history.result ? ['result_unavailable'] : []),
+        ...(!score ? ['score_unavailable'] : []),
+      ],
     } as GameRecordMetadata,
   };
 

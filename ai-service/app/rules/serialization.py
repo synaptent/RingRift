@@ -9,6 +9,8 @@ from __future__ import annotations
 
 
 from datetime import datetime
+from typing import Any
+
 SerializedDict = dict[str, object]
 
 from ..models import (
@@ -58,7 +60,7 @@ def serialize_stack(stack: RingStack) -> SerializedDict:
     """Serialize a RingStack to JSON-compatible dict."""
     return {
         "position": serialize_position(stack.position),
-        "rings": list(stack.rings),
+        "rings": list(reversed(stack.rings)),  # TS contract is top first.
         "stackHeight": stack.stack_height,
         "capHeight": stack.cap_height,
         "controllingPlayer": stack.controlling_player,
@@ -198,13 +200,22 @@ def deserialize_player(data: SerializedDict, index: int) -> Player:
     Supports both camelCase (TypeScript) and snake_case (Python) field names.
     """
     # Support both camelCase and snake_case field names
-    player_number = data.get("playerNumber") or data.get("player_number", index + 1)
-    rings_in_hand = data.get("ringsInHand") or data.get("rings_in_hand", 18)
-    eliminated_rings = data.get("eliminatedRings") or data.get("eliminated_rings", 0)
-    territory_spaces = data.get("territorySpaces") or data.get("territory_spaces", 0)
+    # Look the key up by presence, not truthiness: `ringsInHand or default`
+    # read a real 0 as missing and gave a player with no rings in hand 18.
+    def _field(camel: str, snake: str, default: int) -> int:
+        if data.get(camel) is not None:
+            return int(data[camel])
+        if data.get(snake) is not None:
+            return int(data[snake])
+        return default
+
+    player_number = _field("playerNumber", "player_number", index + 1)
+    rings_in_hand = _field("ringsInHand", "rings_in_hand", 18)
+    eliminated_rings = _field("eliminatedRings", "eliminated_rings", 0)
+    territory_spaces = _field("territorySpaces", "territory_spaces", 0)
 
     return Player(
-        id=str(player_number),
+        id=str(data.get("id", player_number)),
         username=data.get("username", f"Player{player_number}"),
         type=data.get("type", "human"),
         playerNumber=player_number,
@@ -222,13 +233,20 @@ def deserialize_player(data: SerializedDict, index: int) -> Player:
 # ============================================================================
 
 
+_DECISION_FIELDS = {
+    "line_index", "formed_lines", "collapsed_markers", "claimed_territory", "disconnected_regions",
+    "eliminated_rings", "elimination_context", "recovery_mode", "recovery_option", "extraction_stacks",
+    "collapse_positions", "capture_chain", "overtaken_rings", "phase",
+}
+_DECISION_ALIASES = {Move.model_fields[key].alias or key for key in _DECISION_FIELDS}
+
+
 def serialize_move(move: Move) -> SerializedDict:
     """Serialize a Move to JSON-compatible dict."""
     result: SerializedDict = {
         "id": move.id,
         "type": move.type.value,
         "player": move.player,
-        "to": serialize_position(move.to),
         "timestamp": (
             move.timestamp.isoformat()
             if isinstance(move.timestamp, datetime)
@@ -237,6 +255,10 @@ def serialize_move(move: Move) -> SerializedDict:
         "thinkTime": move.think_time,
         "moveNumber": move.move_number,
     }
+
+    result.update(move.model_dump(mode="json", by_alias=True, include=_DECISION_FIELDS, exclude_none=True))
+    if move.to is not None:
+        result["to"] = serialize_position(move.to)
 
     if move.from_pos is not None:
         result["from"] = serialize_position(move.from_pos)
@@ -284,15 +306,15 @@ def deserialize_move(data: SerializedDict) -> Move | None:
         timestamp = datetime.now()
 
     # Parse positions - 'to' is optional for some move types (e.g., process_line)
-    to_pos = deserialize_position(data["to"]) if "to" in data else None
+    to_pos = deserialize_position(data["to"]) if data.get("to") is not None else None
     from_pos = (
         deserialize_position(data["from"])
-        if "from" in data
+        if data.get("from") is not None
         else None
     )
     capture_target = (
         deserialize_position(data["captureTarget"])
-        if "captureTarget" in data
+        if data.get("captureTarget") is not None
         else None
     )
 
@@ -318,17 +340,21 @@ def deserialize_move(data: SerializedDict) -> Move | None:
     if from_pos is not None:
         move_kwargs["from"] = from_pos
 
-    # Preserve line / territory decision metadata when present.
-    if "formedLines" in data:
-        move_kwargs["formedLines"] = data["formedLines"]
-    if "collapsedMarkers" in data:
-        move_kwargs["collapsedMarkers"] = data["collapsedMarkers"]
-    if "claimedTerritory" in data:
-        move_kwargs["claimedTerritory"] = data["claimedTerritory"]
-    if "disconnectedRegions" in data:
-        move_kwargs["disconnectedRegions"] = data["disconnectedRegions"]
-    if "eliminatedRings" in data:
-        move_kwargs["eliminatedRings"] = data["eliminatedRings"]
+    # Keep line, territory, chain and recovery choices through a wire round trip.
+    for key in _DECISION_ALIASES:
+        if data.get(key) is not None:
+            move_kwargs[key] = data[key]
+    # Legacy spelling: the TS orchestrator also accepts `option`.
+    if (
+        move_type == MoveType.RECOVERY_SLIDE
+        and "recoveryOption" not in move_kwargs
+        and data.get("option") in (1, 2)
+    ):
+        move_kwargs["recoveryOption"] = data["option"]
+    if data.get("collapsePositions") is not None:
+        move_kwargs["collapsePositions"] = [
+            deserialize_position(p) for p in data["collapsePositions"]
+        ]
 
     return Move(**move_kwargs)  # type: ignore[arg-type]
 
@@ -359,10 +385,38 @@ def serialize_game_state(state: GameState) -> SerializedDict:
         "totalRingsInPlay": state.total_rings_in_play,
         "winner": state.winner,
     }
+    # Preserve the obligations that determine the next legal decision.
+    if state.must_move_from_stack_key is not None:
+        payload["mustMoveFromStackKey"] = state.must_move_from_stack_key
+    if state.pending_line_reward_elimination:
+        payload["pendingLineRewardElimination"] = True
+    if state.chain_capture_state is not None:
+        chain = state.chain_capture_state
+        payload["chainCapturePosition"] = serialize_position(chain.current_position)
+        payload["chainCaptureState"] = chain.model_dump(mode="json", by_alias=True)
+    if state.lps_round_index or state.lps_current_round_actor_mask or state.lps_current_round_first_player is not None or (
+        state.lps_exclusive_player_for_completed_round is not None
+        or state.lps_consecutive_exclusive_player is not None
+        or state.lps_consecutive_exclusive_rounds
+    ):
+        payload.update({
+            "lpsRoundIndex": state.lps_round_index,
+            "lpsCurrentRoundActorMask": dict(state.lps_current_round_actor_mask),
+            "lpsCurrentRoundFirstPlayer": state.lps_current_round_first_player,
+            "lpsExclusivePlayerForCompletedRound": state.lps_exclusive_player_for_completed_round,
+            "lpsConsecutiveExclusivePlayer": state.lps_consecutive_exclusive_player,
+            "lpsConsecutiveExclusiveRounds": state.lps_consecutive_exclusive_rounds,
+        })
     if state.lps_rounds_required is not None:
         payload["lpsRoundsRequired"] = state.lps_rounds_required
     if state.rules_options is not None:
         payload["rulesOptions"] = state.rules_options
+    if (state.rules_options or {}).get("turnProtocol") == "explicit-v2":
+        for record, seat in zip(payload["players"], state.players, strict=True):
+            record.update(id=seat.id, username=seat.username, type=seat.type, isReady=seat.is_ready,
+                          timeRemaining=seat.time_remaining, aiDifficulty=seat.ai_difficulty)
+    if state.turn_evidence is not None:
+        payload["turnEvidence"] = [list(row) for row in state.turn_evidence]
     return payload
 
 
@@ -433,7 +487,15 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
     # Parse chainCapturePosition to construct chain_capture_state if in chain_capture phase
     chain_capture_state: ChainCaptureState | None = None
     chain_capture_pos_data = data.get("chainCapturePosition")
-    if chain_capture_pos_data and current_phase == GamePhase.CHAIN_CAPTURE:
+    if data.get("chainCaptureState") is not None and current_phase == GamePhase.CHAIN_CAPTURE:
+        chain_capture_state = ChainCaptureState.model_validate(data["chainCaptureState"])
+        if chain_capture_state.player_number != data.get("currentPlayer", 1):
+            raise ValueError("chainCaptureState does not belong to the current player")
+        if chain_capture_pos_data and (
+            deserialize_position(chain_capture_pos_data) != chain_capture_state.current_position
+        ):
+            raise ValueError("chainCapturePosition disagrees with chainCaptureState")
+    elif chain_capture_pos_data and current_phase == GamePhase.CHAIN_CAPTURE:
         chain_capture_pos = deserialize_position(chain_capture_pos_data)
         current_player = data.get("currentPlayer", 1)
         chain_capture_state = ChainCaptureState(
@@ -483,13 +545,18 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
         victoryThreshold=data.get("victoryThreshold", victory_threshold_default),
         territoryVictoryThreshold=data.get("territoryVictoryThreshold", territory_threshold_default),
         territoryVictoryMinimum=data.get("territoryVictoryMinimum"),  # Optional for backward compat
-        lpsRoundsRequired=data.get("lpsRoundsRequired", 3),
+        lpsRoundsRequired=data.get("lpsRoundsRequired", (data.get("rulesOptions") or {}).get("lpsRoundsRequired", 3)),
+        turnEvidence=data.get("turnEvidence"),
         chainCaptureState=chain_capture_state,
-        mustMoveFromStackKey=None,
+        mustMoveFromStackKey=data.get("mustMoveFromStackKey"),
+        pendingLineRewardElimination=data.get("pendingLineRewardElimination", False),
         zobristHash=None,
-        lpsRoundIndex=0,
-        lpsCurrentRoundActorMask={},
-        lpsExclusivePlayerForCompletedRound=None,
+        lpsRoundIndex=data.get("lpsRoundIndex", 0),
+        lpsCurrentRoundActorMask=data.get("lpsCurrentRoundActorMask", {}),
+        lpsCurrentRoundFirstPlayer=data.get("lpsCurrentRoundFirstPlayer"),
+        lpsExclusivePlayerForCompletedRound=data.get("lpsExclusivePlayerForCompletedRound"),
+        lpsConsecutiveExclusivePlayer=data.get("lpsConsecutiveExclusivePlayer"),
+        lpsConsecutiveExclusiveRounds=data.get("lpsConsecutiveExclusiveRounds", 0),
         rulesOptions=data.get("rulesOptions"),
     )
 
@@ -544,6 +611,20 @@ class ContractVectorAssertions:
         self.marker_count: int | None = data.get("markerCount")
         self.collapsed_count: int | None = data.get("collapsedCount")
         self.s_invariant_delta: int | None = data.get("sInvariantDelta")
+        self.s_invariant_value: int | None = data.get("sInvariantValue")
+        # An explicit null is an assertion that there is no winner.
+        self.check_winner = "victoryWinner" in data
+        self.victory_winner: int | None = data.get("victoryWinner")
+        self.player_counters = {
+            (number, suffix, field): data[f"player{number}{suffix}"]
+            for number in range(1, 5)
+            for suffix, field in (
+                ("RingsInHand", "rings_in_hand"),
+                ("EliminatedRings", "eliminated_rings"),
+                ("TerritorySpaces", "territory_spaces"),
+            )
+            if f"player{number}{suffix}" in data
+        }
 
 
 # Alias for backwards compatibility

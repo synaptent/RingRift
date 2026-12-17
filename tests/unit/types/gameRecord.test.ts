@@ -498,6 +498,33 @@ describe('gameRecord', () => {
   });
 
   describe('parseRRNMove', () => {
+    it('round trips signed hex positions, captures and recovery decisions', () => {
+      expect(CoordinateUtils.getAllPositions('hex8')).toHaveLength(61);
+      expect(CoordinateUtils.getAllPositions('hexagonal')).toHaveLength(469);
+      const from = { x: -2, y: 1, z: 1 },
+        captureTarget = { x: -1, y: 0, z: 1 },
+        to = { x: 0, y: -1, z: 1 };
+      for (const move of [
+        { type: 'continue_capture_segment', from, captureTarget, to },
+        { type: 'recovery_slide', from, to, recoveryOption: 2 },
+        { type: 'place_ring', to, placementCount: 3 },
+        { type: 'forced_elimination', to },
+        { type: 'skip_capture' },
+        { type: 'no_placement_action' },
+        { type: 'no_movement_action' },
+        { type: 'no_line_action' },
+        { type: 'skip_recovery' },
+        { type: 'skip_territory_processing' },
+        { type: 'no_territory_action' },
+      ] as const) {
+        const notation = moveRecordToRRN(
+          { ...move, moveNumber: 1, player: 1, thinkTimeMs: 0 },
+          'hex8'
+        );
+        const { type, ...fields } = move;
+        expect(parseRRNMove(notation, 'hex8')).toEqual({ moveType: type, ...fields });
+      }
+    });
     it('should parse skip notation', () => {
       expect(parseRRNMove('-', 'square8')).toEqual({ moveType: 'skip_placement' });
     });
@@ -537,8 +564,8 @@ describe('gameRecord', () => {
     });
 
     it('should parse O1 and O2 notation', () => {
-      expect(parseRRNMove('O1', 'square8')).toEqual({ moveType: 'choose_line_option' });
-      expect(parseRRNMove('O2', 'square8')).toEqual({ moveType: 'choose_line_option' });
+      expect(parseRRNMove('O1', 'square8')).toEqual({ moveType: 'choose_line_option', option: 1 });
+      expect(parseRRNMove('O2', 'square8')).toEqual({ moveType: 'choose_line_option', option: 2 });
     });
 
     it('should parse movement notation', () => {
@@ -732,7 +759,7 @@ describe('gameRecord', () => {
 
       it('should filter out invalid hex positions', () => {
         // Edge position should have fewer neighbors
-        const adjacent = CoordinateUtils.getAdjacent({ x: 11, y: -11, z: 0 }, 'hexagonal');
+        const adjacent = CoordinateUtils.getAdjacent({ x: 12, y: -12, z: 0 }, 'hexagonal');
         expect(adjacent.length).toBeLessThan(6);
       });
     });

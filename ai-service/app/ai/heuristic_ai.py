@@ -74,8 +74,8 @@ Safe optimizations (no change to play strength):
   Caches valid moves by board state hash. Reduces redundant move generation.
 
 - ``RINGRIFT_USE_PARALLEL_EVAL=true`` (default: auto)
-  Parallel evaluation using ProcessPoolExecutor. ~4x faster on large boards.
-  Auto-enabled for hex and 19x19 boards when move count >= PARALLEL_MIN_MOVES.
+  Process workers are opt-in on macOS. Elsewhere auto runs on hex and
+  19x19 boards when move count >= PARALLEL_MIN_MOVES.
   Set ``RINGRIFT_PARALLEL_MIN_MOVES`` (default: 50) to control threshold.
 
 Unsafe optimizations (may affect play strength):
@@ -95,8 +95,11 @@ Unsafe optimizations (may affect play strength):
 
 from __future__ import annotations
 
+import logging
 import multiprocessing
 import os
+import sys
+import threading
 from concurrent.futures import (
     CancelledError,
     ProcessPoolExecutor,
@@ -145,12 +148,12 @@ from .fast_geometry import FastGeometry
 from .heuristic_weights import HEURISTIC_WEIGHT_PROFILES
 from .lightweight_eval import evaluate_position_light, extract_weights_from_ai
 from .lightweight_state import LightweightState, MoveUndo
-from .move_cache import USE_MOVE_CACHE, cache_moves, get_cached_moves
 from .numba_eval import (
     evaluate_line_potential_numba,
     prepare_marker_arrays,
 )
 from .swap_evaluation import SwapEvaluator, SwapWeights
+from .turn_budget import check_search_cancelled
 
 # Environment flag to enable make/unmake optimization
 # WARNING: When enabled, uses simplified evaluation (fewer heuristic features).
@@ -188,23 +191,36 @@ PARALLEL_MIN_MOVES = int(os.getenv('RINGRIFT_PARALLEL_MIN_MOVES', '50'))
 
 # Global persistent process pool for parallel evaluation
 _parallel_executor: ProcessPoolExecutor | None = None
+_executor_lock = threading.Lock()
+_pool_broken = False
 
 
 def _get_parallel_executor() -> ProcessPoolExecutor:
     """Get or create the global parallel executor."""
     global _parallel_executor
-    if _parallel_executor is None:
-        num_workers = PARALLEL_WORKERS if PARALLEL_WORKERS > 0 else None
-        _parallel_executor = ProcessPoolExecutor(max_workers=num_workers)
-    return _parallel_executor
+    with _executor_lock:
+        if _pool_broken:
+            raise BrokenProcessPool('Heuristic process workers disabled after a crash')
+        if _parallel_executor is None:
+            num_workers = PARALLEL_WORKERS if PARALLEL_WORKERS > 0 else None
+            _parallel_executor = ProcessPoolExecutor(max_workers=num_workers)
+        return _parallel_executor
 
 
-def _shutdown_parallel_executor() -> None:
-    """Shutdown the global parallel executor."""
-    global _parallel_executor
-    if _parallel_executor is not None:
-        _parallel_executor.shutdown(wait=False)
+def _shutdown_parallel_executor(
+    expected: ProcessPoolExecutor | None = None, *, broken: bool = False
+) -> None:
+    """Retire only the failed pool if another request already replaced it."""
+    global _parallel_executor, _pool_broken
+    with _executor_lock:
+        if expected is not None and _parallel_executor is not expected:
+            return
+        if broken:
+            _pool_broken = True
+        old = _parallel_executor
         _parallel_executor = None
+    if old is not None:
+        old.shutdown(wait=False)
 
 
 def _evaluate_moves_chunk_worker(args: tuple) -> list[tuple[int, float]]:
@@ -214,38 +230,13 @@ def _evaluate_moves_chunk_worker(args: tuple) -> list[tuple[int, float]]:
     Evaluates a chunk of moves in one worker to amortize overhead.
     Returns list of (move_index, score) tuples.
     """
-    chunk_moves, game_state, player_number, config_dict = args
-
-    # Recreate AI config
-    from ..models import AIConfig
-    config = AIConfig(
-        difficulty=config_dict.get('difficulty', 5),
-        rng_seed=config_dict.get('rng_seed'),
-        think_time=0,
-    )
-
-    # Create a fresh AI instance for this worker (reused for all moves in chunk)
-    ai = HeuristicAI(player_number, config)
-
-    results = []
-    for move_idx, move in chunk_moves:
-        # Apply move and evaluate
-        next_state = ai.rules_engine.apply_move(game_state, move)
-
-        # Handle SWAP_SIDES perspective change
-        if move.type == MoveType.SWAP_SIDES:
-            original_player = ai.player_number
-            ai.player_number = 1 if original_player == 2 else 2
-            score = ai.evaluate_position(next_state)
-            # NOTE: Swap bonus removed - it was asymmetric (only P2 got it)
-            # and double-counted opening strength already in position eval
-            ai.player_number = original_player
-        else:
-            score = ai.evaluate_position(next_state)
-
-        results.append((move_idx, score))
-
-    return results
+    chunk_moves, game_state, player_number, config_dict, weights = args
+    ai = HeuristicAI(player_number, AIConfig(**config_dict))
+    # Profiles may be runtime overrides or include sampled weight noise.
+    # Use the already resolved values from the parent for every chunk.
+    for key, value in weights.items():
+        setattr(ai, key, value)
+    return [(idx, ai._score_move(game_state, move)) for idx, move in chunk_moves]
 
 
 class HeuristicAI(BaseAI):
@@ -384,8 +375,9 @@ class HeuristicAI(BaseAI):
         # Read use_incremental_search for API consistency with other AIs.
         # Limited benefit for single-depth evaluation but maintains
         # consistent configuration interface across all AI implementations.
-        self.use_incremental_search: bool = getattr(
-            config, 'use_incremental_search', True
+        _incremental = getattr(config, 'use_incremental_search', None)
+        self.use_incremental_search: bool = (
+            True if _incremental is None else bool(_incremental)
         )
 
         # Normalise heuristic evaluation mode. Only the literal string
@@ -614,16 +606,10 @@ class HeuristicAI(BaseAI):
             The best heuristic :class:`Move` or ``None`` if there are no
             valid moves for this player.
         """
-        # Try to get valid moves from cache first
-        valid_moves = None
-        if USE_MOVE_CACHE:
-            valid_moves = get_cached_moves(game_state, self.player_number)
-
-        # If not cached, get from rules engine and cache the result
-        if valid_moves is None:
-            valid_moves = self.get_valid_moves(game_state)
-            if USE_MOVE_CACHE and valid_moves:
-                cache_moves(game_state, self.player_number, valid_moves)
+        # GameEngine already caches the interactive choices. Keep host
+        # bookkeeping and custom rules adapters outside that shared cache.
+        check_search_cancelled()
+        valid_moves = self.get_valid_moves(game_state)
 
         if not valid_moves:
             return None
@@ -663,19 +649,9 @@ class HeuristicAI(BaseAI):
                     game_state, moves_to_evaluate
                 )
             else:
-                # Original path: full state copy per move (sequential)
-                for move in moves_to_evaluate:
-                    next_state = self.rules_engine.apply_move(game_state, move)
-
-                    if move.type == MoveType.SWAP_SIDES:
-                        original_player = self.player_number
-                        self.player_number = 1 if original_player == 2 else 2
-                        score = self.evaluate_position(next_state)
-                        self.player_number = original_player
-                    else:
-                        score = self.evaluate_position(next_state)
-
-                    all_move_scores.append((move, score))
+                all_move_scores = [
+                    (move, self._score_move(game_state, move)) for move in moves_to_evaluate
+                ]
 
             # Add stochastic exploration noise for SWAP_SIDES moves
             if self.WEIGHT_SWAP_EXPLORATION_TEMPERATURE > 0:
@@ -807,15 +783,34 @@ class HeuristicAI(BaseAI):
         if num_moves < PARALLEL_MIN_MOVES:
             return False
 
-        # If explicitly set, honor the environment variable
-        if USE_PARALLEL_EVAL:
+        setting = os.getenv("RINGRIFT_USE_PARALLEL_EVAL", "auto").strip().lower()
+        if _pool_broken or setting in {"false", "0", "no", "off"}:
+            return False
+        if setting in {"true", "1", "yes", "on"}:
             return True
+        # macOS spawns a fresh interpreter per worker. PyTorch's OpenMP
+        # runtime can abort during import when shared memory is restricted.
+        # A Python exception handler in the parent cannot prevent that crash.
+        if sys.platform == "darwin":
+            return False
 
         # Auto-enable for large boards where parallel provides benefit
         board_type = game_state.board.type
         if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
             return True
         return board_type == BoardType.SQUARE19
+
+    def _score_move(self, game_state: GameState, move: Move) -> float:
+        check_search_cancelled()
+        after = self.rules_engine.apply_move(game_state, move)
+        if move.type != MoveType.SWAP_SIDES:
+            return self.evaluate_position(after)
+        original_player = self.player_number
+        try:
+            self.player_number = 1 if original_player == 2 else 2
+            return self.evaluate_position(after)
+        finally:
+            self.player_number = original_player
 
     def _evaluate_moves_parallel(
         self,
@@ -836,11 +831,14 @@ class HeuristicAI(BaseAI):
         Returns:
             List of (move, score) tuples
         """
-        # Prepare worker arguments
         config_dict = {
-            'difficulty': self.config.difficulty,
-            'rng_seed': getattr(self.config, 'rng_seed', None),
+            "difficulty": self.config.difficulty,
+            "rngSeed": self.config.rng_seed,
+            "think_time": 0,
+            "heuristic_profile_id": self.config.heuristic_profile_id,
+            "heuristic_eval_mode": self.eval_mode,
         }
+        weights = {k: v for k, v in vars(self).items() if k.startswith("WEIGHT_")}
 
         # Determine number of workers and chunk size
         num_workers = PARALLEL_WORKERS if PARALLEL_WORKERS > 0 else (
@@ -853,33 +851,32 @@ class HeuristicAI(BaseAI):
         chunks = []
         for i in range(0, len(indexed_moves), chunk_size):
             chunk = indexed_moves[i:i + chunk_size]
-            chunks.append((chunk, game_state, self.player_number, config_dict))
+            chunks.append((chunk, game_state, self.player_number, config_dict, weights))
 
-        # Use persistent executor to avoid process creation overhead
-        executor = _get_parallel_executor()
-
-        # Evaluate chunks in parallel
         results: dict[int, float] = {}
-        futures = [
-            executor.submit(_evaluate_moves_chunk_worker, chunk_args)
-            for chunk_args in chunks
+        executor = None
+        futures = []
+        try:
+            executor = _get_parallel_executor()
+            for args in chunks:
+                futures.append(executor.submit(_evaluate_moves_chunk_worker, args))
+            for future in as_completed(futures):
+                results.update(future.result())
+        except (BrokenProcessPool, CancelledError, FutureTimeoutError, RuntimeError, OSError) as exc:
+            for future in futures:
+                future.cancel()
+            if executor is not None:
+                _shutdown_parallel_executor(executor, broken=isinstance(exc, BrokenProcessPool))
+            logging.getLogger(__name__).warning(
+                "Heuristic worker failed, scoring unfinished moves locally", exc_info=True
+            )
+
+        # A worker failure is not a losing move. Score each missing index
+        # with the identical evaluator and preserve canonical move order.
+        return [
+            (move, results[i] if i in results else self._score_move(game_state, move))
+            for i, move in enumerate(moves)
         ]
-        for future in as_completed(futures):
-            try:
-                chunk_results = future.result()
-                for move_idx, score in chunk_results:
-                    results[move_idx] = score
-            except (BrokenProcessPool, CancelledError, FutureTimeoutError, RuntimeError):
-                # On error, moves in this chunk get very low scores
-                pass
-
-        # Reconstruct (move, score) list in original order
-        move_scores = []
-        for i, move in enumerate(moves):
-            score = results.get(i, float('-inf'))
-            move_scores.append((move, score))
-
-        return move_scores
 
     def _evaluate_moves_fast(
         self,
@@ -912,6 +909,7 @@ class HeuristicAI(BaseAI):
         second_best_score = float('-inf')
 
         for i, move in enumerate(moves):
+            check_search_cancelled()
             # Apply move to lightweight state
             undo = self._make_move_light(light_state, move)
 
@@ -1056,6 +1054,7 @@ class HeuristicAI(BaseAI):
         # Handle SWAP_SIDES moves separately (need special evaluation)
         results = []
         for i, move in enumerate(moves):
+            check_search_cancelled()
             score = float(scores[i])
 
             # For SWAP_SIDES, batch evaluation scores are in the original

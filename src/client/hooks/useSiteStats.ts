@@ -1,3 +1,4 @@
+import { apiPath } from '../utils/apiBase';
 import { useState, useEffect } from 'react';
 
 interface SiteStats {
@@ -18,7 +19,7 @@ export function useSiteStats(): SiteStats | null {
 
     const fetchStats = async () => {
       try {
-        const res = await fetch('/api/stats');
+        const res = await fetch(apiPath('/stats'));
         if (!res.ok) return;
         const data = await res.json();
         if (!cancelled) {

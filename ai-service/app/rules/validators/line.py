@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from app.models import GamePhase, GameState, Move, MoveType, Position
 from app.rules.core import get_effective_line_length
+from app.rules.generators.line import LineGenerator
 from app.rules.interfaces import Validator
 
 if TYPE_CHECKING:
@@ -27,6 +28,47 @@ def _position_to_marker_key(pos: Position) -> str:
     return f"{pos.x},{pos.y}"
 
 
+def matches_line_decision(state: GameState, move: Move) -> bool:
+    """R121-123. Compare canonical payloads with live choices, never cached indices."""
+    if state.current_phase != GamePhase.LINE_PROCESSING or move.player != state.current_player:
+        return False
+    options = LineGenerator().generate(state, move.player)
+    if state.pending_line_reward_elimination:
+        if move.type != MoveType.ELIMINATE_RINGS_FROM_STACK or move.elimination_context != "line":
+            return False
+        if move.eliminated_rings is not None and move.eliminated_rings != ({"player": move.player, "count": 1},):
+            return False
+        return any(option.type == move.type and option.to == move.to for option in options)
+    if move.type == MoveType.NO_LINE_ACTION:
+        return not options
+    if move.type not in (MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION):
+        return False
+    if not move.formed_lines or len(move.formed_lines) != 1:
+        return False
+    line = move.formed_lines[0]
+    if line.player != move.player or line.length != len(line.positions):
+        return False
+    cells = move.collapsed_markers
+    if cells is None and move.type == MoveType.PROCESS_LINE:
+        cells = tuple(line.positions)
+    if not cells:
+        return False
+    # Sorting keeps duplicates visible and permits reverse traversal.
+    key = sorted(p.to_key() for p in line.positions)
+    selection = sorted(p.to_key() for p in cells)
+    if move.type == MoveType.PROCESS_LINE and selection != key:
+        return False
+    for option in options:
+        if not option.formed_lines:
+            continue
+        positions = option.formed_lines[0].positions
+        if key == sorted(p.to_key() for p in positions):
+            collapse = option.collapsed_markers or positions
+            if selection == sorted(p.to_key() for p in collapse):
+                return True
+    return False
+
+
 class LineValidator(Validator):
     """Validator for line processing moves during the LINE_PROCESSING phase.
 
@@ -34,8 +76,14 @@ class LineValidator(Validator):
     ensuring the selected line matches pending lines in the game state.
     """
 
+    def __init__(self, *, allow_legacy_index: bool = True):
+        self.allow_legacy_index = allow_legacy_index
+
     def validate(self, state: GameState, move: Move) -> bool:
-        # 1. Phase Check
+        # Only standalone legacy tools use the stored line index. Live hosts
+        # and canonical payloads must bind the exact row and reward choice.
+        if not self.allow_legacy_index or move.formed_lines or state.pending_line_reward_elimination:
+            return matches_line_decision(state, move)
         if state.current_phase != GamePhase.LINE_PROCESSING:
             return False
 

@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { useLoopbackApp } from '../helpers/loopbackApp';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -82,7 +83,7 @@ jest.mock('../../src/server/utils/logger', () => ({
 
 // --- Test app factory ---------------------------------------------------
 
-function createTestApp() {
+const createTestApp = useLoopbackApp(() => {
   // Defensive: other suites may have mocked or otherwise polluted the
   // selfplay routes module in the same Jest worker process. Always load
   // the real module implementation in an isolated registry so this suite
@@ -97,7 +98,7 @@ function createTestApp() {
   app.use(express.json());
   app.use('/api/selfplay', selfplayRoutes);
   return app;
-}
+});
 
 // --- Tests --------------------------------------------------------------
 

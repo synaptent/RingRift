@@ -1156,9 +1156,17 @@ store secrets in `VITE_*` variables; they are public.
 | Default  | None     |
 | Required | No       |
 
-Optional override for the client API base URL. When unset, the client uses
-same-origin `/api` (with a dev fallback to `http://localhost:3000` when
-running on `localhost:5173`).
+Build-time HTTP base URL for the game server, including the API path.
+For example, use `https://games.example.org/api` or `/ringrift/api`. Defaults
+to same-origin `/api`. The development proxy forwards that path to the server.
+The sandbox move, evaluation and health requests use this same base.
+The separate Python recording service keeps its own address.
+
+A separate origin requires the host's connection policy and the API's allowed
+origins to agree. For an intercepted browser test, build with
+`VITE_API_URL=http://127.0.0.1:51662/rr/api/` and run
+`node --import tsx scripts/verify-calibration-build.ts dist/client on --split`.
+This checks routing in the bundle, independently of deployment policy.
 
 ### `VITE_WS_URL`
 
@@ -1209,7 +1217,17 @@ Maximum client error reports per browser session.
 | Default  | `true`    |
 | Required | No        |
 
-Enable AI difficulty calibration telemetry. Set to `false` to disable.
+This build-time flag permits telemetry for sessions explicitly opted into AI
+difficulty calibration. Set it to `false` or `0` before building to disable
+reporting. Changes to the runtime server environment alone do not update a
+compiled client. The setting does not disable the game.
+
+To check a client build in a browser, run
+`node --import tsx scripts/verify-calibration-build.ts dist/client off` for a
+disabled build, or replace `off` with `on` for the default. Set
+`CHROME_CHANNEL=chrome` to use an existing Chrome installation. The check
+intercepts all requests in a disposable browser context and simulates one
+opted-in game creation. It needs no account, network service or database.
 
 ### `VITE_RULES_UX_TELEMETRY_ENABLED`
 
@@ -1249,7 +1267,7 @@ Optional client build identifier used in telemetry/debugging.
 | Default  | None     |
 | Required | No       |
 
-Optional git SHA used in telemetry/debugging.
+Optional Git SHA used in telemetry. The browser uses the first 12 characters of a full 40-character hash.
 
 ### `VITE_APP_VERSION`
 
