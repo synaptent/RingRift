@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 CHECKER_PATH = ROOT / "scripts" / "check_github_workflows.py"
@@ -35,6 +36,16 @@ def _registry() -> dict[str, Any]:
 def _discovered_paths() -> set[str]:
     workflow_dir = ROOT / ".github" / "workflows"
     return {path.relative_to(ROOT).as_posix() for pattern in ("*.yml", "*.yaml") for path in workflow_dir.glob(pattern)}
+
+
+def test_required_supported_path_runs_for_every_main_pull_request() -> None:
+    path = ROOT / ".github" / "workflows" / "supported-path.yml"
+    # Keep the Actions key "on" a string under YAML 1.1.
+    workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    trigger = workflow["on"]["pull_request"]
+    assert "main" in trigger["branches"]
+    assert not {"paths", "paths-ignore"}.intersection(trigger)
+    assert any(job.get("name") == "Supported path smoke + core gates" for job in workflow["jobs"].values())
 
 
 def test_checked_in_workflow_policy_passes_checker() -> None:
