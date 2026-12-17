@@ -894,24 +894,34 @@ export const SandboxGameHost: React.FC = () => {
     if (presetHandledRef.current === presetParam) {
       return;
     }
-    presetHandledRef.current = presetParam;
+    // StrictMode immediately cleans up the first mounted effect. Starting
+    // there aborts the request but consumes the URL and leaves setup busy.
+    // Let only the surviving effect handle the preset.
+    let active = true;
+    queueMicrotask(() => {
+      if (!active || presetHandledRef.current === presetParam) return;
+      presetHandledRef.current = presetParam;
 
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('preset');
-        return next;
-      },
-      { replace: true }
-    );
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('preset');
+          return next;
+        },
+        { replace: true }
+      );
 
-    const preset = QUICK_START_PRESETS.find((p) => p.id === presetParam);
-    if (!preset) {
-      toast.error(`Unknown sandbox preset: ${presetParam}`);
-      return;
-    }
+      const preset = QUICK_START_PRESETS.find((p) => p.id === presetParam);
+      if (!preset) {
+        toast.error(`Unknown sandbox preset: ${presetParam}`);
+        return;
+      }
 
-    applyQuickStartPreset(preset);
+      applyQuickStartPreset(preset);
+    });
+    return () => {
+      active = false;
+    };
   }, [presetParam, setSearchParams, applyQuickStartPreset]);
 
   // Handler for starting tutorial from onboarding modal - selects "Learn the Basics"

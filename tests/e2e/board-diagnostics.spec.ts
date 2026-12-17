@@ -11,6 +11,7 @@
 /* eslint-disable no-console -- This diagnostic spec intentionally writes human-readable reports. */
 
 import { test, expect, type Page, type ConsoleMessage } from '@playwright/test';
+import { goToSandbox } from './helpers/test-utils';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -117,7 +118,7 @@ async function getAttributes(page: Page, selector: string): Promise<Record<strin
 // Navigate directly to sandbox with preset URL (bypasses setup config)
 async function setupBoardType(page: Page, preset: string): Promise<void> {
   // Go directly to sandbox with preset - auto-starts the game
-  await page.goto(`/sandbox?preset=${preset}`);
+  await goToSandbox(page, `/sandbox?preset=${preset}`);
 
   // Wait for board to render (preset auto-launches the game)
   await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });

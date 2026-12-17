@@ -81,3 +81,22 @@ test('slow opponent check can be cancelled with the keyboard before a game start
   await expect(start).toBeEnabled();
   await expect(page.getByTestId('board-view')).toHaveCount(0);
 });
+
+test('a direct AI preset asks exactly once and starts only after consent', async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem('ringrift_onboarding', JSON.stringify({ hasSeenWelcome: true }))
+  );
+  let checks = 0;
+  await page.route('**/sandbox/ai/ladder/health*', (route) => {
+    checks++;
+    return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  });
+  await page.goto('/sandbox?preset=sq8-1h-1ai');
+  const choose = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  await expect(choose).toBeVisible();
+  await expect(page.getByTestId('board-view')).toHaveCount(0);
+  await choose.getByRole('button', { name: 'Play with weaker local AI' }).click();
+  await expect(page.getByTestId('board-view')).toBeVisible();
+  await expect(choose).toHaveCount(0);
+  expect(checks).toBe(1);
+});

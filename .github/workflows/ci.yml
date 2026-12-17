@@ -892,6 +892,11 @@ jobs:
       - name: Run database migrations
         run: npx prisma migrate deploy
 
+      - name: Setup Python AI toolchain
+        uses: ./.github/actions/setup-python-ai
+        with:
+          python-version: '3.11'
+
       - name: Install Playwright browsers
         # For CI stability and speed, we default to Chromium only.
         # Multi-browser testing (Firefox, WebKit) is available locally:
@@ -912,7 +917,22 @@ jobs:
         # This keeps the p95/p99 thresholds unchanged while preventing unrelated
         # browser-suite contention from being mistaken for WebSocket path
         # latency, and prevents a retry from hiding an SLO breach.
+        env:
+          AI_SERVICE_URL: http://127.0.0.1:8001
+          RINGRIFT_INFERENCE_ONLY: '1'
+          RINGRIFT_ORCHESTRATION: '0'
+          RINGRIFT_FORCE_CPU: '1'
+          OMP_NUM_THREADS: '1'
         run: |
+          # Serve real model-free opponents without starting background training jobs.
+          (cd ai-service && exec python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off) > "$RUNNER_TEMP/ai-e2e.log" 2>&1 &
+          ai_pid=$!
+          trap 'kill "$ai_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
+            "$AI_SERVICE_URL/internal/ladder/health?board_type=square8&num_players=2&difficulty=2" > /dev/null || {
+            tail -50 "$RUNNER_TEMP/ai-e2e.log"
+            exit 1
+          }
           npm run test:e2e:chromium -- --grep-invert "websocket move latency stays within SLOs" --max-failures=10
           npm run test:e2e:chromium -- tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3
 

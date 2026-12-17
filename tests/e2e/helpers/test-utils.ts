@@ -232,9 +232,13 @@ export async function createGame(page: Page, options: CreateGameOptions = {}): P
 
   // Configure board type if not default
   if (boardType !== 'square8') {
-    const boardSelect = page.locator('select').filter({ hasText: /8x8/ }).first();
+    const boardSelect = page.locator('#create-boardType');
     await boardSelect.selectOption(boardType);
   }
+
+  // Ordinary browser tests use the real service with a model-free level.
+  // Missing-model and downgrade behaviour have separate consent tests.
+  if (vsAI) await page.locator('#create-aiDifficulty').selectOption('2');
 
   const ratedCheckbox = page.getByRole('checkbox', { name: /Rated game/i });
 
@@ -527,6 +531,13 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
   const boardView = page.getByTestId('board-view');
 
   if (/[?&]preset=/.test(url)) {
+    // Presets can name a private checkpoint. These board and replay scenarios
+    // explicitly consent if that opponent is missing, before the first turn.
+    const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+    await expect(boardView.or(choice)).toBeVisible({ timeout: 30_000 });
+    if (await choice.isVisible()) {
+      await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+    }
     await expect(boardView).toBeVisible({ timeout: 30_000 });
   } else {
     await expect(setupHeading.or(boardView)).toBeVisible({ timeout: 30_000 });
