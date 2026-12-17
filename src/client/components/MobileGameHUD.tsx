@@ -338,8 +338,8 @@ function MobilePlayerRow({
     <div
       className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all duration-200 ${cardBaseClasses} ${userRingClasses}`}
     >
-      {/* Player identity */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+      {/* Keep the opponent label visible when the score or turn badge is wide. */}
+      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
         <div
           className={`w-4 h-4 rounded-full shrink-0 ${player.colorClass} shadow-sm ${
             isActivePlayer ? 'ring-2 ring-white/40 animate-pulse' : ''
@@ -350,7 +350,9 @@ function MobilePlayerRow({
         </span>
         {aiInfo.isAI && (
           <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-slate-700/80 text-slate-300 font-medium">
-            AI
+            {aiInfo.difficulty === undefined
+              ? aiInfo.aiTypeLabel || 'AI'
+              : `AI · D${aiInfo.difficulty}`}
           </span>
         )}
         {player.isCurrentPlayer && (

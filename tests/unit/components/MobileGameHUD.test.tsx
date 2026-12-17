@@ -31,6 +31,33 @@ function createBaseViewModel(overrides: Partial<HUDViewModel> = {}): HUDViewMode
 }
 
 describe('MobileGameHUD', () => {
+  it('shows a local downgrade in the collapsed row and removes the previous level', () => {
+    const opponent = {
+      id: 'p2',
+      username: 'Player 2',
+      playerNumber: 2,
+      colorClass: 'bg-blue-500',
+      isCurrentPlayer: false,
+      isUserPlayer: false,
+      ringStats: { inHand: 18, onBoard: 0, eliminated: 0, total: 18 },
+      territorySpaces: 0,
+      aiInfo: { isAI: true, difficulty: 8, aiTypeLabel: 'Neural AI' },
+    };
+    const { rerender } = render(
+      <MobileGameHUD viewModel={createBaseViewModel({ players: [opponent] })} />
+    );
+    expect(screen.getByText('AI · D8')).toBeVisible();
+    rerender(
+      <MobileGameHUD
+        viewModel={createBaseViewModel({
+          players: [{ ...opponent, aiInfo: { isAI: true, aiTypeLabel: 'Weaker local AI' } }],
+        })}
+      />
+    );
+    expect(screen.getByText('Weaker local AI')).toBeVisible();
+    expect(screen.queryByText(/D8/)).not.toBeInTheDocument();
+  });
+
   it('toggles player expansion to show detailed ring stats', async () => {
     const user = userEvent.setup();
     const vm = createBaseViewModel({
