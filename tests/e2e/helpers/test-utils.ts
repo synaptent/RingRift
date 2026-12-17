@@ -531,17 +531,23 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
   const boardView = page.getByTestId('board-view');
 
   if (/[?&]preset=/.test(url)) {
-    // Presets can name a private checkpoint. These board and replay scenarios
-    // explicitly consent if that opponent is missing, before the first turn.
-    const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
-    await expect(boardView.or(choice)).toBeVisible({ timeout: 30_000 });
-    if (await choice.isVisible()) {
-      await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
-    }
-    await expect(boardView).toBeVisible({ timeout: 30_000 });
+    await waitForSandboxPreset(page);
   } else {
     await expect(setupHeading.or(boardView)).toBeVisible({ timeout: 30_000 });
   }
+}
+
+/** Resolve a preset's opponent choice explicitly before using the board. */
+export async function waitForSandboxPreset(page: Page): Promise<void> {
+  const boardView = page.getByTestId('board-view');
+  // Presets can name a private checkpoint. These board and replay scenarios
+  // explicitly consent if that opponent is missing, before the first turn.
+  const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  await expect(boardView.or(choice)).toBeVisible({ timeout: 30_000 });
+  if (await choice.isVisible()) {
+    await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+  }
+  await expect(boardView).toBeVisible({ timeout: 30_000 });
 }
 
 /**

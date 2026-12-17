@@ -838,8 +838,8 @@ jobs:
       RINGRIFT_RULES_MODE: ts
       ORCHESTRATOR_ADAPTER_ENABLED: 'true'
       ORCHESTRATOR_ROLLOUT_PERCENTAGE: 100
-      # The functional Chromium gate contains 243 tests after the latency SLO
-      # contract is separated below. One worker consistently exhausts the
+      # The functional Chromium gate excludes the dedicated latency SLO
+      # contract below. One worker consistently exhausts the
       # 30-minute job timeout on main, while Playwright still keeps tests
       # sequential within each file when using this bounded file-level pool.
       PLAYWRIGHT_WORKERS: 4
@@ -933,7 +933,9 @@ jobs:
             tail -50 "$RUNNER_TEMP/ai-e2e.log"
             exit 1
           }
-          npm run test:e2e:chromium -- --grep-invert "websocket move latency stays within SLOs" --max-failures=10
+          # Collect the full visual suite on layout changes. A single failing
+          # assertion still fails this job. Keep the cap for systemic outages.
+          npm run test:e2e:chromium -- --grep-invert "websocket move latency stays within SLOs" --max-failures=25
           npm run test:e2e:chromium -- tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3
 
       - name: Upload Playwright report

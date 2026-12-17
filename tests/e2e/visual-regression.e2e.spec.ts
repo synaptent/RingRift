@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { goToSandbox } from './helpers/test-utils';
+import { goToSandbox, waitForSandboxPreset } from './helpers/test-utils';
 import { LoginPage, RegisterPage } from './pages';
 
 async function mockSiteStats(page: Page): Promise<void> {
@@ -34,6 +34,7 @@ async function startSquare8Tutorial(page: Page): Promise<void> {
     .getByRole('button', { name: /Learn the Basics/i })
     .filter({ hasText: /sq8/i })
     .click();
+  await waitForSandboxPreset(page);
 }
 
 async function selectFirstEmptyPlacement(page: Page): Promise<void> {
