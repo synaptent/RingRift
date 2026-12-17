@@ -130,18 +130,12 @@ test.describe('Rating and Leaderboard E2E Tests', () => {
 
       await page.waitForURL('**/profile', { timeout: 10_000 });
 
-      // New users typically start with a default rating (commonly 1200 or 1500)
-      // Look for rating display
-      const ratingDisplay = page.locator('text=/\\d{3,4}/');
-      await expect(ratingDisplay.first()).toBeVisible({ timeout: 5_000 });
-
-      // Verify games played is 0 for new user
-      const gamesPlayed = page.locator('text=/games played/i');
+      // Check the new account defaults in their own cards. The history
+      // panel can also say "No games played yet" once its request finishes.
+      await expect(page.getByTestId('profile-rating')).toHaveText('1200');
+      const gamesPlayed = page.getByText('Games Played', { exact: true });
       await expect(gamesPlayed).toBeVisible();
-
-      // The value should be 0
-      const zeroGames = page.locator(':text("0")');
-      await expect(zeroGames.first()).toBeVisible();
+      await expect(gamesPlayed.locator('..').getByText('0', { exact: true })).toBeVisible();
     });
 
     test('profile shows wins and losses statistics', async ({ page }) => {
