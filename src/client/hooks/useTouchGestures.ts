@@ -14,7 +14,7 @@
  * game rules, only the UX for interacting with the board on touch devices.
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 /** Configuration options for touch gesture detection */
 export interface TouchGestureOptions {
@@ -97,6 +97,8 @@ export function useTouchGestures<T>(
       longPressTimerRef.current = null;
     }
   }, []);
+
+  useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
 
   const onTouchStart = useCallback(
     (e: React.TouchEvent) => {
