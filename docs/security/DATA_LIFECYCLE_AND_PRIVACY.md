@@ -154,7 +154,7 @@ When a deletion request is accepted, the backend performs the following steps **
 
 3. **Anonymise PII in the account record** ✅
    - Replaces `email` with `deleted+<user-id>@example.invalid` via [`anonymizedEmail()`](../../src/server/routes/user.ts)
-   - Replaces `username` with `DeletedPlayer_<first-8-chars-of-id>` via [`anonymizedUsername()`](../../src/server/routes/user.ts)
+   - Replaces `username` with `DeletedPlayer_<last-8-chars-of-id>` via [`anonymizedUsername()`](../../src/server/routes/user.ts)
    - Preserves non-PII fields: `rating`, `gamesPlayed`, `gamesWon` for rating integrity.
    - Implementation: [`user.ts:992-994`](../../src/server/routes/user.ts)
 

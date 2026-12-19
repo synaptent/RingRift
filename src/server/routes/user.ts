@@ -744,8 +744,17 @@ function anonymizedEmail(user: { id: string; email: string }): string {
   return `deleted+${user.id}@example.invalid`;
 }
 
+/**
+ * Anonymised username for a deleted account: `DeletedPlayer_` + the last eight
+ * characters of the user id.
+ *
+ * The tail is used, not the head, because ids are Prisma cuid values whose first
+ * characters are a millisecond timestamp: accounts created within a few tens of
+ * milliseconds share their first eight characters, and `User.username` is unique.
+ * The tail is the random block, which differs between accounts.
+ */
 function anonymizedUsername(user: { id: string; username: string }): string {
-  return `${DELETED_USER_PREFIX}${user.id.slice(0, 8)}`;
+  return `${DELETED_USER_PREFIX}${user.id.slice(-8)}`;
 }
 
 /**
