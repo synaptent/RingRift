@@ -334,7 +334,18 @@ class EloSyncManager(DatabaseSyncManager):
             remote_db_path.unlink(missing_ok=True)
             return False
 
-    def _detect_schema_variant(self, conn: sqlite3.Connection) -> dict[str, str]:
+    @staticmethod
+    def _match_history_columns(conn: sqlite3.Connection) -> set[str]:
+        """Return the column names of the match_history table."""
+        cursor = conn.execute("PRAGMA table_info(match_history)")
+        return {row[1] for row in cursor.fetchall()}
+
+    def _detect_schema_variant(
+        self,
+        conn: sqlite3.Connection,
+        columns: set[str] | None = None,
+        warn_on_unknown: bool = True,
+    ) -> dict[str, str]:
         """Detect schema variant and return column mapping to canonical names.
 
         Jan 5, 2026: Added to handle 3 different schema variants across cluster:
@@ -346,9 +357,13 @@ class EloSyncManager(DatabaseSyncManager):
             Dict mapping canonical names to actual column names in this database.
             Keys: 'model_a', 'model_b' (canonical)
             Values: actual column name in this database
+
+        Args:
+            columns: The table's column names, if the caller already has them.
+            warn_on_unknown: Log a warning when no known participant columns exist.
         """
-        cursor = conn.execute("PRAGMA table_info(match_history)")
-        columns = {row[1] for row in cursor.fetchall()}
+        if columns is None:
+            columns = self._match_history_columns(conn)
 
         # Map to canonical internal keys (model_a, model_b)
         if "participant_a" in columns:
@@ -359,7 +374,8 @@ class EloSyncManager(DatabaseSyncManager):
             return {"model_a": "model_a", "model_b": "model_b"}
         else:
             # Fallback to participant_a/participant_b (most common)
-            logger.warning(f"Unknown schema variant, columns: {columns}. Using participant_a/b fallback.")
+            if warn_on_unknown:
+                logger.warning(f"Unknown schema variant, columns: {columns}. Using participant_a/b fallback.")
             return {"model_a": "participant_a", "model_b": "participant_b"}
 
     def _merge_databases_sync(self, remote_db_path: Path) -> int:
@@ -695,7 +711,7 @@ class EloSyncManager(DatabaseSyncManager):
 
         return False
 
-    def _recalculate_ratings_from_history_sync(self, conn: sqlite3.Connection) -> None:
+    def _recalculate_ratings_from_history_sync(self, conn: sqlite3.Connection) -> bool:
         """
         Recalculate all ELO ratings from match history (sync version).
 
@@ -707,6 +723,18 @@ class EloSyncManager(DatabaseSyncManager):
 
         This ensures win/loss conservation after merging databases.
         Replays all matches chronologically to rebuild accurate ratings.
+
+        Older layouts: ``winner``, ``winner_id`` and ``participant_ids`` and a
+        participant column pair are each optional on their own (an absent one is
+        read as NULL). The layout must still carry ``board_type`` and
+        ``num_players`` (they key ``elo_ratings``, where both are NOT NULL),
+        ``timestamp`` (replay order), some way to name the participants and some
+        way to name the winner; otherwise one warning names what is missing and
+        ``elo_ratings`` is left untouched.
+
+        Returns:
+            True if ratings were rebuilt. False if the layout cannot support it
+            or every row had to be skipped; ``elo_ratings`` is then unchanged.
         """
         # ELO calculation constants
         INITIAL_RATING = 1500.0
@@ -723,16 +751,40 @@ class EloSyncManager(DatabaseSyncManager):
         logger.info("Recalculating ratings from match history...")
 
         # Jan 5, 2026: Detect schema variant for this database
-        schema = self._detect_schema_variant(conn)
+        columns = self._match_history_columns(conn)
+        schema = self._detect_schema_variant(conn, columns, warn_on_unknown=False)
         model_a_col = schema["model_a"]
         model_b_col = schema["model_b"]
+        has_pair = model_a_col in columns and model_b_col in columns
+
+        missing = [name for name in ("timestamp", "board_type", "num_players") if name not in columns]
+        if not has_pair and "participant_ids" not in columns:
+            missing.append("participant_ids (or a participant column pair)")
+        if "winner" not in columns and "winner_id" not in columns:
+            missing.append("winner (or winner_id)")
+        if missing:
+            logger.warning(
+                "[EloSync] Cannot recalculate ratings: match_history lacks required "
+                f"column(s): {', '.join(missing)}; ratings left unchanged"
+            )
+            return False
 
         # Jan 27, 2026: Also select participant_ids JSON and winner_id columns for newer matches
         # Newer matches store participants in JSON array and winner in winner_id, old columns may be NULL
+        # Column names below come only from fixed literals (the variant map and
+        # the tuple), never from input; an absent optional column is read as NULL.
+        def select_expr(name: str) -> str:
+            return name if name in columns else f"NULL AS {name}"
+
+        pair_a = model_a_col if has_pair else "NULL AS participant_a"
+        pair_b = model_b_col if has_pair else "NULL AS participant_b"
+        winner_columns = [name for name in ("winner", "winner_id") if name in columns]
+        where_winner = " OR ".join(f"{name} IS NOT NULL" for name in winner_columns)
         cur.execute(f"""
-            SELECT {model_a_col}, {model_b_col}, winner, board_type, num_players, timestamp, participant_ids, winner_id
+            SELECT {pair_a}, {pair_b}, {select_expr("winner")}, board_type, num_players,
+                   timestamp, {select_expr("participant_ids")}, {select_expr("winner_id")}
             FROM match_history
-            WHERE winner IS NOT NULL OR winner_id IS NOT NULL
+            WHERE {where_winner}
             ORDER BY timestamp
         """)
         matches = cur.fetchall()
@@ -813,6 +865,13 @@ class EloSyncManager(DatabaseSyncManager):
             r_a["games_played"] += 1
             r_b["games_played"] += 1
 
+        if matches and skipped_matches == len(matches):
+            logger.warning(
+                f"[EloSync] Ratings NOT recalculated: all {skipped_matches} matches "
+                "skipped - missing participants or winner; ratings left unchanged"
+            )
+            return False
+
         # Clear existing ratings
         cur.execute("DELETE FROM elo_ratings")
 
@@ -845,6 +904,7 @@ class EloSyncManager(DatabaseSyncManager):
             + (f" ({skipped_candidates} candidate entries excluded)" if skipped_candidates else "")
             + (f" ({skipped_matches} skipped - missing participants)" if skipped_matches else "")
         )
+        return True
 
     async def push_new_matches(self, matches: list[dict]) -> int:
         """
