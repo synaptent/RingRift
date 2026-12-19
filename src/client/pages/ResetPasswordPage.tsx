@@ -29,6 +29,14 @@ export default function ResetPasswordPage() {
       return;
     }
 
+    // Mirrors ResetPasswordSchema.newPassword.max(128) in src/shared/validation/schemas.ts;
+    // the server would otherwise answer a generic "Invalid request". The installed Zod counts
+    // code points, not UTF-16 units, so spread the string to count the same way.
+    if ([...password].length > 128) {
+      setError('Password must be at most 128 characters');
+      return;
+    }
+
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;

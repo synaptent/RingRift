@@ -57,21 +57,26 @@ export default function PlayerProfilePage() {
   useEffect(() => {
     if (!userId || isOwnProfile) return;
 
+    let cancelled = false;
+
     const fetchProfile = async () => {
       try {
         setIsLoading(true);
         setError(null);
         const data = await userApi.getPublicProfile(userId);
-        setProfile(data);
+        if (!cancelled) setProfile(data);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Failed to load player profile';
-        setError(message);
+        if (!cancelled) setError(message);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     fetchProfile();
+    return () => {
+      cancelled = true;
+    };
   }, [userId, isOwnProfile]);
 
   // If viewing own profile, redirect to /profile
