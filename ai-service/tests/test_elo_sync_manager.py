@@ -395,7 +395,6 @@ class TestDatabaseMerge:
     """Tests for database merge functionality."""
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="Merge logic may need investigation - test discovers potential issue")
     async def test_merge_adds_new_matches(self, sync_manager, elo_db, temp_db_dir):
         """Test that merge adds new matches from remote."""
         import time
@@ -451,6 +450,194 @@ class TestDatabaseMerge:
         conn.close()
 
         assert count == 2  # Both local and remote match
+
+
+def _make_match_db(path, extra_cols="", rows=(), with_harness=False):
+    """Create a temp match_history db; rows are (id, game_id, a, b) tuples."""
+    conn = sqlite3.connect(path)
+    conn.executescript(f"""
+        CREATE TABLE match_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            participant_a TEXT NOT NULL,
+            participant_b TEXT NOT NULL,
+            winner TEXT,
+            timestamp REAL NOT NULL,
+            game_id TEXT UNIQUE
+            {", harness_type TEXT DEFAULT 'dflt'" if with_harness else ""}
+            {extra_cols}
+        );
+    """)
+    for row_id, game_id, a, b in rows:
+        conn.execute(
+            "INSERT INTO match_history (id, participant_a, participant_b, winner, timestamp, game_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (row_id, a, b, a, 1000.0 + row_id, game_id),
+        )
+    conn.commit()
+    conn.close()
+
+
+class TestDatabaseMergeIdCollisions:
+    """Merge must not depend on remote primary keys."""
+
+    @pytest.fixture
+    def local_db(self, temp_db_dir):
+        return temp_db_dir / "merge_local.db"
+
+    @pytest.fixture
+    def manager(self, local_db):
+        return EloSyncManager(db_path=local_db)
+
+    @staticmethod
+    def _game_ids(db):
+        conn = sqlite3.connect(db)
+        try:
+            return sorted(r[0] for r in conn.execute("SELECT game_id FROM match_history"))
+        finally:
+            conn.close()
+
+    def test_same_ids_different_matches_all_kept(self, manager, local_db, temp_db_dir):
+        _make_match_db(local_db, rows=[(1, "l1", "a", "b"), (2, "l2", "a", "c")])
+        remote = temp_db_dir / "r.db"
+        _make_match_db(remote, rows=[(1, "r1", "x", "y"), (2, "r2", "x", "z"), (3, "r3", "y", "z")])
+
+        inserted = manager._merge_databases_sync(remote)
+
+        assert inserted == 3
+        assert self._game_ids(local_db) == ["l1", "l2", "r1", "r2", "r3"]
+
+    def test_existing_game_id_not_duplicated_or_counted(self, manager, local_db, temp_db_dir):
+        _make_match_db(local_db, rows=[(1, "same", "a", "b")])
+        remote = temp_db_dir / "r.db"
+        _make_match_db(remote, rows=[(1, "same", "a", "b"), (2, "new", "x", "y")])
+
+        inserted = manager._merge_databases_sync(remote)
+
+        assert inserted == 1
+        assert self._game_ids(local_db) == ["new", "same"]
+
+    def test_remote_extra_column_ignored(self, manager, local_db, temp_db_dir):
+        _make_match_db(local_db, rows=[(1, "l1", "a", "b")])
+        remote = temp_db_dir / "r.db"
+        _make_match_db(remote, extra_cols=", remote_only TEXT", rows=[(1, "r1", "x", "y")])
+
+        inserted = manager._merge_databases_sync(remote)
+
+        assert inserted == 1
+        assert self._game_ids(local_db) == ["l1", "r1"]
+
+    def test_remote_missing_local_column_uses_default(self, manager, local_db, temp_db_dir):
+        _make_match_db(local_db, with_harness=True, rows=[(1, "l1", "a", "b")])
+        remote = temp_db_dir / "r.db"
+        _make_match_db(remote, rows=[(1, "r1", "x", "y")])
+
+        inserted = manager._merge_databases_sync(remote)
+
+        assert inserted == 1
+        conn = sqlite3.connect(local_db)
+        try:
+            harness = conn.execute(
+                "SELECT harness_type FROM match_history WHERE game_id = 'r1'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        assert harness == "dflt"
+
+    def test_merging_twice_adds_nothing(self, manager, local_db, temp_db_dir):
+        _make_match_db(local_db, rows=[(1, "l1", "a", "b")])
+        remote_rows = [(1, "r1", "x", "y"), (2, "r2", "x", "z")]
+        first = temp_db_dir / "r1.db"
+        second = temp_db_dir / "r2.db"
+        _make_match_db(first, rows=remote_rows)
+        _make_match_db(second, rows=remote_rows)
+
+        assert manager._merge_databases_sync(first) == 2
+        assert manager._merge_databases_sync(second) == 0
+        assert self._game_ids(local_db) == ["l1", "r1", "r2"]
+
+
+def _make_variant_db(path, col_a, col_b, rows=()):
+    """Create a match_history db with custom participant column names."""
+    conn = sqlite3.connect(path)
+    conn.execute(
+        f"CREATE TABLE match_history (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        f"{col_a} TEXT NOT NULL, {col_b} TEXT NOT NULL, timestamp REAL NOT NULL, "
+        f"game_id TEXT UNIQUE)"
+    )
+    for row_id, game_id, a, b in rows:
+        conn.execute(
+            f"INSERT INTO match_history (id, {col_a}, {col_b}, timestamp, game_id) "
+            f"VALUES (?, ?, ?, ?, ?)",
+            (row_id, a, b, 1000.0 + row_id, game_id),
+        )
+    conn.commit()
+    conn.close()
+
+
+class TestDatabaseMergeCrossSchema:
+    """Participant columns are mapped between schema variants."""
+
+    @pytest.fixture
+    def local_db(self, temp_db_dir):
+        return temp_db_dir / "xs_local.db"
+
+    @pytest.fixture
+    def manager(self, local_db):
+        return EloSyncManager(db_path=local_db)
+
+    @staticmethod
+    def _rows(db, col_a, col_b):
+        conn = sqlite3.connect(db)
+        try:
+            return conn.execute(
+                f"SELECT game_id, {col_a}, {col_b} FROM match_history ORDER BY game_id"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    @pytest.mark.parametrize(
+        ("local_cols", "remote_cols"),
+        [
+            (("participant_a", "participant_b"), ("model_a", "model_b")),
+            (("model_a", "model_b"), ("participant_a", "participant_b")),
+            (("participant_a", "participant_b"), ("model_a_id", "model_b_id")),
+        ],
+    )
+    def test_participants_mapped_between_variants(
+        self, manager, local_db, temp_db_dir, local_cols, remote_cols
+    ):
+        _make_variant_db(local_db, *local_cols, rows=[(1, "l1", "a", "b")])
+        remote = temp_db_dir / "r.db"
+        _make_variant_db(remote, *remote_cols, rows=[(1, "r1", "x", "y"), (2, "r2", "z", "w")])
+
+        assert manager._merge_databases_sync(remote) == 2
+        assert self._rows(local_db, *local_cols) == [
+            ("l1", "a", "b"),
+            ("r1", "x", "y"),
+            ("r2", "z", "w"),
+        ]
+
+    def test_unmappable_remote_fails_and_leaves_local_unchanged(
+        self, manager, local_db, temp_db_dir
+    ):
+        _make_variant_db(local_db, "participant_a", "participant_b", rows=[(1, "l1", "a", "b")])
+        remote = temp_db_dir / "r.db"
+        _make_variant_db(remote, "foo_a", "foo_b", rows=[(1, "r1", "x", "y")])
+
+        with pytest.raises(ValueError, match="participant column"):
+            manager._merge_databases_sync(remote)
+        assert self._rows(local_db, "participant_a", "participant_b") == [("l1", "a", "b")]
+
+    @pytest.mark.asyncio
+    async def test_unmappable_remote_reports_failure_to_caller(
+        self, manager, local_db, temp_db_dir
+    ):
+        _make_variant_db(local_db, "participant_a", "participant_b", rows=[(1, "l1", "a", "b")])
+        remote = temp_db_dir / "r.db"
+        _make_variant_db(remote, "foo_a", "foo_b", rows=[(1, "r1", "x", "y")])
+
+        assert await manager._merge_databases(remote) is False
+        assert self._rows(local_db, "participant_a", "participant_b") == [("l1", "a", "b")]
 
 
 if __name__ == "__main__":
