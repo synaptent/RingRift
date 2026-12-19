@@ -1,5 +1,5 @@
 import { apiPath } from '../utils/apiBase';
-import React, { useState, FormEvent } from 'react';
+import React, { useState, useRef, useEffect, FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -15,6 +15,20 @@ export default function ResetPasswordPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isMounted = useRef(false);
+
+  // Cancel a pending redirect if the user leaves the page before it fires, and
+  // remember that the page is gone so a late response does nothing. The flag is set
+  // in the effect body so it is restored after StrictMode's mount/cleanup/mount.
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+      if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
+    };
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -61,6 +75,8 @@ export default function ResetPasswordPage() {
 
       const data = await response.json();
 
+      if (!isMounted.current) return;
+
       if (!response.ok) {
         const errorCode = data.error?.code;
         const errorMessages: Record<string, string> = {
@@ -80,7 +96,8 @@ export default function ResetPasswordPage() {
 
       setSuccess(true);
       // Redirect to login after 3 seconds
-      setTimeout(() => {
+      if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
+      redirectTimer.current = setTimeout(() => {
         navigate('/login');
       }, 3000);
     } catch {
