@@ -205,16 +205,16 @@ run_test "BoardManager Invariants" "TypeScript" \
 # Check if Python tests directory exists
 if [[ -d "$PROJECT_ROOT/ai-service/tests" ]]; then
   run_test "Determinism" "Python" \
-    "cd ai-service && python -m pytest tests/test_engine_determinism.py -v --tb=no -q 2>/dev/null || true"
+    "(cd ai-service && python -m pytest tests/test_engine_determinism.py -v --tb=no -q)"
   
   run_test "No-Randomness Guards" "Python" \
-    "cd ai-service && python -m pytest tests/test_no_random_in_rules_core.py -v --tb=no -q 2>/dev/null || true"
+    "(cd ai-service && python -m pytest tests/test_no_random_in_rules_core.py -v --tb=no -q)"
   
   run_test "Parity" "Python" \
-    "cd ai-service && python -m pytest tests/parity/ -v --tb=no -q 2>/dev/null || true"
+    "(cd ai-service && python -m pytest tests/parity/ -v --tb=no -q)"
   
   run_test "LPS & Ring Caps" "Python" \
-    "cd ai-service && python -m pytest tests/test_lps_and_ring_caps.py -v --tb=no -q 2>/dev/null || true"
+    "(cd ai-service && python -m pytest tests/test_lps_and_ring_caps.py -v --tb=no -q)"
 fi
 
 if ! $VERBOSE; then
