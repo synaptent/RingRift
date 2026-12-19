@@ -41,12 +41,3 @@ export function toPythonWireGameState(gameState: GameState): Record<string, unkn
     board: toPythonWireBoardState(gameState.board),
   };
 }
-
-export function toPythonWireGameStateOptional(
-  gameState: GameState | null | undefined
-): Record<string, unknown> | undefined {
-  if (!gameState) {
-    return undefined;
-  }
-  return toPythonWireGameState(gameState);
-}
