@@ -9,6 +9,7 @@ import { readGameSnapshot } from '../../services/replayMetadata';
 import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
 import { assertUserIsGameParticipant } from './accessControl';
+import { refreshSeatsBestEffort } from './seatRefresh';
 
 /**
  * @openapi
@@ -232,7 +233,13 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
           }
           throw error;
         });
-      await wsServer?.refreshSeatsAfterLeave?.(gameId, userId, empty);
+      // The departure is already committed: a 500 here made clients retry into 403.
+      await refreshSeatsBestEffort(
+        async () => wsServer?.refreshSeatsAfterLeave?.(gameId, userId, empty),
+        'Seat refresh failed after a committed leave',
+        gameId,
+        userId
+      );
       if (wsServer && !game.allowSpectators) wsServer.notifyLobbyPlayers([...remaining, userId]);
       if (wsServer && game.allowSpectators) {
         if (empty) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
