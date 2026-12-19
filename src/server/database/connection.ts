@@ -183,8 +183,15 @@ export async function withQueryTimeout<T>(
   queryPromise: Promise<T>,
   timeoutMs: number = DEFAULT_DB_QUERY_TIMEOUT_MS
 ): Promise<T | null> {
-  const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
-  return Promise.race([queryPromise, timeoutPromise]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  try {
+    return await Promise.race([queryPromise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -218,11 +225,17 @@ export async function withQueryTimeoutStrict<T>(
   timeoutMs: number = DEFAULT_DB_QUERY_TIMEOUT_MS
 ): Promise<QueryTimeoutResult<T>> {
   const TIMEOUT_SENTINEL = Symbol('timeout');
-  const timeoutPromise = new Promise<typeof TIMEOUT_SENTINEL>((resolve) =>
-    setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs)
-  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+    timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
+  });
 
-  const result = await Promise.race([queryPromise, timeoutPromise]);
+  let result: T | typeof TIMEOUT_SENTINEL;
+  try {
+    result = await Promise.race([queryPromise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (result === TIMEOUT_SENTINEL) {
     return { success: false, reason: 'timeout' };
