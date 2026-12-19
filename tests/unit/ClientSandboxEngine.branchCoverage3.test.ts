@@ -547,20 +547,19 @@ describe('ClientSandboxEngine Branch Coverage 3', () => {
   // Async forceEliminateCap with choice handling (lines ~2188-2237)
   // ============================================================================
   describe('async forceEliminateCap with choice handling', () => {
-    it('handles human player with multiple elimination options', async () => {
+    it('forceEliminateCap on an empty board asks no choice and leaves the state unchanged', async () => {
       const handler = new MockInteractionHandler();
       const engine = new ClientSandboxEngine({
         config: createConfig(2),
         interactionHandler: handler,
       });
+      const before = engine.getGameState();
 
-      // Set up a scenario where elimination choice might be needed
-      // This exercises the async path even if no actual choice occurs
+      // No stacks, so enumerateForcedEliminationOptions returns no options.
       await (engine as any).forceEliminateCap(1);
 
-      // Verify handler wasn't called (no options available in empty game)
-      // or was called with proper choice structure
-      expect(true).toBe(true);
+      expect(handler.choiceHistory).toEqual([]);
+      expect(engine.getGameState()).toEqual(before);
     });
 
     it('handles AI player (auto-selects elimination)', async () => {

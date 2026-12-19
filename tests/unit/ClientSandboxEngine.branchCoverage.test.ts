@@ -462,11 +462,37 @@ describe('ClientSandboxEngine branch coverage', () => {
       });
     });
 
-    it('clearSelection clears any selection', () => {
-      // Access internal state to verify selection behavior
-      engine.clearSelection();
-      // Verify no errors occur
-      expect(true).toBe(true);
+    it('clearSelection makes the next click on the same stack select it again instead of placing a ring', async () => {
+      // The engine has no public selection getter, so selection is observed through
+      // handleHumanCellClick in ring_placement: with a stack selected, a second click on
+      // it places a ring (height 1 -> 2); with no selection it only selects it again.
+      const stackHeightAt33 = (e: ClientSandboxEngine) =>
+        e.getGameState().board.stacks.get('3,3')?.stackHeight;
+      const setUp = (): ClientSandboxEngine => {
+        const e = new ClientSandboxEngine({
+          config: createConfig(),
+          interactionHandler: new MockInteractionHandler(),
+        });
+        (e as any).gameState.board.stacks.set('3,3', {
+          position: { x: 3, y: 3 },
+          rings: [1],
+          stackHeight: 1,
+          capHeight: 1,
+          controllingPlayer: 1,
+        });
+        return e;
+      };
+
+      const kept = setUp();
+      await kept.handleHumanCellClick({ x: 3, y: 3 });
+      await kept.handleHumanCellClick({ x: 3, y: 3 });
+      expect(stackHeightAt33(kept)).toBe(2);
+
+      const cleared = setUp();
+      await cleared.handleHumanCellClick({ x: 3, y: 3 });
+      cleared.clearSelection();
+      await cleared.handleHumanCellClick({ x: 3, y: 3 });
+      expect(stackHeightAt33(cleared)).toBe(1);
     });
   });
 
@@ -595,25 +621,34 @@ describe('ClientSandboxEngine branch coverage', () => {
   });
 
   describe('debugCheckpointHook', () => {
-    it('can set debug checkpoint hook', () => {
+    it('a set debug checkpoint hook receives four checkpoints when a ring is placed', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(),
         interactionHandler: new MockInteractionHandler(),
       });
       const hook = jest.fn();
       engine.setDebugCheckpointHook(hook);
-      // Just verifying no error
-      expect(true).toBe(true);
+      await engine.tryPlaceRings({ x: 3, y: 3 }, 1);
+      expect(hook.mock.calls.map((call) => call[0])).toEqual([
+        'before-applyCanonicalMoveInternal-place_ring',
+        'before-processMove',
+        'after-processMove',
+        'after-applyCanonicalMoveInternal-adapter-place_ring',
+      ]);
+      expect(hook.mock.calls[0][1].currentPlayer).toBe(1);
     });
 
-    it('can clear debug checkpoint hook', () => {
+    it('a cleared debug checkpoint hook is not called when a ring is placed', async () => {
       const engine = new ClientSandboxEngine({
         config: createConfig(),
         interactionHandler: new MockInteractionHandler(),
       });
-      engine.setDebugCheckpointHook(() => {});
+      const hook = jest.fn();
+      engine.setDebugCheckpointHook(hook);
       engine.setDebugCheckpointHook(undefined);
-      expect(true).toBe(true);
+      await engine.tryPlaceRings({ x: 3, y: 3 }, 1);
+      expect(engine.getGameState().board.stacks.get('3,3')?.stackHeight).toBe(1);
+      expect(hook).not.toHaveBeenCalled();
     });
   });
 

@@ -342,25 +342,22 @@ describe('TerritoryAggregate', () => {
   });
 
   describe('mutateProcessTerritory', () => {
-    it('returns state after territory processing attempt', () => {
+    it('throws when the action has no regionId', () => {
       const state = createTestGameState();
       state.currentPhase = 'territory_processing';
       state.board.stacks.clear();
       addStack(state.board, { x: 0, y: 0 }, 1, 1, 1);
       state.pendingTerritoryRegions = [{ player: 1, stacks: [{ x: 0, y: 0 }] }];
 
-      // This may throw or return a state depending on validation
-      try {
-        const newState = mutateProcessTerritory(state, {
+      // The action carries player/regionIndex, not regionId, so the region lookup finds nothing
+      // (TerritoryAggregate.ts:1146-1147).
+      expect(() =>
+        mutateProcessTerritory(state, {
           type: 'process_territory',
           player: 1,
           regionIndex: 0,
-        });
-        expect(newState).toBeDefined();
-      } catch {
-        // Expected if validation fails
-        expect(true).toBe(true);
-      }
+        })
+      ).toThrow(new Error('TerritoryMutator: Kept region not found'));
     });
   });
 
