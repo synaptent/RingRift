@@ -571,7 +571,10 @@ class EloCalculator:
             rating.rating_history.append((timestamp, rating.rating))
 
             rank = ranks[agent_id]
-            if rank == min_rank:
+            if min_rank == max_rank:
+                # Everyone shares one rank: every pairwise result was 0.5.
+                rating.draws += 1
+            elif rank == min_rank:
                 rating.wins += 1
             elif rank == max_rank:
                 rating.losses += 1
