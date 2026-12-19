@@ -12,6 +12,7 @@ auto-close on context exit.
 """
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from pathlib import Path
 from typing import Optional, Union
@@ -83,12 +84,19 @@ def connect_safe(
         _SafeConnection wrapping configured sqlite3.Connection.
     """
     conn = sqlite3.connect(str(db_path), timeout=timeout)
-    if row_factory is not None:
-        conn.row_factory = row_factory
-    if wal_mode:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute(f"PRAGMA cache_size=-{cache_size_kb}")
-    conn.execute(f"PRAGMA mmap_size={mmap_size}")
-    conn.execute("PRAGMA wal_autocheckpoint=4000")
-    return _SafeConnection(conn)
+    try:
+        if row_factory is not None:
+            conn.row_factory = row_factory
+        if wal_mode:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(f"PRAGMA cache_size=-{cache_size_kb}")
+        conn.execute(f"PRAGMA mmap_size={mmap_size}")
+        conn.execute("PRAGMA wal_autocheckpoint=4000")
+        return _SafeConnection(conn)
+    except BaseException:
+        # Don't leak the open connection if configuration fails; a failing
+        # close() must not mask the original error.
+        with contextlib.suppress(Exception):
+            conn.close()
+        raise
