@@ -9,6 +9,9 @@ import { DatabaseIdSchema } from '../../../shared/validation/schemas';
 import { BoardType, GameStatus } from '../../../shared/types/game';
 import { getDisplayUsername } from '../user';
 
+// Largest value a 32-bit signed integer column (Prisma `skip`) accepts.
+const MAX_OFFSET = 2147483647;
+
 /**
  * @openapi
  * /games/user/{userId}:
@@ -117,7 +120,7 @@ export function registerUserGamesRoute(router: Router): void {
       }
 
       const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 10, 1), 100);
-      const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
+      const offset = Math.min(Math.max(parseInt(req.query.offset as string) || 0, 0), MAX_OFFSET);
       const statusParam = req.query.status as string | undefined;
 
       const validStatuses = new Set([
