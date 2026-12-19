@@ -303,3 +303,12 @@ describe('PUT /api/users/profile preferences', () => {
     });
   });
 });
+
+it('documents only the supported profile update fields', async () => {
+  const { swaggerSpec } = await import('../../src/server/openapi/config');
+  expect(swaggerSpec).toHaveProperty('components.schemas.UpdateProfileRequest.properties.username');
+  expect(swaggerSpec).toHaveProperty('components.schemas.UpdateProfileRequest.properties.email');
+  expect(swaggerSpec).not.toHaveProperty(
+    'components.schemas.UpdateProfileRequest.properties.preferences'
+  );
+});

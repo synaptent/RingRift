@@ -68,7 +68,7 @@ export default function ProfilePage() {
       const [userData, statsData, userGamesData] = await Promise.all([
         authApi.getProfile(),
 
-        userApi.getStats().catch(() => ({ ratingHistory: [] })),
+        userApi.getStats().catch(() => null),
         userId
           ? gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => {
               gamesFailed = true;
@@ -85,7 +85,9 @@ export default function ProfilePage() {
       setProfile(userData);
       setGamesLoadFailed(gamesFailed);
 
-      setRatingHistory(statsData.ratingHistory ?? []);
+      // The server sends `{ stats: { ratingHistory } }`; a failed or malformed reply means no history.
+      const history = statsData?.stats?.ratingHistory;
+      setRatingHistory(Array.isArray(history) ? history : []);
 
       const completedGames = userGamesData.games ?? [];
       setAllGames(completedGames);

@@ -775,35 +775,6 @@ Rate limit headers are included in responses:
               format: 'email',
               maxLength: 255,
             },
-            preferences: {
-              type: 'object',
-              properties: {
-                boardTheme: {
-                  type: 'string',
-                },
-                pieceStyle: {
-                  type: 'string',
-                },
-                soundEnabled: {
-                  type: 'boolean',
-                },
-                animationsEnabled: {
-                  type: 'boolean',
-                },
-                highlightLastMove: {
-                  type: 'boolean',
-                },
-                confirmMoves: {
-                  type: 'boolean',
-                },
-                timeZone: {
-                  type: 'string',
-                },
-                language: {
-                  type: 'string',
-                },
-              },
-            },
           },
         },
         LeaderboardEntry: {
