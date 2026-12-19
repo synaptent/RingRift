@@ -106,8 +106,11 @@ export function createCancellationSource(): CancellationSource {
 /**
  * Helper to derive a child token from a parent.
  *
- * The child starts non-canceled and becomes canceled whenever the parent is
- * canceled, but canceling the child does **not** affect the parent.
+ * Parent cancellation is NOT observed automatically (there is no subscription
+ * or timer). It is copied to the child only when the child is created (if the
+ * parent is already canceled) and on each call to `syncFromParent()`. Callers
+ * must call `syncFromParent()` at their own checkpoints. Canceling the child
+ * does **not** affect the parent.
  *
  * This is useful when a high-level operation (for example a game session) has
  * a long-lived parent token and we need shorter-lived child tokens for
