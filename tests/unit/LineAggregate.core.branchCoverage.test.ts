@@ -586,25 +586,39 @@ describe('LineAggregate - Core Branch Coverage', () => {
   // Application Branches
   // ==========================================================================
   describe('applyProcessLineDecision', () => {
-    it('handles invalid state gracefully', () => {
+    // NOTE(owner): the old name was 'handles invalid state gracefully' and the test accepted
+    // either a throw or a return. Today applyProcessLineDecision never checks the phase and never
+    // reads `move.line`: resolveLineForMove (src/shared/engine/aggregates/LineAggregate.ts:486-528)
+    // uses `move.formedLines` or else detects lines from the board's markers. This fixture board
+    // has no markers, so no line is found and the function returns a no-op outcome at
+    // LineAggregate.ts:1299-1305. The too-short check (:1318) is never reached.
+    it('is a no-op when no line can be found on the board (move.line is ignored), even in the wrong phase', () => {
       const state = createTestGameState();
       state.currentPhase = 'movement'; // Wrong phase
+      const before = {
+        currentPlayer: state.currentPlayer,
+        stacks: state.board.stacks.size,
+        markers: state.board.markers.size,
+        collapsed: state.board.collapsedSpaces.size,
+        rings: state.players.map((pl) => pl.ringsInHand),
+      };
 
-      // Function may throw or return result depending on implementation
-      try {
-        const result = applyProcessLineDecision(state, {
-          type: 'process_line',
-          lineIndex: 0,
-          selection: 'COLLAPSE_ALL',
-          line: { player: 1, positions: [{ x: 0, y: 0 }], length: 1 },
-          player: 1,
-        });
-        // If it doesn't throw, it returns a LineDecisionApplicationOutcome
-        expect(result).toBeDefined();
-      } catch (e) {
-        // If it throws, that's also valid behavior
-        expect(e).toBeDefined();
-      }
+      const result = applyProcessLineDecision(state, {
+        type: 'process_line',
+        lineIndex: 0,
+        selection: 'COLLAPSE_ALL',
+        line: { player: 1, positions: [{ x: 0, y: 0 }], length: 1 },
+        player: 1,
+      });
+
+      expect(result.pendingLineRewardElimination).toBe(false);
+      expect(result.nextState.currentPhase).toBe('movement');
+      expect(result.nextState.currentPlayer).toBe(before.currentPlayer);
+      expect(result.nextState.board.stacks.size).toBe(before.stacks);
+      expect(result.nextState.board.markers.size).toBe(before.markers);
+      expect(result.nextState.board.collapsedSpaces.size).toBe(before.collapsed);
+      expect(result.nextState.players.map((pl) => pl.ringsInHand)).toEqual(before.rings);
+      expect(result.nextState.moveHistory).toHaveLength(0);
     });
 
     it('applies valid line processing decision', () => {

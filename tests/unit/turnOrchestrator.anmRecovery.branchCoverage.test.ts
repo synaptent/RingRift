@@ -336,7 +336,16 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
   // =========================================================================
 
   describe('processTurn - forced_elimination', () => {
-    it('processes forced_elimination and rotates to next player', () => {
+    // NOTE(owner): the old name was 'processes forced_elimination and rotates to next player'.
+    // Today processTurn throws for this input (phase forced_elimination, player 1 stack at 3,3
+    // height 2, ringsInHand 0, player 2 has a stack and 5 rings, move targets 3,3), so nothing is
+    // processed and no rotation happens.
+    // Cause (verified): the helper createStack sets `controlledBy`, but the engine reads
+    // `stack.controllingPlayer` (src/shared/engine/globalActions.ts:328 in hasForcedEliminationAction,
+    // :397 in enumerateForcedEliminationOptions). So player 1 controls no stack, has no forced-
+    // elimination option, and the move is rejected. This fixture never exercised forced elimination.
+    // The fixture is deliberately not fixed here; a real forced-elimination test is separate work.
+    it('throws on forced_elimination with this fixture (no processing, no rotation)', () => {
       const board = createEmptyBoard(8);
       board.stacks.set('3,3', createStack(1, 2));
       board.stacks.set('5,5', createStack(2, 2));
@@ -355,17 +364,21 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      // This may throw if state isn't perfectly valid
-      try {
-        const result = processTurn(state, move);
-        expect(result).toBeDefined();
-      } catch (e) {
-        // Forced elimination requires very specific state
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        '[FSM] Invalid move: Invalid forced elimination target or payment (phase=forced_elimination, errorCode=INVALID_EVENT)'
+      );
     });
 
-    it('handles player rotation after forced_elimination with ringsInHand=0', () => {
+    // NOTE(owner): the old name was 'handles player rotation after forced_elimination with
+    // ringsInHand=0' and the comment expected the next player to start in movement per
+    // RR-CANON-R073. Today processTurn throws for this input (both players ringsInHand 0, stacks
+    // at 3,3 and 5,5, move forced_elimination at 3,3), so no rotation happens.
+    // Cause (verified): the helper createStack sets `controlledBy`, but the engine reads
+    // `stack.controllingPlayer` (src/shared/engine/globalActions.ts:328 in hasForcedEliminationAction,
+    // :397 in enumerateForcedEliminationOptions). So player 1 controls no stack, has no forced-
+    // elimination option, and the move is rejected. This fixture never exercised forced elimination.
+    // The fixture is deliberately not fixed here; a real forced-elimination test is separate work.
+    it('throws on forced_elimination when both players have ringsInHand=0 with this fixture', () => {
       const board = createEmptyBoard(8);
       board.stacks.set('3,3', createStack(1, 2));
       board.stacks.set('5,5', createStack(2, 2));
@@ -387,18 +400,9 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        // If successful, next player should start in movement phase per RR-CANON-R073
-        if (result.nextState) {
-          expect(['ring_placement', 'movement', 'forced_elimination', 'game_over']).toContain(
-            result.nextState.currentPhase
-          );
-        }
-      } catch (e) {
-        // Expected if state is invalid
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        '[FSM] Invalid move: Invalid forced elimination target or payment (phase=forced_elimination, errorCode=INVALID_EVENT)'
+      );
     });
   });
 
@@ -431,7 +435,19 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
       expect(() => processTurn(state, move)).toThrow(/from.*required/i);
     });
 
-    it('handles recovery_slide with Option 1 (extraction)', () => {
+    // NOTE(owner): the old name was 'handles recovery_slide with Option 1 (extraction)'. Today
+    // processTurn throws for this input (player 1 ringsInHand 0, stack [1,2] at 3,3, slide
+    // 3,3 -> 4,4), so no extraction happens. Also: countBuriedRings
+    // (playerStateHelpers.ts:181-195) counts player rings at index >= 1 of rings, and here
+    // player 1's ring is rings[0], so it would not count as buried either.
+    // Cause (verified): the FSM guard at src/shared/engine/fsm/TurnStateMachine.ts:464-469 fires
+    // when recoveryEligible is false. That flag comes from isEligibleForRecovery
+    // (src/shared/engine/playerStateHelpers.ts:216-245), which requires: the player controls no
+    // stack, owns at least one marker, and has at least one buried ring. The fixture's
+    // `canRecoverOnNextTurn` is not read by that function. This fixture has no markers, so the
+    // player is ineligible. The `controlledBy` typo (engine reads `controllingPlayer`, see
+    // playerStateHelpers.ts:47) also affects it: it makes 'controls no stack' trivially true.
+    it('rejects recovery_slide Option 1 with this fixture (guard: not recovery-eligible)', () => {
       const board = createEmptyBoard(8);
       // Stack with buried ring - player 1's ring is buried under player 2's
       board.stacks.set('3,3', {
@@ -458,16 +474,22 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        expect(result).toBeDefined();
-      } catch (e) {
-        // Recovery slide validation is strict
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        '[FSM] Invalid move: Recovery is only available for recovery-eligible players (phase=movement, errorCode=GUARD_FAILED)'
+      );
     });
 
-    it('handles recovery_slide with Option 2', () => {
+    // NOTE(owner): the old name was 'handles recovery_slide with Option 2'. Today processTurn
+    // throws for this input (player 1 height-2 stack at 3,3, ringsInHand 0, move carries
+    // option/recoveryOption 2), so Option 2 is never applied.
+    // Cause (verified): the FSM guard at src/shared/engine/fsm/TurnStateMachine.ts:464-469 fires
+    // when recoveryEligible is false. That flag comes from isEligibleForRecovery
+    // (src/shared/engine/playerStateHelpers.ts:216-245), which requires: the player controls no
+    // stack, owns at least one marker, and has at least one buried ring. The fixture's
+    // `canRecoverOnNextTurn` is not read by that function. This fixture has no markers, so the
+    // player is ineligible. The `controlledBy` typo (engine reads `controllingPlayer`, see
+    // playerStateHelpers.ts:47) also affects it: it makes 'controls no stack' trivially true.
+    it('rejects recovery_slide with Option 2 with this fixture (guard: not recovery-eligible)', () => {
       const board = createEmptyBoard(8);
       board.stacks.set('3,3', createStack(1, 2));
 
@@ -491,13 +513,9 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         recoveryOption: 2,
       };
 
-      try {
-        const result = processTurn(state, move as Move);
-        expect(result).toBeDefined();
-      } catch (e) {
-        // Recovery requires specific eligibility
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move as Move)).toThrow(
+        '[FSM] Invalid move: Recovery is only available for recovery-eligible players (phase=movement, errorCode=GUARD_FAILED)'
+      );
     });
   });
 
@@ -524,15 +542,18 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        // Should transition to movement phase
-        if (result.nextState) {
-          expect(['movement', 'forced_elimination']).toContain(result.nextState.currentPhase);
-        }
-      } catch (e) {
-        expect(e).toBeDefined();
-      }
+      const result = processTurn(state, move);
+
+      // The phase advances ring_placement -> movement; the turn stays with player 1 (movement
+      // comes next in the same turn) and nothing on the board or in hand changes.
+      expect(state.currentPhase).toBe('ring_placement');
+      expect(result.status).toBe('complete');
+      expect(result.pendingDecision).toBeUndefined();
+      expect(result.nextState.currentPhase).toBe('movement');
+      expect(result.nextState.currentPlayer).toBe(1);
+      expect(result.nextState.gameStatus).toBe('active');
+      expect([...result.nextState.board.stacks.keys()].sort()).toEqual(['3,3', '5,5']);
+      expect(result.nextState.players.map((p) => p.ringsInHand)).toEqual([0, 5]);
     });
   });
 
@@ -595,7 +616,12 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
   // =========================================================================
 
   describe('processTurn - process_line', () => {
-    it('handles process_line in line_processing phase', () => {
+    // NOTE(owner): the old name was 'handles process_line in line_processing phase'. Today
+    // processTurn throws for this input: four player-1 stacks at 2,3..5,3 (no markers, empty
+    // board.formedLines), so the FSM rejects the process_line move.
+    // Cause not established: only the FSM error message is pinned. Not traced to a source line;
+    // the fixture also uses `controlledBy` where the engine reads `controllingPlayer`.
+    it('rejects process_line with this fixture (FSM: invalid line decision)', () => {
       const board = createEmptyBoard(8);
       // Create a 4-in-a-row line
       board.stacks.set('2,3', createStack(1, 1));
@@ -616,13 +642,9 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        expect(result).toBeDefined();
-      } catch (e) {
-        // Line processing has specific requirements
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        '[FSM] Invalid move: Invalid line decision or mandatory payment: process_line (phase=line_processing, errorCode=INVALID_EVENT)'
+      );
     });
   });
 
@@ -631,7 +653,12 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
   // =========================================================================
 
   describe('processTurn - choose_territory_option', () => {
-    it('handles choose_territory_option in territory_processing phase', () => {
+    // NOTE(owner): the old name was 'handles choose_territory_option in territory_processing
+    // phase'. Today processTurn throws for this input (a ring of player-1 stacks around an empty
+    // 3,3, board.territories empty), so the FSM rejects the move.
+    // Cause not established: only the FSM error message is pinned. Not traced to a source line;
+    // the fixture also uses `controlledBy` where the engine reads `controllingPlayer`.
+    it('rejects choose_territory_option with this fixture (FSM: invalid territory decision)', () => {
       const board = createEmptyBoard(8);
       // Create enclosed territory
       for (let x = 2; x <= 4; x++) {
@@ -654,13 +681,9 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        expect(result).toBeDefined();
-      } catch (e) {
-        // Territory processing has specific requirements
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        '[FSM] Invalid move: Invalid territory decision or mandatory payment: choose_territory_option (phase=territory_processing, errorCode=INVALID_EVENT)'
+      );
     });
   });
 
@@ -669,7 +692,15 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
   // =========================================================================
 
   describe('processTurn - multi-player rotation', () => {
-    it('rotates through 3 players correctly', () => {
+    // NOTE(owner): the old name was 'rotates through 3 players correctly' (comment: 'Should
+    // rotate to next player'; it only asserted the next player was one of 1,2,3). Today
+    // processTurn THROWS for this input because the move's type is 'ring_placement', which is a
+    // phase name, not a MoveType (the placement type is 'place_ring', src/shared/types/game.ts:107;
+    // the throw is at src/shared/engine/orchestration/turnOrchestrator.ts:2752). So no rotation is
+    // exercised at all. Probed once (not kept): with type 'place_ring' the call returns
+    // currentPlayer 1 (not 2) in phase 'movement', i.e. placing a ring does not end the turn,
+    // so a rotation test needs a move that ends the turn. Fixture left as found.
+    it('throws for a ring_placement-typed move in a 3-player game (no rotation happens)', () => {
       const board = createEmptyBoard(8);
       board.stacks.set('2,2', createStack(1, 2));
       board.stacks.set('4,4', createStack(2, 2));
@@ -693,18 +724,18 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        if (result.nextState) {
-          // Should rotate to next player
-          expect([1, 2, 3]).toContain(result.nextState.currentPlayer);
-        }
-      } catch (e) {
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        "[PHASE_MOVE_INVARIANT] Cannot apply move type 'ring_placement' in phase 'ring_placement'"
+      );
     });
 
-    it('handles 4-player game rotation', () => {
+    // NOTE(owner): the old name was 'handles 4-player game rotation' (comment: 'Should wrap
+    // around to player 1'; it only asserted the next player was one of 1..4). Today processTurn
+    // THROWS for this input (currentPlayer 4, move type 'ring_placement' which is a phase name,
+    // not a MoveType), so no wrap-around is exercised. Probed once (not kept): with type
+    // 'place_ring' the call returns currentPlayer 4 (not 1) in phase 'movement', so even then
+    // it would not wrap to player 1. Fixture left as found.
+    it('throws for a ring_placement-typed move in a 4-player game (no wrap to player 1)', () => {
       const board = createEmptyBoard(8);
       board.stacks.set('1,1', createStack(1, 2));
       board.stacks.set('3,3', createStack(2, 2));
@@ -730,15 +761,9 @@ describe('TurnOrchestrator ANM and Recovery branch coverage', () => {
         timestamp: new Date().toISOString(),
       };
 
-      try {
-        const result = processTurn(state, move);
-        if (result.nextState) {
-          // Should wrap around to player 1
-          expect([1, 2, 3, 4]).toContain(result.nextState.currentPlayer);
-        }
-      } catch (e) {
-        expect(e).toBeDefined();
-      }
+      expect(() => processTurn(state, move)).toThrow(
+        "[PHASE_MOVE_INVARIANT] Cannot apply move type 'ring_placement' in phase 'ring_placement'"
+      );
     });
   });
 
