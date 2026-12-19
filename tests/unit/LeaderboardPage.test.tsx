@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom';
 
@@ -19,6 +19,7 @@ jest.mock('../../src/client/hooks/useDocumentTitle', () => ({
 
 // Import after mocks
 import LeaderboardPage, { leaderboardUsersFromResponse } from '../../src/client/pages/LeaderboardPage';
+import { userApi } from '../../src/client/services/api';
 
 describe('LeaderboardPage', () => {
   const mockUsers = [
@@ -288,6 +289,64 @@ describe('LeaderboardPage', () => {
       renderPage();
       const input = await screen.findByPlaceholderText('Search players...');
       expect(input).toHaveAttribute('maxlength', '50');
+    });
+  });
+
+  describe('search outcomes', () => {
+    const mockSearchUsers = userApi.searchUsers as jest.Mock;
+
+    const renderAndType = async (text: string) => {
+      mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+      render(
+        <MemoryRouter>
+          <LeaderboardPage />
+        </MemoryRouter>
+      );
+      const input = await screen.findByPlaceholderText('Search players...');
+      fireEvent.change(input, { target: { value: text } });
+      return input;
+    };
+
+    it('says the search failed, not "No players found", when the search request fails', async () => {
+      mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
+      await renderAndType('ab');
+
+      expect(await screen.findByText('Search failed. Please try again.')).toBeInTheDocument();
+      expect(screen.queryByText('No players found')).not.toBeInTheDocument();
+      expect(screen.queryByText('No players match your search')).not.toBeInTheDocument();
+      // the leaderboard list itself stays
+      expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+    });
+
+    it('still says "No players found" for a successful empty search', async () => {
+      mockSearchUsers.mockResolvedValueOnce({ users: [] });
+      await renderAndType('zz');
+
+      expect(await screen.findByText('No players found')).toBeInTheDocument();
+      expect(screen.queryByText('Search failed. Please try again.')).not.toBeInTheDocument();
+    });
+
+    it('clears the failure message when the user types again and the search succeeds', async () => {
+      mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
+      const input = await renderAndType('ab');
+      await screen.findByText('Search failed. Please try again.');
+
+      mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[0]] });
+      fireEvent.change(input, { target: { value: 'abc' } });
+
+      expect(screen.queryByText('Search failed. Please try again.')).not.toBeInTheDocument();
+      expect(await screen.findByText('1 player found')).toBeInTheDocument();
+    });
+
+    it('clears the failure message when the query is shortened below two characters', async () => {
+      mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
+      const input = await renderAndType('ab');
+      await screen.findByText('Search failed. Please try again.');
+
+      fireEvent.change(input, { target: { value: 'a' } });
+
+      expect(screen.queryByText('Search failed. Please try again.')).not.toBeInTheDocument();
+      expect(screen.queryByText('No players found')).not.toBeInTheDocument();
     });
   });
 

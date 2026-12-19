@@ -42,6 +42,7 @@ export default function LeaderboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export default function LeaderboardPage() {
 
   const handleSearch = useCallback((query: string) => {
     setSearchQuery(query);
+    setSearchFailed(false);
 
     if (searchTimerRef.current) {
       clearTimeout(searchTimerRef.current);
@@ -79,9 +81,11 @@ export default function LeaderboardPage() {
       try {
         const result = await userApi.searchUsers(query, 10);
         setSearchResults(result.users);
+        setSearchFailed(false);
       } catch {
-        // Silently fail - leaderboard still visible
-        setSearchResults([]);
+        // Leaderboard stays visible; the status line says the search failed
+        setSearchResults(null);
+        setSearchFailed(true);
       } finally {
         setIsSearching(false);
       }
@@ -175,6 +179,11 @@ export default function LeaderboardPage() {
             </button>
           )}
         </div>
+        {searchFailed && (
+          <p className="text-xs text-red-400 mt-1.5" role="alert">
+            Search failed. Please try again.
+          </p>
+        )}
         {showingSearch && (
           <p className="text-xs text-slate-500 mt-1.5">
             {searchResults.length === 0
