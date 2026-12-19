@@ -271,6 +271,105 @@ describe('User HTTP routes', () => {
       expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
     });
 
+    it('names email from adapter meta constraint fields when both fields change', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({
+        code: 'P2002',
+        meta: {
+          modelName: 'User',
+          driverAdapterError: { cause: { constraint: { fields: ['email'] } } },
+        },
+      });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname', email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+    });
+
+    it('names username from adapter meta constraint fields when both fields change', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({
+        code: 'P2002',
+        meta: {
+          modelName: 'User',
+          driverAdapterError: { cause: { constraint: { fields: ['username'] } } },
+        },
+      });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname', email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_USERNAME_EXISTS');
+    });
+
+    it('names email from adapter meta constraint index name', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({
+        code: 'P2002',
+        meta: {
+          modelName: 'User',
+          driverAdapterError: { cause: { constraint: { index: 'User_email_key' } } },
+        },
+      });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname', email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+    });
+
+    it('names username from adapter meta constraint index name', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({
+        code: 'P2002',
+        meta: {
+          modelName: 'User',
+          driverAdapterError: { cause: { constraint: { index: 'User_username_key' } } },
+        },
+      });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname', email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_USERNAME_EXISTS');
+    });
+
+    it('falls back to 409 when adapter meta driverAdapterError is null', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({
+        code: 'P2002',
+        meta: { modelName: 'User', driverAdapterError: null },
+      });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname', email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_USERNAME_EXISTS');
+    });
+
+    it('falls back to 409 when adapter meta has no constraint', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({ code: 'P2002', meta: { driverAdapterError: { cause: {} } } });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname', email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_USERNAME_EXISTS');
+    });
+
     it('leaves other update errors unchanged (500)', async () => {
       mockFindFirst.mockResolvedValue(null);
       mockUpdate.mockRejectedValue(new Error('boom'));
