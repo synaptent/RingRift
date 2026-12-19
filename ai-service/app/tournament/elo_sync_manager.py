@@ -41,6 +41,7 @@ from app.coordination.database_sync_manager import (
 )
 from app.coordination.sync_base import CircuitBreakerConfig
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.file_utils import write_atomic
 # Jan 13, 2026: Import harness extraction for preserving harness_type in sync
 from app.training.composite_participant import extract_harness_type
 
@@ -203,8 +204,8 @@ class EloSyncManager(DatabaseSyncManager):
         """Save Elo-specific state to disk."""
         try:
             SYNC_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with open(SYNC_STATE_PATH, "w") as f:
-                json.dump(self._elo_state.to_dict(), f, indent=2)
+            snapshot = json.dumps(self._elo_state.to_dict(), indent=2)
+            write_atomic(SYNC_STATE_PATH, snapshot, sync=True)
         except Exception as e:
             logger.warning(f"Failed to save Elo sync state: {e}")
 
