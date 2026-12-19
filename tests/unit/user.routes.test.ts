@@ -22,6 +22,7 @@ const mockFindFirst = jest.fn();
 const mockFindMany = jest.fn();
 const mockUpdate = jest.fn();
 const mockCount = jest.fn();
+const mockGetPlayerRating = jest.fn();
 
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: jest.fn(() => ({
@@ -77,12 +78,14 @@ jest.mock('../../src/server/config', () => ({
 jest.mock('../../src/server/services/RatingService', () => ({
   RatingService: {
     getRatingHistory: jest.fn().mockResolvedValue({ history: [], total: 0 }),
+    getPlayerRating: (...args: any[]) => mockGetPlayerRating(...args),
   },
 }));
 
 // Import after mocks
 import userRoutes from '../../src/server/routes/user';
 import { authenticate } from '../../src/server/middleware/auth';
+import { withQueryTimeoutStrict } from '../../src/server/database/connection';
 
 const createTestApp = useLoopbackApp(() => {
   const app = express();
@@ -199,6 +202,80 @@ describe('User HTTP routes', () => {
       mockFindUnique.mockResolvedValue(null);
       const app = createTestApp();
       await request(app).get('/api/users/stats').expect(404);
+    });
+  });
+
+  describe('GET /api/users/:userId/rating', () => {
+    it('returns 404 with the user-not-found code for an unknown user', async () => {
+      mockGetPlayerRating.mockResolvedValue(null);
+      const app = createTestApp();
+      const res = await request(app)
+        .get('/api/users/11111111-1111-4111-8111-111111111111/rating')
+        .expect(404);
+
+      expect(res.body.error.code).toBe('RESOURCE_USER_NOT_FOUND');
+    });
+
+    it('returns 504 (gateway timeout) when the query times out', async () => {
+      mockGetPlayerRating.mockResolvedValue(null);
+      (withQueryTimeoutStrict as jest.Mock).mockResolvedValueOnce({ success: false });
+      const app = createTestApp();
+      await request(app).get('/api/users/11111111-1111-4111-8111-111111111111/rating').expect(504);
+    });
+
+    it('returns 503 when the lookup rejects with a plain Error', async () => {
+      mockGetPlayerRating.mockRejectedValue(new Error('connection reset'));
+      const app = createTestApp();
+      const res = await request(app)
+        .get('/api/users/11111111-1111-4111-8111-111111111111/rating')
+        .expect(503);
+
+      expect(res.body.error.code).toBe('SERVER_DATABASE_UNAVAILABLE');
+    });
+  });
+
+  describe('PUT /api/users/profile concurrent collisions', () => {
+    it('returns 409 USERNAME_EXISTS when update hits P2002 on username', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({ code: 'P2002', meta: { target: ['username'] } });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ username: 'racedname' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_USERNAME_EXISTS');
+    });
+
+    it('returns 409 EMAIL_EXISTS when update hits P2002 on email', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({ code: 'P2002', meta: { target: ['email'] } });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+    });
+
+    it('returns 409 for P2002 without meta, chosen from the field being changed', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue({ code: 'P2002' });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ email: 'race@example.com' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+    });
+
+    it('leaves other update errors unchanged (500)', async () => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockRejectedValue(new Error('boom'));
+      const app = createTestApp();
+      await request(app).put('/api/users/profile').send({ username: 'newname' }).expect(500);
     });
   });
 });

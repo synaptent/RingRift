@@ -6,7 +6,7 @@ import {
   TransactionClient,
   withQueryTimeoutStrict,
 } from '../database/connection';
-import { ErrorCodes } from '../errors';
+import { ApiError, ErrorCodes } from '../errors';
 import { AuthenticatedRequest, getAuthUserId } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
 import {
@@ -247,30 +247,63 @@ router.put(
       }
     }
 
-    const updateResult = await withQueryTimeoutStrict(
-      prisma.user.update({
-        where: { id: userId },
-        data: {
-          ...(username && { username }),
-          ...(email && { email }),
-          ...(preferences && { preferences: preferences as Prisma.InputJsonValue }),
-          updatedAt: new Date(),
-        },
-        select: {
-          id: true,
-          email: true,
-          username: true,
-          role: true,
-          rating: true,
-          gamesPlayed: true,
-          gamesWon: true,
-          createdAt: true,
-          lastLoginAt: true,
-          emailVerified: true,
-          isActive: true,
-        },
-      })
-    );
+    let updateResult;
+    try {
+      updateResult = await withQueryTimeoutStrict(
+        prisma.user.update({
+          where: { id: userId },
+          data: {
+            ...(username && { username }),
+            ...(email && { email }),
+            ...(preferences && { preferences: preferences as Prisma.InputJsonValue }),
+            updatedAt: new Date(),
+          },
+          select: {
+            id: true,
+            email: true,
+            username: true,
+            role: true,
+            rating: true,
+            gamesPlayed: true,
+            gamesWon: true,
+            createdAt: true,
+            lastLoginAt: true,
+            emailVerified: true,
+            isActive: true,
+          },
+        })
+      );
+    } catch (err: unknown) {
+      // Prisma P2002 = unique constraint violation: another request took the
+      // username/email between the pre-checks above and this update.
+      if (
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        (err as { code: unknown }).code === 'P2002'
+      ) {
+        const rawTarget = (err as { meta?: { target?: unknown } }).meta?.target;
+        const target = Array.isArray(rawTarget)
+          ? rawTarget.map(String)
+          : rawTarget
+            ? [String(rawTarget)]
+            : [];
+        const isEmail = target.some((t) => t.includes('email'));
+        const isUsername = target.some((t) => t.includes('username'));
+        if (isEmail && !isUsername) {
+          throw createError('Email already registered', 409, 'EMAIL_EXISTS');
+        }
+        if (isUsername && !isEmail) {
+          throw createError('Username already taken', 409, 'USERNAME_EXISTS');
+        }
+        // Target absent or ambiguous: fall back on the field being changed.
+        if (email && !username) {
+          throw createError('Email already registered', 409, 'EMAIL_EXISTS');
+        }
+        throw createError('Username already taken', 409, 'USERNAME_EXISTS');
+      }
+      throw err;
+    }
 
     if (!updateResult.success) {
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
@@ -1168,7 +1201,8 @@ router.get(
         },
       });
     } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'USER_NOT_FOUND') {
+      // Deliberate ApiErrors (404, 504 timeout) pass through; only unexpected errors become 503.
+      if (error instanceof ApiError) {
         throw error;
       }
       throw createError('Database not available', 503, 'DATABASE_UNAVAILABLE');
