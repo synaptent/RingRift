@@ -23,6 +23,14 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
+/** The server answers 401 for expired, invalid, revoked, unknown-user and deactivated-user tokens. */
+function isRejectedCredentials(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== 'object' || response === null) return false;
+  return (response as { status?: unknown }).status === 401;
+}
+
 export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -36,8 +44,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
         .then((userData) => {
           setUser(userData);
         })
-        .catch(() => {
-          localStorage.removeItem('token');
+        .catch((error: unknown) => {
+          // Only a rejection of the credentials ends the stored session. A
+          // network error, timeout, 5xx or 429 says nothing about the token,
+          // so it is kept and the next load can restore the session.
+          if (isRejectedCredentials(error)) {
+            localStorage.removeItem('token');
+          }
         })
         .finally(() => {
           setIsLoading(false);
