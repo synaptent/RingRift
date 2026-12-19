@@ -143,8 +143,17 @@ export function loadCustomScenarios(): LoadableScenario[] {
     const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
     if (!stored) return [];
 
-    const scenarios = JSON.parse(stored) as LoadableScenario[];
-    return scenarios;
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) {
+      console.warn('Ignoring custom scenarios in localStorage: stored value is not an array');
+      return [];
+    }
+    // Keep only entries callers can use: `id` for lookups/replace/delete, and
+    // `tags` because the picker's card render and search call array methods on it.
+    return parsed.filter(
+      (s): s is LoadableScenario =>
+        typeof s === 'object' && s !== null && typeof s.id === 'string' && Array.isArray(s.tags)
+    );
   } catch (err) {
     console.warn('Failed to load custom scenarios from localStorage', err);
     return [];
