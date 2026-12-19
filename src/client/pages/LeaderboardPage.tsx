@@ -14,6 +14,21 @@ interface SearchResult {
   gamesWon: number;
 }
 
+/**
+ * Returns the user list from either the server envelope
+ * (`{ success, data: { users } }`) or the already-unwrapped shape (`{ users }`).
+ * Both are accepted on purpose: `userApi.getLeaderboard` currently returns the
+ * whole envelope, and the page must keep working once it returns `data.data`.
+ */
+export function leaderboardUsersFromResponse(response: unknown): User[] {
+  if (typeof response !== 'object' || response === null) return [];
+  const record = response as Record<string, unknown>;
+  const inner = record.data;
+  const source =
+    typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>) : record;
+  return Array.isArray(source.users) ? (source.users as User[]) : [];
+}
+
 export default function LeaderboardPage() {
   useDocumentTitle(
     'Leaderboard',
@@ -37,7 +52,7 @@ export default function LeaderboardPage() {
     try {
       setIsLoading(true);
       const response = await userApi.getLeaderboard({ limit: 50 });
-      setUsers(response.users ?? []);
+      setUsers(leaderboardUsersFromResponse(response));
     } catch (err) {
       console.error('Failed to fetch leaderboard:', err);
       setError('Failed to load leaderboard data');
@@ -133,6 +148,7 @@ export default function LeaderboardPage() {
             value={searchQuery}
             onChange={(e) => handleSearch(e.target.value)}
             placeholder="Search players..."
+            maxLength={50}
             className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
           />
           {isSearching && (
