@@ -133,6 +133,7 @@ async function mount(userId = 'u1') {
 let sockets: FakeSocket[];
 let stopSession: jest.Mock;
 let errorSpy: jest.SpyInstance;
+let errorCalls: unknown[][];
 let savedToken: string | null;
 
 const socket = (index = 0) => {
@@ -146,7 +147,10 @@ beforeEach(() => {
   localStorage.setItem('token', 'tok');
   sockets = [];
   stopSession = jest.fn();
-  errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  errorCalls = [];
+  errorSpy = jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    errorCalls.push(args);
+  });
   mockAvailable.mockResolvedValue(listOf([]));
   mockOwn.mockResolvedValue(pageOf([]));
   mockActive.mockResolvedValue(summariesOf([]));
@@ -161,11 +165,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Tests that expect console output assert it and then clear the spy.
-  expect(errorSpy.mock.calls).toEqual([]);
-  errorSpy.mockRestore();
-  if (savedToken === null) localStorage.removeItem('token');
-  else localStorage.setItem('token', savedToken);
+  // console.error calls are recorded in errorCalls by the spy's implementation, not read from
+  // errorSpy.mock.calls: tests/setup-core.ts:100-102 registers a global afterEach that calls
+  // jest.clearAllMocks(). In a scratch copy of this file with a console.error('planted') call
+  // added to a test, the earlier assertion on errorSpy.mock.calls here did not fail.
+  // Tests that expect console output assert it and then empty errorCalls.
+  try {
+    expect(errorCalls).toEqual([]);
+  } finally {
+    errorSpy.mockRestore();
+    if (savedToken === null) localStorage.removeItem('token');
+    else localStorage.setItem('token', savedToken);
+  }
 });
 
 describe('useLobbyGames initial load', () => {
@@ -223,8 +234,8 @@ describe('useLobbyGames a request fails alone', () => {
     mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
     const { result } = await mount();
 
-    expect(errorSpy.mock.calls).toEqual([['Failed to fetch games:', reason]]);
-    errorSpy.mockClear();
+    expect(errorCalls).toEqual([['Failed to fetch games:', reason]]);
+    errorCalls.length = 0;
     expect(ids(result.current.availableGames)).toEqual(['C']);
     expect(ids(result.current.activeGames)).toEqual(['S1']);
     expect(result.current.isLoadingGames).toBe(false);
@@ -237,8 +248,8 @@ describe('useLobbyGames a request fails alone', () => {
     mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
     const { result } = await mount();
 
-    expect(errorSpy.mock.calls).toEqual([['Failed to fetch games:', reason]]);
-    errorSpy.mockClear();
+    expect(errorCalls).toEqual([['Failed to fetch games:', reason]]);
+    errorCalls.length = 0;
     expect(ids(result.current.availableGames)).toEqual(['A']);
     expect(ids(result.current.activeGames)).toEqual(['S1']);
     expect(result.current.isLoadingGames).toBe(false);
@@ -251,8 +262,8 @@ describe('useLobbyGames a request fails alone', () => {
     mockActive.mockRejectedValue(reason);
     const { result } = await mount();
 
-    expect(errorSpy.mock.calls).toEqual([['Failed to fetch active games:', reason]]);
-    errorSpy.mockClear();
+    expect(errorCalls).toEqual([['Failed to fetch active games:', reason]]);
+    errorCalls.length = 0;
     expect(ids(result.current.availableGames)).toEqual(['A', 'C']);
     expect(result.current.activeGames).toEqual([]);
     expect(result.current.isLoadingGames).toBe(false);
@@ -270,8 +281,8 @@ describe('useLobbyGames a request fails alone', () => {
       await result.current.fetchAvailableGames();
     });
 
-    expect(errorSpy.mock.calls).toEqual([['Failed to fetch active games:', reason]]);
-    errorSpy.mockClear();
+    expect(errorCalls).toEqual([['Failed to fetch active games:', reason]]);
+    errorCalls.length = 0;
     expect(ids(result.current.activeGames)).toEqual(['S1']);
     expect(ids(result.current.availableGames)).toEqual(['A']);
   });
@@ -293,8 +304,8 @@ describe('useLobbyGames a request fails alone', () => {
       await result.current.fetchAvailableGames();
     });
 
-    expect(errorSpy.mock.calls).toEqual([['Failed to fetch games:', reason]]);
-    errorSpy.mockClear();
+    expect(errorCalls).toEqual([['Failed to fetch games:', reason]]);
+    errorCalls.length = 0;
     expect(ids(result.current.availableGames)).toEqual(['C']);
   });
 });
@@ -324,8 +335,8 @@ describe('useLobbyGames socket connection', () => {
     const reason = new Error('session lost');
     fail?.(reason);
 
-    expect(errorSpy.mock.calls).toEqual([['Lobby socket error:', reason]]);
-    errorSpy.mockClear();
+    expect(errorCalls).toEqual([['Lobby socket error:', reason]]);
+    errorCalls.length = 0;
   });
 
   it('subscribes on connect without an extra refresh the first time', async () => {
@@ -558,6 +569,7 @@ describe('useLobbyGames races', () => {
     });
     await fail(older, new Error('stale failure'));
 
+    expect(errorCalls).toEqual([]);
     expect(ids(result.current.availableGames)).toEqual(['B']);
   });
 
@@ -692,7 +704,7 @@ describe('useLobbyGames unmount', () => {
     await fail(own, new Error('late own'));
     await fail(active, new Error('late active'));
 
-    expect(errorSpy.mock.calls).toEqual([]);
+    expect(errorCalls).toEqual([]);
   });
 
   it('logs nothing when a lookup is rejected after unmount', async () => {
@@ -704,7 +716,7 @@ describe('useLobbyGames unmount', () => {
     unmount();
     await fail(lookup, new Error('late lookup'));
 
-    expect(errorSpy.mock.calls).toEqual([]);
+    expect(errorCalls).toEqual([]);
     expect(mockGetGame.mock.calls).toEqual([['A']]);
   });
 
@@ -719,7 +731,7 @@ describe('useLobbyGames unmount', () => {
 
     expect(ids(result.current.availableGames)).toEqual(['A']);
     expect(mockAvailable).toHaveBeenCalledTimes(2);
-    expect(errorSpy.mock.calls).toEqual([]);
+    expect(errorCalls).toEqual([]);
   });
 
   it('returns undefined from fetchAvailableGames and removeGame after unmount without a request', async () => {
@@ -787,7 +799,7 @@ describe('useLobbyGames user change', () => {
     await flush();
     await fail(oldList, new Error('old user failure'));
 
-    expect(errorSpy.mock.calls).toEqual([]);
+    expect(errorCalls).toEqual([]);
   });
 
   it('ignores events and lookups from the old socket after the change', async () => {
