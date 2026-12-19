@@ -80,10 +80,9 @@ export default function ResetPasswordPage() {
       if (!response.ok) {
         const errorCode = data.error?.code;
         const errorMessages: Record<string, string> = {
-          INVALID_TOKEN: 'This reset link has expired or is invalid. Please request a new one.',
-          TOKEN_EXPIRED: 'This reset link has expired. Please request a new one.',
-          WEAK_PASSWORD: 'Password must be at least 8 characters long.',
-          USER_NOT_FOUND: 'Account not found. The reset link may be invalid.',
+          AUTH_TOKEN_INVALID:
+            'This reset link has expired or is invalid. Please request a new one.',
+          AUTH_WEAK_PASSWORD: 'Password must be at least 8 characters long.',
           RATE_LIMIT_EXCEEDED: 'Too many attempts. Please wait before trying again.',
         };
         setError(

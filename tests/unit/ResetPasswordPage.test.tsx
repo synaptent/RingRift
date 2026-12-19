@@ -256,30 +256,57 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  // These codes are the page's own (unprefixed) map keys, not what the server sends.
+  // The codes the server really sends for this request. Route path:line and the legacy-code
+  // mapping line (src/server/errors/errorCodes.ts):
+  //   AUTH_WEAK_PASSWORD   auth.ts:1481 throws WEAK_PASSWORD; mapped at errorCodes.ts:341
+  //   AUTH_TOKEN_INVALID   auth.ts:1506 throws INVALID_TOKEN; mapped at errorCodes.ts:328
+  //   RATE_LIMIT_EXCEEDED  authPasswordResetRateLimiter on the route (auth.ts:1471) writes
+  //                        the code itself (src/server/middleware/rateLimiter.ts:642-647)
   it.each([
-    ['INVALID_TOKEN', 'This reset link has expired or is invalid. Please request a new one.'],
-    ['TOKEN_EXPIRED', 'This reset link has expired. Please request a new one.'],
-    ['WEAK_PASSWORD', 'Password must be at least 8 characters long.'],
-    ['USER_NOT_FOUND', 'Account not found. The reset link may be invalid.'],
+    ['AUTH_TOKEN_INVALID', 'This reset link has expired or is invalid. Please request a new one.'],
+    ['AUTH_WEAK_PASSWORD', 'Password must be at least 8 characters long.'],
     ['RATE_LIMIT_EXCEEDED', 'Too many attempts. Please wait before trying again.'],
-  ])('maps the page map key %s to its message and schedules no redirect', async (code, message) => {
-    // NOTE(owner): WEAK_PASSWORD maps to the 8-character message regardless of why the
-    // server refused; verified by reading the errorMessages map in ResetPasswordPage.tsx.
-    fetchMock.mockResolvedValue(jsonResponse(false, { error: { code, message: 'server text' } }));
-    renderWithLocation();
+  ])(
+    'shows the friendly message instead of the server text for the real code %s and schedules no redirect',
+    async (code, message) => {
+      // NOTE(owner): AUTH_WEAK_PASSWORD shows the 8-character message whatever the server's
+      // text says; the route sends it only for a too_small newPassword (auth.ts:1478-1481).
+      // The page's own minimum check uses password.length (ResetPasswordPage.tsx:41), which
+      // counts UTF-16 units, so a password of astral characters can pass the page and still
+      // be refused by the server as weak.
+      fetchMock.mockResolvedValue(jsonResponse(false, { error: { code, message: 'server text' } }));
+      renderWithLocation();
 
-    await submitAndSettle();
+      await submitAndSettle();
 
-    expect(screen.getByText(message)).toBeInTheDocument();
-    expect(screen.queryByText('server text')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Reset Password' })).toBeEnabled();
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.queryByText('server text')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Reset Password' })).toBeEnabled();
 
-    act(() => {
-      jest.advanceTimersByTime(10000);
-    });
-    expect(currentPath()).toBe('/reset-password');
-  });
+      act(() => {
+        jest.advanceTimersByTime(10000);
+      });
+      expect(currentPath()).toBe('/reset-password');
+    }
+  );
+
+  // Names the page used to key its messages on. The server never sends them on the wire:
+  // INVALID_TOKEN and WEAK_PASSWORD are normalised to AUTH_ codes before sending
+  // (ApiError.ts:110, errorCodes.ts:328 and :341), and no line of the reset route throws
+  // TOKEN_EXPIRED or USER_NOT_FOUND (the only throws are auth.ts:1481, :1484, :1491, :1506).
+  // Each must now fall through to the server's own text.
+  it.each(['INVALID_TOKEN', 'TOKEN_EXPIRED', 'WEAK_PASSWORD', 'USER_NOT_FOUND'])(
+    'shows the server text for the legacy name %s, which the server does not send',
+    async (code) => {
+      fetchMock.mockResolvedValue(jsonResponse(false, { error: { code, message: 'server text' } }));
+      renderWithLocation();
+
+      await submitAndSettle();
+
+      expect(screen.getByText('server text')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Reset Password' })).toBeEnabled();
+    }
+  );
 
   it('shows the server message for an unknown error code', async () => {
     fetchMock.mockResolvedValue(
@@ -543,20 +570,14 @@ describe('ResetPasswordPage submit outcomes and redirect', () => {
     });
   });
 
-  // The server sends normalised codes: createError() runs the code through
-  // normalizeErrorCode() (src/server/middleware/errorHandler.ts:257), and
-  // LegacyCodeMapping turns WEAK_PASSWORD / INVALID_TOKEN into AUTH_WEAK_PASSWORD /
-  // AUTH_TOKEN_INVALID (src/server/errors/errorCodes.ts:341 and :328). The route throws
-  // them at src/server/routes/auth.ts:1481 and :1506.
+  // Other codes this request can get, shown with the server's own text (no friendly message
+  // exists for them): auth.ts:1484 INVALID_REQUEST (a newPassword over 128 characters or an
+  // empty token; mapped at errorCodes.ts:362) and auth.ts:1491 DATABASE_UNAVAILABLE (mapped
+  // at errorCodes.ts:382).
   it.each([
-    ['AUTH_WEAK_PASSWORD', 'Password must be at least 8 characters long'],
-    ['AUTH_TOKEN_INVALID', 'Invalid or expired password reset token'],
-  ])('shows the server message for the real server code %s', async (code, serverMessage) => {
-    // NOTE(owner): the page's friendly messages keyed by WEAK_PASSWORD, INVALID_TOKEN,
-    // TOKEN_EXPIRED and USER_NOT_FOUND are unreachable from this server: it sends the
-    // AUTH_-prefixed codes (see lines cited above), so the user sees the server's own
-    // text instead. Only RATE_LIMIT_EXCEEDED is a code the server also uses unprefixed
-    // (src/server/errors/errorCodes.ts:152).
+    ['VALIDATION_INVALID_REQUEST', 'Invalid request'],
+    ['SERVER_DATABASE_UNAVAILABLE', 'Database not available'],
+  ])('shows the server text for the real code %s', async (code, serverMessage) => {
     fetchMock.mockResolvedValue(jsonResponse(false, { error: { code, message: serverMessage } }));
     renderWithLocation();
 
