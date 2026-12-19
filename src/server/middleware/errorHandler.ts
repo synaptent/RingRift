@@ -146,10 +146,18 @@ export const errorHandler = (
     const errorCode = getErrorCodeFromLegacy(error);
     const extError = error as ExtendedError;
 
+    const legacyStatus = extError.statusCode || ErrorCodeToStatus[errorCode];
+    // Unexpected server errors must not leak internal messages (DB hosts,
+    // table names, ...) to clients outside development. The original message
+    // stays available via `cause` for logging and Sentry.
+    const hideMessage = legacyStatus >= 500 && !config.isDevelopment;
+
     apiError = new ApiError({
       code: errorCode,
-      message: error.message || ErrorCodeMessages[errorCode],
-      statusCode: extError.statusCode || ErrorCodeToStatus[errorCode],
+      message: hideMessage
+        ? ErrorCodeMessages[errorCode]
+        : error.message || ErrorCodeMessages[errorCode],
+      statusCode: legacyStatus,
       cause: error,
       isOperational: extError.isOperational ?? true,
     });
