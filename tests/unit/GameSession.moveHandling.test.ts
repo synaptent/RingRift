@@ -234,6 +234,10 @@ describe('GameSession Move Handling', () => {
             moveType: 'ring_placement',
           })
         ).rejects.toThrow('Game is not active');
+        expect(mockGameFindUnique).toHaveBeenCalledWith({
+          where: { id: 'test-game-id' },
+          select: { status: true },
+        });
       });
 
       it('rejects move when user is not a player', async () => {
@@ -772,6 +776,10 @@ describe('GameSession Move Handling', () => {
       await expect(session.handlePlayerMoveById(socket, 'move-id-1')).rejects.toThrow(
         'Game is not active'
       );
+      expect(mockGameFindUnique).toHaveBeenCalledWith({
+        where: { id: 'test-game-id' },
+        select: { status: true },
+      });
     });
 
     it('rejects when user is not a player', async () => {

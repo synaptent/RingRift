@@ -4,7 +4,7 @@
  * Tests all exported API methods including:
  * - authApi: login, register, getProfile, updateProfile
  * - gameApi: createGame, getGame, getGames, getAvailableGames, joinGame, leaveGame, makeMove, getGameHistory, getGameDetails, getUserGames
- * - userApi: getUsers, getUser, getLeaderboard
+ * - userApi: getLeaderboard
  *
  * Also tests:
  * - Request interceptor (auth header attachment)
@@ -873,105 +873,40 @@ describe('API Client', () => {
   // USER API TESTS
   // =========================================================================
   describe('userApi', () => {
-    describe('getUsers', () => {
-      it('should fetch users list with pagination', async () => {
-        const mockResponse = {
-          data: {
-            users: [mockUser],
-            total: 1,
-            page: 1,
-            totalPages: 1,
-          },
-        };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
-
-        const result = await userApi.getUsers({ page: 1, limit: 10 });
-
-        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/users', {
-          params: { page: 1, limit: 10 },
-        });
-        expect(result.users).toHaveLength(1);
-      });
-
-      it('should search users by username', async () => {
-        const mockResponse = {
-          data: {
-            users: [mockUser],
-            total: 1,
-            page: 1,
-            totalPages: 1,
-          },
-        };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
-
-        const result = await userApi.getUsers({ search: 'test' });
-
-        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/users', {
-          params: { search: 'test' },
-        });
-        expect(result.users).toHaveLength(1);
-      });
-    });
-
-    describe('getUser', () => {
-      it('should fetch a user by ID', async () => {
-        const mockResponse = { data: mockUser };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
-
-        const result = await userApi.getUser('user-123');
-
-        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/users/user-123');
-        expect(result).toEqual(mockUser);
-      });
-
-      it('should handle user not found', async () => {
-        const error = new Error('User not found') as AxiosError;
-        (error as any).response = {
-          status: 404,
-          data: { message: 'User not found' },
-        };
-        mockAxiosInstance.get.mockRejectedValue(error);
-
-        await expect(userApi.getUser('nonexistent')).rejects.toThrow('User not found');
-      });
-    });
-
     describe('getLeaderboard', () => {
-      it('should fetch leaderboard with pagination', async () => {
-        const topUsers = [
-          { ...mockUser, rating: 2000, username: 'top1' },
-          { ...mockUser, rating: 1900, username: 'top2' },
-          { ...mockUser, rating: 1800, username: 'top3' },
-        ];
-        const mockResponse = {
-          data: {
-            users: topUsers,
-            total: 100,
-            page: 1,
-            totalPages: 10,
-          },
+      it('should fetch the leaderboard with limit and offset', async () => {
+        const topUsers = ['top1', 'top2', 'top3'].map((username, i) => ({
+          id: `u${i}`,
+          username,
+          rating: 2000 - i * 100,
+          gamesPlayed: 10,
+          gamesWon: 5,
+          rank: i + 1,
+          winRate: 50,
+        }));
+        const payload = {
+          users: topUsers,
+          filters: { boardType: 'all', timePeriod: 'all' },
+          pagination: { total: 100, limit: 10, offset: 0, hasMore: true },
         };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
+        mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: payload } });
 
-        const result = await userApi.getLeaderboard({ page: 1, limit: 10 });
+        const result = await userApi.getLeaderboard({ offset: 0, limit: 10 });
 
         expect(mockAxiosInstance.get).toHaveBeenCalledWith('/users/leaderboard', {
-          params: { page: 1, limit: 10 },
+          params: { offset: 0, limit: 10 },
         });
         expect(result.users).toHaveLength(3);
         expect(result.users[0].rating).toBe(2000);
       });
 
       it('should fetch leaderboard without params', async () => {
-        const mockResponse = {
-          data: {
-            users: [],
-            total: 0,
-            page: 1,
-            totalPages: 0,
-          },
+        const payload = {
+          users: [],
+          filters: { boardType: 'all', timePeriod: 'all' },
+          pagination: { total: 0, limit: 50, offset: 0, hasMore: false },
         };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
+        mockAxiosInstance.get.mockResolvedValue({ data: { success: true, data: payload } });
 
         const result = await userApi.getLeaderboard();
 
@@ -1114,7 +1049,7 @@ describe('API Client', () => {
         };
         mockAxiosInstance.get.mockRejectedValue(error);
 
-        await expect(userApi.getUser('nonexistent-id')).rejects.toThrow('Not Found');
+        await expect(gameApi.getGame('nonexistent-id')).rejects.toThrow('Not Found');
       });
 
       it('should handle 409 conflict', async () => {
@@ -1226,22 +1161,6 @@ describe('API Client', () => {
         expect(result.total).toBe(0);
       });
 
-      it('should handle empty users array', async () => {
-        const mockResponse = {
-          data: {
-            users: [],
-            total: 0,
-            page: 1,
-            totalPages: 0,
-          },
-        };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
-
-        const result = await userApi.getUsers({ search: 'nonexistent' });
-
-        expect(result.users).toEqual([]);
-      });
-
       it('should handle null games in available games response', async () => {
         const mockResponse = {
           data: {
@@ -1330,54 +1249,23 @@ describe('API Client', () => {
         expect(result.totalMoves).toBe(1000);
         expect(result.moves).toHaveLength(1000);
       });
-
-      it('should handle special characters in username search', async () => {
-        const mockResponse = {
-          data: {
-            users: [],
-            total: 0,
-            page: 1,
-            totalPages: 0,
-          },
-        };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
-
-        await userApi.getUsers({ search: "test'Or'1'='1" });
-
-        expect(mockAxiosInstance.get).toHaveBeenCalledWith('/users', {
-          params: { search: "test'Or'1'='1" },
-        });
-      });
-
-      it('should handle unicode in username', async () => {
-        const unicodeUser = { ...mockUser, username: '日本語ユーザー' };
-        const mockResponse = { data: unicodeUser };
-        mockAxiosInstance.get.mockResolvedValue(mockResponse);
-
-        const result = await userApi.getUser('unicode-user');
-
-        expect(result.username).toBe('日本語ユーザー');
-      });
     });
 
     describe('concurrent requests', () => {
       it('should handle multiple simultaneous requests', async () => {
         mockAxiosInstance.get
-          .mockResolvedValueOnce({ data: mockUser })
           .mockResolvedValueOnce({
             data: { games: [], total: 0, page: 1, totalPages: 0 },
           })
           .mockResolvedValueOnce({
-            data: { users: [], total: 0, page: 1, totalPages: 0 },
+            data: { success: true, data: { users: [] } },
           });
 
-        const [user, games, leaderboard] = await Promise.all([
-          userApi.getUser('user-123'),
+        const [games, leaderboard] = await Promise.all([
           gameApi.getGames(),
           userApi.getLeaderboard(),
         ]);
 
-        expect(user).toBeDefined();
         expect(games.games).toBeDefined();
         expect(leaderboard.users).toBeDefined();
       });

@@ -931,6 +931,18 @@ def _push_heartbeat_s3(
                 pass
 
 
+def _git_revision() -> str:
+    """Exported sources can have Git available without a checkout."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(SCRIPT_DIR.parent), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "unknown"
+
+
 def main() -> None:
     global BOARD_TYPE, BOARD_ENUM, NUM_PLAYERS, MODEL_VERSION, FEATURE_VERSION
 
@@ -1017,14 +1029,7 @@ def main() -> None:
 
     node_id = args.node_id or socket.gethostname()
 
-    # Cache git SHA once at startup (not per-heartbeat)
-    try:
-        _git_sha = subprocess.run(
-            ["git", "-C", str(SCRIPT_DIR.parent), "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=5
-        ).stdout.strip()
-    except Exception:
-        _git_sha = "unknown"
+    _git_sha = _git_revision()
 
     def _resolve_train_lr_scheduler() -> str:
         if args.train_lr_scheduler != "auto":

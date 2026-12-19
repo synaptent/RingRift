@@ -72,7 +72,7 @@ describe('ProfilePage recent games reason labels', () => {
         games: [game],
         pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
       });
-      (userApi.getStats as jest.Mock).mockResolvedValue({ ratingHistory: [] });
+      (userApi.getStats as jest.Mock).mockResolvedValue({ stats: { ratingHistory: [] } });
 
       render(
         <BrowserRouter>
@@ -111,7 +111,7 @@ describe('ProfilePage games request outcomes', () => {
     jest.clearAllMocks();
     mockUseAuth.mockReturnValue({ user: createMockUser() });
     (authApi.getProfile as jest.Mock).mockResolvedValue(createMockUser());
-    (userApi.getStats as jest.Mock).mockResolvedValue({ ratingHistory: [] });
+    (userApi.getStats as jest.Mock).mockResolvedValue({ stats: { ratingHistory: [] } });
   });
 
   it('says the games could not be loaded when the games request fails', async () => {
@@ -222,5 +222,90 @@ describe('ProfilePage games request outcomes', () => {
     const section = heading.parentElement?.parentElement as HTMLElement;
     expect(section.querySelector('.bg-emerald-500.h-2')).not.toBeNull();
     expect(screen.getByText('Locked')).toBeInTheDocument();
+  });
+});
+
+describe('ProfilePage rating history from the stats reply', () => {
+  const renderPage = () =>
+    render(
+      <BrowserRouter>
+        <ProfilePage />
+      </BrowserRouter>
+    );
+
+  // The real `GET /users/stats` payload nests the history under `stats`.
+  const statsWith = (ratingHistory: unknown[]) => ({
+    stats: {
+      rating: 1200,
+      gamesPlayed: 10,
+      gamesWon: 6,
+      gamesLost: 4,
+      winRate: 60,
+      recentGames: [],
+      ratingHistory,
+    },
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUseAuth.mockReturnValue({ user: createMockUser() });
+    (authApi.getProfile as jest.Mock).mockResolvedValue(createMockUser());
+    // One completed game. The page sets the games and the per-board stats after it reads the
+    // stats reply, so "Stats by Board" appears only if that read did not throw.
+    (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+      games: [createMockGame()],
+      pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+    });
+  });
+
+  it('draws the chart when the stats payload carries a history', async () => {
+    (userApi.getStats as jest.Mock).mockResolvedValue(
+      statsWith([
+        { date: '2025-01-01T00:00:00.000Z', rating: 1180, change: 0, gameId: null },
+        { date: '2025-01-02T00:00:00.000Z', rating: 1200, change: 20, gameId: 'g1' },
+      ])
+    );
+
+    renderPage();
+
+    expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+    expect(screen.getByText('Rating History')).toBeInTheDocument();
+    expect(screen.queryByText('No rating history yet')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['an empty history', statsWith([])],
+    ['non-array history', { stats: { ratingHistory: { length: 3 } } }],
+    ['no history field', { stats: { rating: 1200 } }],
+    ['no stats object', {}],
+    ['a null reply', null],
+    [
+      'a history at the top level instead of under stats',
+      {
+        ratingHistory: [
+          { date: '2025-01-01T00:00:00.000Z', rating: 1180, change: 0, gameId: null },
+          { date: '2025-01-02T00:00:00.000Z', rating: 1200, change: 20, gameId: 'g1' },
+        ],
+      },
+    ],
+  ])('shows no history and does not crash for %s', async (_name, reply) => {
+    (userApi.getStats as jest.Mock).mockResolvedValue(reply);
+
+    renderPage();
+
+    expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+    // Once in the recent-games row and once in the per-board stats card.
+    expect(screen.getAllByText('Square 8x8')).toHaveLength(2);
+    expect(screen.getByText('No rating history yet')).toBeInTheDocument();
+    expect(screen.queryByText('Failed to load profile data')).not.toBeInTheDocument();
+  });
+
+  it('shows no history when the stats request fails', async () => {
+    (userApi.getStats as jest.Mock).mockRejectedValue(new Error('Network error'));
+
+    renderPage();
+
+    expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+    expect(screen.getByText('No rating history yet')).toBeInTheDocument();
   });
 });

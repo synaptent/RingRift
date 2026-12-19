@@ -327,12 +327,7 @@ describe('useSiteStats', () => {
       expect(result.current).toEqual({ playersOnline: 8, activeGames: 4, gamesPlayed: 1300 });
     });
 
-    // NOTE(owner): the hook has no ordering guard between polls. With a slow first response
-    // that resolves after the second poll's response, this test ran and the hook ended with the
-    // first request's values, i.e. the response that resolved last won. In
-    // src/client/hooks/useSiteStats.ts:20-35 every response sets state while `cancelled` is
-    // false, and I found no request counter or sequence check in that file.
-    it('keeps the response that resolves last when responses arrive out of order', async () => {
+    it('ignores an earlier poll that finishes after a newer success', async () => {
       const first = deferred<FakeResponse>();
       const second = deferred<FakeResponse>();
       fetchMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
@@ -348,7 +343,18 @@ describe('useSiteStats', () => {
         first.resolve(okResponse({ playersOnline: 11, activeGames: 12, gamesPlayed: 13 }));
         await jest.advanceTimersByTimeAsync(0);
       });
-      expect(result.current).toEqual({ playersOnline: 11, activeGames: 12, gamesPlayed: 13 });
+      expect(result.current).toEqual({ playersOnline: 22, activeGames: 23, gamesPlayed: 24 });
+    });
+
+    it('keeps the first successful response when the next request fails', async () => {
+      const first = deferred<FakeResponse>();
+      fetchMock.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('offline'));
+      const { result } = renderHook(() => useSiteStats());
+      await advance(POLL_MS);
+      expect(result.current).toBeNull();
+      first.resolve(okResponse(FULL));
+      await flush();
+      expect(result.current).toEqual(FULL);
     });
   });
 

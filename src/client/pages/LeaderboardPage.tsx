@@ -1,8 +1,7 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { userApi } from '../services/api';
-import { User } from '../../shared/types/user';
+import { type LeaderboardEntry, userApi } from '../services/api';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { LeaderboardSkeleton } from '../components/Skeleton';
 
@@ -15,18 +14,14 @@ interface SearchResult {
 }
 
 /**
- * Returns the user list from either the server envelope
- * (`{ success, data: { users } }`) or the already-unwrapped shape (`{ users }`).
- * Both are accepted on purpose: `userApi.getLeaderboard` currently returns the
- * whole envelope, and the page must keep working once it returns `data.data`.
+ * Returns the user list from the payload `userApi.getLeaderboard` resolves with
+ * (`{ users, filters, pagination }`, the `data` object of the server reply).
+ * A missing or malformed payload yields an empty list.
  */
-export function leaderboardUsersFromResponse(response: unknown): User[] {
+export function leaderboardUsersFromResponse(response: unknown): LeaderboardEntry[] {
   if (typeof response !== 'object' || response === null) return [];
-  const record = response as Record<string, unknown>;
-  const inner = record.data;
-  const source =
-    typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>) : record;
-  return Array.isArray(source.users) ? (source.users as User[]) : [];
+  const { users } = response as { users?: unknown };
+  return Array.isArray(users) ? (users as LeaderboardEntry[]) : [];
 }
 
 export default function LeaderboardPage() {
@@ -34,7 +29,7 @@ export default function LeaderboardPage() {
     'Leaderboard',
     'Top RingRift players ranked by Elo rating. See who leads on every board type.'
   );
-  const [users, setUsers] = useState<User[]>([]);
+  const [users, setUsers] = useState<LeaderboardEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 

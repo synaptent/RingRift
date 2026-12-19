@@ -6,6 +6,7 @@ import { createError } from '../../middleware/errorHandler';
 import { readGameSnapshot } from '../../services/replayMetadata';
 import { httpLogger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
+import { refreshSeatsBestEffort } from './seatRefresh';
 
 type JoinKey = { id: string } | { inviteCode: string };
 
@@ -86,8 +87,14 @@ export async function joinGame(
     const playerCount = seated.length + 1 + reserved;
     if (updatedGame.allowSpectators)
       server.broadcastLobbyEvent('lobby:game_joined', { gameId, playerCount });
-    // Only the live session may start play, including private games.
-    const status = await server.refreshSeatsAfterJoin(gameId);
+    // Only the live session may start play, including private games. The seat
+    // is already committed: a 500 here made clients retry into ALREADY_JOINED.
+    const status = await refreshSeatsBestEffort(
+      () => server.refreshSeatsAfterJoin(gameId),
+      'Seat refresh failed after a committed join',
+      gameId,
+      userId
+    );
     if (!updatedGame.allowSpectators && status !== 'active') {
       server.notifyLobbyPlayers([...seated, userId]);
     }

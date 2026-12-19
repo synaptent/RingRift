@@ -984,7 +984,10 @@ export class GameSession {
     const prisma = getDatabaseClient();
     if (!prisma) throw new Error('Database not available');
 
-    const game = await prisma.game.findUnique({ where: { id: this.gameId } });
+    const game = await prisma.game.findUnique({
+      where: { id: this.gameId },
+      select: { status: true },
+    });
     if (!game) throw new Error('Game not found');
     if (game.status !== 'active') throw new Error('Game is not active');
 
@@ -1112,7 +1115,10 @@ export class GameSession {
     if (!prisma) throw new Error('Database not available');
     if (!socket.userId) throw new Error('Socket not authenticated');
 
-    const game = await prisma.game.findUnique({ where: { id: this.gameId } });
+    const game = await prisma.game.findUnique({
+      where: { id: this.gameId },
+      select: { status: true },
+    });
     if (!game) throw new Error('Game not found');
     if (game.status !== 'active') throw new Error('Game is not active');
 

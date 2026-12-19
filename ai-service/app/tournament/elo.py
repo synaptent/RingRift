@@ -363,8 +363,17 @@ class EloCalculator:
             timestamp: Optional timestamp for rating history.
 
         Returns:
-            Tuple of (new_rating_a, new_rating_b).
+            Tuple of (new_rating_a, new_rating_b). Self-play with one
+            identity conveys no relative strength information. Both
+            values then equal its current rating, with no rated game.
         """
+        if not 0.0 <= result <= 1.0:
+            raise ValueError("Match score must be between zero and one")
+        if agent_a_id == agent_b_id:
+            prior = self._ratings.get(agent_a_id)
+            value = prior.rating if prior is not None else self.initial_rating
+            return value, value
+
         timestamp = timestamp or datetime.now()
 
         rating_a = self.get_rating(agent_a_id)

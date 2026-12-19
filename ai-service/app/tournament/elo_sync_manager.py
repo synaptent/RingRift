@@ -41,6 +41,7 @@ from app.coordination.database_sync_manager import (
 )
 from app.coordination.sync_base import CircuitBreakerConfig
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.file_utils import write_atomic
 # Jan 13, 2026: Import harness extraction for preserving harness_type in sync
 from app.training.composite_participant import extract_harness_type
 
@@ -203,8 +204,8 @@ class EloSyncManager(DatabaseSyncManager):
         """Save Elo-specific state to disk."""
         try:
             SYNC_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with open(SYNC_STATE_PATH, "w") as f:
-                json.dump(self._elo_state.to_dict(), f, indent=2)
+            snapshot = json.dumps(self._elo_state.to_dict(), indent=2)
+            write_atomic(SYNC_STATE_PATH, snapshot, sync=True)
         except Exception as e:
             logger.warning(f"Failed to save Elo sync state: {e}")
 
@@ -334,7 +335,18 @@ class EloSyncManager(DatabaseSyncManager):
             remote_db_path.unlink(missing_ok=True)
             return False
 
-    def _detect_schema_variant(self, conn: sqlite3.Connection) -> dict[str, str]:
+    @staticmethod
+    def _match_history_columns(conn: sqlite3.Connection) -> set[str]:
+        """Return the column names of the match_history table."""
+        cursor = conn.execute("PRAGMA table_info(match_history)")
+        return {row[1] for row in cursor.fetchall()}
+
+    def _detect_schema_variant(
+        self,
+        conn: sqlite3.Connection,
+        columns: set[str] | None = None,
+        warn_on_unknown: bool = True,
+    ) -> dict[str, str]:
         """Detect schema variant and return column mapping to canonical names.
 
         Jan 5, 2026: Added to handle 3 different schema variants across cluster:
@@ -346,9 +358,13 @@ class EloSyncManager(DatabaseSyncManager):
             Dict mapping canonical names to actual column names in this database.
             Keys: 'model_a', 'model_b' (canonical)
             Values: actual column name in this database
+
+        Args:
+            columns: The table's column names, if the caller already has them.
+            warn_on_unknown: Log a warning when no known participant columns exist.
         """
-        cursor = conn.execute("PRAGMA table_info(match_history)")
-        columns = {row[1] for row in cursor.fetchall()}
+        if columns is None:
+            columns = self._match_history_columns(conn)
 
         # Map to canonical internal keys (model_a, model_b)
         if "participant_a" in columns:
@@ -359,7 +375,8 @@ class EloSyncManager(DatabaseSyncManager):
             return {"model_a": "model_a", "model_b": "model_b"}
         else:
             # Fallback to participant_a/participant_b (most common)
-            logger.warning(f"Unknown schema variant, columns: {columns}. Using participant_a/b fallback.")
+            if warn_on_unknown:
+                logger.warning(f"Unknown schema variant, columns: {columns}. Using participant_a/b fallback.")
             return {"model_a": "participant_a", "model_b": "participant_b"}
 
     def _merge_databases_sync(self, remote_db_path: Path) -> int:
@@ -695,7 +712,7 @@ class EloSyncManager(DatabaseSyncManager):
 
         return False
 
-    def _recalculate_ratings_from_history_sync(self, conn: sqlite3.Connection) -> None:
+    def _recalculate_ratings_from_history_sync(self, conn: sqlite3.Connection) -> bool:
         """
         Recalculate all ELO ratings from match history (sync version).
 
@@ -707,6 +724,18 @@ class EloSyncManager(DatabaseSyncManager):
 
         This ensures win/loss conservation after merging databases.
         Replays all matches chronologically to rebuild accurate ratings.
+
+        Older layouts: ``winner``, ``winner_id`` and ``participant_ids`` and a
+        participant column pair are each optional on their own (an absent one is
+        read as NULL). The layout must still carry ``board_type`` and
+        ``num_players`` (they key ``elo_ratings``, where both are NOT NULL),
+        ``timestamp`` (replay order), some way to name the participants and some
+        way to name the winner; otherwise one warning names what is missing and
+        ``elo_ratings`` is left untouched.
+
+        Returns:
+            True if ratings were rebuilt. False if the layout cannot support it
+            or every row had to be skipped; ``elo_ratings`` is then unchanged.
         """
         # ELO calculation constants
         INITIAL_RATING = 1500.0
@@ -723,16 +752,37 @@ class EloSyncManager(DatabaseSyncManager):
         logger.info("Recalculating ratings from match history...")
 
         # Jan 5, 2026: Detect schema variant for this database
-        schema = self._detect_schema_variant(conn)
+        columns = self._match_history_columns(conn)
+        schema = self._detect_schema_variant(conn, columns, warn_on_unknown=False)
         model_a_col = schema["model_a"]
         model_b_col = schema["model_b"]
+        has_pair = model_a_col in columns and model_b_col in columns
+
+        missing = [name for name in ("timestamp", "board_type", "num_players") if name not in columns]
+        if not has_pair and "participant_ids" not in columns:
+            missing.append("participant_ids (or a participant column pair)")
+        if "winner" not in columns and "winner_id" not in columns:
+            missing.append("winner (or winner_id)")
+        if missing:
+            logger.warning(
+                "[EloSync] Cannot recalculate ratings: match_history lacks required "
+                f"column(s): {', '.join(missing)}; ratings left unchanged"
+            )
+            return False
 
         # Jan 27, 2026: Also select participant_ids JSON and winner_id columns for newer matches
         # Newer matches store participants in JSON array and winner in winner_id, old columns may be NULL
+        # Column names below come only from fixed literals (the variant map and
+        # the tuple), never from input; an absent optional column is read as NULL.
+        def select_expr(name: str) -> str:
+            return name if name in columns else f"NULL AS {name}"
+
+        pair_a = model_a_col if has_pair else "NULL AS participant_a"
+        pair_b = model_b_col if has_pair else "NULL AS participant_b"
         cur.execute(f"""
-            SELECT {model_a_col}, {model_b_col}, winner, board_type, num_players, timestamp, participant_ids, winner_id
+            SELECT {pair_a}, {pair_b}, {select_expr("winner")}, board_type, num_players,
+                   timestamp, {select_expr("participant_ids")}, {select_expr("winner_id")}
             FROM match_history
-            WHERE winner IS NOT NULL OR winner_id IS NOT NULL
             ORDER BY timestamp
         """)
         matches = cur.fetchall()
@@ -740,6 +790,7 @@ class EloSyncManager(DatabaseSyncManager):
         # Initialize ratings storage
         ratings = defaultdict(lambda: {
             "rating": INITIAL_RATING,
+            "peak_rating": INITIAL_RATING,
             "games_played": 0,
             "wins": 0,
             "losses": 0,
@@ -751,22 +802,30 @@ class EloSyncManager(DatabaseSyncManager):
         # new format (participant_ids JSON + winner_id)
         skipped_matches = 0
         for p_a, p_b, winner, board_type, num_players, _ts, participant_ids_json, winner_id in matches:
-            # If old columns are NULL, try to parse from participant_ids JSON
+            # Only the pairwise JSON service schema defines a NULL winner_id
+            # as a draw. A NULL legacy winner may instead mean an unfinished game.
             if (p_a is None or p_b is None) and participant_ids_json:
                 try:
-                    participant_ids = json.loads(participant_ids_json)
-                    if isinstance(participant_ids, list) and len(participant_ids) >= 2:
-                        p_a = participant_ids[0]
-                        p_b = participant_ids[1]
-                except (json.JSONDecodeError, TypeError, IndexError):
-                    pass
+                    pair = json.loads(participant_ids_json)
+                except (ValueError, TypeError):
+                    pair = None
+                if isinstance(pair, list) and len(pair) == 2:
+                    p_a, p_b = pair
+                    if not has_pair and "winner" not in columns and winner_id is None:
+                        winner = "draw"
 
-            # If winner is NULL, try winner_id (newer format)
-            if winner is None and winner_id:
+            if winner is None:
                 winner = winner_id
 
-            # Skip if we still don't have valid participants or winner
-            if not p_a or not p_b or not winner:
+            # Validate before indexing the defaultdict. Otherwise a bad result
+            # manufactures two 1500-rated players with no games.
+            if (
+                not all(isinstance(v, str) and v.strip() for v in (p_a, p_b, board_type))
+                or not isinstance(num_players, int)
+                or num_players < 2
+                or p_a == p_b
+                or winner not in (p_a, p_b, "draw")
+            ):
                 skipped_matches += 1
                 continue
 
@@ -813,38 +872,67 @@ class EloSyncManager(DatabaseSyncManager):
             r_a["games_played"] += 1
             r_b["games_played"] += 1
 
-        # Clear existing ratings
-        cur.execute("DELETE FROM elo_ratings")
+            for entry in (r_a, r_b):
+                entry["peak_rating"] = max(entry["peak_rating"], entry["rating"])
 
-        # Insert recalculated ratings
-        # Mar 2026: Skip candidate entries — their Elo is per-gauntlet,
-        # not accumulated. Old candidate matches from previous model versions
-        # produce misleading ratings that block promotion of new candidates.
+        if not ratings:
+            logger.warning(
+                f"[EloSync] Ratings NOT recalculated: all {skipped_matches} matches "
+                "skipped - missing participants or winner; ratings left unchanged"
+            )
+            return False
+
+        # Only rebuild configurations represented by non-candidate results.
+        # Candidate scores belong to a single gauntlet, not cumulative Elo.
+        eligible = {key: data for key, data in ratings.items() if not key[2].startswith("candidate_")}
+        skipped_candidates = len(ratings) - len(eligible)
+        if not eligible:
+            logger.warning("[EloSync] No eligible ratings; ratings left unchanged")
+            return False
+
+        destination = {row[1] for row in cur.execute("PRAGMA table_info(elo_ratings)")}
+        keys = ["board_type", "num_players", "participant_id"]
+        fields = ["rating", "games_played", "wins", "losses", "draws", "last_update"]
+        if not destination.issuperset(keys + fields):
+            logger.warning("[EloSync] Unsupported elo_ratings layout; ratings left unchanged")
+            return False
+        fields += [f for f in ("peak_rating", "rating_deviation") if f in destination]
+        names = ", ".join(keys + fields)
+        marks = ", ".join("?" for _ in keys + fields)
+        updates = ", ".join(f"{f}=excluded.{f}" for f in fields)
         now = time.time()
-        skipped_candidates = 0
-        for (board_type, num_players, participant_id), data in ratings.items():
-            if participant_id.startswith("candidate_"):
-                skipped_candidates += 1
-                continue
-            cur.execute("""
-                INSERT OR REPLACE INTO elo_ratings
-                (participant_id, board_type, num_players, rating, games_played,
-                 wins, losses, draws, rating_deviation, last_update)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                participant_id, board_type, num_players,
-                data["rating"], data["games_played"],
-                data["wins"], data["losses"], data["draws"],
-                350.0,  # Initial rating deviation
-                now,
-            ))
-
-        conn.commit()
+        configurations = {key[:2] for key in eligible}
+        cur.execute("SAVEPOINT elo_rebuild")
+        try:
+            # Upsert keeps harness metadata on surviving participants. Prune
+            # stale entries only after all replacement rows have been written.
+            for key, data in eligible.items():
+                values = dict(data, last_update=now, rating_deviation=350.0)
+                cur.execute(
+                    f"INSERT INTO elo_ratings ({names}) VALUES ({marks}) "
+                    f"ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET {updates}",
+                    (*key, *(values[f] for f in fields)),
+                )
+            existing = cur.execute("SELECT board_type, num_players, participant_id FROM elo_ratings")
+            stale = [
+                tuple(row) for row in existing
+                if tuple(row)[:2] in configurations and tuple(row) not in eligible
+            ]
+            cur.executemany(
+                "DELETE FROM elo_ratings WHERE board_type=? AND num_players=? AND participant_id=?",
+                stale,
+            )
+            cur.execute("RELEASE elo_rebuild")
+        except Exception:
+            cur.execute("ROLLBACK TO elo_rebuild")
+            cur.execute("RELEASE elo_rebuild")
+            raise
         logger.info(
             f"Recalculated {len(ratings) - skipped_candidates} ratings from {len(matches)} matches"
             + (f" ({skipped_candidates} candidate entries excluded)" if skipped_candidates else "")
             + (f" ({skipped_matches} skipped - missing participants)" if skipped_matches else "")
         )
+        return True
 
     async def push_new_matches(self, matches: list[dict]) -> int:
         """

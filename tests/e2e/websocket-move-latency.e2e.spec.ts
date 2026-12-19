@@ -134,40 +134,52 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
   // commit before beginning the measured interval.
   await page.waitForTimeout(50);
 
-  // Snapshot the canonical move counter. Human-readable event strings can be
-  // identical for repeated placements even though the underlying move changed.
-  const previousMoveNumber = await page.evaluate(() => {
-    const counter = document.querySelector('[data-testid="game-move-number"]');
-    const match = counter?.textContent?.match(/Move #(\d+)/);
-    return match ? Number.parseInt(match[1] ?? '0', 10) : 0;
-  });
-
-  // Capture start time as close as possible to confirmation that submits the move.
-  const startTime = await page.evaluate(() => performance.now());
-
-  // Dispatch only the confirmation event to the same selected cell; using the
-  // original class-based locator here could re-resolve to a different target.
-  await exactPlacementTarget.dispatchEvent('dblclick');
-
-  // Wait in the browser context until the move number advances, then return
-  // the elapsed time since startTime.
-  const timeoutMs = 10_000;
-  const rttHandle = await page.waitForFunction(
-    (state: { previousMoveNumber: number; startedAt: number }) => {
+  // Keep a separate diagnostic for time spent crossing the test driver. The
+  // SLO runs entirely in the page, from dispatch to the first authoritative
+  // counter update. The first move of the first game is still measured.
+  const beforeDriver = await page.evaluate(() => performance.now());
+  const sample = await exactPlacementTarget.evaluate((cell) => {
+    const moveNumber = (): number => {
       const counter = document.querySelector('[data-testid="game-move-number"]');
+      // The HUD omits the counter until the first move.
       const match = counter?.textContent?.match(/Move #(\d+)/);
-      const currentMoveNumber = match ? Number.parseInt(match[1] ?? '0', 10) : 0;
-      if (currentMoveNumber <= state.previousMoveNumber) {
-        return false;
+      return match ? Number.parseInt(match[1] ?? '0', 10) : 0;
+    };
+    const previous = moveNumber();
+    const confirmation = new MouseEvent('dblclick', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      detail: 2,
+      view: window,
+    });
+    if (!cell.isConnected) throw new Error('Selected cell detached before confirmation');
+    return new Promise<{ start: number; end: number }>((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        if (moveNumber() <= previous) return;
+        const end = performance.now();
+        cleanup();
+        resolve({ start, end });
+      });
+      const timeout = window.setTimeout(() => {
+        cleanup();
+        reject(new Error('No authoritative move counter advance within 10 seconds'));
+      }, 10_000);
+      function cleanup(): void {
+        observer.disconnect();
+        window.clearTimeout(timeout);
       }
-
-      // The move counter is derived from the latest authoritative game state.
-      return performance.now() - state.startedAt;
-    },
-    { previousMoveNumber, startedAt: startTime },
-    { timeout: timeoutMs }
-  );
-
-  const rttMs = (await rttHandle.jsonValue()) as number;
-  return rttMs;
+      observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+      const start = performance.now();
+      cell.dispatchEvent(confirmation);
+    });
+  });
+  const afterDriver = await page.evaluate(() => performance.now());
+  // eslint-disable-next-line no-console
+  console.log('Confirmation timing (ms)', {
+    beforeDispatch: sample.start - beforeDriver,
+    throughCounter: sample.end - sample.start,
+    afterCounter: afterDriver - sample.end,
+  });
+  return sample.end - sample.start;
 }

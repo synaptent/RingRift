@@ -70,6 +70,7 @@ tests/e2e/__snapshots__/*
 tests/e2e/__snapshots__/visual-regression.e2e.spec.ts-snapshots/*
 !tests/e2e/__snapshots__/visual-regression.e2e.spec.ts-snapshots/*-chromium.png
 .playwright-mcp/
+.security/
 
 # Temporary files
 *.tmp
@@ -445,6 +446,5 @@ cd/
 -la/
 
 # Elves ephemeral artifacts
-.playwright-mcp/
 docs/audit/
 *.egg-info/

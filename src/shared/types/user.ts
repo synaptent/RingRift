@@ -90,7 +90,6 @@ export interface RegisterRequest {
 export interface UpdateProfileRequest {
   username?: string;
   email?: string;
-  preferences?: Partial<UserPreferences>;
 }
 
 export interface ChangePasswordRequest {
@@ -110,7 +109,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   highlightLastMove: true,
   confirmMoves: false,
   timeZone: 'UTC',
-  language: 'en'
+  language: 'en',
 };
 
 // Rating system constants
@@ -119,5 +118,5 @@ export const RATING_CONSTANTS = {
   MIN_RATING: 100,
   MAX_RATING: 3000,
   K_FACTOR: 32, // For Elo rating calculation
-  PROVISIONAL_GAMES: 20 // Games before rating stabilizes
+  PROVISIONAL_GAMES: 20, // Games before rating stabilizes
 } as const;

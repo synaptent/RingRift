@@ -16,18 +16,22 @@ export function useSiteStats(): SiteStats | null {
 
   useEffect(() => {
     let cancelled = false;
+    let issued = 0;
+    let lastSuccess = 0;
 
     const fetchStats = async () => {
+      const request = ++issued;
       try {
         const res = await fetch(apiPath('/stats'));
         if (!res.ok) return;
         const data = await res.json();
-        if (!cancelled) {
+        if (!cancelled && request > lastSuccess) {
           setStats({
             playersOnline: data.playersOnline ?? 0,
             activeGames: data.activeGames ?? 0,
             gamesPlayed: data.gamesPlayed ?? 0,
           });
+          lastSuccess = request;
         }
       } catch {
         // Silently fail — stats are non-critical

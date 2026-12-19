@@ -1,6 +1,6 @@
 import type { PlayerRecordInfo } from '../../shared/types/gameRecord';
 import axios from 'axios';
-import { User } from '../../shared/types/user';
+import { UpdateProfileRequest, User } from '../../shared/types/user';
 import {
   Game,
   CreateGameRequest,
@@ -324,7 +324,7 @@ export const authApi = {
     return data.user as User;
   },
 
-  async updateProfile(userData: Partial<User>): Promise<User> {
+  async updateProfile(userData: UpdateProfileRequest): Promise<User> {
     const response = await api.put('/users/profile', userData);
     const { data } = response.data;
     return data.user as User;
@@ -486,39 +486,74 @@ export const gameApi = {
 };
 
 // User API
-export const userApi = {
-  async getUsers(params?: {
-    search?: string;
-    page?: number;
-    limit?: number;
-  }): Promise<{ users: User[]; total: number; page: number; totalPages: number }> {
-    const response = await api.get('/users', { params });
-    return response.data;
-  },
 
-  async getUser(userId: string): Promise<User> {
-    const response = await api.get(`/users/${userId}`);
-    return response.data;
-  },
+/** One row of `GET /users/leaderboard` (`src/server/routes/user.ts`, `/leaderboard` handler). */
+export interface LeaderboardEntry {
+  id: string;
+  username: string;
+  rating: number;
+  gamesPlayed: number;
+  gamesWon: number;
+  /** Position in the full ranking: `offset + index + 1`. */
+  rank: number;
+  /** Percentage 0-100, rounded to two decimals. */
+  winRate: number;
+}
 
-  async getLeaderboard(params?: {
-    page?: number;
-    limit?: number;
-  }): Promise<{ users: User[]; total: number; page: number; totalPages: number }> {
-    const response = await api.get('/users/leaderboard', { params });
-    return response.data;
-  },
+/** The `data` object of `GET /users/leaderboard`. */
+export interface LeaderboardResponse {
+  users: LeaderboardEntry[];
+  filters: { boardType: string; timePeriod: string };
+  pagination: { total: number; limit: number; offset: number; hasMore: boolean };
+}
 
-  async getStats(): Promise<{
+/** Query parameters read by `GET /users/leaderboard` (`LeaderboardQuerySchema`). */
+export interface LeaderboardParams {
+  limit?: number;
+  offset?: number;
+  boardType?: 'all' | 'square8' | 'square19' | 'hex8' | 'hexagonal';
+  timePeriod?: 'all' | 'week' | 'month' | 'year';
+}
+
+/** The `data` object of `GET /users/stats`. */
+export interface UserStatsResponse {
+  stats: {
+    rating: number;
+    gamesPlayed: number;
+    gamesWon: number;
+    gamesLost: number;
+    /** Percentage 0-100, rounded to two decimals. */
+    winRate: number;
+    recentGames: Array<{
+      id: string;
+      boardType: string;
+      status: string;
+      winnerId: string | null;
+      endedAt: string | null;
+      player1Id: string | null;
+      player2Id: string | null;
+      player3Id: string | null;
+      player4Id: string | null;
+    }>;
+    /** Never empty: the server adds the current rating as a starting point. */
     ratingHistory: Array<{
       date: string;
       rating: number;
       change: number;
       gameId: string | null;
     }>;
-  }> {
+  };
+}
+
+export const userApi = {
+  async getLeaderboard(params?: LeaderboardParams): Promise<LeaderboardResponse> {
+    const response = await api.get('/users/leaderboard', { params });
+    return response.data.data as LeaderboardResponse;
+  },
+
+  async getStats(): Promise<UserStatsResponse> {
     const response = await api.get('/users/stats');
-    return response.data;
+    return response.data.data as UserStatsResponse;
   },
 
   async searchUsers(

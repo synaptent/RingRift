@@ -18,7 +18,9 @@ jest.mock('../../src/client/hooks/useDocumentTitle', () => ({
 }));
 
 // Import after mocks
-import LeaderboardPage, { leaderboardUsersFromResponse } from '../../src/client/pages/LeaderboardPage';
+import LeaderboardPage, {
+  leaderboardUsersFromResponse,
+} from '../../src/client/pages/LeaderboardPage';
 import { userApi } from '../../src/client/services/api';
 
 describe('LeaderboardPage', () => {
@@ -247,14 +249,11 @@ describe('LeaderboardPage', () => {
         </MemoryRouter>
       );
 
-    it('renders players from the real server envelope', async () => {
+    it('renders players from the real server payload', async () => {
       mockGetLeaderboard.mockResolvedValue({
-        success: true,
-        data: {
-          users: mockUsers,
-          filters: { boardType: 'all', timePeriod: 'all' },
-          pagination: { total: 3, limit: 50, offset: 0, hasMore: false },
-        },
+        users: mockUsers,
+        filters: { boardType: 'all', timePeriod: 'all' },
+        pagination: { total: 3, limit: 50, offset: 0, hasMore: false },
       });
       renderPage();
       await waitFor(() => {
@@ -263,19 +262,20 @@ describe('LeaderboardPage', () => {
       expect(screen.getByText('SecondBest')).toBeInTheDocument();
     });
 
-    it('still renders players from the unwrapped shape', async () => {
-      mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+    it('shows no players when the reply is still wrapped in the envelope', async () => {
+      mockGetLeaderboard.mockResolvedValue({ success: true, data: { users: mockUsers } });
       renderPage();
       await waitFor(() => {
-        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+        expect(screen.getByText('No players yet')).toBeInTheDocument();
       });
+      expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
     });
 
     it.each([
       ['empty data', { success: true, data: {} }],
       ['empty object', {}],
       ['null', null],
-      ['non-array users', { data: { users: 'x' } }],
+      ['non-array users', { users: 'x' }],
     ])('shows the empty state for %s', async (_name, payload) => {
       mockGetLeaderboard.mockResolvedValue(payload);
       renderPage();
@@ -351,13 +351,7 @@ describe('LeaderboardPage', () => {
   });
 
   describe('leaderboardUsersFromResponse', () => {
-    it('reads users from the envelope', () => {
-      expect(leaderboardUsersFromResponse({ success: true, data: { users: mockUsers } })).toEqual(
-        mockUsers
-      );
-    });
-
-    it('reads users from the unwrapped shape', () => {
+    it('reads users from the payload', () => {
       expect(leaderboardUsersFromResponse({ users: mockUsers })).toEqual(mockUsers);
     });
 
@@ -367,8 +361,8 @@ describe('LeaderboardPage', () => {
       ['null', null],
       ['undefined', undefined],
       ['a string', 'x'],
-      ['non-array users', { data: { users: 'x' } }],
-      ['non-array unwrapped users', { users: 'x' }],
+      ['the envelope', { success: true, data: { users: mockUsers } }],
+      ['non-array users', { users: 'x' }],
     ])('returns an empty array for %s', (_name, payload) => {
       expect(leaderboardUsersFromResponse(payload)).toEqual([]);
     });

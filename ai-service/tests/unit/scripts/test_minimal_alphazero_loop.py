@@ -1083,3 +1083,10 @@ def test_truncate_jsonl_preserves_file_mode(tmp_path):
 
     assert path.read_text() == '{"a": 1}\n'
     assert path.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("returncode,output", [(128, ""), (0, "  "), (1, "abc123\n")])
+def test_git_revision_unavailable_is_explicit(monkeypatch, returncode, output):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=returncode, stdout=output))
+    assert loop._git_revision() == "unknown"
