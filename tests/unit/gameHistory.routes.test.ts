@@ -385,8 +385,8 @@ describe('Game History API Routes', () => {
       it('rejects an unknown status with 400 and queries nothing', async () => {
         const res = await getUserGames(viewerId, '?status=bogus').expect(400);
         expect(res.body.success).toBe(false);
-        // The route's own code is not in the error-code table, so createError reports this one.
-        expect(res.body.error.code).toBe('SERVER_INTERNAL_ERROR');
+        // The route's own INVALID_STATUS_PARAMETER code is mapped in LegacyCodeMapping.
+        expect(res.body.error.code).toBe('VALIDATION_INVALID_QUERY_PARAMS');
         expect(res.body.error.message).toMatch(/Invalid status parameter/);
         expect(mockFindMany).not.toHaveBeenCalled();
         expect(mockCount).not.toHaveBeenCalled();
@@ -412,8 +412,8 @@ describe('Game History API Routes', () => {
 
       it('rejects an invalid user id with 400 and queries nothing', async () => {
         const res = await getUserGames('not-an-id').expect(400);
-        // Same as above: INVALID_USER_ID is unmapped, so the body code is the generic one.
-        expect(res.body.error.code).toBe('SERVER_INTERNAL_ERROR');
+        // INVALID_USER_ID is mapped in LegacyCodeMapping.
+        expect(res.body.error.code).toBe('VALIDATION_INVALID_ID');
         expect(res.body.error.message).toBe('Invalid user ID format');
         expect(mockFindMany).not.toHaveBeenCalled();
         expect(mockCount).not.toHaveBeenCalled();
