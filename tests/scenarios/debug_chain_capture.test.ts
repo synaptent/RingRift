@@ -48,7 +48,7 @@ describe('Debug chain capture', () => {
     },
   ];
 
-  test('debug chain capture positions', async () => {
+  test('4-target chain capture ends with one player-1 stack of height 5 at (3,7)', async () => {
     const fixture = createChainCapture4Fixture();
     const engine = new GameEngine('debug-test', 'square8', basePlayers, timeControl, false);
 
@@ -73,6 +73,11 @@ describe('Debug chain capture', () => {
       console.log(`  ${key}: player=${stack.controllingPlayer}, height=${stack.stackHeight}`);
     }
 
+    // After the initial makeMove, engineAny.gameState is a different object from the
+    // `gameState` captured above (checked by identity; cause not established), so read
+    // the state through the engine each time instead of reusing that reference.
+    const current = (): GameState => engineAny.gameState;
+
     // Start the chain with the initial overtaking_capture
     const initialMove = fixture.initialMove;
     const step1 = await engine.makeMove({
@@ -84,15 +89,16 @@ describe('Debug chain capture', () => {
     } as any);
 
     console.log('\nInitial move result:', step1.success);
-    console.log('Phase after initial:', gameState.currentPhase);
+    console.log('Phase after initial:', current().currentPhase);
     console.log('Stacks after initial:');
-    for (const [key, stack] of gameState.board.stacks as Map<string, RingStack>) {
+    for (const [key, stack] of current().board.stacks as Map<string, RingStack>) {
       console.log(`  ${key}: player=${stack.controllingPlayer}, height=${stack.stackHeight}`);
     }
 
     // Resolve chain
     let step = 0;
-    while (gameState.currentPhase === 'chain_capture' && step < 10) {
+    let stoppedForNoChainMoves = false;
+    while (current().currentPhase === 'chain_capture' && step < 10) {
       step++;
       const moves = engine
         .getValidMoves(1)
@@ -101,6 +107,7 @@ describe('Debug chain capture', () => {
 
       if (moves.length === 0) {
         console.log('No chain moves, breaking');
+        stoppedForNoChainMoves = true;
         break;
       }
 
@@ -117,24 +124,38 @@ describe('Debug chain capture', () => {
         to: next.to,
       } as any);
 
-      console.log(`  Phase after: ${gameState.currentPhase}`);
+      console.log(`  Phase after: ${current().currentPhase}`);
       console.log('  Stacks:');
-      for (const [key, stack] of gameState.board.stacks as Map<string, RingStack>) {
+      for (const [key, stack] of current().board.stacks as Map<string, RingStack>) {
         console.log(`    ${key}: player=${stack.controllingPlayer}, height=${stack.stackHeight}`);
       }
     }
 
     console.log('\n=== FINAL STATE ===');
-    console.log('Final phase:', gameState.currentPhase);
+    console.log('Final phase:', current().currentPhase);
     console.log('Final stacks:');
-    for (const [key, stack] of gameState.board.stacks as Map<string, RingStack>) {
+    for (const [key, stack] of current().board.stacks as Map<string, RingStack>) {
       console.log(`  ${key}: player=${stack.controllingPlayer}, height=${stack.stackHeight}`);
     }
 
     console.log('\nExpected final position:', positionToString(fixture.expectedFinalPosition));
     console.log('Expected final height:', fixture.expectedFinalHeight);
 
-    // This should pass
-    expect(true).toBe(true);
+    // Outcome: the chain ended because the phase left 'chain_capture', not because
+    // of the 10-step cap or the "no chain moves" break.
+    expect(step1.success).toBe(true);
+    expect(stoppedForNoChainMoves).toBe(false);
+    expect(step).toBe(3);
+    expect(current().currentPhase).toBe('ring_placement');
+    expect(current().currentPlayer).toBe(2);
+
+    // Only the capturing stack is left, at the fixture's expected position and height.
+    expect(fixture.expectedFinalPosition).toEqual({ x: 3, y: 7 });
+    expect(fixture.expectedFinalHeight).toBe(5);
+    expect(current().board.stacks.size).toBe(1);
+    const finalStack = current().board.stacks.get(positionToString(fixture.expectedFinalPosition));
+    expect(finalStack?.controllingPlayer).toBe(1);
+    expect(finalStack?.stackHeight).toBe(5);
+    expect(finalStack?.position).toEqual({ x: 3, y: 7 });
   });
 });
