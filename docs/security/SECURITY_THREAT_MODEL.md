@@ -123,7 +123,7 @@ This section focuses on concrete threat surfaces and maps each to existing contr
 - HTTP routes in [`game`](../../src/server/routes/game.ts) enforce auth and ownership checks for creating, listing, joining, and leaving games.
 - WebSocket handlers in [`WebSocketServer`](../../src/server/websocket/server.ts) validate `join_game`, `leave_game`, `player_move`, and `player_choice_response` against the authenticated user and game membership.
 - Game-level authorization helpers in [`GameSession`](../../src/server/game/GameSession.ts) and [`GameSessionManager`](../../src/server/game/GameSessionManager.ts) gate access to in-memory sessions.
-- Rating and matchmaking flows are wired through authenticated APIs and services such as [`RatingService`](../../src/server/services/RatingService.ts) and [`MatchmakingService`](../../src/server/services/MatchmakingService.ts).
+- Rating and matchmaking flows are wired through authenticated APIs and services such as [`RatingService`](../../src/server/services/RatingService.ts) and [`PersistentMatchmakingService`](../../src/server/services/PersistentMatchmakingService.ts).
 
 **Gaps / risks**
 
