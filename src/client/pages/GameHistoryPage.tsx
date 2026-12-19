@@ -80,12 +80,14 @@ export default function GameHistoryPage() {
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [boardFilter, setBoardFilter] = useState<BoardType | 'all'>('all');
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
 
   const fetchGames = useCallback(async () => {
     if (!user) return;
     setIsLoading(true);
+    setError(null);
     try {
       const data = await gameApi.getUserGames(user.id, {
         limit: PAGE_SIZE,
@@ -96,6 +98,7 @@ export default function GameHistoryPage() {
       setTotal(data.pagination.total);
     } catch (err) {
       console.error('Failed to fetch game history:', err);
+      setError('Failed to load game history');
     } finally {
       setIsLoading(false);
     }
@@ -132,7 +135,7 @@ export default function GameHistoryPage() {
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-white">Game History</h1>
         <div className="flex items-center gap-3">
-          {filtered.length > 0 && (
+          {!error && filtered.length > 0 && (
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -184,10 +187,23 @@ export default function GameHistoryPage() {
           <option value="draws">Draws</option>
         </select>
 
-        <span className="ml-auto text-sm text-slate-500 self-center">{total} total games</span>
+        {!error && (
+          <span className="ml-auto text-sm text-slate-500 self-center">{total} total games</span>
+        )}
       </div>
 
-      {filtered.length === 0 ? (
+      {error ? (
+        <div className="text-center py-12" role="alert">
+          <p className="text-red-400 mb-4">{error}</p>
+          <button
+            type="button"
+            onClick={fetchGames}
+            className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+          >
+            Try Again
+          </button>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="text-center py-12 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
           {games.length === 0 ? 'No completed games yet' : 'No games match the selected filters'}
         </div>
