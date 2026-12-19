@@ -44,15 +44,11 @@ export default function RegisterPage() {
       const errorCode = extractErrorCode(err);
       const serverMessage = extractErrorMessage(err, '');
 
-      // Map error codes to user-friendly messages
+      // Map error codes to user-friendly messages. Keys are the codes the server
+      // sends on the wire (legacy names are rewritten by ApiError's constructor).
       const errorMessages: Record<string, string> = {
-        EMAIL_ALREADY_EXISTS: 'An account with this email already exists. Please login instead.',
-        USERNAME_ALREADY_EXISTS: 'This username is already taken. Please choose another.',
-        WEAK_PASSWORD: 'Password must be at least 8 characters long.',
-        INVALID_EMAIL: 'Please enter a valid email address.',
-        INVALID_USERNAME: 'Username can only contain letters, numbers, and underscores.',
+        RESOURCE_USERNAME_EXISTS: 'This username is already taken. Please choose another.',
         RATE_LIMIT_EXCEEDED: 'Too many attempts. Please wait before trying again.',
-        PASSWORDS_DO_NOT_MATCH: 'Passwords do not match.',
       };
 
       const displayMessage =
