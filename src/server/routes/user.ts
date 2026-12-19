@@ -631,14 +631,14 @@ router.get(
  *         schema:
  *           type: string
  *           minLength: 1
- *           maxLength: 100
+ *           maxLength: 50
  *         description: Search query (matches username)
  *       - in: query
  *         name: limit
  *         schema:
  *           type: integer
  *           minimum: 1
- *           maximum: 50
+ *           maximum: 20
  *           default: 10
  *         description: Maximum results to return
  *     responses:
@@ -903,7 +903,7 @@ router.get(
     if (hasFilters) {
       // Build game filter conditions for Prisma query
       const gameWhere: Prisma.GameWhereInput = {
-        status: 'finished',
+        status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
         isRated: true,
       };
 
