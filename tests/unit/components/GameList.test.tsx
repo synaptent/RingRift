@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
-import { GameList } from '../../../src/client/components/ReplayPanel/GameList';
+import { GameList, formatDate } from '../../../src/client/components/ReplayPanel/GameList';
 import type { ReplayGameMetadata } from '../../../src/client/types/replay';
 
 describe('GameList', () => {
@@ -375,6 +375,35 @@ describe('GameList', () => {
       const { container } = render(<GameList {...defaultProps} className="custom-class" />);
 
       expect(container.firstChild).toHaveClass('custom-class');
+    });
+  });
+
+  describe('formatDate', () => {
+    const options: Intl.DateTimeFormatOptions = {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    };
+
+    it('formats a valid ISO string as before', () => {
+      const iso = '2024-12-13T10:30:00Z';
+      expect(formatDate(iso)).toBe(new Date(iso).toLocaleDateString(undefined, options));
+    });
+
+    it.each(['', 'not a date', undefined as unknown as string])(
+      'returns the placeholder for %p',
+      (value) => {
+        expect(formatDate(value)).toBe('—');
+      }
+    );
+
+    it('shows the placeholder instead of "Invalid Date" for a bad createdAt', () => {
+      render(<GameList {...defaultProps} games={[{ ...mockGame, createdAt: 'not a date' }]} />);
+      expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+      // The row's termination reason is set, so the only placeholder is the date cell.
+      const dateCell = screen.getByText('—');
+      expect(dateCell).toBe(dateCell.parentElement?.lastElementChild);
     });
   });
 });

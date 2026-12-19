@@ -10,7 +10,7 @@
 
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { QueueStatus } from '@/client/components/QueueStatus';
+import { QueueStatus, formatWaitTime } from '@/client/components/QueueStatus';
 import type { MatchmakingPreferences } from '@/shared/types/websocket';
 
 describe('QueueStatus', () => {
@@ -176,6 +176,49 @@ describe('QueueStatus', () => {
     it('should have aria-live="polite" for announcements', () => {
       render(<QueueStatus {...defaultProps} inQueue={true} />);
       expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
+    });
+  });
+
+  describe('formatWaitTime', () => {
+    it.each([
+      [500, '~1s'],
+      [1000, '~1s'],
+      [59_000, '~59s'],
+      [60_000, '~1m'],
+      [61_000, '~1m 1s'],
+      [3_600_000, '~60m'],
+      [0, '~0s'],
+    ])('formats %p ms as %p', (ms, expected) => {
+      expect(formatWaitTime(ms)).toBe(expected);
+    });
+
+    it('treats a negative value as zero', () => {
+      expect(formatWaitTime(-1500)).toBe('~0s');
+    });
+
+    it.each([NaN, Infinity, -Infinity, undefined as unknown as number])(
+      'returns the placeholder for non-finite value %p',
+      (ms) => {
+        expect(formatWaitTime(ms)).toBe('—');
+      }
+    );
+
+    it('renders the placeholder instead of NaN when the estimate is undefined', () => {
+      render(
+        <QueueStatus
+          {...defaultProps}
+          inQueue={true}
+          estimatedWaitTime={undefined as unknown as number}
+        />
+      );
+      expect(screen.getByRole('status').textContent).not.toMatch(/NaN/);
+      expect(screen.getByText('Est. Wait').nextElementSibling).toHaveTextContent(/^—$/);
+    });
+
+    it('renders ~0s instead of a negative time for a negative estimate', () => {
+      render(<QueueStatus {...defaultProps} inQueue={true} estimatedWaitTime={-1500} />);
+      expect(screen.getByText('~0s')).toBeInTheDocument();
+      expect(screen.getByText('Est. Wait').nextElementSibling).toHaveTextContent(/^~0s$/);
     });
   });
 });

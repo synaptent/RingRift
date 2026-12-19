@@ -22,8 +22,9 @@ export interface GameListProps {
   className?: string;
 }
 
-function formatDate(dateStr: string): string {
+export function formatDate(dateStr: string): string {
   const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
