@@ -778,13 +778,10 @@ class EloSyncManager(DatabaseSyncManager):
 
         pair_a = model_a_col if has_pair else "NULL AS participant_a"
         pair_b = model_b_col if has_pair else "NULL AS participant_b"
-        winner_columns = [name for name in ("winner", "winner_id") if name in columns]
-        where_winner = " OR ".join(f"{name} IS NOT NULL" for name in winner_columns)
         cur.execute(f"""
             SELECT {pair_a}, {pair_b}, {select_expr("winner")}, board_type, num_players,
                    timestamp, {select_expr("participant_ids")}, {select_expr("winner_id")}
             FROM match_history
-            WHERE {where_winner}
             ORDER BY timestamp
         """)
         matches = cur.fetchall()
@@ -792,6 +789,7 @@ class EloSyncManager(DatabaseSyncManager):
         # Initialize ratings storage
         ratings = defaultdict(lambda: {
             "rating": INITIAL_RATING,
+            "peak_rating": INITIAL_RATING,
             "games_played": 0,
             "wins": 0,
             "losses": 0,
@@ -803,22 +801,30 @@ class EloSyncManager(DatabaseSyncManager):
         # new format (participant_ids JSON + winner_id)
         skipped_matches = 0
         for p_a, p_b, winner, board_type, num_players, _ts, participant_ids_json, winner_id in matches:
-            # If old columns are NULL, try to parse from participant_ids JSON
+            # Only the pairwise JSON service schema defines a NULL winner_id
+            # as a draw. A NULL legacy winner may instead mean an unfinished game.
             if (p_a is None or p_b is None) and participant_ids_json:
                 try:
-                    participant_ids = json.loads(participant_ids_json)
-                    if isinstance(participant_ids, list) and len(participant_ids) >= 2:
-                        p_a = participant_ids[0]
-                        p_b = participant_ids[1]
-                except (json.JSONDecodeError, TypeError, IndexError):
-                    pass
+                    pair = json.loads(participant_ids_json)
+                except (ValueError, TypeError):
+                    pair = None
+                if isinstance(pair, list) and len(pair) == 2:
+                    p_a, p_b = pair
+                    if not has_pair and "winner" not in columns and winner_id is None:
+                        winner = "draw"
 
-            # If winner is NULL, try winner_id (newer format)
-            if winner is None and winner_id:
+            if winner is None:
                 winner = winner_id
 
-            # Skip if we still don't have valid participants or winner
-            if not p_a or not p_b or not winner:
+            # Validate before indexing the defaultdict. Otherwise a bad result
+            # manufactures two 1500-rated players with no games.
+            if (
+                not all(isinstance(v, str) and v.strip() for v in (p_a, p_b, board_type))
+                or not isinstance(num_players, int)
+                or num_players < 2
+                or p_a == p_b
+                or winner not in (p_a, p_b, "draw")
+            ):
                 skipped_matches += 1
                 continue
 
@@ -865,40 +871,61 @@ class EloSyncManager(DatabaseSyncManager):
             r_a["games_played"] += 1
             r_b["games_played"] += 1
 
-        if matches and skipped_matches == len(matches):
+            for entry in (r_a, r_b):
+                entry["peak_rating"] = max(entry["peak_rating"], entry["rating"])
+
+        if not ratings:
             logger.warning(
                 f"[EloSync] Ratings NOT recalculated: all {skipped_matches} matches "
                 "skipped - missing participants or winner; ratings left unchanged"
             )
             return False
 
-        # Clear existing ratings
-        cur.execute("DELETE FROM elo_ratings")
+        # Only rebuild configurations represented by non-candidate results.
+        # Candidate scores belong to a single gauntlet, not cumulative Elo.
+        eligible = {key: data for key, data in ratings.items() if not key[2].startswith("candidate_")}
+        skipped_candidates = len(ratings) - len(eligible)
+        if not eligible:
+            logger.warning("[EloSync] No eligible ratings; ratings left unchanged")
+            return False
 
-        # Insert recalculated ratings
-        # Mar 2026: Skip candidate entries — their Elo is per-gauntlet,
-        # not accumulated. Old candidate matches from previous model versions
-        # produce misleading ratings that block promotion of new candidates.
+        destination = {row[1] for row in cur.execute("PRAGMA table_info(elo_ratings)")}
+        keys = ["board_type", "num_players", "participant_id"]
+        fields = ["rating", "games_played", "wins", "losses", "draws", "last_update"]
+        if not destination.issuperset(keys + fields):
+            logger.warning("[EloSync] Unsupported elo_ratings layout; ratings left unchanged")
+            return False
+        fields += [f for f in ("peak_rating", "rating_deviation") if f in destination]
+        names = ", ".join(keys + fields)
+        marks = ", ".join("?" for _ in keys + fields)
+        updates = ", ".join(f"{f}=excluded.{f}" for f in fields)
         now = time.time()
-        skipped_candidates = 0
-        for (board_type, num_players, participant_id), data in ratings.items():
-            if participant_id.startswith("candidate_"):
-                skipped_candidates += 1
-                continue
-            cur.execute("""
-                INSERT OR REPLACE INTO elo_ratings
-                (participant_id, board_type, num_players, rating, games_played,
-                 wins, losses, draws, rating_deviation, last_update)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                participant_id, board_type, num_players,
-                data["rating"], data["games_played"],
-                data["wins"], data["losses"], data["draws"],
-                350.0,  # Initial rating deviation
-                now,
-            ))
-
-        conn.commit()
+        configurations = {key[:2] for key in eligible}
+        cur.execute("SAVEPOINT elo_rebuild")
+        try:
+            # Upsert keeps harness metadata on surviving participants. Prune
+            # stale entries only after all replacement rows have been written.
+            for key, data in eligible.items():
+                values = dict(data, last_update=now, rating_deviation=350.0)
+                cur.execute(
+                    f"INSERT INTO elo_ratings ({names}) VALUES ({marks}) "
+                    f"ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET {updates}",
+                    (*key, *(values[f] for f in fields)),
+                )
+            existing = cur.execute("SELECT board_type, num_players, participant_id FROM elo_ratings")
+            stale = [
+                tuple(row) for row in existing
+                if tuple(row)[:2] in configurations and tuple(row) not in eligible
+            ]
+            cur.executemany(
+                "DELETE FROM elo_ratings WHERE board_type=? AND num_players=? AND participant_id=?",
+                stale,
+            )
+            cur.execute("RELEASE elo_rebuild")
+        except Exception:
+            cur.execute("ROLLBACK TO elo_rebuild")
+            cur.execute("RELEASE elo_rebuild")
+            raise
         logger.info(
             f"Recalculated {len(ratings) - skipped_candidates} ratings from {len(matches)} matches"
             + (f" ({skipped_candidates} candidate entries excluded)" if skipped_candidates else "")

@@ -268,3 +268,67 @@ class TestRowsWithoutParticipants:
         ]
         assert not [s for s in statements if "DELETE" in s]
         assert "Recalculated" not in caplog.text
+
+
+@pytest.mark.parametrize("layout,rows", [
+    ("current", []),
+    ("no_participant_ids", history_rows([("alpha", "beta", None, 1.0)])),
+    ("current", history_rows([("alpha", "beta", "unknown", 1.0)])),
+    ("current", history_rows([("alpha", "alpha", "alpha", 1.0)])),
+    ("current", history_rows([("candidate_a", "candidate_b", "candidate_a", 1.0)])),
+    ("no_pair_columns", [dict(history_rows()[0], participant_ids='["a","b","c"]', winner_id="a")]),
+    ("no_pair_columns", [dict(history_rows()[0], participant_ids='[[],{}]')]),
+])
+def test_no_usable_replacement_preserves_ratings(tmp_path, layout, rows):
+    manager, db = build_manager(tmp_path, layout, rows)
+    result, statements, ratings, _, _ = recalc(manager, db, tmp_path)
+    assert result is False
+    assert_sentinel_untouched(ratings)
+    assert not any("DELETE" in sql for sql in statements)
+
+
+def test_bad_winner_does_not_create_phantom_ratings(tmp_path):
+    rows = history_rows() + history_rows([("ghost", "other", "absent", 4.0)])
+    manager, db = build_manager(tmp_path, "current", rows)
+    result, _, ratings, _, _ = recalc(manager, db, tmp_path)
+    assert result is True
+    assert_expected_ratings(ratings)
+
+
+def test_json_service_draw_and_peak_layout(tmp_path):
+    rows = history_rows() + history_rows([("alpha", "beta", None, 4.0)])
+    manager, db = build_manager(tmp_path, "no_pair_columns", rows)
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE match_history DROP COLUMN winner")
+        conn.execute("ALTER TABLE elo_ratings RENAME COLUMN rating_deviation TO peak_rating")
+        conn.execute("ALTER TABLE elo_ratings ADD COLUMN harness_type TEXT")
+        conn.execute("UPDATE elo_ratings SET participant_id='alpha', harness_type='mcts'")
+    result, _, ratings, _, _ = recalc(manager, db, tmp_path)
+    assert result and ratings["alpha"][1:] == (4, 2, 0, 2)
+    with sqlite3.connect(db) as conn:
+        peak, harness = conn.execute(
+            "SELECT peak_rating, harness_type FROM elo_ratings WHERE participant_id='alpha'"
+        ).fetchone()
+    assert peak > ratings["alpha"][0]
+    assert harness == "mcts"
+
+
+def test_rebuild_rollback_even_if_caller_commits_after_insert_error(tmp_path):
+    manager, db = build_manager(tmp_path, "current", history_rows())
+    with sqlite3.connect(db) as conn:
+        conn.execute("""CREATE TRIGGER reject_beta BEFORE INSERT ON elo_ratings
+            WHEN NEW.participant_id='beta' BEGIN SELECT RAISE(ABORT, 'failed'); END""")
+        with pytest.raises(sqlite3.IntegrityError):
+            manager._recalculate_ratings_from_history_sync(conn)
+        conn.commit()
+        assert conn.execute("SELECT * FROM elo_ratings").fetchall() == [SENTINEL_ROW]
+
+
+def test_rebuild_preserves_unrepresented_configurations(tmp_path):
+    manager, db = build_manager(tmp_path, "current", history_rows())
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE elo_ratings SET board_type='hex8'")
+    result, _, ratings, _, _ = recalc(manager, db, tmp_path)
+    assert result
+    assert ratings.pop("zeta") == (1234.5, 7, 3, 3, 1)
+    assert_expected_ratings(ratings)
