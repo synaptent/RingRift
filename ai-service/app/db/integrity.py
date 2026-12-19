@@ -382,28 +382,30 @@ def get_database_stats(db_path: Path) -> dict[str, Any] | None:
     """
     try:
         conn = sqlite3.connect(str(db_path), timeout=5.0)
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor()
 
-        stats = {
-            "path": str(db_path),
-            "size_mb": db_path.stat().st_size / (1024 * 1024),
-            "tables": {},
-        }
+            stats = {
+                "path": str(db_path),
+                "size_mb": db_path.stat().st_size / (1024 * 1024),
+                "tables": {},
+            }
 
-        # Get list of tables
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        tables = [row[0] for row in cursor.fetchall()]
+            # Get list of tables
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tables = [row[0] for row in cursor.fetchall()]
 
-        for table in tables:
-            try:
-                cursor.execute(f"SELECT COUNT(*) FROM {table}")
-                count = cursor.fetchone()[0]
-                stats["tables"][table] = count
-            except (sqlite3.Error, OSError) as e:
-                stats["tables"][table] = -1  # Error reading table
+            for table in tables:
+                try:
+                    cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                    count = cursor.fetchone()[0]
+                    stats["tables"][table] = count
+                except (sqlite3.Error, OSError) as e:
+                    stats["tables"][table] = -1  # Error reading table
 
-        conn.close()
-        return stats
+            return stats
+        finally:
+            conn.close()
 
     except (sqlite3.Error, OSError) as e:
         return None

@@ -1,6 +1,11 @@
 import express from 'express';
 import request from 'supertest';
-import userRoutes from '../../src/server/routes/user';
+import userRoutes, {
+  DELETED_USER_PREFIX,
+  DELETED_USER_DISPLAY_NAME,
+  isDeletedUserUsername,
+  getDisplayUsername,
+} from '../../src/server/routes/user';
 import authRoutes, { __testResetLoginLockoutState } from '../../src/server/routes/auth';
 import { errorHandler, createError } from '../../src/server/middleware/errorHandler';
 import * as authModule from '../../src/server/middleware/auth';
@@ -155,7 +160,7 @@ describe('User account deletion HTTP route', () => {
 
     // PII anonymisation
     expect(updated.email).toBe(`deleted+${updated.id}@example.invalid`);
-    expect(updated.username).toBe(`DeletedPlayer_${String(updated.id).slice(0, 8)}`);
+    expect(updated.username).toBe(`DeletedPlayer_${String(updated.id).slice(-8)}`);
 
     // Reset/verification tokens cleared
     expect(updated.verificationToken).toBeNull();
@@ -261,4 +266,97 @@ describe('User account deletion HTTP route', () => {
     // No new tokens should be issued.
     expect(mockDb.refreshTokens.length).toBe(0);
   });
+});
+
+describe('DELETE /api/users/me anonymised username', () => {
+  beforeEach(() => {
+    resetPrismaMockDb();
+    __testResetLoginLockoutState();
+    mockDatabaseClient = prismaStub;
+    mockedAuth.authenticate.mockClear();
+  });
+
+  function addUser(id: string) {
+    const now = new Date();
+    mockDb.users.push({
+      id,
+      email: `${id}@example.com`,
+      username: `name-${id}`,
+      passwordHash: 'hashed:Secret123',
+      role: 'USER',
+      rating: 1200,
+      gamesPlayed: 0,
+      gamesWon: 0,
+      emailVerified: true,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+      lastLoginAt: null,
+      tokenVersion: 0,
+      verificationToken: null,
+      verificationTokenExpires: null,
+      passwordResetToken: null,
+      passwordResetExpires: null,
+      deletedAt: null,
+    });
+  }
+
+  async function deleteAs(id: string): Promise<string> {
+    mockedAuth.authenticate.mockImplementationOnce((req, _res, next) => {
+      req.user = { id, email: `${id}@example.com`, username: `name-${id}`, role: 'USER' };
+      next();
+    });
+    await request(createTestApp()).delete('/api/users/me').send({}).expect(200);
+    return mockDb.users.find((u) => u.id === id)!.username;
+  }
+
+  // Two cuid-shaped ids created within the same few milliseconds: same first
+  // eight characters (the timestamp), different random tail.
+  const ID_A = 'cm4x7k2qa0000abcd1234wxyz';
+  const ID_B = 'cm4x7k2qa0001efgh5678mnop';
+
+  it('gives different usernames to ids that share their first eight characters', async () => {
+    expect(ID_A.slice(0, 8)).toBe(ID_B.slice(0, 8));
+    addUser(ID_A);
+    addUser(ID_B);
+
+    const nameA = await deleteAs(ID_A);
+    const nameB = await deleteAs(ID_B);
+
+    expect(nameA).not.toBe(nameB);
+  });
+
+  it('writes DeletedPlayer_ plus the last eight characters of the id', async () => {
+    addUser(ID_A);
+
+    const name = await deleteAs(ID_A);
+
+    expect(name).toBe(`DeletedPlayer_${ID_A.slice(-8)}`);
+    expect(name).toBe('DeletedPlayer_1234wxyz');
+  });
+
+  it('keeps the name recognised by the deleted-user helpers', async () => {
+    addUser(ID_A);
+
+    const name = await deleteAs(ID_A);
+
+    expect(name.startsWith(DELETED_USER_PREFIX)).toBe(true);
+    expect(isDeletedUserUsername(name)).toBe(true);
+    expect(getDisplayUsername(name)).toBe(DELETED_USER_DISPLAY_NAME);
+  });
+
+  it('still yields a non-empty suffix for an id shorter than eight characters', async () => {
+    // Not a real cuid; pins that the whole id is used rather than an empty suffix.
+    addUser('abc');
+
+    const name = await deleteAs('abc');
+
+    expect(name).toBe('DeletedPlayer_abc');
+  });
+
+  // NOTE(owner): eight random base-36 characters can still collide by chance
+  // across a very large number of deleted accounts, and DELETE /api/users/me has
+  // no retry on a unique-constraint error (P2002): it would surface as a 500.
+  // Widening the suffix to the full id would remove the risk; it is kept at
+  // eight characters so the name shape is unchanged.
 });

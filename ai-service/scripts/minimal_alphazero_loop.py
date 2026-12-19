@@ -12,7 +12,7 @@ Usage:
 """
 from __future__ import annotations
 
-import argparse, json, logging, math, os, random, shutil, socket, subprocess
+import argparse, contextlib, json, logging, math, os, random, shutil, socket, subprocess
 import sys, tempfile, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,6 +186,7 @@ def _truncate_jsonl_to(path: Path, keep_count: int) -> None:
         except OSError:
             pass
         return
+    tmp_path: Path | None = None
     try:
         kept: list[str] = []
         with open(path) as f:
@@ -197,10 +198,21 @@ def _truncate_jsonl_to(path: Path, keep_count: int) -> None:
                 except (json.JSONDecodeError, ValueError):
                     break
                 kept.append(line if line.endswith("\n") else line + "\n")
-        with open(path, "w") as f:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w") as f:
             f.writelines(kept)
-    except OSError:
-        pass
+        shutil.copymode(path, tmp_path)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except OSError as exc:
+        logger.warning("could not truncate %s to %d lines: %s", path, keep_count, exc)
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
 
 def _promotion_elo_delta(win_rate: float, num_players: int) -> float:
@@ -220,6 +232,19 @@ def _promotion_elo_delta(win_rate: float, num_players: int) -> float:
     fair_odds = fair_win_rate / (1.0 - fair_win_rate)
     odds = win_rate / (1.0 - win_rate)
     return 400.0 * math.log10(odds / fair_odds)
+
+
+def _has_no_decisive_games(evaluation: Any) -> bool:
+    """True when win counts are recorded and candidate_wins + best_wins == 0."""
+    if not isinstance(evaluation, dict):
+        return False
+    cw = evaluation.get("candidate_wins")
+    bw = evaluation.get("best_wins")
+    if isinstance(cw, bool) or isinstance(bw, bool):
+        return False
+    if not isinstance(cw, int) or not isinstance(bw, int):
+        return False
+    return cw + bw == 0
 
 
 def _extract_metric_win_rate(metric: dict[str, Any]) -> float | None:
@@ -253,6 +278,8 @@ def _recompute_progress_from_metrics(
         promos += 1
         win_rate = _extract_metric_win_rate(metric)
         if win_rate is None:
+            continue
+        if _has_no_decisive_games(metric.get("evaluation")):
             continue
         elo += _promotion_elo_delta(win_rate, num_players)
 
@@ -1452,7 +1479,7 @@ def main() -> None:
         if promoted:
             shutil.copy2(cpath, best)
             promos += 1
-            eg = _promotion_elo_delta(wr, NUM_PLAYERS)
+            eg = 0.0 if _has_no_decisive_games(ev) else _promotion_elo_delta(wr, NUM_PLAYERS)
             elo += eg
             logger.info(f"[5/5] PROMOTED (wr={wr:.1%}, +{eg:.0f} -> ~{elo:.0f} Elo)")
         else:

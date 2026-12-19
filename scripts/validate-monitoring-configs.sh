@@ -43,6 +43,28 @@ ALERTMANAGER_IMAGE="prom/alertmanager:latest"
 # Track validation results
 VALIDATION_ERRORS=0
 
+# Temporary directories created by validators; removed by one EXIT trap so a
+# later validator cannot replace an earlier validator's cleanup.
+TEMP_DIRS=()
+TEMP_DIR=""
+
+cleanup_temp_dirs() {
+    local d
+    for d in "${TEMP_DIRS[@]}"; do
+        rm -rf -- "$d"
+    done
+}
+trap cleanup_temp_dirs EXIT
+
+# Creates a temp dir (registered for cleanup) and stores it in TEMP_DIR.
+# Not used via $(...) because that would lose the registration in a subshell.
+make_temp_dir() {
+    local d
+    d=$(mktemp -d) || return 1
+    TEMP_DIRS+=("$d")
+    TEMP_DIR="$d"
+}
+
 # =============================================================================
 # Utility Functions
 # =============================================================================
@@ -165,8 +187,8 @@ validate_prometheus_config_docker() {
     
     # Create a temporary directory for the config
     local temp_dir
-    temp_dir=$(mktemp -d)
-    trap "rm -rf $temp_dir" EXIT
+    make_temp_dir || return 1
+    temp_dir="$TEMP_DIR"
     
     # Copy config files to temp directory
     cp "$config_file" "$temp_dir/prometheus.yml"
@@ -204,8 +226,8 @@ validate_prometheus_rules_docker() {
     
     # Create temp directory
     local temp_dir
-    temp_dir=$(mktemp -d)
-    trap "rm -rf $temp_dir" EXIT
+    make_temp_dir || return 1
+    temp_dir="$TEMP_DIR"
     
     cp "$rules_file" "$temp_dir/alerts.yml"
     
@@ -233,8 +255,8 @@ validate_alertmanager_config_docker() {
     
     # Create temp directory
     local temp_dir
-    temp_dir=$(mktemp -d)
-    trap "rm -rf $temp_dir" EXIT
+    make_temp_dir || return 1
+    temp_dir="$TEMP_DIR"
     
     cp "$config_file" "$temp_dir/alertmanager.yml"
     

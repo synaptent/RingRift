@@ -124,17 +124,39 @@ describe('useReplayService hooks', () => {
     expect(result.current.data).toEqual(moves);
   });
 
-  it('useAllMoves fetches with high limit based on totalMoves', async () => {
-    const moves = { moves: [] };
+  it('useAllMoves fetches a short game in one request with the server-maximum limit', async () => {
+    const moves = { moves: [], hasMore: false };
     mockService.getMoves.mockResolvedValueOnce(moves);
+    const { wrapper } = createWrapper();
+
+    const { result } = renderHook(() => useAllMoves('g1', 500), { wrapper });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    // limit is max(totalMoves, 1000) = 1000 for games of up to 1000 moves
+    expect(mockService.getMoves).toHaveBeenCalledTimes(1);
+    expect(mockService.getMoves).toHaveBeenCalledWith('g1', 0, undefined, 1000);
+    expect(result.current.data).toEqual(moves);
+  });
+
+  it('useAllMoves pages a game longer than 1000 moves without exceeding the server limit', async () => {
+    const page = (from: number, n: number, hasMore: boolean) => ({
+      moves: Array.from({ length: n }, (_, i) => ({ moveNumber: from + i })),
+      hasMore,
+    });
+    mockService.getMoves
+      .mockResolvedValueOnce(page(0, 1000, true))
+      .mockResolvedValueOnce(page(1000, 500, false));
     const { wrapper } = createWrapper();
 
     const { result } = renderHook(() => useAllMoves('g1', 1500), { wrapper });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    // limit should be Math.max(totalMoves, 1000), so 1500 here
-    expect(mockService.getMoves).toHaveBeenCalledWith('g1', 0, undefined, 1500);
-    expect(result.current.data).toEqual(moves);
+    expect(mockService.getMoves.mock.calls).toEqual([
+      ['g1', 0, undefined, 1000],
+      ['g1', 1000, undefined, 1000],
+    ]);
+    expect(result.current.data?.moves).toHaveLength(1500);
+    expect(result.current.data?.hasMore).toBe(false);
   });
 
   it('useChoices calls getChoices with gameId and moveNumber', async () => {

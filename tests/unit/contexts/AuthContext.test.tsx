@@ -162,9 +162,13 @@ describe('AuthContext', () => {
       expect(mockAuthApi.getProfile).toHaveBeenCalledTimes(1);
     });
 
-    it('clears invalid token when profile fetch fails', async () => {
+    it('clears invalid token when profile fetch is rejected with 401', async () => {
       localStorageMock['token'] = 'invalid-token';
-      mockAuthApi.getProfile.mockRejectedValue(new Error('Unauthorized'));
+      // Only a 401 reply means the credentials were rejected; since 9e4062de3 any
+      // other start-up failure keeps the token (see AuthContext.startup.test.tsx).
+      mockAuthApi.getProfile.mockRejectedValue(
+        Object.assign(new Error('Unauthorized'), { response: { status: 401 } })
+      );
 
       render(
         <AuthProvider>

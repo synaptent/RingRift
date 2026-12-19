@@ -7,7 +7,12 @@
  */
 
 import { Request, Response } from 'express';
+import express, { Router } from 'express';
+import request from 'supertest';
 import { AuthenticatedRequest } from '../../src/server/middleware/auth';
+import { errorHandler } from '../../src/server/middleware/errorHandler';
+import { registerUserGamesRoute } from '../../src/server/routes/game/userGamesRoute';
+import { useLoopbackApp } from '../helpers/loopbackApp';
 
 // Mock database client
 const mockFindUnique = jest.fn();
@@ -15,6 +20,10 @@ const mockFindMany = jest.fn();
 const mockCount = jest.fn();
 
 jest.mock('../../src/server/database/connection', () => ({
+  withQueryTimeoutStrict: async (promise: Promise<unknown>) => ({
+    success: true,
+    data: await promise,
+  }),
   getDatabaseClient: () => ({
     game: {
       findUnique: mockFindUnique,
@@ -39,12 +48,19 @@ jest.mock('../../src/server/utils/logger', () => ({
     info: jest.fn(),
     error: jest.fn(),
   },
+  // Used by the real errorHandler that the user-games tests mount.
+  getRequestContext: jest.fn(() => ({})),
+  withRequestContext: jest.fn((_req: unknown, meta: unknown) => meta),
 }));
 
 // Mock rate limiter
 jest.mock('../../src/server/middleware/rateLimiter', () => ({
   consumeRateLimit: jest.fn().mockResolvedValue({ allowed: true }),
   adaptiveRateLimiter: jest.fn(() => (_req: Request, _res: Response, next: () => void) => next()),
+  // Imported by routes/user, which the user-games route pulls in for getDisplayUsername.
+  dataExportRateLimiter: (_req: Request, _res: Response, next: () => void) => next(),
+  userRatingRateLimiter: (_req: Request, _res: Response, next: () => void) => next(),
+  userSearchRateLimiter: (_req: Request, _res: Response, next: () => void) => next(),
 }));
 
 // Sample test data
@@ -118,6 +134,24 @@ const mockGameWithCount = {
   _count: { moves: 2 },
   winner: null,
 };
+
+// The real user-games route on a small app; the caller is whoever `viewerId` names.
+const viewerId = '550e8400-e29b-41d4-a716-446655440001';
+const otherUserId = '550e8400-e29b-41d4-a716-446655440002';
+const createUserGamesApp = useLoopbackApp(() => {
+  const app = express();
+  app.use((req, _res, next) => {
+    (req as AuthenticatedRequest).user = { id: viewerId } as AuthenticatedRequest['user'];
+    next();
+  });
+  const router = Router();
+  registerUserGamesRoute(router);
+  app.use('/api/games', router);
+  app.use(errorHandler);
+  return app;
+});
+const getUserGames = (userId: string, query = '') =>
+  request(createUserGamesApp()).get(`/api/games/user/${userId}${query}`);
 
 describe('Game History API Routes', () => {
   beforeEach(() => {
@@ -269,29 +303,121 @@ describe('Game History API Routes', () => {
     });
 
     it('should respect limit and offset parameters', async () => {
-      const limit = 5;
-      const offset = 10;
-      const total = 25;
-
       mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(total);
+      mockCount.mockResolvedValue(25);
 
-      const expectedPagination = {
-        total,
-        limit,
-        offset,
-        hasMore: offset + limit < total, // true: 15 < 25
-      };
+      const res = await getUserGames(viewerId, '?limit=5&offset=10').expect(200);
 
-      expect(expectedPagination.hasMore).toBe(true);
+      expect(mockFindMany.mock.calls[0][0]).toMatchObject({ take: 5, skip: 10 });
+      expect(res.body.data.pagination).toEqual({ total: 25, limit: 5, offset: 10, hasMore: true });
     });
 
     it('should filter by status when provided', async () => {
       mockFindMany.mockResolvedValue([]);
       mockCount.mockResolvedValue(0);
 
-      // The route should include status in the WHERE clause
-      // when status query param is provided
+      await getUserGames(viewerId, '?status=completed').expect(200);
+
+      expect(mockFindMany.mock.calls[0][0].where).toMatchObject({ status: 'completed' });
+      expect(mockCount.mock.calls[0][0].where).toMatchObject({ status: 'completed' });
+    });
+
+    describe('pagination and filter parsing (real route)', () => {
+      beforeEach(() => {
+        mockFindMany.mockResolvedValue([]);
+        mockCount.mockResolvedValue(25);
+      });
+
+      it('defaults to take 10, skip 0', async () => {
+        const res = await getUserGames(viewerId).expect(200);
+        expect(mockFindMany.mock.calls[0][0]).toMatchObject({ take: 10, skip: 0 });
+        expect(res.body.data.pagination).toEqual({
+          total: 25,
+          limit: 10,
+          offset: 0,
+          hasMore: true,
+        });
+      });
+
+      it('reports hasMore false on the last page', async () => {
+        const res = await getUserGames(viewerId, '?limit=5&offset=20').expect(200);
+        expect(res.body.data.pagination).toEqual({
+          total: 25,
+          limit: 5,
+          offset: 20,
+          hasMore: false,
+        });
+      });
+
+      it.each([
+        ['0', 10], // parseInt('0') is falsy, so it falls back to the default
+        ['-3', 1],
+        ['1000', 100],
+        ['abc', 10],
+        ['5abc', 5], // lenient parse, not an error
+      ])('limit=%s gives take %i', async (raw, expected) => {
+        const res = await getUserGames(viewerId, `?limit=${raw}`).expect(200);
+        expect(mockFindMany.mock.calls[0][0].take).toBe(expected);
+        expect(res.body.data.pagination.limit).toBe(expected);
+      });
+
+      it.each([
+        ['-5', 0],
+        ['abc', 0],
+        ['7xyz', 7], // lenient parse, not an error
+      ])('offset=%s gives skip %i', async (raw, expected) => {
+        const res = await getUserGames(viewerId, `?offset=${raw}`).expect(200);
+        expect(mockFindMany.mock.calls[0][0].skip).toBe(expected);
+        expect(res.body.data.pagination.offset).toBe(expected);
+      });
+
+      it('clamps a huge offset to the 32-bit maximum instead of passing it to the database', async () => {
+        const res = await getUserGames(viewerId, '?offset=3000000000').expect(200);
+        expect(mockFindMany.mock.calls[0][0].skip).toBe(2147483647);
+        expect(res.body.data.pagination).toMatchObject({ offset: 2147483647, hasMore: false });
+      });
+
+      it('passes the largest 32-bit offset through unchanged', async () => {
+        await getUserGames(viewerId, '?offset=2147483647').expect(200);
+        expect(mockFindMany.mock.calls[0][0].skip).toBe(2147483647);
+      });
+
+      it('rejects an unknown status with 400 and queries nothing', async () => {
+        const res = await getUserGames(viewerId, '?status=bogus').expect(400);
+        expect(res.body.success).toBe(false);
+        // The route's own INVALID_STATUS_PARAMETER code is mapped in LegacyCodeMapping.
+        expect(res.body.error.code).toBe('VALIDATION_INVALID_QUERY_PARAMS');
+        expect(res.body.error.message).toMatch(/Invalid status parameter/);
+        expect(mockFindMany).not.toHaveBeenCalled();
+        expect(mockCount).not.toHaveBeenCalled();
+      });
+
+      it('omits status from the where clause when not given', async () => {
+        await getUserGames(viewerId).expect(200);
+        expect(mockFindMany.mock.calls[0][0].where).not.toHaveProperty('status');
+        expect(mockCount.mock.calls[0][0].where).not.toHaveProperty('status');
+      });
+
+      it('limits another user’s list to games that allow spectators, in both queries', async () => {
+        await getUserGames(otherUserId).expect(200);
+        for (const query of [mockFindMany, mockCount])
+          expect(query.mock.calls[0][0].where).toMatchObject({ allowSpectators: true });
+      });
+
+      it('does not add the spectators condition when viewing your own games', async () => {
+        await getUserGames(viewerId).expect(200);
+        for (const query of [mockFindMany, mockCount])
+          expect(query.mock.calls[0][0].where).not.toHaveProperty('allowSpectators');
+      });
+
+      it('rejects an invalid user id with 400 and queries nothing', async () => {
+        const res = await getUserGames('not-an-id').expect(400);
+        // INVALID_USER_ID is mapped in LegacyCodeMapping.
+        expect(res.body.error.code).toBe('VALIDATION_INVALID_ID');
+        expect(res.body.error.message).toBe('Invalid user ID format');
+        expect(mockFindMany).not.toHaveBeenCalled();
+        expect(mockCount).not.toHaveBeenCalled();
+      });
     });
 
     it('should return empty list when user has no games', async () => {

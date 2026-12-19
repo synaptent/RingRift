@@ -11,6 +11,7 @@
 
 import { useQuery, useMutation, useQueryClient, UseQueryResult } from '@tanstack/react-query';
 import { getReplayService } from '../services/ReplayService';
+import { fetchAllReplayMoves, REPLAY_MOVES_MAX_PAGE_SIZE } from './replayMovesPaging';
 import type {
   ReplayGameListResponse,
   ReplayGameMetadata,
@@ -162,8 +163,10 @@ export function useAllMoves(
     queryFn: async () => {
       if (!gameId) throw new Error('No game ID');
 
-      // Fetch all moves in one request (use high limit)
-      return service.getMoves(gameId, 0, undefined, Math.max(totalMoves, 1000));
+      // Fetch all moves in server-sized pages (the server caps `limit` at 1000)
+      return fetchAllReplayMoves(service, gameId, totalMoves, {
+        minLimit: REPLAY_MOVES_MAX_PAGE_SIZE,
+      });
     },
     enabled: enabled && gameId !== null && totalMoves > 0,
     staleTime: Infinity,

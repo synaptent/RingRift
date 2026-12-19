@@ -36,16 +36,13 @@ export default function LoginPage() {
       const errorCode = extractErrorCode(error);
       const serverMessage = extractErrorMessage(error, '');
 
-      // Map error codes to user-friendly messages
+      // Map error codes to user-friendly messages. Keys are the codes the server
+      // sends on the wire (legacy names are rewritten by ApiError's constructor).
       const errorMessages: Record<string, string> = {
         AUTH_INVALID_CREDENTIALS: 'Invalid email or password. Please try again.',
-        INVALID_CREDENTIALS: 'Invalid email or password. Please try again.',
         AUTH_ACCOUNT_DEACTIVATED: 'Your account has been deactivated. Please contact support.',
-        AUTH_EMAIL_NOT_VERIFIED: 'Please verify your email address before logging in.',
-        AUTH_ACCOUNT_LOCKED:
+        AUTH_LOGIN_LOCKED_OUT:
           'Your account has been temporarily locked due to too many failed login attempts. Please try again later.',
-        AUTH_USER_NOT_FOUND: 'No account found with this email address.',
-        RATE_LIMIT_EXCEEDED: 'Too many login attempts. Please wait a few minutes and try again.',
       };
 
       // Use mapped message if available, otherwise use server message, otherwise use default

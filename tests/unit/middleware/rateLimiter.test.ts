@@ -20,6 +20,10 @@ import {
   __testResetRateLimiters,
   rateLimiter,
   adaptiveRateLimiter,
+  dataExportRateLimiter,
+  clientErrorsRateLimiter,
+  sandboxAiRateLimiter,
+  shouldBypassRateLimit,
 } from '../../../src/server/middleware/rateLimiter';
 
 // Mock dependencies
@@ -554,5 +558,124 @@ describe('createRateLimiter - Limiter Not Available', () => {
     await rateLimiter(mockReq as Request, mockRes as Response, mockNext);
 
     expect(mockNext).toHaveBeenCalled();
+  });
+});
+
+describe('Rate limiter IP key normalisation and bypass token', () => {
+  const makeRes = () => {
+    const headers: Record<string, string> = {};
+    const res = {
+      set: jest.fn((k: string, v: string) => {
+        headers[k] = v;
+        return res;
+      }),
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+    } as unknown as Response;
+    return { res, headers };
+  };
+
+  const run = async (
+    limiter: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
+    req: Record<string, unknown>
+  ) => {
+    const { res, headers } = makeRes();
+    const next = jest.fn();
+    await limiter({ path: '/api/test', headers: {}, ...req } as unknown as Request, res, next);
+    return { next, headers, res };
+  };
+
+  beforeEach(() => {
+    initializeMemoryRateLimiters();
+    __testResetRateLimiters();
+  });
+
+  const limiters: Array<[string, typeof clientErrorsRateLimiter]> = [
+    ['clientErrors', clientErrorsRateLimiter],
+    ['sandboxAi', sandboxAiRateLimiter],
+    ['dataExport', dataExportRateLimiter],
+  ];
+
+  describe.each(limiters)('%s limiter', (_name, limiter) => {
+    it('shares one bucket for ::ffff:1.2.3.4 and 1.2.3.4', async () => {
+      const first = await run(limiter, { ip: '::ffff:1.2.3.4' });
+      const second = await run(limiter, { ip: '1.2.3.4' });
+      expect(first.next).toHaveBeenCalled();
+      const remainingFirst = Number(first.headers['X-RateLimit-Remaining']);
+      const remainingSecond = Number(second.headers['X-RateLimit-Remaining']);
+      expect(remainingSecond).toBe(Math.max(remainingFirst - 1, 0));
+    });
+
+    it('shares one bucket for ::1 and 127.0.0.1', async () => {
+      const first = await run(limiter, { ip: '::1' });
+      const second = await run(limiter, { ip: '127.0.0.1' });
+      const remainingFirst = Number(first.headers['X-RateLimit-Remaining']);
+      const remainingSecond = Number(second.headers['X-RateLimit-Remaining']);
+      expect(remainingSecond).toBe(Math.max(remainingFirst - 1, 0));
+    });
+  });
+
+  it('rejects the second spelling of the same IP on the 1-point dataExport limiter', async () => {
+    const first = await run(dataExportRateLimiter, { ip: '::ffff:5.6.7.8' });
+    const second = await run(dataExportRateLimiter, { ip: '5.6.7.8' });
+    expect(first.next).toHaveBeenCalled();
+    expect(second.next).not.toHaveBeenCalled();
+    expect(second.res.status).toHaveBeenCalledWith(429);
+  });
+
+  it('keeps authenticated keys on the user id regardless of IP (dataExport)', async () => {
+    const first = await run(dataExportRateLimiter, { ip: '10.0.0.1', user: { id: 'user-42' } });
+    const second = await run(dataExportRateLimiter, { ip: '10.0.0.2', user: { id: 'user-42' } });
+    expect(first.next).toHaveBeenCalled();
+    expect(second.next).not.toHaveBeenCalled();
+    expect(second.res.status).toHaveBeenCalledWith(429);
+  });
+
+  describe('bypass token', () => {
+    const TOKEN = 'correct-horse-battery';
+    const saved = {
+      enabled: process.env.RATE_LIMIT_BYPASS_ENABLED,
+      token: process.env.RATE_LIMIT_BYPASS_TOKEN,
+    };
+
+    beforeEach(() => {
+      process.env.RATE_LIMIT_BYPASS_ENABLED = 'true';
+      process.env.RATE_LIMIT_BYPASS_TOKEN = TOKEN;
+    });
+
+    afterEach(() => {
+      if (saved.enabled === undefined) delete process.env.RATE_LIMIT_BYPASS_ENABLED;
+      else process.env.RATE_LIMIT_BYPASS_ENABLED = saved.enabled;
+      if (saved.token === undefined) delete process.env.RATE_LIMIT_BYPASS_TOKEN;
+      else process.env.RATE_LIMIT_BYPASS_TOKEN = saved.token;
+    });
+
+    const bypass = (header: unknown) => {
+      const headers: Record<string, unknown> = {};
+      if (header !== undefined) headers['x-ratelimit-bypass-token'] = header;
+      return shouldBypassRateLimit(
+        { ip: '9.9.9.9', path: '/x', headers } as unknown as Request,
+        false
+      );
+    };
+
+    it('bypasses with the right token', () => {
+      expect(bypass(TOKEN)).toBe(true);
+    });
+
+    it('rejects a wrong token of the same length', () => {
+      expect(bypass('correct-horse-batterz')).toBe(false);
+    });
+
+    it('rejects a wrong token of a different length', () => {
+      expect(bypass('short')).toBe(false);
+      expect(bypass(TOKEN + 'x')).toBe(false);
+    });
+
+    it('rejects empty, missing and array-valued headers without throwing', () => {
+      expect(bypass('')).toBe(false);
+      expect(bypass(undefined)).toBe(false);
+      expect(bypass([TOKEN, TOKEN])).toBe(false);
+    });
   });
 });

@@ -1,0 +1,846 @@
+/**
+ * Unit tests for useLobbyGames.
+ *
+ * Only the edges are mocked: the game API, socket.io-client, the socket
+ * session binder and the socket base URL. The hook itself is real.
+ *
+ * @jest-environment jsdom
+ */
+
+import { act, renderHook } from '@testing-library/react';
+import { io } from 'socket.io-client';
+import type { Game } from '../../src/shared/types/game';
+import { gameApi, type GameSummary, type UserGamesResponse } from '../../src/client/services/api';
+import { bindSocketSession } from '../../src/client/services/socketSession';
+import { useLobbyGames } from '../../src/client/hooks/useLobbyGames';
+
+jest.mock('../../src/client/services/api', () => ({
+  gameApi: {
+    getAvailableGames: jest.fn(),
+    getGames: jest.fn(),
+    getUserGames: jest.fn(),
+    getGame: jest.fn(),
+  },
+}));
+jest.mock('socket.io-client', () => ({ io: jest.fn() }));
+jest.mock('../../src/client/services/socketSession', () => ({ bindSocketSession: jest.fn() }));
+jest.mock('../../src/client/utils/socketBaseUrl', () => ({
+  getSocketBaseUrl: () => 'http://lobby.test',
+}));
+
+const mockAvailable = jest.mocked(gameApi.getAvailableGames);
+const mockOwn = jest.mocked(gameApi.getGames);
+const mockActive = jest.mocked(gameApi.getUserGames);
+const mockGetGame = jest.mocked(gameApi.getGame);
+const mockIo = jest.mocked(io);
+const mockBind = jest.mocked(bindSocketSession);
+
+class FakeSocket {
+  handlers = new Map<string, (...args: unknown[]) => void>();
+  on = jest.fn((event: string, handler: (...args: unknown[]) => void) => {
+    this.handlers.set(event, handler);
+    return this;
+  });
+  emit = jest.fn();
+  disconnect = jest.fn();
+  fire(event: string, ...args: unknown[]) {
+    const handler = this.handlers.get(event);
+    if (!handler) throw new Error(`no handler registered for ${event}`);
+    handler(...args);
+  }
+}
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+// The hook never reads gameState, so the fixtures carry an empty one. The cast
+// is needed because a real GameState has many required fields.
+function makeGame(id: string, over: Partial<Game> = {}): Game {
+  return {
+    id,
+    boardType: 'square8',
+    maxPlayers: 2,
+    timeControl: { initialTime: 600, increment: 0, type: 'rapid' },
+    isRated: false,
+    allowSpectators: true,
+    status: 'waiting',
+    gameState: {} as Game['gameState'],
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    ...over,
+  };
+}
+
+function makeSummary(id: string, status: GameSummary['status']): GameSummary {
+  return {
+    id,
+    boardType: 'square8',
+    status,
+    playerCount: 1,
+    maxPlayers: 2,
+    createdAt: '2026-01-01T00:00:00Z',
+    moveCount: 0,
+  };
+}
+
+const listOf = (games: Game[]) => ({ games });
+const pageOf = (games: Game[]) => ({ games, total: games.length, page: 1, totalPages: 1 });
+const summariesOf = (games: GameSummary[]): UserGamesResponse => ({
+  games,
+  pagination: { total: games.length, limit: 20, offset: 0, hasMore: false },
+});
+const view = (games: Game[]) => games.map((g) => `${g.id}:${g.boardType}`);
+const ids = (games: { id: string }[]) => games.map((g) => g.id);
+
+const flush = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+async function settle<T>(request: Deferred<T>, value: T) {
+  await act(async () => {
+    request.resolve(value);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function fail<T>(request: Deferred<T>, reason: unknown) {
+  await act(async () => {
+    request.reject(reason);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function mount(userId = 'u1') {
+  const view = renderHook(({ id }) => useLobbyGames(id), { initialProps: { id: userId } });
+  await flush();
+  return view;
+}
+
+let sockets: FakeSocket[];
+let stopSession: jest.Mock;
+let errorSpy: jest.SpyInstance;
+let errorCalls: unknown[][];
+let savedToken: string | null;
+
+const socket = (index = 0) => {
+  const found = sockets[index];
+  if (!found) throw new Error(`socket ${index} was not created`);
+  return found;
+};
+
+beforeEach(() => {
+  savedToken = localStorage.getItem('token');
+  localStorage.setItem('token', 'tok');
+  sockets = [];
+  stopSession = jest.fn();
+  errorCalls = [];
+  errorSpy = jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    errorCalls.push(args);
+  });
+  mockAvailable.mockResolvedValue(listOf([]));
+  mockOwn.mockResolvedValue(pageOf([]));
+  mockActive.mockResolvedValue(summariesOf([]));
+  mockGetGame.mockRejectedValue(new Error('unexpected getGame'));
+  // The cast is needed because FakeSocket implements only what the hook uses.
+  mockIo.mockImplementation(() => {
+    const created = new FakeSocket();
+    sockets.push(created);
+    return created as unknown as ReturnType<typeof io>;
+  });
+  mockBind.mockImplementation(() => stopSession);
+});
+
+afterEach(() => {
+  // console.error calls are recorded in errorCalls by the spy's implementation, not read from
+  // errorSpy.mock.calls: tests/setup-core.ts:100-102 registers a global afterEach that calls
+  // jest.clearAllMocks(). In a scratch copy of this file with a console.error('planted') call
+  // added to a test, the earlier assertion on errorSpy.mock.calls here did not fail.
+  // Tests that expect console output assert it and then empty errorCalls.
+  try {
+    expect(errorCalls).toEqual([]);
+  } finally {
+    errorSpy.mockRestore();
+    if (savedToken === null) localStorage.removeItem('token');
+    else localStorage.setItem('token', savedToken);
+  }
+});
+
+describe('useLobbyGames initial load', () => {
+  it('requests the three lists with literal arguments and ends loading', async () => {
+    const view = renderHook(() => useLobbyGames('u1'));
+    expect(view.result.current.isLoadingGames).toBe(true);
+    await flush();
+
+    expect(mockAvailable.mock.calls).toEqual([[]]);
+    expect(mockOwn.mock.calls).toEqual([[{ status: 'waiting' }]]);
+    expect(mockActive.mock.calls).toEqual([['u1', { status: 'active', limit: 20 }]]);
+    expect(view.result.current.isLoadingGames).toBe(false);
+  });
+
+  it('lists public games first, then own rooms, and the own copy wins for a shared id', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A'), makeGame('B')]));
+    mockOwn.mockResolvedValue(pageOf([makeGame('B', { boardType: 'hex8' }), makeGame('C')]));
+    const { result } = await mount();
+
+    expect(view(result.current.availableGames)).toEqual(['A:square8', 'B:hex8', 'C:square8']);
+  });
+
+  it('keeps only active entries in the active list', async () => {
+    mockActive.mockResolvedValue(
+      summariesOf([
+        makeSummary('S1', 'active'),
+        makeSummary('S2', 'finished'),
+        makeSummary('S3', 'waiting'),
+        makeSummary('S4', 'active'),
+      ])
+    );
+    const { result } = await mount();
+
+    expect(ids(result.current.activeGames)).toEqual(['S1', 'S4']);
+  });
+
+  it('makes only the public request when there is no user id', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    const { result } = await mount('');
+
+    expect(mockAvailable.mock.calls).toEqual([[]]);
+    expect(mockOwn.mock.calls).toEqual([]);
+    expect(mockActive.mock.calls).toEqual([]);
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+    expect(result.current.activeGames).toEqual([]);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+});
+
+describe('useLobbyGames a request fails alone', () => {
+  it('logs a failed public request, still fills own and active lists, and ends loading', async () => {
+    const reason = new Error('public down');
+    mockAvailable.mockRejectedValue(reason);
+    mockOwn.mockResolvedValue(pageOf([makeGame('C')]));
+    mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
+    const { result } = await mount();
+
+    expect(errorCalls).toEqual([['Failed to fetch games:', reason]]);
+    errorCalls.length = 0;
+    expect(ids(result.current.availableGames)).toEqual(['C']);
+    expect(ids(result.current.activeGames)).toEqual(['S1']);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('logs a failed own-rooms request, still fills public and active lists, and ends loading', async () => {
+    const reason = new Error('own down');
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    mockOwn.mockRejectedValue(reason);
+    mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
+    const { result } = await mount();
+
+    expect(errorCalls).toEqual([['Failed to fetch games:', reason]]);
+    errorCalls.length = 0;
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+    expect(ids(result.current.activeGames)).toEqual(['S1']);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('logs a failed active-games request on the first load, still fills the rooms, and ends loading', async () => {
+    const reason = new Error('active down');
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    mockOwn.mockResolvedValue(pageOf([makeGame('C')]));
+    mockActive.mockRejectedValue(reason);
+    const { result } = await mount();
+
+    expect(errorCalls).toEqual([['Failed to fetch active games:', reason]]);
+    errorCalls.length = 0;
+    expect(ids(result.current.availableGames)).toEqual(['A', 'C']);
+    expect(result.current.activeGames).toEqual([]);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('keeps the previous active games when a later active-games request fails', async () => {
+    mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
+    const { result } = await mount();
+    expect(ids(result.current.activeGames)).toEqual(['S1']);
+
+    const reason = new Error('active down');
+    mockActive.mockRejectedValue(reason);
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+
+    expect(errorCalls).toEqual([['Failed to fetch active games:', reason]]);
+    errorCalls.length = 0;
+    expect(ids(result.current.activeGames)).toEqual(['S1']);
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+  });
+
+  // NOTE(owner): src/client/hooks/useLobbyGames.ts:65-68 builds the new list from the
+  // fetched games plus only those previous entries that a live event changed. This
+  // test shows that a failed public request on a later refresh drops the previously
+  // listed public game 'A' while the own room 'C' stays. Whether that is intended
+  // is not established.
+  it('drops previously listed public games when a later public request fails', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    mockOwn.mockResolvedValue(pageOf([makeGame('C')]));
+    const { result } = await mount();
+    expect(ids(result.current.availableGames)).toEqual(['A', 'C']);
+
+    const reason = new Error('public down');
+    mockAvailable.mockRejectedValue(reason);
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+
+    expect(errorCalls).toEqual([['Failed to fetch games:', reason]]);
+    errorCalls.length = 0;
+    expect(ids(result.current.availableGames)).toEqual(['C']);
+  });
+});
+
+describe('useLobbyGames socket connection', () => {
+  it('creates no socket without a token', async () => {
+    localStorage.removeItem('token');
+    await mount();
+
+    expect(mockIo.mock.calls).toEqual([]);
+    expect(mockBind.mock.calls).toEqual([]);
+  });
+
+  it('creates one socket with the base URL, transports and the token', async () => {
+    await mount();
+
+    expect(mockIo.mock.calls).toEqual([
+      ['http://lobby.test', { transports: ['websocket', 'polling'], auth: { token: 'tok' } }],
+    ]);
+    expect(mockBind).toHaveBeenCalledTimes(1);
+    expect(mockBind.mock.calls[0]?.[0]).toBe(socket());
+  });
+
+  it('logs socket session errors with the lobby prefix', async () => {
+    await mount();
+    const fail = mockBind.mock.calls[0]?.[1];
+    const reason = new Error('session lost');
+    fail?.(reason);
+
+    expect(errorCalls).toEqual([['Lobby socket error:', reason]]);
+    errorCalls.length = 0;
+  });
+
+  it('subscribes on connect without an extra refresh the first time', async () => {
+    await mount();
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+
+    await act(async () => socket().fire('connect'));
+
+    expect(socket().emit.mock.calls).toEqual([['lobby:subscribe']]);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+  });
+
+  it('subscribes and refreshes again on a reconnect', async () => {
+    await mount();
+    await act(async () => socket().fire('connect'));
+    mockAvailable.mockResolvedValue(listOf([makeGame('R')]));
+    await act(async () => socket().fire('connect'));
+    await flush();
+
+    expect(socket().emit.mock.calls).toEqual([['lobby:subscribe'], ['lobby:subscribe']]);
+    expect(mockAvailable).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('useLobbyGames live events', () => {
+  async function loaded() {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A'), makeGame('B')]));
+    const mounted = await mount();
+    expect(ids(mounted.result.current.availableGames)).toEqual(['A', 'B']);
+    return mounted;
+  }
+
+  it('adds a created waiting game at the front', async () => {
+    const { result } = await loaded();
+    act(() => socket().fire('lobby:game_created', makeGame('N')));
+
+    expect(ids(result.current.availableGames)).toEqual(['N', 'A', 'B']);
+  });
+
+  it('replaces an existing entry with a created game of the same id and moves it to the front', async () => {
+    const { result } = await loaded();
+    act(() => socket().fire('lobby:game_created', makeGame('B', { boardType: 'hex8' })));
+
+    expect(view(result.current.availableGames)).toEqual(['B:hex8', 'A:square8']);
+  });
+
+  it('removes an existing entry when its created game is no longer waiting', async () => {
+    const { result } = await loaded();
+    act(() => socket().fire('lobby:game_created', makeGame('B', { status: 'active' })));
+
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+  });
+
+  it('does not add a created game that is not waiting', async () => {
+    const { result } = await loaded();
+    act(() => socket().fire('lobby:game_created', makeGame('N', { status: 'active' })));
+
+    expect(ids(result.current.availableGames)).toEqual(['A', 'B']);
+  });
+
+  it('removes a started game by id', async () => {
+    const { result } = await loaded();
+    act(() =>
+      socket().fire('lobby:game_started', {
+        gameId: 'A',
+        status: 'active',
+        startedAt: undefined,
+        playerCount: 2,
+      })
+    );
+
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+  });
+
+  it('removes a cancelled game by id', async () => {
+    const { result } = await loaded();
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'B' }));
+
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+  });
+
+  it('refreshes the lists when the player own games change', async () => {
+    const { result } = await loaded();
+    mockAvailable.mockResolvedValue(listOf([makeGame('Z')]));
+    await act(async () => socket().fire('lobby:my_games_changed'));
+    await flush();
+
+    expect(mockAvailable).toHaveBeenCalledTimes(2);
+    expect(ids(result.current.availableGames)).toEqual(['Z']);
+  });
+
+  it('looks up a joined game and replaces the entry with the returned copy', async () => {
+    const { result } = await loaded();
+    mockGetGame.mockResolvedValue(makeGame('B', { boardType: 'hex8' }));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
+    await flush();
+
+    expect(mockGetGame.mock.calls).toEqual([['B']]);
+    expect(view(result.current.availableGames)).toEqual(['B:hex8', 'A:square8']);
+  });
+
+  it('removes a joined game when the lookup is rejected', async () => {
+    const { result } = await loaded();
+    mockGetGame.mockRejectedValue(new Error('gone'));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
+    await flush();
+
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+  });
+
+  // NOTE(owner): src/client/hooks/useLobbyGames.ts:80-81 handles a rejected lookup by
+  // removing the room without logging. The afterEach of this file asserts that
+  // nothing reached console.error in the test above.
+
+  it('removes a joined game when the lookup returns a game with a different id', async () => {
+    const { result } = await loaded();
+    mockGetGame.mockResolvedValue(makeGame('OTHER'));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
+    await flush();
+
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+  });
+
+  it('removes a joined game when the lookup returns a game that is no longer waiting', async () => {
+    const { result } = await loaded();
+    mockGetGame.mockResolvedValue(makeGame('B', { status: 'active' }));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
+    await flush();
+
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+  });
+});
+
+describe('useLobbyGames races', () => {
+  type Available = { games: Game[] };
+
+  it('keeps a game created while the list was loading when the list lacks it', async () => {
+    const list = deferred<Available>();
+    mockAvailable.mockReturnValueOnce(list.promise);
+    const { result } = await mount();
+    act(() => socket().fire('lobby:game_created', makeGame('N')));
+    await settle(list, listOf([makeGame('A')]));
+
+    expect(ids(result.current.availableGames)).toEqual(['N', 'A']);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('keeps the live copy of a created game when the list returns an older copy', async () => {
+    const list = deferred<Available>();
+    mockAvailable.mockReturnValueOnce(list.promise);
+    const { result } = await mount();
+    act(() => socket().fire('lobby:game_created', makeGame('N', { boardType: 'hex8' })));
+    await settle(list, listOf([makeGame('N', { boardType: 'square19' }), makeGame('A')]));
+
+    expect(view(result.current.availableGames)).toEqual(['N:hex8', 'A:square8']);
+  });
+
+  it('keeps a game removed when the list returns it after a cancellation', async () => {
+    const list = deferred<Available>();
+    mockAvailable.mockReturnValueOnce(list.promise);
+    const { result } = await mount();
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'A' }));
+    await settle(list, listOf([makeGame('A'), makeGame('B')]));
+
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+  });
+
+  it('keeps a game removed when the own-rooms list returns it after a start event', async () => {
+    const own = deferred<ReturnType<typeof pageOf>>();
+    mockOwn.mockReturnValueOnce(own.promise);
+    const { result } = await mount();
+    act(() =>
+      socket().fire('lobby:game_started', {
+        gameId: 'C',
+        status: 'active',
+        startedAt: undefined,
+        playerCount: 2,
+      })
+    );
+    await settle(own, pageOf([makeGame('C'), makeGame('D')]));
+
+    expect(ids(result.current.availableGames)).toEqual(['D']);
+  });
+
+  it('ignores an older refresh that resolves after a newer one', async () => {
+    const older = deferred<Available>();
+    const newer = deferred<Available>();
+    mockAvailable.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const { result } = await mount();
+    let second: Promise<void> | undefined;
+    act(() => {
+      second = result.current.fetchAvailableGames();
+    });
+    await settle(newer, listOf([makeGame('B')]));
+    await second;
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+
+    await settle(older, listOf([makeGame('A')]));
+
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('ignores an older refresh that resolves before a newer one', async () => {
+    const older = deferred<Available>();
+    const newer = deferred<Available>();
+    mockAvailable.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const { result } = await mount();
+    act(() => {
+      void result.current.fetchAvailableGames();
+    });
+    await settle(older, listOf([makeGame('A')]));
+
+    expect(result.current.availableGames).toEqual([]);
+    expect(result.current.isLoadingGames).toBe(true);
+
+    await settle(newer, listOf([makeGame('B')]));
+
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('does not log a failure of an older refresh that a newer one replaced', async () => {
+    const older = deferred<Available>();
+    mockAvailable.mockReturnValueOnce(older.promise);
+    const { result } = await mount();
+    mockAvailable.mockResolvedValue(listOf([makeGame('B')]));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+    await fail(older, new Error('stale failure'));
+
+    expect(errorCalls).toEqual([]);
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+  });
+
+  describe('with a joined-game lookup in flight', () => {
+    async function loaded() {
+      mockAvailable.mockResolvedValue(listOf([makeGame('A'), makeGame('B')]));
+      return mount();
+    }
+
+    it('ignores the lookup result after a cancellation of the same room', async () => {
+      const { result } = await loaded();
+      const lookup = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(lookup.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      act(() => socket().fire('lobby:game_cancelled', { gameId: 'A' }));
+      await settle(lookup, makeGame('A', { boardType: 'hex8' }));
+
+      expect(ids(result.current.availableGames)).toEqual(['B']);
+    });
+
+    it('ignores the lookup result after a created event for the same room', async () => {
+      const { result } = await loaded();
+      const lookup = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(lookup.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      act(() => socket().fire('lobby:game_created', makeGame('A', { boardType: 'hex8' })));
+      await settle(lookup, makeGame('A', { boardType: 'square19' }));
+
+      expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
+    });
+
+    it('ignores a lookup rejection after a created event for the same room', async () => {
+      const { result } = await loaded();
+      const lookup = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(lookup.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      act(() => socket().fire('lobby:game_created', makeGame('A', { boardType: 'hex8' })));
+      await fail(lookup, new Error('late failure'));
+
+      expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
+    });
+
+    it('ignores the lookup result when a refresh started after the lookup', async () => {
+      const { result } = await loaded();
+      const lookup = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(lookup.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      mockAvailable.mockResolvedValue(listOf([makeGame('A'), makeGame('B')]));
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      await settle(lookup, makeGame('A', { boardType: 'hex8' }));
+
+      expect(view(result.current.availableGames)).toEqual(['A:square8', 'B:square8']);
+    });
+
+    it('applies only the newer of two lookups when the older resolves last', async () => {
+      const { result } = await loaded();
+      const older = deferred<Game>();
+      const newer = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 3 }));
+      await settle(newer, makeGame('A', { boardType: 'hex8' }));
+      await settle(older, makeGame('A', { boardType: 'square19' }));
+
+      expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
+    });
+
+    it('applies only the newer of two lookups when the older resolves first', async () => {
+      const { result } = await loaded();
+      const older = deferred<Game>();
+      const newer = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 3 }));
+      await settle(older, makeGame('A', { boardType: 'square19' }));
+
+      expect(view(result.current.availableGames)).toEqual(['A:square8', 'B:square8']);
+
+      await settle(newer, makeGame('A', { boardType: 'hex8' }));
+
+      expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
+    });
+
+    it('ignores an older lookup rejection after a newer lookup for the same room', async () => {
+      const { result } = await loaded();
+      const older = deferred<Game>();
+      const newer = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+      act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 3 }));
+      await fail(older, new Error('old lookup failed'));
+
+      expect(ids(result.current.availableGames)).toEqual(['A', 'B']);
+
+      await settle(newer, makeGame('A', { boardType: 'hex8' }));
+
+      expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
+    });
+  });
+});
+
+describe('useLobbyGames unmount', () => {
+  it('unsubscribes, disconnects and stops the session binding', async () => {
+    const { unmount } = await mount();
+    unmount();
+
+    expect(socket().emit.mock.calls).toEqual([['lobby:unsubscribe']]);
+    expect(socket().disconnect).toHaveBeenCalledTimes(1);
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('unmounts cleanly when there is no socket', async () => {
+    localStorage.removeItem('token');
+    const { unmount } = await mount();
+
+    expect(() => unmount()).not.toThrow();
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('logs nothing when a request is rejected after unmount', async () => {
+    const available = deferred<{ games: Game[] }>();
+    const own = deferred<ReturnType<typeof pageOf>>();
+    const active = deferred<UserGamesResponse>();
+    mockAvailable.mockReturnValueOnce(available.promise);
+    mockOwn.mockReturnValueOnce(own.promise);
+    mockActive.mockReturnValueOnce(active.promise);
+    const { unmount } = await mount();
+    unmount();
+    await fail(available, new Error('late public'));
+    await fail(own, new Error('late own'));
+    await fail(active, new Error('late active'));
+
+    expect(errorCalls).toEqual([]);
+  });
+
+  it('logs nothing when a lookup is rejected after unmount', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    const { unmount } = await mount();
+    const lookup = deferred<Game>();
+    mockGetGame.mockReturnValueOnce(lookup.promise);
+    act(() => socket().fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+    unmount();
+    await fail(lookup, new Error('late lookup'));
+
+    expect(errorCalls).toEqual([]);
+    expect(mockGetGame.mock.calls).toEqual([['A']]);
+  });
+
+  it('ignores a socket event fired after unmount', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    const { result, unmount } = await mount();
+    unmount();
+    act(() => socket().fire('lobby:game_created', makeGame('N')));
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'A' }));
+    await act(async () => socket().fire('lobby:my_games_changed'));
+    await flush();
+
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+    expect(mockAvailable).toHaveBeenCalledTimes(2);
+    expect(errorCalls).toEqual([]);
+  });
+
+  it('returns undefined from fetchAvailableGames and removeGame after unmount without a request', async () => {
+    const { result, unmount } = await mount();
+    unmount();
+
+    expect(result.current.fetchAvailableGames()).toBeUndefined();
+    expect(result.current.removeGame('A')).toBeUndefined();
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useLobbyGames user change', () => {
+  it('clears the lists, shows loading and starts a new load and socket for the new user', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
+    const { result, rerender } = await mount('u1');
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+
+    const next = deferred<{ games: Game[] }>();
+    mockAvailable.mockReturnValueOnce(next.promise);
+    rerender({ id: 'u2' });
+
+    expect(result.current.availableGames).toEqual([]);
+    expect(result.current.activeGames).toEqual([]);
+    expect(result.current.isLoadingGames).toBe(true);
+    expect(mockActive.mock.calls).toEqual([
+      ['u1', { status: 'active', limit: 20 }],
+      ['u2', { status: 'active', limit: 20 }],
+    ]);
+    expect(mockOwn.mock.calls).toEqual([[{ status: 'waiting' }], [{ status: 'waiting' }]]);
+    expect(sockets).toHaveLength(2);
+    expect(socket(0).emit.mock.calls).toEqual([['lobby:unsubscribe']]);
+    expect(socket(0).disconnect).toHaveBeenCalledTimes(1);
+    expect(stopSession).toHaveBeenCalledTimes(1);
+    expect(socket(1).disconnect).not.toHaveBeenCalled();
+
+    await settle(next, listOf([makeGame('B')]));
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.isLoadingGames).toBe(false);
+  });
+
+  it('ignores the response of the old user when it arrives after the change', async () => {
+    const oldList = deferred<{ games: Game[] }>();
+    const newList = deferred<{ games: Game[] }>();
+    mockAvailable.mockReturnValueOnce(oldList.promise).mockReturnValueOnce(newList.promise);
+    const { result, rerender } = await mount('u1');
+    rerender({ id: 'u2' });
+    await settle(oldList, listOf([makeGame('A')]));
+
+    expect(result.current.availableGames).toEqual([]);
+    expect(result.current.isLoadingGames).toBe(true);
+
+    await settle(newList, listOf([makeGame('B')]));
+
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.activeGames).toEqual([]);
+  });
+
+  it('logs nothing for an old-user failure that arrives after the change', async () => {
+    const oldList = deferred<{ games: Game[] }>();
+    mockAvailable.mockReturnValueOnce(oldList.promise);
+    const { rerender } = await mount('u1');
+    rerender({ id: 'u2' });
+    await flush();
+    await fail(oldList, new Error('old user failure'));
+
+    expect(errorCalls).toEqual([]);
+  });
+
+  it('ignores events and lookups from the old socket after the change', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    const { result, rerender } = await mount('u1');
+    const lookup = deferred<Game>();
+    mockGetGame.mockReturnValueOnce(lookup.promise);
+    act(() => socket(0).fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
+    rerender({ id: 'u2' });
+    await flush();
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+
+    act(() => socket(0).fire('lobby:game_created', makeGame('N')));
+    act(() => socket(0).fire('lobby:game_cancelled', { gameId: 'A' }));
+    await settle(lookup, makeGame('A', { boardType: 'hex8' }));
+
+    expect(view(result.current.availableGames)).toEqual(['A:square8']);
+  });
+});
+
+describe('useLobbyGames returned actions', () => {
+  it('refreshes the lists when fetchAvailableGames is called', async () => {
+    const { result } = await mount();
+    mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
+    mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+
+    expect(mockAvailable).toHaveBeenCalledTimes(2);
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+    expect(ids(result.current.activeGames)).toEqual(['S1']);
+  });
+
+  it('removes a game by id when removeGame is called', async () => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('A'), makeGame('B')]));
+    const { result } = await mount();
+    act(() => {
+      result.current.removeGame('A');
+    });
+
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+  });
+});

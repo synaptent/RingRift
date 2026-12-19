@@ -183,9 +183,10 @@ describe('Error Handler Middleware', () => {
       expect(responseBody).toMatchObject({
         success: false,
         error: expect.objectContaining({
-          message: 'Something went wrong',
+          message: 'Internal server error',
         }),
       });
+      expect(JSON.stringify(responseBody)).not.toContain('Something went wrong');
     });
 
     it('should handle ValidationError', () => {

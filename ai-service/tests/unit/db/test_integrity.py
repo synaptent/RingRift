@@ -462,6 +462,132 @@ class TestGetDatabaseStats:
         assert stats["tables"]["items"] == 3
 
 
+class TestGetDatabaseStatsConnectionHandling:
+    """get_database_stats must close its connection on every path."""
+
+    @staticmethod
+    def _make_db(path):
+        conn = sqlite3.connect(str(path))
+        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("CREATE TABLE games (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO users (name) VALUES ('a'), ('b'), ('c')")
+        conn.execute("INSERT INTO games VALUES (1), (2)")
+        conn.commit()
+        conn.close()
+
+    def test_exact_stats_for_two_table_db(self, tmp_path):
+        db_path = tmp_path / "two.db"
+        self._make_db(db_path)
+
+        stats = get_database_stats(db_path)
+
+        assert stats is not None
+        assert set(stats) == {"path", "size_mb", "tables"}
+        assert stats["path"] == str(db_path)
+        assert stats["size_mb"] > 0
+        assert stats["tables"] == {"users": 3, "games": 2}
+
+    def test_non_sqlite_file_returns_none(self, tmp_path):
+        db_path = tmp_path / "text.db"
+        db_path.write_text("this is not a sqlite database" * 10)
+
+        assert get_database_stats(db_path) is None
+
+    def test_nonexistent_path_pinned(self, tmp_path):
+        db_path = tmp_path / "missing.db"
+
+        stats = get_database_stats(db_path)
+
+        # NOTE: sqlite3.connect creates an empty file for a missing path, and
+        # get_database_stats leaves that new empty file behind.
+        assert db_path.exists()
+        assert db_path.stat().st_size == 0
+        assert stats == {"path": str(db_path), "size_mb": 0.0, "tables": {}}
+
+    def test_unreadable_table_marked_minus_one(self, tmp_path):
+        db_path = tmp_path / "bad_table.db"
+        self._make_db(db_path)
+        real_connect = sqlite3.connect
+
+        class _Cursor:
+            def __init__(self, cur):
+                self._cur = cur
+
+            def execute(self, sql, *args):
+                if "COUNT(*) FROM games" in sql:
+                    raise sqlite3.OperationalError("boom")
+                self._cur.execute(sql, *args)
+                return self
+
+            def fetchall(self):
+                return self._cur.fetchall()
+
+            def fetchone(self):
+                return self._cur.fetchone()
+
+        class _Conn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def cursor(self):
+                return _Cursor(self._conn.cursor())
+
+            def close(self):
+                self._conn.close()
+
+        with patch(
+            "app.db.integrity.sqlite3.connect",
+            side_effect=lambda *a, **k: _Conn(real_connect(*a, **k)),
+        ):
+            stats = get_database_stats(db_path)
+
+        assert stats is not None
+        assert stats["tables"] == {"users": 3, "games": -1}
+
+    def test_connect_failure_returns_none(self, tmp_path):
+        with patch(
+            "app.db.integrity.sqlite3.connect",
+            side_effect=sqlite3.OperationalError("cannot open"),
+        ):
+            assert get_database_stats(tmp_path / "x.db") is None
+
+    def test_success_path_closes_connection(self, tmp_path):
+        db_path = tmp_path / "ok.db"
+        self._make_db(db_path)
+        spy = MagicMock(wraps=sqlite3.connect(str(db_path)))
+
+        with patch("app.db.integrity.sqlite3.connect", return_value=spy):
+            stats = get_database_stats(db_path)
+
+        assert stats is not None
+        spy.close.assert_called_once()
+
+    def test_stat_oserror_returns_none_and_closes(self, tmp_path):
+        db_path = tmp_path / "stat.db"
+        self._make_db(db_path)
+        spy = MagicMock(wraps=sqlite3.connect(str(db_path)))
+
+        with patch("app.db.integrity.sqlite3.connect", return_value=spy), patch.object(
+            Path, "stat", side_effect=OSError("gone")
+        ):
+            assert get_database_stats(db_path) is None
+
+        spy.close.assert_called_once()
+
+    def test_query_failure_returns_none_and_closes(self, tmp_path):
+        db_path = tmp_path / "query.db"
+        self._make_db(db_path)
+        conn = MagicMock()
+        conn.cursor.return_value.execute.side_effect = sqlite3.DatabaseError(
+            "file is not a database"
+        )
+
+        with patch("app.db.integrity.sqlite3.connect", return_value=conn):
+            assert get_database_stats(db_path) is None
+
+        conn.close.assert_called_once()
+
+
 class TestIntegration:
     """Integration tests combining multiple functions."""
 

@@ -353,6 +353,153 @@ class TestLeaderboard:
         assert len(calc.get_all_ratings()) == 0
 
 
+class TestMultiplayerRatings:
+    """Tests for EloCalculator.update_multiplayer_ratings."""
+
+    def test_fewer_than_two_players_raises(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        with pytest.raises(ValueError):
+            calc.update_multiplayer_ratings(["a"])
+        with pytest.raises(ValueError):
+            calc.update_multiplayer_ratings([])
+
+    def test_three_equal_players_first_gains_last_loses_middle_unchanged(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        start = calc.initial_rating
+        k = calc.get_k_factor(calc.get_rating("a"))
+        # Each pair: expected 0.5; k is divided by (n - 1) = 2.
+        expected_gain = 2 * (k / 2) * 0.5
+
+        new = calc.update_multiplayer_ratings(["a", "b", "c"])
+
+        assert new["a"] - start == pytest.approx(expected_gain, abs=1e-9)
+        assert new["b"] - start == pytest.approx(0.0, abs=1e-9)
+        assert new["c"] - start == pytest.approx(-expected_gain, abs=1e-9)
+        assert sum(new.values()) - 3 * start == pytest.approx(0.0, abs=1e-9)
+
+    def test_games_played_wins_and_losses(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        calc.update_multiplayer_ratings(["a", "b", "c"])
+
+        a, b, c = (calc.get_rating(x) for x in "abc")
+        assert (a.games_played, b.games_played, c.games_played) == (1, 1, 1)
+        assert (a.wins, a.losses) == (1, 0)
+        # Middle finishers are neither a win nor a loss.
+        assert (b.wins, b.losses, b.draws) == (0, 0, 0)
+        assert (c.wins, c.losses) == (0, 1)
+        assert len(a.rating_history) == 1
+
+    def test_four_players(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        start = calc.initial_rating
+        k = calc.get_k_factor(calc.get_rating("a"))
+        # Each pair contributes (k / 3) * 0.5 to the winner and takes it from the loser.
+        unit = (k / 3) * 0.5
+
+        new = calc.update_multiplayer_ratings(["a", "b", "c", "d"])
+
+        assert new["a"] - start == pytest.approx(3 * unit, abs=1e-9)
+        assert new["b"] - start == pytest.approx(1 * unit, abs=1e-9)
+        assert new["c"] - start == pytest.approx(-1 * unit, abs=1e-9)
+        assert new["d"] - start == pytest.approx(-3 * unit, abs=1e-9)
+        assert calc.get_rating("a").wins == 1
+        assert calc.get_rating("d").losses == 1
+        assert calc.get_rating("b").wins == calc.get_rating("b").losses == 0
+
+    def test_return_value_matches_stored_ratings(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        new = calc.update_multiplayer_ratings(["a", "b", "c", "d"])
+
+        assert set(new) == {"a", "b", "c", "d"}
+        for agent_id, value in new.items():
+            assert value == calc.get_rating(agent_id).rating
+
+    def test_strong_player_finishing_last_loses_more(self):
+        from app.tournament.elo import EloCalculator
+
+        equal = EloCalculator()
+        equal.update_multiplayer_ratings(["a", "b", "c"])
+        equal_loss = equal.initial_rating - equal.get_rating("c").rating
+
+        strong = EloCalculator()
+        strong.get_rating("c").rating = 1800.0
+        # Same provisional K-factor for everyone, so only the rating gap differs.
+        assert strong.get_k_factor(strong.get_rating("c")) == strong.get_k_factor(
+            strong.get_rating("a")
+        )
+        strong.update_multiplayer_ratings(["a", "b", "c"])
+        strong_loss = 1800.0 - strong.get_rating("c").rating
+
+        assert strong_loss > equal_loss > 0
+
+
+class TestMultiplayerWithTies:
+    """Tests for EloCalculator.update_multiplayer_with_ties."""
+
+    def test_fewer_than_two_players_raises(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        with pytest.raises(ValueError):
+            calc.update_multiplayer_with_ties([("a", 1)])
+
+    def test_no_ties_matches_plain_multiplayer(self):
+        from app.tournament.elo import EloCalculator
+
+        plain = EloCalculator()
+        plain.get_rating("b").rating = 1600.0
+        tied = EloCalculator()
+        tied.get_rating("b").rating = 1600.0
+
+        expected = plain.update_multiplayer_ratings(["a", "b", "c"])
+        actual = tied.update_multiplayer_with_ties([("a", 1), ("b", 2), ("c", 3)])
+
+        for agent_id in "abc":
+            assert actual[agent_id] == pytest.approx(expected[agent_id], abs=1e-9)
+
+    def test_tied_leaders_each_win_and_last_loses(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        start = calc.initial_rating
+        new = calc.update_multiplayer_with_ties([("a", 1), ("b", 1), ("c", 3)])
+
+        assert new["a"] - start == pytest.approx(new["b"] - start, abs=1e-9)
+        assert new["a"] > start
+        assert new["c"] < start
+        a, b, c = (calc.get_rating(x) for x in "abc")
+        assert (a.wins, b.wins, c.wins) == (1, 1, 0)
+        assert (a.losses, b.losses, c.losses) == (0, 0, 1)
+        assert (a.draws, b.draws, c.draws) == (0, 0, 0)
+
+    def test_all_tied_is_a_draw_for_everyone(self):
+        from app.tournament.elo import EloCalculator
+
+        calc = EloCalculator()
+        start = calc.initial_rating
+        new = calc.update_multiplayer_with_ties([("a", 1), ("b", 1), ("c", 1)])
+
+        for agent_id in "abc":
+            assert new[agent_id] == pytest.approx(start, abs=1e-9)
+            r = calc.get_rating(agent_id)
+            assert (r.wins, r.losses, r.draws) == (0, 0, 1)
+            assert r.games_played == 1
+            # NOTE: win_rate is wins / games_played and ignores draws, so a drawn
+            # game reads 0.0 there; expected_score counts a draw as half a win.
+            assert r.win_rate == 0.0
+            assert r.expected_score == 0.5
+
+
 class TestModuleExports:
     """Test that all expected exports are available."""
 

@@ -1012,3 +1012,74 @@ def test_staged_evaluate_legacy_resume_marks_tracker_partial(
     assert result["decision"] == "promote"
     assert not tracker._move_tracking_complete
     assert tracker._seat_games == {1: 1, 2: 1}
+
+
+def test_truncate_jsonl_keeps_first_n_valid_lines_and_leaves_no_tmp(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    path.write_text('{"a": 1}\n{"a": 2}\n{"a": 3}\n{"a": 4}\n')
+
+    loop._truncate_jsonl_to(path, 2)
+
+    assert path.read_text() == '{"a": 1}\n{"a": 2}\n'
+    assert [p.name for p in tmp_path.iterdir()] == ["metrics.jsonl"]
+
+
+def test_truncate_jsonl_replace_failure_leaves_original_untouched(monkeypatch, tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    original = b'{"a": 1}\n{"a": 2}\n{"a": 3}\n'
+    path.write_bytes(original)
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(loop.os, "replace", boom)
+
+    loop._truncate_jsonl_to(path, 2)
+
+    assert path.read_bytes() == original
+    assert [p.name for p in tmp_path.iterdir()] == ["metrics.jsonl"]
+
+
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+def test_replay_gives_no_elo_credit_for_promotion_without_decisive_games(num_players):
+    history = [
+        {
+            "promoted": True,
+            "evaluation": {"candidate_wins": 0, "best_wins": 0, "draws": 10, "win_rate": 0.5},
+        }
+    ]
+
+    promos, elo = loop._recompute_progress_from_metrics(
+        history, num_players, initial_elo=1500.0
+    )
+
+    assert promos == 1
+    assert elo == 1500.0
+
+
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+def test_replay_credits_promotion_with_decisive_games(num_players):
+    history = [
+        {
+            "promoted": True,
+            "evaluation": {"candidate_wins": 6, "best_wins": 4, "draws": 0, "win_rate": 0.6},
+        }
+    ]
+
+    promos, elo = loop._recompute_progress_from_metrics(
+        history, num_players, initial_elo=1500.0
+    )
+
+    assert promos == 1
+    assert elo == pytest.approx(1500.0 + loop._promotion_elo_delta(0.6, num_players))
+
+
+def test_truncate_jsonl_preserves_file_mode(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    path.write_text('{"a": 1}\n{"a": 2}\n')
+    path.chmod(0o644)
+
+    loop._truncate_jsonl_to(path, 1)
+
+    assert path.read_text() == '{"a": 1}\n'
+    assert path.stat().st_mode & 0o777 == 0o644

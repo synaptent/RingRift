@@ -448,6 +448,41 @@ describe('ChatPersistenceService', () => {
     });
   });
 
+  describe('history limit clamping', () => {
+    const cases: Array<[string, number | undefined, number]> = [
+      ['undefined', undefined, 100],
+      ['10', 10, 10],
+      ['maximum + 50', 150, 100],
+      ['0', 0, 1],
+      ['-5', -5, 1],
+      ['2.9', 2.9, 2],
+      ['NaN', NaN, 100],
+      ['Infinity', Infinity, 100],
+    ];
+
+    describe.each(cases)('limit %s', (_label, input, expected) => {
+      it(`getMessagesForGame passes take ${expected}`, async () => {
+        mockPrismaClient!.chatMessage.findMany.mockResolvedValueOnce([]);
+
+        await service.getMessagesForGame('game-123', input);
+
+        expect(mockPrismaClient!.chatMessage.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ take: expected })
+        );
+      });
+
+      it(`getMessagesSince passes take ${expected}`, async () => {
+        mockPrismaClient!.chatMessage.findMany.mockResolvedValueOnce([]);
+
+        await service.getMessagesSince('game-123', new Date('2024-01-01'), input);
+
+        expect(mockPrismaClient!.chatMessage.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ take: expected })
+        );
+      });
+    });
+  });
+
   describe('getMessageCount', () => {
     const gameId = 'game-123';
 

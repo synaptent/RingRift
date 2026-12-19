@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { RateLimiterRedis, RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { createClient } from 'redis';
+import { timingSafeEqual, createHash } from 'crypto';
 import { createError } from './errorHandler';
 import { logger } from '../utils/logger';
 import { auditRateLimitExceeded } from '../utils/auditLogger';
@@ -35,6 +36,18 @@ const normalizeIpKey = (ip: string | undefined | null): string => {
   if (lower === '::1') return '127.0.0.1';
   if (lower.startsWith('::ffff:')) return raw.slice('::ffff:'.length);
   return raw;
+};
+
+/**
+ * Constant-time comparison of a presented bypass token with the configured one.
+ * Both sides are hashed so the buffers always have equal length. Anything that is
+ * not a non-empty string (missing header, repeated header array) is rejected.
+ */
+const bypassTokenMatches = (presented: unknown, expected: string): boolean => {
+  if (typeof presented !== 'string' || presented.length === 0) return false;
+  const a = createHash('sha256').update(presented).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
 };
 
 // =============================================================================
@@ -174,8 +187,8 @@ export const shouldBypassRateLimit = (req: Request, logBypass: boolean = true): 
   // Check bypass token header first (most reliable for load tests)
   const bypassToken = getBypassToken();
   if (bypassToken) {
-    const headerToken = req.headers['x-ratelimit-bypass-token'] as string | undefined;
-    if (headerToken && headerToken === bypassToken) {
+    const headerToken: unknown = req.headers['x-ratelimit-bypass-token'];
+    if (bypassTokenMatches(headerToken, bypassToken)) {
       if (shouldLogBypass(req, logBypass)) {
         logBypassTriggered(req, 'bypass_token', '(token)');
       }
@@ -652,14 +665,14 @@ export const authPasswordResetRateLimiter = createRateLimiter('authPasswordReset
 export const dataExportRateLimiter = createRateLimiter('dataExport', {
   keyGenerator: (req: Request) => {
     const authReq = req as AuthenticatedRequest;
-    return authReq.user?.id || req.ip || 'unknown';
+    return authReq.user?.id || normalizeIpKey(req.ip);
   },
 });
 export const telemetryRateLimiter = createRateLimiter('telemetry');
 export const clientErrorsRateLimiter = createRateLimiter('clientErrors', {
   keyGenerator: (req: Request) => {
     // Use IP for anonymous error reporting
-    return req.ip || 'unknown';
+    return normalizeIpKey(req.ip);
   },
 });
 
@@ -676,7 +689,7 @@ export const sandboxAiRateLimiter = createRateLimiter('sandboxAi', {
   keyGenerator: (req: Request) => {
     // Use user ID if authenticated, otherwise IP
     const authReq = req as AuthenticatedRequest;
-    return authReq.user?.id || req.ip || 'unknown';
+    return authReq.user?.id || normalizeIpKey(req.ip);
   },
 });
 

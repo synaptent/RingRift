@@ -938,6 +938,34 @@ describe('useReplayPlayback', () => {
       expect(screen.getByTestId('current-move').textContent).toBe('10');
     });
 
+    it('should load a long game in pages of at most 1000 moves', async () => {
+      const total = 2500;
+      mockService.getGame.mockResolvedValue(createMockMetadata(total));
+      mockService.getMoves.mockImplementation(
+        async (_id: string, start: number, _end: number | undefined, limit: number) => {
+          const moves = createMockMovesResponse(total).moves.slice(start, start + limit);
+          return { moves, hasMore: start + limit < total };
+        }
+      );
+
+      renderWithQueryClient();
+
+      await act(async () => {
+        screen.getByTestId('load-game').click();
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('game-id').textContent).toBe('test-game-123');
+      });
+
+      expect(mockService.getMoves.mock.calls.map((c: unknown[]) => [c[1], c[3]])).toEqual([
+        [0, 1000],
+        [1000, 1000],
+        [2000, 500],
+      ]);
+    });
+
     it('should return null from getCurrentMove when moves array is empty', async () => {
       mockService.getMoves.mockResolvedValue({ moves: [], hasMore: false });
 

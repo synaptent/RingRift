@@ -1,0 +1,443 @@
+/**
+ * Unit tests for useSiteStats.
+ *
+ * `fetch` and `apiPath` are replaced; timers are fake. The hook itself is real.
+ *
+ * @jest-environment jsdom
+ */
+
+import React from 'react';
+import { act, renderHook } from '@testing-library/react';
+import { apiPath } from '../../src/client/utils/apiBase';
+import { useSiteStats } from '../../src/client/hooks/useSiteStats';
+
+// apiPath is mocked so the URL is a literal this file chooses; the real one depends on
+// VITE_API_URL and would make the expected URL depend on the environment.
+jest.mock('../../src/client/utils/apiBase', () => ({
+  apiPath: jest.fn((path: string) => `https://stats.test/mock-api${path}`),
+}));
+
+const URL = 'https://stats.test/mock-api/stats';
+const POLL_MS = 60_000;
+
+type JsonMock = jest.Mock<Promise<unknown>, []>;
+type FakeResponse = { ok: boolean; json: JsonMock };
+
+const okResponse = (body: unknown): FakeResponse => ({
+  ok: true,
+  json: jest.fn(async () => body),
+});
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+const flush = () =>
+  act(async () => {
+    await jest.advanceTimersByTimeAsync(0);
+  });
+
+const advance = (ms: number) =>
+  act(async () => {
+    await jest.advanceTimersByTimeAsync(ms);
+  });
+
+const FULL = { playersOnline: 7, activeGames: 3, gamesPlayed: 1234 };
+
+let fetchMock: jest.Mock;
+let originalFetch: typeof globalThis.fetch | undefined;
+let consoleSpies: jest.SpyInstance[];
+// Console calls are recorded here by the spies' implementations. Call counts on the spies
+// themselves are not used: tests/setup-core.ts:100-102 registers a global afterEach that calls
+// jest.clearAllMocks(), and a spy's mock.calls would already be cleared when this file's
+// afterEach runs.
+let consoleCalls: string[];
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  originalFetch = globalThis.fetch;
+  fetchMock = jest.fn();
+  // Cast: a jest.fn stands in for fetch; only `ok` and `json` are read by the hook.
+  globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  (apiPath as jest.Mock).mockClear();
+  consoleCalls = [];
+  consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
+    jest.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+      consoleCalls.push(`${m}: ${args.map(String).join(' ')}`);
+    })
+  );
+});
+
+afterEach(() => {
+  consoleSpies.forEach((spy) => spy.mockRestore());
+  jest.clearAllTimers();
+  jest.useRealTimers();
+  if (originalFetch === undefined) {
+    // Cast: `fetch` is not optional on the global type; this undoes the assignment above.
+    delete (globalThis as { fetch?: unknown }).fetch;
+  } else {
+    globalThis.fetch = originalFetch;
+  }
+  expect(consoleCalls).toEqual([]);
+});
+
+async function mountWith(body: unknown) {
+  fetchMock.mockResolvedValue(okResponse(body));
+  const view = renderHook(() => useSiteStats());
+  await flush();
+  return view;
+}
+
+describe('useSiteStats', () => {
+  it('returns null before the first response arrives', () => {
+    fetchMock.mockReturnValue(new Promise(() => undefined));
+    const { result } = renderHook(() => useSiteStats());
+    expect(result.current).toBeNull();
+  });
+
+  it('returns exactly the three numbers of the first response', async () => {
+    const { result } = await mountWith(FULL);
+    expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 });
+  });
+
+  it('asks apiPath for /stats and fetches the URL it returns', async () => {
+    await mountWith(FULL);
+    expect(apiPath).toHaveBeenCalledTimes(1);
+    expect(apiPath).toHaveBeenCalledWith('/stats');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(URL);
+  });
+
+  describe('field handling', () => {
+    it('turns an empty object into three zeros', async () => {
+      const { result } = await mountWith({});
+      expect(result.current).toEqual({ playersOnline: 0, activeGames: 0, gamesPlayed: 0 });
+    });
+
+    it('turns a missing playersOnline into 0', async () => {
+      const { result } = await mountWith({ activeGames: 3, gamesPlayed: 1234 });
+      expect(result.current).toEqual({ playersOnline: 0, activeGames: 3, gamesPlayed: 1234 });
+    });
+
+    it('turns a missing activeGames into 0', async () => {
+      const { result } = await mountWith({ playersOnline: 7, gamesPlayed: 1234 });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 0, gamesPlayed: 1234 });
+    });
+
+    it('turns a missing gamesPlayed into 0', async () => {
+      const { result } = await mountWith({ playersOnline: 7, activeGames: 3 });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 0 });
+    });
+
+    it('turns null fields into 0', async () => {
+      const { result } = await mountWith({
+        playersOnline: null,
+        activeGames: null,
+        gamesPlayed: null,
+      });
+      expect(result.current).toEqual({ playersOnline: 0, activeGames: 0, gamesPlayed: 0 });
+    });
+
+    it('keeps a playersOnline of 0 next to non-zero fields', async () => {
+      const { result } = await mountWith({ playersOnline: 0, activeGames: 3, gamesPlayed: 1234 });
+      expect(result.current).toEqual({ playersOnline: 0, activeGames: 3, gamesPlayed: 1234 });
+    });
+
+    it('keeps an activeGames and gamesPlayed of 0 next to a non-zero playersOnline', async () => {
+      const { result } = await mountWith({ playersOnline: 7, activeGames: 0, gamesPlayed: 0 });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 0, gamesPlayed: 0 });
+    });
+
+    it('passes string fields through as given (no type check)', async () => {
+      const { result } = await mountWith({
+        playersOnline: '7',
+        activeGames: '3',
+        gamesPlayed: '1234',
+      });
+      expect(result.current).toEqual({ playersOnline: '7', activeGames: '3', gamesPlayed: '1234' });
+    });
+
+    it('passes an empty-string playersOnline through (not coerced to 0)', async () => {
+      const { result } = await mountWith({ playersOnline: '', activeGames: 3, gamesPlayed: 1234 });
+      expect(result.current).toEqual({ playersOnline: '', activeGames: 3, gamesPlayed: 1234 });
+    });
+
+    it('passes a false activeGames through (not coerced to 0)', async () => {
+      const { result } = await mountWith({
+        playersOnline: 7,
+        activeGames: false,
+        gamesPlayed: 1234,
+      });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: false, gamesPlayed: 1234 });
+    });
+
+    it('passes a NaN gamesPlayed through (not coerced to 0)', async () => {
+      const { result } = await mountWith({ playersOnline: 7, activeGames: 3, gamesPlayed: NaN });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: NaN });
+    });
+
+    it('drops extra fields', async () => {
+      const { result } = await mountWith({ ...FULL, uptime: 99, region: 'eu' });
+      expect(Object.keys(result.current ?? {})).toEqual([
+        'playersOnline',
+        'activeGames',
+        'gamesPlayed',
+      ]);
+    });
+
+    it('stays null when json() resolves to null', async () => {
+      const { result } = await mountWith(null);
+      expect(result.current).toBeNull();
+      expect(consoleCalls).toEqual([]);
+    });
+  });
+
+  describe('failures', () => {
+    it('stays null when the response is not ok, and does not call json', async () => {
+      const response: FakeResponse = { ok: false, json: jest.fn(async () => FULL) };
+      fetchMock.mockResolvedValue(response);
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      expect(result.current).toBeNull();
+      expect(response.json).not.toHaveBeenCalled();
+    });
+
+    it('sets the value on a later successful poll after a not-ok one', async () => {
+      const bad: FakeResponse = { ok: false, json: jest.fn(async () => FULL) };
+      fetchMock.mockResolvedValueOnce(bad).mockResolvedValueOnce(okResponse(FULL));
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      expect(result.current).toBeNull();
+      await advance(POLL_MS);
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 });
+      expect(bad.json).not.toHaveBeenCalled();
+    });
+
+    it('stays null when fetch rejects, without console output', async () => {
+      fetchMock.mockRejectedValue(new Error('network down'));
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      expect(result.current).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(consoleCalls).toEqual([]);
+    });
+
+    it('stays null when json() rejects, without console output', async () => {
+      const response: FakeResponse = {
+        ok: true,
+        json: jest.fn(async () => {
+          throw new Error('bad body');
+        }),
+      };
+      fetchMock.mockResolvedValue(response);
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      expect(result.current).toBeNull();
+      expect(response.json).toHaveBeenCalledTimes(1);
+      expect(consoleCalls).toEqual([]);
+    });
+
+    it('sets the value on a later successful poll after a rejected fetch', async () => {
+      fetchMock
+        .mockRejectedValueOnce(new Error('network down'))
+        .mockResolvedValueOnce(okResponse(FULL));
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      expect(result.current).toBeNull();
+      await advance(POLL_MS);
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 });
+    });
+
+    it('keeps the previous value when a later fetch rejects', async () => {
+      fetchMock
+        .mockResolvedValueOnce(okResponse(FULL))
+        .mockRejectedValueOnce(new Error('network down'));
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      await advance(POLL_MS);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 });
+    });
+
+    it('keeps the previous value when a later response is not ok', async () => {
+      const bad: FakeResponse = { ok: false, json: jest.fn(async () => ({})) };
+      fetchMock.mockResolvedValueOnce(okResponse(FULL)).mockResolvedValueOnce(bad);
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      await advance(POLL_MS);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 });
+    });
+
+    it('keeps the previous value when a later json() rejects', async () => {
+      const bad: FakeResponse = {
+        ok: true,
+        json: jest.fn(async () => {
+          throw new Error('bad body');
+        }),
+      };
+      fetchMock.mockResolvedValueOnce(okResponse(FULL)).mockResolvedValueOnce(bad);
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      await advance(POLL_MS);
+      expect(bad.json).toHaveBeenCalledTimes(1);
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 });
+    });
+  });
+
+  describe('polling', () => {
+    it('fetches once on mount', async () => {
+      await mountWith(FULL);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not fetch again at 59 999 ms', async () => {
+      await mountWith(FULL);
+      await advance(POLL_MS - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('fetches a second time at 60 000 ms and a third at 120 000 ms, each with the same URL', async () => {
+      await mountWith(FULL);
+      await advance(POLL_MS);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await advance(POLL_MS - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls).toEqual([[URL], [URL], [URL]]);
+    });
+
+    it('shows the value of each new poll', async () => {
+      fetchMock
+        .mockResolvedValueOnce(okResponse(FULL))
+        .mockResolvedValueOnce(okResponse({ playersOnline: 8, activeGames: 4, gamesPlayed: 1300 }));
+      const { result } = renderHook(() => useSiteStats());
+      await flush();
+      await advance(POLL_MS);
+      expect(result.current).toEqual({ playersOnline: 8, activeGames: 4, gamesPlayed: 1300 });
+    });
+
+    // NOTE(owner): the hook has no ordering guard between polls. With a slow first response
+    // that resolves after the second poll's response, this test ran and the hook ended with the
+    // first request's values, i.e. the response that resolved last won. In
+    // src/client/hooks/useSiteStats.ts:20-35 every response sets state while `cancelled` is
+    // false, and I found no request counter or sequence check in that file.
+    it('keeps the response that resolves last when responses arrive out of order', async () => {
+      const first = deferred<FakeResponse>();
+      const second = deferred<FakeResponse>();
+      fetchMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const { result } = renderHook(() => useSiteStats());
+      await advance(POLL_MS);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        second.resolve(okResponse({ playersOnline: 22, activeGames: 23, gamesPlayed: 24 }));
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current).toEqual({ playersOnline: 22, activeGames: 23, gamesPlayed: 24 });
+      await act(async () => {
+        first.resolve(okResponse({ playersOnline: 11, activeGames: 12, gamesPlayed: 13 }));
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current).toEqual({ playersOnline: 11, activeGames: 12, gamesPlayed: 13 });
+    });
+  });
+
+  describe('unmount', () => {
+    // These two tests wrap the state setter that the hook gets from React.useState, because
+    // setting state on an unmounted component prints nothing in this React version, so the
+    // rendered result alone cannot show whether the hook tried to.
+    const trackSetters = () => {
+      const realUseState = React.useState;
+      const setters: jest.Mock[] = [];
+      const spy = jest.spyOn(React, 'useState').mockImplementation(((initial: unknown) => {
+        const [value, set] = realUseState(initial);
+        const tracked = jest.fn(set);
+        setters.push(tracked);
+        return [value, tracked];
+        // Cast: the overloaded useState signature cannot be satisfied by a plain wrapper.
+      }) as unknown as typeof React.useState);
+      return { setters, spy };
+    };
+    const totalSetterCalls = (setters: jest.Mock[]) =>
+      setters.reduce((sum, setter) => sum + setter.mock.calls.length, 0);
+
+    it('control: a response while mounted calls the state setter once with the stats', async () => {
+      const { setters, spy } = trackSetters();
+      try {
+        await mountWith(FULL);
+        expect(totalSetterCalls(setters)).toBe(1);
+        expect(setters.flatMap((s) => s.mock.calls)).toEqual([
+          [{ playersOnline: 7, activeGames: 3, gamesPlayed: 1234 }],
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('does not call the state setter for a response that resolves after unmount', async () => {
+      const { setters, spy } = trackSetters();
+      try {
+        const pending = deferred<FakeResponse>();
+        fetchMock.mockReturnValueOnce(pending.promise);
+        const { unmount } = renderHook(() => useSiteStats());
+        unmount();
+        await act(async () => {
+          pending.resolve(okResponse(FULL));
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(totalSetterCalls(setters)).toBe(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('clears the interval: no fetch after a further 120 s', async () => {
+      const { unmount } = await mountWith(FULL);
+      unmount();
+      await advance(POLL_MS);
+      await advance(POLL_MS);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not set state for a response that resolves after unmount, but still calls json', async () => {
+      const pending = deferred<FakeResponse>();
+      fetchMock.mockReturnValueOnce(pending.promise);
+      const { result, unmount } = renderHook(() => useSiteStats());
+      unmount();
+      const response = okResponse(FULL);
+      await act(async () => {
+        pending.resolve(response);
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(response.json).toHaveBeenCalledTimes(1);
+      expect(result.current).toBeNull();
+    });
+  });
+
+  describe('re-render', () => {
+    it('does not fetch again on a re-render with no change', async () => {
+      const { rerender } = await mountWith(FULL);
+      rerender();
+      await flush();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not restart the interval timer on a re-render', async () => {
+      const { rerender } = await mountWith(FULL);
+      await advance(POLL_MS - 1);
+      rerender();
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+});

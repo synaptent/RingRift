@@ -149,6 +149,57 @@ describe('scenarioLoader', () => {
       consoleSpy.mockRestore();
     });
 
+    describe('corrupted stored values', () => {
+      let warnSpy: jest.SpyInstance;
+      beforeEach(() => {
+        warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+      });
+      afterEach(() => {
+        warnSpy.mockRestore();
+      });
+
+      it.each([
+        ['an object', '{}'],
+        ['a string', '"x"'],
+        ['null', 'null'],
+        ['a number', '42'],
+      ])('should return [] and warn once when stored value is %s', (_label, raw) => {
+        localStorageMock.getItem.mockReturnValueOnce(raw);
+
+        expect(loadCustomScenarios()).toEqual([]);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('should keep only valid entries from a mixed array', () => {
+        const valid = createMockScenario('ok');
+        localStorageMock.getItem.mockReturnValueOnce(
+          JSON.stringify([valid, null, { name: 'no id', tags: [] }, { id: 'no-tags' }, 'x'])
+        );
+
+        const scenarios = loadCustomScenarios();
+
+        expect(scenarios.map((s) => s.id)).toEqual(['ok']);
+      });
+
+      it('should return a valid stored array unchanged', () => {
+        const stored = [createMockScenario('a'), createMockScenario('b'), createMockScenario('c')];
+        localStorageMock.getItem.mockReturnValueOnce(JSON.stringify(stored));
+
+        const scenarios = loadCustomScenarios();
+
+        expect(scenarios).toHaveLength(3);
+        expect(scenarios.map((s) => s.id)).toEqual(['a', 'b', 'c']);
+      });
+
+      it('should let saveCustomScenario succeed after a corrupted value', () => {
+        localStorageMock.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, '{"oops":true}');
+
+        saveCustomScenario(createMockScenario('fresh'));
+
+        expect(loadCustomScenarios().map((s) => s.id)).toEqual(['fresh']);
+      });
+    });
+
     it('should use correct storage key', () => {
       loadCustomScenarios();
       expect(localStorageMock.getItem).toHaveBeenCalledWith(CUSTOM_SCENARIOS_STORAGE_KEY);

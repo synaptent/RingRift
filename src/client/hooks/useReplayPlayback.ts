@@ -17,6 +17,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getReplayService } from '../services/ReplayService';
+import { fetchAllReplayMoves } from './replayMovesPaging';
 import type { ReplayMoveRecord, ReplayPlaybackState, PlaybackSpeed } from '../types/replay';
 import type { GameState } from '../../shared/types/game';
 
@@ -224,7 +225,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         const initialStateResponse = await service.getStateAtMove(gameId, 0);
 
         // Fetch all moves
-        const movesResponse = await service.getMoves(gameId, 0, undefined, metadata.totalMoves);
+        const movesResponse = await fetchAllReplayMoves(service, gameId, metadata.totalMoves);
 
         setState({
           gameId,

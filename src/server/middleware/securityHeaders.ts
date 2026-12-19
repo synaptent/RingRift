@@ -279,21 +279,33 @@ export const originValidationMiddleware: RequestHandler = (req, res, next) => {
   const referer = req.get('Referer');
 
   // If no Origin header, check Referer (some older browsers)
-  const requestOrigin = origin || (referer ? new URL(referer).origin : null);
+  // An unparsable Referer fails closed: it is treated as a disallowed origin.
+  let refererUnparsable = false;
+  let refererOrigin: string | null = null;
+  if (!origin && referer) {
+    try {
+      refererOrigin = new URL(referer).origin;
+    } catch {
+      refererUnparsable = true;
+    }
+  }
+  const requestOrigin = origin || refererOrigin;
 
   // Allow requests without origin (server-to-server, mobile apps)
-  if (!requestOrigin) {
+  if (!requestOrigin && !refererUnparsable) {
     return next();
   }
 
   const allowedOrigins = getAllowedOrigins();
 
-  const isAllowed = allowedOrigins.some((allowed) => {
-    if (typeof allowed === 'string') {
-      return allowed === requestOrigin;
-    }
-    return allowed.test(requestOrigin);
-  });
+  const isAllowed =
+    requestOrigin !== null &&
+    allowedOrigins.some((allowed) => {
+      if (typeof allowed === 'string') {
+        return allowed === requestOrigin;
+      }
+      return allowed.test(requestOrigin);
+    });
 
   if (!isAllowed) {
     res.status(403).json({

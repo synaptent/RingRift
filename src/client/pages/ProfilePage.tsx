@@ -54,6 +54,7 @@ export default function ProfilePage() {
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
+  const [gamesLoadFailed, setGamesLoadFailed] = useState(false);
 
   useEffect(() => {
     fetchProfileData();
@@ -63,21 +64,26 @@ export default function ProfilePage() {
     try {
       setIsLoading(true);
       const userId = currentUser?.id;
+      let gamesFailed = false;
       const [userData, statsData, userGamesData] = await Promise.all([
         authApi.getProfile(),
 
         userApi.getStats().catch(() => ({ ratingHistory: [] })),
         userId
-          ? gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => ({
-              games: [],
-              pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
-            }))
+          ? gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => {
+              gamesFailed = true;
+              return {
+                games: [],
+                pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
+              };
+            })
           : Promise.resolve({
               games: [] as GameSummary[],
               pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
             }),
       ]);
       setProfile(userData);
+      setGamesLoadFailed(gamesFailed);
 
       setRatingHistory(statsData.ratingHistory ?? []);
 
@@ -235,7 +241,17 @@ export default function ProfilePage() {
       </div>
 
       {/* Per-board stats */}
-      {boardStats.length > 0 && (
+      {gamesLoadFailed && (
+        <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
+          <div className="p-6">
+            <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            <p className="text-red-400 text-sm" role="alert">
+              Could not load games
+            </p>
+          </div>
+        </div>
+      )}
+      {!gamesLoadFailed && boardStats.length > 0 && (
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
             <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
@@ -271,23 +287,35 @@ export default function ProfilePage() {
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-bold text-white">Achievements</h2>
-            <span className="text-sm text-slate-400">
-              {achievements.length}/{totalAchievements}
-            </span>
+            {!gamesLoadFailed && (
+              <span className="text-sm text-slate-400">
+                {achievements.length}/{totalAchievements}
+              </span>
+            )}
           </div>
 
           {/* Progress bar */}
-          <div className="w-full bg-slate-900 rounded-full h-2 mb-5">
-            <div
-              className="bg-emerald-500 h-2 rounded-full transition-all duration-500"
-              style={{ width: `${(achievements.length / totalAchievements) * 100}%` }}
-            />
-          </div>
+          {!gamesLoadFailed && (
+            <div className="w-full bg-slate-900 rounded-full h-2 mb-5">
+              <div
+                className="bg-emerald-500 h-2 rounded-full transition-all duration-500"
+                style={{ width: `${(achievements.length / totalAchievements) * 100}%` }}
+              />
+            </div>
+          )}
+
+          {gamesLoadFailed && (
+            <p className="text-red-400 text-sm mb-3" role="alert">
+              Could not load games
+            </p>
+          )}
 
           {achievements.length === 0 ? (
-            <p className="text-slate-500 text-sm text-center py-4">
-              Play games to unlock achievements!
-            </p>
+            gamesLoadFailed ? null : (
+              <p className="text-slate-500 text-sm text-center py-4">
+                Play games to unlock achievements!
+              </p>
+            )
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {achievements.map((a) => (
@@ -310,7 +338,7 @@ export default function ProfilePage() {
           )}
 
           {/* Locked achievements preview */}
-          {achievements.length < totalAchievements && (
+          {!gamesLoadFailed && achievements.length < totalAchievements && (
             <div className="mt-4 pt-4 border-t border-slate-700">
               <p className="text-xs text-slate-500 mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
@@ -352,7 +380,14 @@ export default function ProfilePage() {
           </Link>
         )}
       </div>
-      {recentGames.length === 0 ? (
+      {gamesLoadFailed ? (
+        <div
+          className="text-center py-8 text-red-400 bg-slate-800/50 rounded-xl border border-slate-700"
+          role="alert"
+        >
+          Could not load games
+        </div>
+      ) : recentGames.length === 0 ? (
         <div className="text-center py-8 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
           No games played yet
         </div>

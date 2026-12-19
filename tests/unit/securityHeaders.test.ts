@@ -516,6 +516,63 @@ describe('Origin Validation Middleware - Production Mode', () => {
     expect(response.status).toBe(403);
   });
 
+  it('should reject a malformed Referer with 403 when Origin is missing in production mode', async () => {
+    jest.useRealTimers();
+
+    const { originValidationMiddleware } = loadSecurityHeadersModule({
+      config: {
+        logging: { level: 'error' },
+        isDevelopment: false,
+        isProduction: true,
+        server: { allowedOrigins: ['http://allowed-origin.com'] },
+      },
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(originValidationMiddleware);
+
+    app.post('/api/test', (_req, res) => {
+      res.json({ message: 'posted' });
+    });
+
+    const response = await request(app)
+      .post('/api/test')
+      .set('Referer', 'not a url')
+      .send({ data: 'test' });
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('FORBIDDEN_ORIGIN');
+  });
+
+  it('should still allow a valid Referer with query string from an allowed origin in production mode', async () => {
+    jest.useRealTimers();
+
+    const { originValidationMiddleware } = loadSecurityHeadersModule({
+      config: {
+        logging: { level: 'error' },
+        isDevelopment: false,
+        isProduction: true,
+        server: { allowedOrigins: ['http://allowed-origin.com'] },
+      },
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(originValidationMiddleware);
+
+    app.post('/api/test', (_req, res) => {
+      res.json({ message: 'posted' });
+    });
+
+    const response = await request(app)
+      .post('/api/test')
+      .set('Referer', 'http://allowed-origin.com/path?x=1')
+      .send({ data: 'test' });
+
+    expect(response.status).toBe(200);
+  });
+
   it('should skip validation for HEAD requests in production mode', async () => {
     jest.useRealTimers();
 

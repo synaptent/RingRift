@@ -362,6 +362,51 @@ describe('HealthCheckService', () => {
       expect(result.checks?.redis?.status).toBe('degraded');
       expect(result.checks?.redis?.error).toContain('timed out');
     });
+
+    it('leaves no pending timers after checks that resolve quickly', async () => {
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockResolvedValue(true);
+      mockGetRedisClient.mockReturnValue({
+        ping: jest.fn().mockResolvedValue('PONG'),
+      });
+      mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+      const result = await getReadinessStatus({ timeoutMs: 1000 });
+
+      expect(result.status).toBe('healthy');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('leaves no pending timers after a check that rejects', async () => {
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockRejectedValue(new Error('db down'));
+      mockGetRedisClient.mockReturnValue({
+        ping: jest.fn().mockResolvedValue('PONG'),
+      });
+      mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+      const result = await getReadinessStatus({ timeoutMs: 1000 });
+
+      expect(result.checks?.database?.status).toBe('unhealthy');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('still reports a timed-out result for a check that never resolves', async () => {
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockImplementation(() => new Promise(() => {}));
+      mockGetRedisClient.mockReturnValue({
+        ping: jest.fn().mockResolvedValue('PONG'),
+      });
+      mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+      const resultPromise = getReadinessStatus({ timeoutMs: 100 });
+      jest.advanceTimersByTime(100);
+      const result = await resultPromise;
+
+      expect(result.checks?.database?.status).toBe('unhealthy');
+      expect(result.checks?.database?.error).toBe('Database health check timed out after 100ms');
+      expect(jest.getTimerCount()).toBe(0);
+    });
   });
 
   // ==========================================================================

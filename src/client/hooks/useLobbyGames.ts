@@ -50,6 +50,8 @@ export function useLobbyGames(userId: string) {
       loading = undefined;
       if (active.status === 'fulfilled')
         setActiveGames((active.value?.games ?? []).filter((game) => game.status === 'active'));
+      if (active.status === 'rejected')
+        console.error('Failed to fetch active games:', active.reason);
       const byId = new Map<string, Game>();
       for (const result of [available, own]) {
         if (result.status === 'rejected') {

@@ -15,6 +15,7 @@ import trainingExportRoutes from './training-export';
 import { authenticate } from '../middleware/auth';
 import { clientErrorsRateLimiter } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
+import { sanitizeClientErrorReport } from '../utils/sanitizeClientErrorReport';
 import { swaggerSpec } from '../openapi/config';
 import { getDatabaseClient } from '../database/connection';
 import type { WebSocketServer } from '../websocket/server';
@@ -142,28 +143,7 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
    */
   // Client-side error reporting endpoint (no auth; used by SPA error reporter)
   router.post('/client-errors', clientErrorsRateLimiter, (req, res) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const { name, message, stack, type, url, userAgent, timestamp, context } = body as {
-      name?: unknown;
-      message?: unknown;
-      stack?: unknown;
-      type?: unknown;
-      url?: unknown;
-      userAgent?: unknown;
-      timestamp?: unknown;
-      context?: unknown;
-    };
-
-    const safe = {
-      name: typeof name === 'string' ? name.slice(0, 200) : undefined,
-      message: typeof message === 'string' ? message.slice(0, 500) : undefined,
-      stack: typeof stack === 'string' ? stack.slice(0, 2000) : undefined,
-      type: typeof type === 'string' ? type.slice(0, 100) : undefined,
-      url: typeof url === 'string' ? url.slice(0, 500) : undefined,
-      userAgent: typeof userAgent === 'string' ? userAgent.slice(0, 500) : undefined,
-      timestamp: typeof timestamp === 'string' ? timestamp : undefined,
-      context: typeof context === 'object' && context !== null ? context : undefined,
-    };
+    const safe = sanitizeClientErrorReport(req.body);
 
     httpLogger.error(req, 'Client error reported from SPA', {
       event: 'client_error',

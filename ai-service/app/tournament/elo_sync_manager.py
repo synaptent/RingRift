@@ -429,13 +429,41 @@ class EloSyncManager(DatabaseSyncManager):
             # Bulk insert using executemany (much faster than N individual INSERTs)
             inserted = 0
             if new_matches:
-                cols = ", ".join(columns)
-                placeholders = ", ".join(["?" for _ in columns])
+                # Never insert the remote autoincrement "id" (it collides with
+                # local ids and OR IGNORE would silently drop the row), and only
+                # insert columns present in both tables.
+                local_cur.execute("PRAGMA table_info(match_history)")
+                local_columns = {col[1] for col in local_cur.fetchall()}
+                # Participant columns differ between schema variants: map the
+                # remote column to the local one via the detected variants.
+                participant_map = {
+                    local_schema[key]: remote_schema[key] for key in ("model_a", "model_b")
+                }
+                targets: list[tuple[str, int]] = []
+                for i, name in enumerate(columns):
+                    if name == "id" or name in participant_map.values():
+                        continue
+                    if name in local_columns and name not in participant_map:
+                        targets.append((name, i))
+                for local_name, remote_name in participant_map.items():
+                    if remote_name not in columns or local_name not in local_columns:
+                        raise ValueError(
+                            f"Cannot map participant column {remote_name!r} (remote) "
+                            f"to {local_name!r} (local); refusing to insert unnamed matches"
+                        )
+                    targets.append((local_name, columns.index(remote_name)))
+                cols = ", ".join(
+                    '"' + name.replace('"', '""') + '"' for name, _ in targets
+                )
+                placeholders = ", ".join("?" for _ in targets)
+                rows = [tuple(match[i] for _, i in targets) for match in new_matches]
+                changes_before = local_conn.total_changes
                 local_cur.executemany(
                     f"INSERT OR IGNORE INTO match_history ({cols}) VALUES ({placeholders})",
-                    new_matches
+                    rows
                 )
-                inserted = len(new_matches)
+                # Count rows actually inserted, not rows attempted
+                inserted = local_conn.total_changes - changes_before
 
             # C6 fix: Release savepoint and commit on success
             local_conn.execute("RELEASE merge_start")

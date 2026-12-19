@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom';
 
@@ -18,7 +18,8 @@ jest.mock('../../src/client/hooks/useDocumentTitle', () => ({
 }));
 
 // Import after mocks
-import LeaderboardPage from '../../src/client/pages/LeaderboardPage';
+import LeaderboardPage, { leaderboardUsersFromResponse } from '../../src/client/pages/LeaderboardPage';
+import { userApi } from '../../src/client/services/api';
 
 describe('LeaderboardPage', () => {
   const mockUsers = [
@@ -236,5 +237,140 @@ describe('LeaderboardPage', () => {
     // Table should exist with header row + empty state row
     const rows = screen.getAllByRole('row');
     expect(rows).toHaveLength(2); // Header row + "No players yet" row
+  });
+
+  describe('response shapes', () => {
+    const renderPage = () =>
+      render(
+        <MemoryRouter>
+          <LeaderboardPage />
+        </MemoryRouter>
+      );
+
+    it('renders players from the real server envelope', async () => {
+      mockGetLeaderboard.mockResolvedValue({
+        success: true,
+        data: {
+          users: mockUsers,
+          filters: { boardType: 'all', timePeriod: 'all' },
+          pagination: { total: 3, limit: 50, offset: 0, hasMore: false },
+        },
+      });
+      renderPage();
+      await waitFor(() => {
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+      });
+      expect(screen.getByText('SecondBest')).toBeInTheDocument();
+    });
+
+    it('still renders players from the unwrapped shape', async () => {
+      mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+      renderPage();
+      await waitFor(() => {
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+      });
+    });
+
+    it.each([
+      ['empty data', { success: true, data: {} }],
+      ['empty object', {}],
+      ['null', null],
+      ['non-array users', { data: { users: 'x' } }],
+    ])('shows the empty state for %s', async (_name, payload) => {
+      mockGetLeaderboard.mockResolvedValue(payload);
+      renderPage();
+      await waitFor(() => {
+        expect(screen.getByText('No players yet')).toBeInTheDocument();
+      });
+    });
+
+    it('limits the search input to the server maximum of 50 characters', async () => {
+      mockGetLeaderboard.mockResolvedValue({ users: [] });
+      renderPage();
+      const input = await screen.findByPlaceholderText('Search players...');
+      expect(input).toHaveAttribute('maxlength', '50');
+    });
+  });
+
+  describe('search outcomes', () => {
+    const mockSearchUsers = userApi.searchUsers as jest.Mock;
+
+    const renderAndType = async (text: string) => {
+      mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+      render(
+        <MemoryRouter>
+          <LeaderboardPage />
+        </MemoryRouter>
+      );
+      const input = await screen.findByPlaceholderText('Search players...');
+      fireEvent.change(input, { target: { value: text } });
+      return input;
+    };
+
+    it('says the search failed, not "No players found", when the search request fails', async () => {
+      mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
+      await renderAndType('ab');
+
+      expect(await screen.findByText('Search failed. Please try again.')).toBeInTheDocument();
+      expect(screen.queryByText('No players found')).not.toBeInTheDocument();
+      expect(screen.queryByText('No players match your search')).not.toBeInTheDocument();
+      // the leaderboard list itself stays
+      expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+    });
+
+    it('still says "No players found" for a successful empty search', async () => {
+      mockSearchUsers.mockResolvedValueOnce({ users: [] });
+      await renderAndType('zz');
+
+      expect(await screen.findByText('No players found')).toBeInTheDocument();
+      expect(screen.queryByText('Search failed. Please try again.')).not.toBeInTheDocument();
+    });
+
+    it('clears the failure message when the user types again and the search succeeds', async () => {
+      mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
+      const input = await renderAndType('ab');
+      await screen.findByText('Search failed. Please try again.');
+
+      mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[0]] });
+      fireEvent.change(input, { target: { value: 'abc' } });
+
+      expect(screen.queryByText('Search failed. Please try again.')).not.toBeInTheDocument();
+      expect(await screen.findByText('1 player found')).toBeInTheDocument();
+    });
+
+    it('clears the failure message when the query is shortened below two characters', async () => {
+      mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
+      const input = await renderAndType('ab');
+      await screen.findByText('Search failed. Please try again.');
+
+      fireEvent.change(input, { target: { value: 'a' } });
+
+      expect(screen.queryByText('Search failed. Please try again.')).not.toBeInTheDocument();
+      expect(screen.queryByText('No players found')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('leaderboardUsersFromResponse', () => {
+    it('reads users from the envelope', () => {
+      expect(leaderboardUsersFromResponse({ success: true, data: { users: mockUsers } })).toEqual(
+        mockUsers
+      );
+    });
+
+    it('reads users from the unwrapped shape', () => {
+      expect(leaderboardUsersFromResponse({ users: mockUsers })).toEqual(mockUsers);
+    });
+
+    it.each([
+      ['empty data', { success: true, data: {} }],
+      ['empty object', {}],
+      ['null', null],
+      ['undefined', undefined],
+      ['a string', 'x'],
+      ['non-array users', { data: { users: 'x' } }],
+      ['non-array unwrapped users', { users: 'x' }],
+    ])('returns an empty array for %s', (_name, payload) => {
+      expect(leaderboardUsersFromResponse(payload)).toEqual([]);
+    });
   });
 });

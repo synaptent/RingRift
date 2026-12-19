@@ -1,5 +1,5 @@
 import { apiPath } from '../utils/apiBase';
-import React, { useState, FormEvent } from 'react';
+import React, { useState, useRef, useEffect, FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -15,6 +15,20 @@ export default function ResetPasswordPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isMounted = useRef(false);
+
+  // Cancel a pending redirect if the user leaves the page before it fires, and
+  // remember that the page is gone so a late response does nothing. The flag is set
+  // in the effect body so it is restored after StrictMode's mount/cleanup/mount.
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+      if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
+    };
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -26,6 +40,14 @@ export default function ResetPasswordPage() {
 
     if (password.length < 8) {
       setError('Password must be at least 8 characters long.');
+      return;
+    }
+
+    // Mirrors ResetPasswordSchema.newPassword.max(128) in src/shared/validation/schemas.ts;
+    // the server would otherwise answer a generic "Invalid request". The installed Zod counts
+    // code points, not UTF-16 units, so spread the string to count the same way.
+    if ([...password].length > 128) {
+      setError('Password must be at most 128 characters');
       return;
     }
 
@@ -53,13 +75,14 @@ export default function ResetPasswordPage() {
 
       const data = await response.json();
 
+      if (!isMounted.current) return;
+
       if (!response.ok) {
         const errorCode = data.error?.code;
         const errorMessages: Record<string, string> = {
-          INVALID_TOKEN: 'This reset link has expired or is invalid. Please request a new one.',
-          TOKEN_EXPIRED: 'This reset link has expired. Please request a new one.',
-          WEAK_PASSWORD: 'Password must be at least 8 characters long.',
-          USER_NOT_FOUND: 'Account not found. The reset link may be invalid.',
+          AUTH_TOKEN_INVALID:
+            'This reset link has expired or is invalid. Please request a new one.',
+          AUTH_WEAK_PASSWORD: 'Password must be at least 8 characters long.',
           RATE_LIMIT_EXCEEDED: 'Too many attempts. Please wait before trying again.',
         };
         setError(
@@ -72,7 +95,8 @@ export default function ResetPasswordPage() {
 
       setSuccess(true);
       // Redirect to login after 3 seconds
-      setTimeout(() => {
+      if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
+      redirectTimer.current = setTimeout(() => {
         navigate('/login');
       }, 3000);
     } catch {

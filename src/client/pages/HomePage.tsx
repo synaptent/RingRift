@@ -79,18 +79,22 @@ export default function HomePage() {
 
   const [recentGames, setRecentGames] = useState<GameSummary[]>([]);
   const [gamesLoading, setGamesLoading] = useState(false);
+  const [gamesFailed, setGamesFailed] = useState(false);
 
   useEffect(() => {
     if (!user?.id) return;
     let cancelled = false;
     setGamesLoading(true);
+    setGamesFailed(false);
     gameApi
       .getUserGames(user.id, { limit: 5, status: 'completed' })
       .then((res) => {
         if (!cancelled) setRecentGames(res.games);
       })
       .catch(() => {
-        // Silently ignore - recent games is not critical
+        // Not critical, but remember the failure so a returning player is not
+        // greeted with the new-player banner.
+        if (!cancelled) setGamesFailed(true);
       })
       .finally(() => {
         if (!cancelled) setGamesLoading(false);
@@ -335,7 +339,7 @@ export default function HomePage() {
         </section>
       )}
 
-      {user && !gamesLoading && recentGames.length === 0 && <WelcomeBanner />}
+      {user && !gamesLoading && !gamesFailed && recentGames.length === 0 && <WelcomeBanner />}
     </div>
   );
 }

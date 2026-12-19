@@ -556,10 +556,85 @@ describe('Standardized Error Response Format', () => {
           success: false,
           error: expect.objectContaining({
             code: 'SERVER_INTERNAL_ERROR',
-            message: 'Unknown internal error',
+            message: ErrorCodeMessages[ErrorCodes.SERVER_INTERNAL_ERROR],
           }),
         })
       );
+    });
+
+    describe('internal message exposure', () => {
+      const { config } = require('../../src/server/config');
+      const { logger } = require('../../src/server/utils/logger');
+
+      afterEach(() => {
+        config.isDevelopment = false;
+      });
+
+      it('hides the message of an unexpected 5xx error outside development', () => {
+        config.isDevelopment = false;
+        const error = new Error('secret db detail');
+
+        errorHandler(error, mockRequest as Request, mockResponse as Response, mockNext);
+
+        expect(statusMock).toHaveBeenCalledWith(500);
+        const body = jsonMock.mock.calls[0][0];
+        expect(body.error.message).toBe(ErrorCodeMessages[ErrorCodes.SERVER_INTERNAL_ERROR]);
+        expect(JSON.stringify(body)).not.toContain('secret db detail');
+      });
+
+      it('still logs the original message in originalError', () => {
+        config.isDevelopment = false;
+        (logger.error as jest.Mock).mockClear();
+
+        errorHandler(
+          new Error('secret db detail'),
+          mockRequest as Request,
+          mockResponse as Response,
+          mockNext
+        );
+
+        expect(logger.error).toHaveBeenCalledWith(
+          'Server Error:',
+          expect.objectContaining({ originalError: 'secret db detail' })
+        );
+      });
+
+      it('echoes the message of an unexpected 5xx error in development', () => {
+        config.isDevelopment = true;
+
+        errorHandler(
+          new Error('secret db detail'),
+          mockRequest as Request,
+          mockResponse as Response,
+          mockNext
+        );
+
+        expect(statusMock).toHaveBeenCalledWith(500);
+        expect(jsonMock.mock.calls[0][0].error.message).toBe('secret db detail');
+      });
+
+      it('keeps the message of a legacy error with a 4xx statusCode', () => {
+        config.isDevelopment = false;
+        const error = Object.assign(new Error('Please fix your request'), { statusCode: 400 });
+
+        errorHandler(error, mockRequest as Request, mockResponse as Response, mockNext);
+
+        expect(statusMock).toHaveBeenCalledWith(400);
+        expect(jsonMock.mock.calls[0][0].error.message).toBe('Please fix your request');
+      });
+
+      it('keeps the custom message of a deliberate ApiError with a 5xx status', () => {
+        config.isDevelopment = false;
+        const error = new ApiError({
+          code: ErrorCodes.SERVER_INTERNAL_ERROR,
+          message: 'Deliberate public message',
+        });
+
+        errorHandler(error, mockRequest as Request, mockResponse as Response, mockNext);
+
+        expect(statusMock).toHaveBeenCalledWith(500);
+        expect(jsonMock.mock.calls[0][0].error.message).toBe('Deliberate public message');
+      });
     });
   });
 

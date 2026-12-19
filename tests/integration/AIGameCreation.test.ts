@@ -264,28 +264,24 @@ describe('AI Game Creation Integration', () => {
   });
 
   describe('AI Game Lifecycle', () => {
-    it('should document auto-start behavior for AI games', () => {
-      // AI games should:
-      // 1. Create with status 'active' instead of 'waiting'
-      // 2. Set startedAt timestamp immediately
-      // 3. Not appear in public lobby (since they're already full)
-      // 4. Trigger AI turn loop via GameSession.maybePerformAITurn
+    // AI games should:
+    // 1. Create with status 'active' instead of 'waiting'
+    // 2. Set startedAt timestamp immediately
+    // 3. Not appear in public lobby (since they're already full)
+    // 4. Trigger AI turn loop via GameSession.maybePerformAITurn
 
-      // This is a documentation test - actual behavior is tested
-      // via WebSocketServer integration tests
-      expect(true).toBe(true);
-    });
+    // This is a documentation test - actual behavior is tested
+    // via WebSocketServer integration tests
+    it.todo('should document auto-start behavior for AI games');
 
-    it('should document AI player initialization', () => {
-      // When GameSession initializes with aiOpponents config:
-      // 1. Creates AI Player entries with type='ai'
-      // 2. Sets aiProfile with difficulty, mode, and optional aiType
-      // 3. Calls globalAIEngine.createAIFromProfile for each AI player
-      // 4. AI players are marked isReady=true automatically
+    // When GameSession initializes with aiOpponents config:
+    // 1. Creates AI Player entries with type='ai'
+    // 2. Sets aiProfile with difficulty, mode, and optional aiType
+    // 3. Calls globalAIEngine.createAIFromProfile for each AI player
+    // 4. AI players are marked isReady=true automatically
 
-      // See GameSession.ts lines 98-147 for implementation
-      expect(true).toBe(true);
-    });
+    // See GameSession.ts lines 98-147 for implementation
+    it.todo('should document AI player initialization');
   });
 
   describe('Difficulty Presets', () => {
@@ -485,18 +481,15 @@ describe('AI Game Creation Integration', () => {
       expect(mockAIPlayer.aiProfile?.difficulty).toBe(5);
     });
 
-    it('should document AI turn trigger flow', () => {
-      // After each move/choice resolution:
-      // 1. GameSession.maybePerformAITurn checks currentPlayer.type
-      // 2. If 'ai', calls globalAIEngine.getAIMove
-      // 3. AIEngine calls AIServiceClient with difficulty/aiType
-      // 4. On service failure, falls back to local heuristic
-      // 5. Move applied via RulesBackendFacade
-      // 6. State broadcast to all clients
-      // 7. Loop continues if next player is also AI
-
-      expect(true).toBe(true);
-    });
+    // After each move/choice resolution:
+    // 1. GameSession.maybePerformAITurn checks currentPlayer.type
+    // 2. If 'ai', calls globalAIEngine.getAIMove
+    // 3. AIEngine calls AIServiceClient with difficulty/aiType
+    // 4. On service failure, falls back to local heuristic
+    // 5. Move applied via RulesBackendFacade
+    // 6. State broadcast to all clients
+    // 7. Loop continues if next player is also AI
+    it.todo('should document AI turn trigger flow');
   });
 
   describe('Frontend Display', () => {
@@ -535,30 +528,27 @@ describe('AI Game Creation Integration', () => {
 });
 
 describe('AI Game Creation E2E Flow', () => {
-  it('should document complete user journey', () => {
-    // User Journey:
-    // 1. User navigates to /lobby
-    // 2. Fills out "Create Backend Game" form:
-    //    - Board: square8
-    //    - Time control: 10+0
-    //    - AI opponents: 1
-    //    - Difficulty: 7 (Advanced/Minimax)
-    //    - Clicks "Create Game"
-    // 3. Frontend sends POST /api/games with aiOpponents config
-    // 4. Backend validates request
-    // 5. Backend creates game with:
-    //    - player1Id = creator
-    //    - status = 'active' (auto-started)
-    //    - gameState.aiOpponents = config
-    //    - startedAt = now
-    // 6. Frontend redirects to /game/{gameId}
-    // 7. GamePage connects via WebSocket
-    // 8. GameSession initializes with AI player
-    // 9. If AI is first player, AI turn executes immediately
-    // 10. User sees board with AI opponent labeled
-    // 11. Game proceeds with AI responding to user moves
-    // 12. Victory modal shows when game completes
-
-    expect(true).toBe(true);
-  });
+  // User Journey:
+  // 1. User navigates to /lobby
+  // 2. Fills out "Create Backend Game" form:
+  //    - Board: square8
+  //    - Time control: 10+0
+  //    - AI opponents: 1
+  //    - Difficulty: 7 (Advanced/Minimax)
+  //    - Clicks "Create Game"
+  // 3. Frontend sends POST /api/games with aiOpponents config
+  // 4. Backend validates request
+  // 5. Backend creates game with:
+  //    - player1Id = creator
+  //    - status = 'active' (auto-started)
+  //    - gameState.aiOpponents = config
+  //    - startedAt = now
+  // 6. Frontend redirects to /game/{gameId}
+  // 7. GamePage connects via WebSocket
+  // 8. GameSession initializes with AI player
+  // 9. If AI is first player, AI turn executes immediately
+  // 10. User sees board with AI opponent labeled
+  // 11. Game proceeds with AI responding to user moves
+  // 12. Victory modal shows when game completes
+  it.todo('should document complete user journey');
 });

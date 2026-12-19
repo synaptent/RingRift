@@ -34,10 +34,13 @@ interface QueueStatusProps {
 }
 
 /**
- * Format milliseconds as a human-readable time string
+ * Format milliseconds as a human-readable time string.
+ * Non-finite input shows the same placeholder as a missing estimate;
+ * negative input (a countdown that ran past zero) is treated as 0.
  */
-function formatWaitTime(ms: number): string {
-  const seconds = Math.ceil(ms / 1000);
+export function formatWaitTime(ms: number): string {
+  if (!Number.isFinite(ms)) return '—';
+  const seconds = Math.ceil(Math.max(0, ms) / 1000);
   if (seconds < 60) {
     return `~${seconds}s`;
   }
