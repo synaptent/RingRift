@@ -642,3 +642,20 @@ class TestDatabaseMergeCrossSchema:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_interrupted_elo_sync_keeps_prior_state_and_allows_retry(sync_manager, temp_db_dir):
+    state_path = temp_db_dir / 'sync_state.json'
+    sync_manager.state.local_match_count = 37
+    sync_manager._save_state()
+    before = state_path.read_bytes()
+    files = set(temp_db_dir.iterdir())
+    sync_manager.state.local_match_count = 38
+    with patch('app.utils.file_utils.os.replace', side_effect=OSError('disk full')):
+        sync_manager._save_state()
+    assert state_path.read_bytes() == before
+    assert set(temp_db_dir.iterdir()) == files
+    sync_manager._save_state()
+    sync_manager._load_state()
+    assert sync_manager.state.local_match_count == 38
+    assert state_path.read_bytes() != before

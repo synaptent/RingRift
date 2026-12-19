@@ -512,3 +512,29 @@ class TestModuleExports:
 
         assert EloRating is not None
         assert EloCalculator is not None
+
+
+@pytest.mark.parametrize('score', [0.0, 0.5, 1.0])
+def test_self_play_neither_creates_evidence_nor_changes_a_rating(score):
+    from copy import deepcopy
+
+    from app.tournament.elo import EloCalculator
+
+    calc = EloCalculator(initial_rating=1470)
+    assert calc.update_ratings('copy', 'copy', score) == (1470, 1470)
+    assert calc.get_all_ratings() == {}
+    calc.update_ratings('copy', 'opponent', 1.0)
+    before = deepcopy(calc.get_all_ratings())
+    value = calc.get_rating('copy').rating
+    assert calc.update_ratings('copy', 'copy', score) == (value, value)
+    assert calc.get_all_ratings() == before
+
+
+@pytest.mark.parametrize('score', [float('nan'), float('inf'), -0.01, 1.01])
+def test_invalid_match_score_is_rejected_before_registration(score):
+    from app.tournament.elo import EloCalculator
+
+    calc = EloCalculator()
+    with pytest.raises(ValueError, match='score'):
+        calc.update_ratings('one', 'two', score)
+    assert calc.get_all_ratings() == {}
