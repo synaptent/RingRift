@@ -283,6 +283,22 @@ function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
 const MAX_REQUEST_BODY_SIZE = 8192;
 
 /**
+ * True when the parsed body's serialised size exceeds MAX_REQUEST_BODY_SIZE.
+ * A body that cannot be serialised is treated as over the limit. A missing
+ * body is left to the coercion step, as before.
+ */
+function isBodyOverLimit(body: unknown): boolean {
+  if (body === undefined || body === null) {
+    return false;
+  }
+  try {
+    return Buffer.byteLength(JSON.stringify(body)) > MAX_REQUEST_BODY_SIZE;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Core handler for POST /api/telemetry/rules-ux.
  *
  * This endpoint is intentionally lightweight and privacy-aware:
@@ -294,6 +310,12 @@ export function handleRulesUxTelemetry(req: Request, res: Response): void {
   // Use content-length header as a fast check (not 100% accurate but good first barrier)
   const contentLength = parseInt(req.get('content-length') || '0', 10);
   if (contentLength > MAX_REQUEST_BODY_SIZE) {
+    throw createError('Request body too large', 413, 'PAYLOAD_TOO_LARGE');
+  }
+
+  // Second barrier: the header may be missing (chunked transfer), non-numeric or
+  // understated, so also measure the parsed body itself.
+  if (isBodyOverLimit(req.body)) {
     throw createError('Request body too large', 413, 'PAYLOAD_TOO_LARGE');
   }
 
