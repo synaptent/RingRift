@@ -34,6 +34,18 @@ const MAX_MESSAGE_LENGTH = 500;
 const MAX_MESSAGES_PER_FETCH = 100;
 
 /**
+ * Normalise a caller-supplied message limit to an integer in
+ * [1, MAX_MESSAGES_PER_FETCH]. Missing or non-finite values use the maximum;
+ * fractions are floored; values below 1 become 1.
+ */
+function clampFetchLimit(limit: number | null | undefined): number {
+  if (limit == null || !Number.isFinite(limit)) {
+    return MAX_MESSAGES_PER_FETCH;
+  }
+  return Math.min(Math.max(Math.floor(limit), 1), MAX_MESSAGES_PER_FETCH);
+}
+
+/**
  * Service for persisting and retrieving chat messages.
  *
  * Chat messages are stored per-game and can be retrieved on reconnect.
@@ -110,7 +122,7 @@ export class ChatPersistenceService {
     if (!prisma) {
       throw new Error('Database not available');
     }
-    const effectiveLimit = Math.min(limit ?? MAX_MESSAGES_PER_FETCH, MAX_MESSAGES_PER_FETCH);
+    const effectiveLimit = clampFetchLimit(limit);
 
     try {
       const messages = await prisma.chatMessage.findMany({
@@ -150,7 +162,7 @@ export class ChatPersistenceService {
     if (!prisma) {
       throw new Error('Database not available');
     }
-    const effectiveLimit = Math.min(limit ?? MAX_MESSAGES_PER_FETCH, MAX_MESSAGES_PER_FETCH);
+    const effectiveLimit = clampFetchLimit(limit);
 
     try {
       const messages = await prisma.chatMessage.findMany({
