@@ -919,6 +919,7 @@ router.get(
         player2: { select: { id: true, username: true, rating: true } },
         player3: { select: { id: true, username: true, rating: true } },
         player4: { select: { id: true, username: true, rating: true } },
+        winner: { select: { id: true, username: true, rating: true } },
         moves: {
           orderBy: { moveNumber: 'asc' },
           include: {
@@ -936,9 +937,15 @@ router.get(
     // spectators when allowSpectators=true) may inspect game details.
     assertUserCanViewGame(userId, game);
 
+    // The winner carries the same public profile fields as the seated players
+    // and nothing else; an unfinished game (or a draw) has no winner.
+    const winner = game.winner
+      ? { id: game.winner.id, username: game.winner.username, rating: game.winner.rating }
+      : null;
+
     res.json({
       success: true,
-      data: { game },
+      data: { game: { ...game, winner } },
     });
   })
 );

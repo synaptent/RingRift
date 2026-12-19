@@ -439,20 +439,6 @@ export const UpdateProfileSchema = z.object({
     .email('Invalid email address')
     .max(255, 'Email must be at most 255 characters')
     .optional(),
-  preferences: z
-    .object({
-      boardTheme: z.string().optional(),
-      pieceStyle: z.string().optional(),
-      soundEnabled: z.boolean().optional(),
-      animationsEnabled: z.boolean().optional(),
-      autoPromoteQueen: z.boolean().optional(),
-      showCoordinates: z.boolean().optional(),
-      highlightLastMove: z.boolean().optional(),
-      confirmMoves: z.boolean().optional(),
-      timeZone: z.string().optional(),
-      language: z.string().optional(),
-    })
-    .optional(),
 });
 
 // Password change validation

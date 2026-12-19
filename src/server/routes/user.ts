@@ -222,7 +222,7 @@ router.put(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = getAuthUserId(req);
 
-    const { username, email, preferences } = req.body;
+    const { username, email } = req.body;
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -279,7 +279,6 @@ router.put(
           data: {
             ...(username && { username }),
             ...(email && { email }),
-            ...(preferences && { preferences: preferences as Prisma.InputJsonValue }),
             updatedAt: new Date(),
           },
           select: {
