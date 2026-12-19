@@ -2018,9 +2018,9 @@ def apply_quality_confidence_weighting(
         Confidence-weighted quality score (0.0 to 1.0)
 
     Example:
-        >>> apply_quality_confidence_weighting(0.8, 10)   # ~0.65 (biased toward 0.5)
-        >>> apply_quality_confidence_weighting(0.8, 100)  # ~0.725
-        >>> apply_quality_confidence_weighting(0.8, 1000) # 0.8 (full trust)
+        >>> apply_quality_confidence_weighting(0.8, 10)   # ~0.520 (biased toward 0.5)
+        >>> apply_quality_confidence_weighting(0.8, 100)  # 0.650
+        >>> apply_quality_confidence_weighting(0.8, 1000) # ~0.800 (0.7997, near full trust)
     """
     confidence = get_quality_confidence(games_assessed)
     adjusted = (confidence * quality_score) + ((1 - confidence) * QUALITY_NEUTRAL_SCORE)
