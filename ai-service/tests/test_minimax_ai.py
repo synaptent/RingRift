@@ -66,6 +66,25 @@ class TestMinimaxAI(unittest.TestCase):
             territoryVictoryThreshold=33,
         )
 
+    def test_legacy_ordering_matches_bookkeeping_killer_without_coordinates(self) -> None:
+        """A cached cutoff and its legal counterpart can both have no destination."""
+        move = Move(id="now", type="no_line_action", player=1)
+        cached = move.model_copy(update={"id": "earlier"})
+        self.ai.killer_moves.put(2, [cached])
+        self.ai.nodes_visited = 0
+        end = self.game_state.model_copy(
+            update={"game_status": GameStatus.COMPLETED, "winner": 1, "current_player": 2}
+        )
+        with patch.object(
+            self.ai.rules_engine, "get_valid_moves", return_value=[move]
+        ), patch.object(self.ai.rules_engine, "apply_move", return_value=end) as apply:
+            value = self.ai._minimax(
+                self.game_state, 2, float("-inf"), float("inf"), True
+            )
+        apply.assert_called_once_with(self.game_state, move)
+        self.assertIs(apply.call_args.args[1], move)
+        self.assertGreater(value, 100000)
+
     def test_select_move_returns_move(self) -> None:
         """MinimaxAI.select_move returns a move when legal moves exist.
 

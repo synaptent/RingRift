@@ -835,13 +835,8 @@ class MinimaxAI(HeuristicAI):
             check_search_cancelled()
             is_killer = False
             for k in killer_moves_at_depth:
-                # Simple equality check for moves
-                if (move.type == k.type and
-                    move.to.x == k.to.x and move.to.y == k.to.y and
-                    ((move.from_pos is None and k.from_pos is None) or
-                     (move.from_pos and k.from_pos and
-                      move.from_pos.x == k.from_pos.x and
-                      move.from_pos.y == k.from_pos.y))):
+                # Bookkeeping actions can lack a destination in either list.
+                if self._moves_equal(move, k):
                     is_killer = True
                     break
 
