@@ -125,6 +125,11 @@ export async function reportClientError(
       },
       body: JSON.stringify(payload),
       keepalive: true,
+    }).catch((e: unknown) => {
+      // A failed report must not raise unhandledrejection, which would be reported again.
+      if ((env.MODE as string | undefined) === 'development') {
+        console.warn('Failed to report client error', e);
+      }
     });
   } catch (e) {
     // Swallow any errors. Optionally emit a console warning in dev builds.
