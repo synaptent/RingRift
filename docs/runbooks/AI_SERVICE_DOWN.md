@@ -7,7 +7,7 @@
 >
 > - **Monitoring SSoT:** Prometheus alert rules in `monitoring/prometheus/alerts.yml` (alert `AIServiceDown` based on `ringrift_service_status{service="aiService"}`) and scrape configuration in `monitoring/prometheus.yml`.
 > - **Health and status surfaces:** `ServiceStatusManager` and `HealthCheckService` (`src/server/services/ServiceStatusManager.ts`, `src/server/services/HealthCheckService.ts`) behind `/health` and `/ready`, plus the `ringrift_service_status` metric.
-> - **AI integration:** `AIServiceClient` and AI orchestration (`src/server/services/AIServiceClient.ts`, `src/server/game/ai/AIEngine.ts`, `src/server/game/ai/AIPlayer.ts`) including circuit breaker, timeouts, and fallback behaviour.
+> - **AI integration:** `AIServiceClient` and AI orchestration (`src/server/services/AIServiceClient.ts`, `src/server/game/ai/AIEngine.ts`) including circuit breaker, timeouts, and fallback behaviour.
 > - **AI service implementation:** FastAPI app in `ai-service/app/main.py` (endpoints `/`, `/health`, `/metrics`, `/ai/move`, `/ai/evaluate`, `/ai/choice/*`, `/ai/cache`).
 > - **Incident process:** `docs/incidents/AI_SERVICE.md` (AI incidents overview and narrative guidance).
 >
@@ -339,7 +339,7 @@ Work these in tandem to ensure that:
 While `AIServiceDown` is active:
 
 - **Use only documented fallback modes**
-  - Local heuristic AI inside Node (`AIEngine` / `AIPlayer`) that still validates moves via the shared TS rules engine.
+  - Local heuristic AI inside Node (`AIEngine`) that still validates moves via the shared TS rules engine.
   - Simplified TS evaluation or “no‑AI” modes that clearly communicate reduced strength to users.
 - **Keep rules semantics invariant**
   - All fallback moves must remain legal under the shared engine + contracts; do **not** introduce alternate legality checks or host‑specific rule tweaks to compensate for AI outages.

@@ -210,7 +210,7 @@ Understanding which of these dominates will guide remediation.
 
 Recall the high-level flow (see `docs/incidents/AI_SERVICE.md` and `AI_ARCHITECTURE.md`):
 
-1. Game logic decides an AI move is needed (via `AIEngine` / `AIPlayer`).
+1. Game logic decides an AI move is needed (via `AIEngine`).
 2. `AIServiceClient` sends a request to FastAPI `/ai/move` with `MoveRequest`.
 3. FastAPI’s `get_ai_move` builds or fetches an AI instance and calls into the underlying engine.
 4. A `MoveResponse` is returned or an exception is raised.

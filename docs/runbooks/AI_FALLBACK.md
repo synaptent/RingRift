@@ -7,7 +7,7 @@
 >
 > - **Monitoring SSoT:** Prometheus alert rules in `monitoring/prometheus/alerts.yml` (alerts `AIFallbackRateHigh`, `AIFallbackRateCritical` based on `ringrift_ai_fallback_total` and `ringrift_ai_requests_total`) and scrape configuration in `monitoring/prometheus.yml`.
 > - **Metrics surfaces:** Backend metrics that count AI requests and fallbacks (e.g. `ringrift_ai_requests_total`, `ringrift_ai_fallback_total`, AI latency metrics) exposed via `/metrics` on the Node app and, where configured, on the Python AI service (`ai-service/app/main.py`).
-> - **AI integration and fallback logic:** `AIServiceClient`, `AIEngine`, and related components (`src/server/services/AIServiceClient.ts`, `src/server/game/ai/AIEngine.ts`, `src/server/game/ai/AIPlayer.ts`) that decide when to call the remote AI vs. local heuristic fallback and which metrics to increment.
+> - **AI integration and fallback logic:** `AIServiceClient`, `AIEngine`, and related components (`src/server/services/AIServiceClient.ts`, `src/server/game/ai/AIEngine.ts`) that decide when to call the remote AI vs. local heuristic fallback and which metrics to increment.
 > - **AI incidents:** `docs/incidents/AI_SERVICE.md` (sections on fallback behaviour, AI quality, and incident handling).
 >
 > **Precedence:** Metrics definitions, alert rules, backend/AI code, and tests are authoritative for **how fallback is implemented and measured**. This runbook describes **how to interpret and act on the alerts**. If anything here diverges from code/config/tests, **code + configs + tests win** and this document should be updated.
