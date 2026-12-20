@@ -9,10 +9,16 @@ import sqlite3
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
+
+
+def _no_sleep_time():
+    """Module-local stand-in for ``time``: real clock, sleep is a no-op."""
+    return SimpleNamespace(time=time.time, sleep=lambda _s: None)
 
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.training_coordinator import (
@@ -773,15 +779,19 @@ class TestTrainingSlotContextManager:
             job1 = request_training_slot("square8", 2)
             assert job1 is not None
 
-            # Try to get same slot with short timeout
-            with training_slot("square8", 2, timeout=1) as job_id:
+            # Try to get same slot with short timeout (skip the 5 s poll sleep)
+            with patch("app.coordination.training_coordinator.time", _no_sleep_time()), \
+                    training_slot("square8", 2, timeout=1) as job_id:
                 assert job_id is None  # Should timeout
 
     def test_training_slot_no_lock_available(self, reset_singleton):
         """Context manager should handle lock acquisition failure."""
         from app.coordination.training_coordinator import training_slot
 
-        with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock:
+        # Skip the real retry/poll sleeps (5 s each) so the refusal path is fast.
+        with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock, \
+                patch("app.coordination.training_protocol.time", _no_sleep_time()), \
+                patch("app.coordination.training_coordinator.time", _no_sleep_time()):
             mock_lock_instance = MagicMock()
             mock_lock_instance.acquire.return_value = False  # Lock not acquired
             mock_lock.return_value = mock_lock_instance

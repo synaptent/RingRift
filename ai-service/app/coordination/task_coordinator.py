@@ -725,6 +725,7 @@ class TaskHeartbeatMonitor:
         self.check_interval = check_interval_seconds
         self._running = False
         self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
 
         # January 2026: Migrated to safe_emit_event_async - always available
         self._emit_orphaned_enabled = True
@@ -734,6 +735,7 @@ class TaskHeartbeatMonitor:
         if self._running:
             return
         self._running = True
+        self._stop_event.clear()
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
         logger.info(f"[HeartbeatMonitor] Started (timeout={self.timeout_seconds}s)")
@@ -741,6 +743,7 @@ class TaskHeartbeatMonitor:
     def stop(self) -> None:
         """Stop monitoring."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5.0)
         logger.info("[HeartbeatMonitor] Stopped")
@@ -753,7 +756,7 @@ class TaskHeartbeatMonitor:
                 self.check_for_timeouts()
             except Exception as e:
                 logger.warning(f"[HeartbeatMonitor] Check failed: {e}")
-            time.sleep(self.check_interval)
+            self._stop_event.wait(self.check_interval)
 
     def check_for_orphans(self) -> list[TaskInfo]:
         """Check for orphaned tasks and emit events."""
