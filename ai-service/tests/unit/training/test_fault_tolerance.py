@@ -1060,6 +1060,16 @@ class TestAtomicHeartbeatWrites:
         assert hb.read_text() == before
         assert 0 not in handler.check_all_workers_alive()
 
+    def test_report_heartbeat_is_readable_by_other_users(self, tmp_path):
+        old = os.umask(0o022)
+        try:
+            handler = DistributedFaultHandler(2, 0, tmp_path / "coord", timeout=5.0)
+            handler.report_heartbeat()
+        finally:
+            os.umask(old)
+        hb = tmp_path / "coord" / "worker_0_heartbeat.json"
+        assert (hb.stat().st_mode & 0o777) == 0o644
+
     def test_report_status_interrupted_write_keeps_previous(self, tmp_path):
         handler = DistributedFaultHandler(2, 0, tmp_path / "coord", timeout=5.0)
         handler.report_status("running", epoch=1, step=10)
