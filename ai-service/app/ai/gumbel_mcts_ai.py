@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -98,6 +99,28 @@ _GPU_GUMBEL_SHADOW_VALIDATE = os.environ.get("RINGRIFT_GPU_GUMBEL_SHADOW_VALIDAT
 )
 # GPU tree shadow validation rate (0.0 = disabled, 0.05 = 5% of searches validated)
 _GPU_TREE_SHADOW_RATE = float(os.environ.get("RINGRIFT_GPU_TREE_SHADOW_RATE", "0.0"))
+
+# Experimental (default OFF): key tree children by the move without its
+# wall-clock timestamp. Moves the engine stamps with datetime.now() otherwise
+# get a new str() key at every regeneration, so their tree node is never found
+# again and each simulation there expands a fresh child (see brief 007 b1).
+_STABLE_TREE_MOVE_KEY = os.environ.get(
+    "RINGRIFT_GUMBEL_STABLE_TREE_MOVE_KEY", ""
+).lower() in ("1", "true", "yes", "on")
+_TIMESTAMP_FIELD_RE = re.compile(r" timestamp=(?:None|datetime\.datetime\([^)]*\))")
+
+
+def _tree_move_key(move: Move) -> str:
+    """Key of a move among a tree node's children.
+
+    Flag off (default): ``str(move)``, byte-for-byte the historical key.
+    Flag on: the same string with the wall-clock timestamp removed.
+    """
+    key = str(move)
+    if _STABLE_TREE_MOVE_KEY:
+        return _TIMESTAMP_FIELD_RE.sub("", key)
+    return key
+
 
 # Normalization scale for heuristic scores to [-1, 1]
 # HeuristicAI returns scores in range [-100000, 100000] for terminal states
@@ -1915,7 +1938,7 @@ class GumbelMCTSAI(BaseAI):
                 break
 
             # Check if node is fully expanded
-            unexpanded = [m for m in valid_moves if str(m) not in node.children]
+            unexpanded = [m for m in valid_moves if _tree_move_key(m) not in node.children]
 
             if unexpanded:
                 # Expansion - add new child
@@ -1928,7 +1951,7 @@ class GumbelMCTSAI(BaseAI):
                     prior=1.0 / len(valid_moves),
                     to_move_is_root=(mstate.current_player == self.player_number),
                 )
-                node.children[str(move)] = child
+                node.children[_tree_move_key(move)] = child
                 path.append((child, undo))
                 node = child
                 break
@@ -1937,7 +1960,7 @@ class GumbelMCTSAI(BaseAI):
                 best_move = self._select_puct_move(node, valid_moves, root_frame=True)
                 undo = mstate.make_move(best_move)
 
-                child = node.children.get(str(best_move))
+                child = node.children.get(_tree_move_key(best_move))
                 if child is None:
                     # Shouldn't happen but handle gracefully
                     break
@@ -1994,7 +2017,7 @@ class GumbelMCTSAI(BaseAI):
         total_visits = node.visit_count + 1
 
         def puct_score(move: Move) -> float:
-            child = node.children.get(str(move))
+            child = node.children.get(_tree_move_key(move))
             if child is None:
                 return float("inf")  # Prefer unexplored
 
