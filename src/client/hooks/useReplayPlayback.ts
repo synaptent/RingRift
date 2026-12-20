@@ -84,10 +84,16 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   const queryClient = useQueryClient();
   const service = getReplayService();
   const playIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPlayingRef = useRef(false);
+  const mountedRef = useRef(true);
+  // Only the most recent navigation can publish state, even for the same game or move.
+  const requestRef = useRef<{ kind: 'load' | 'seek' } | null>(null);
 
-  // Cleanup timeout on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      isPlayingRef.current = false;
       if (playIntervalRef.current) {
         clearTimeout(playIntervalRef.current);
       }
@@ -204,6 +210,10 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    */
   const loadGame = useCallback(
     async (gameId: string) => {
+      const request = { kind: 'load' } as const;
+      requestRef.current = request;
+      const isCurrent = () => mountedRef.current && requestRef.current === request;
+      isPlayingRef.current = false;
       setState((s) => ({
         ...s,
         isLoading: true,
@@ -220,12 +230,15 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
       try {
         // Fetch game metadata
         const metadata = await service.getGame(gameId);
+        if (!isCurrent()) return;
 
         // Fetch initial state (move 0)
         const initialStateResponse = await service.getStateAtMove(gameId, 0);
+        if (!isCurrent()) return;
 
         // Fetch all moves
         const movesResponse = await fetchAllReplayMoves(service, gameId, metadata.totalMoves);
+        if (!isCurrent()) return;
 
         setState({
           gameId,
@@ -243,11 +256,14 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         // Prefetch adjacent states
         prefetchAdjacent(gameId, 0, metadata.totalMoves);
       } catch (err) {
+        if (!isCurrent()) return;
         setState((s) => ({
           ...s,
           isLoading: false,
           error: err instanceof Error ? err.message : 'Failed to load game',
         }));
+      } finally {
+        if (requestRef.current === request) requestRef.current = null;
       }
     },
     [service, prefetchAdjacent]
@@ -257,6 +273,8 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    * Unload the current game.
    */
   const unloadGame = useCallback(() => {
+    requestRef.current = null;
+    isPlayingRef.current = false;
     if (playIntervalRef.current) {
       clearTimeout(playIntervalRef.current);
       playIntervalRef.current = null;
@@ -271,7 +289,11 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   const jumpToMove = useCallback(
     async (moveNumber: number) => {
       const { gameId, totalMoves, isPlaying, playbackSpeed } = state;
-      if (!gameId) return;
+      // The previous game's controls can remain visible while its replacement loads.
+      if (!gameId || requestRef.current?.kind === 'load') return;
+      const request = { kind: 'seek' } as const;
+      requestRef.current = request;
+      const isCurrent = () => mountedRef.current && requestRef.current === request;
 
       // Clamp to valid range
       const targetMove = Math.max(0, Math.min(moveNumber, totalMoves));
@@ -285,6 +307,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
           ...s,
           currentMoveNumber: targetMove,
           currentState: cachedState,
+          error: null,
           isLoading: false,
         }));
 
@@ -301,10 +324,12 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
       try {
         const newState = await fetchState(gameId, targetMove);
+        if (!isCurrent()) return;
         setState((s) => ({
           ...s,
           currentMoveNumber: targetMove,
           currentState: newState,
+          error: null,
           isLoading: false,
         }));
 
@@ -314,6 +339,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
           speed: playbackSpeed,
         });
       } catch (err) {
+        if (!isCurrent()) return;
         setState((s) => ({
           ...s,
           isLoading: false,
@@ -355,12 +381,6 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   const jumpToEnd = useCallback(async () => {
     await jumpToMove(state.totalMoves);
   }, [state.totalMoves, jumpToMove]);
-
-  /**
-   * Ref to track if we should continue playing.
-   * Using a ref so the play loop can check it synchronously.
-   */
-  const isPlayingRef = useRef(false);
 
   /**
    * Ref to track current speed for the play loop.
