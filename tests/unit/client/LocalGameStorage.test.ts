@@ -19,6 +19,7 @@ type AnyRequest = {
 };
 
 let abortNextWrite = false;
+let abortNextRead = false;
 const storeData = new Map<string, LocalGameRecord>();
 
 function createRequest(initialResult?: unknown): AnyRequest {
@@ -120,7 +121,10 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 setTimeout(() => {
                   req.result = [...storeData.values()];
                   req.onsuccess?.({ target: req });
-                  transaction.oncomplete?.({});
+                  if (abortNextRead) {
+                    abortNextRead = false;
+                    transaction.onabort?.();
+                  } else transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
@@ -280,6 +284,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   storeData.clear();
+  abortNextRead = false;
 });
 
 describe('LocalGameStorage with in-memory IndexedDB stub', () => {
@@ -304,6 +309,16 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
       expect(storeData.has(result.id)).toBe(true);
     }
   );
+
+  it('distinguishes a queue read failure from an empty list or zero count', async () => {
+    const { id } = await storeGameLocally(state, state, [], metadata);
+    abortNextRead = true;
+    await expect(getUnsyncedGames()).rejects.toThrow('transaction aborted');
+    abortNextRead = true;
+    await expect(getPendingCount()).rejects.toThrow('transaction aborted');
+    expect(storeData.get(id)?.synced).toBe(false);
+    await expect(getPendingCount()).resolves.toBe(1);
+  });
 
   it('reports an aborted transaction even when the add request succeeded', async () => {
     abortNextWrite = true;

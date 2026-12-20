@@ -12,6 +12,8 @@
  */
 
 import { GameSyncService } from '../../../src/client/services/GameSyncService';
+import type { LocalGameRecord } from '../../../src/client/services/LocalGameStorage';
+import { createTestGameState } from '../../utils/fixtures';
 
 // LocalGameStorage is stubbed to avoid IndexedDB usage in these tests.
 jest.mock('../../../src/client/services/LocalGameStorage', () => ({
@@ -59,11 +61,27 @@ describe('GameSyncService', () => {
     GameSyncService.stop();
   });
 
-  function pendingUpload() {
-    localGameStorage.getUnsyncedGames.mockResolvedValue([
-      { id: 'only-copy', metadata: { gameId: 'wire' }, moves: [] },
-    ] as any);
-    localGameStorage.getPendingCount.mockResolvedValue(1);
+  function pendingUpload(...extraIds: string[]) {
+    const games = ['only-copy', ...extraIds].map((id): LocalGameRecord => {
+      const state = createTestGameState({ id });
+      return {
+        id,
+        initialState: state,
+        finalState: state,
+        metadata: {
+          gameId: id,
+          source: 'sandbox',
+          boardType: state.boardType,
+          numPlayers: 2,
+          playerTypes: ['human', 'ai'],
+        },
+        moves: [],
+        synced: false,
+        createdAt: '2026-01-01T00:00:00Z',
+      };
+    });
+    localGameStorage.getUnsyncedGames.mockResolvedValue(games);
+    localGameStorage.getPendingCount.mockResolvedValue(games.length);
     mockStoreGame.mockResolvedValue({ success: true });
   }
   it('serializes simultaneous manual and online triggers before the first read', async () => {
@@ -145,6 +163,64 @@ describe('GameSyncService', () => {
     expect(localGameStorage.getUnsyncedGames).not.toHaveBeenCalled();
 
     onlineSpy.mockRestore();
+  });
+
+  it('preserves the last count on queue read failure and recovers after backoff', async () => {
+    jest.useFakeTimers();
+    const listener = jest.fn();
+    const unsubscribe = GameSyncService.subscribe(listener);
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      pendingUpload();
+      mockStoreGame.mockResolvedValueOnce({ success: false });
+      await GameSyncService.triggerSync();
+      expect(GameSyncService.getState().pendingCount).toBe(1);
+      jest.advanceTimersByTime(30_000);
+      localGameStorage.getUnsyncedGames.mockRejectedValueOnce(new Error('read aborted'));
+      listener.mockClear();
+      await GameSyncService.triggerSync();
+      expect(listener).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'error', pendingCount: 1, consecutiveFailures: 2 })
+      );
+      expect(mockStoreGame).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(59_999);
+      await GameSyncService.triggerSync();
+      expect(localGameStorage.getUnsyncedGames).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(1);
+      localGameStorage.getUnsyncedGames.mockResolvedValueOnce([]);
+      await GameSyncService.triggerSync();
+      expect(GameSyncService.getState()).toMatchObject({
+        status: 'idle',
+        pendingCount: 0,
+        consecutiveFailures: 0,
+      });
+    } finally {
+      log.mockRestore();
+      unsubscribe();
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports a queue read failure after one upload without losing the remaining count', async () => {
+    pendingUpload('second');
+    mockStoreGame
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: false });
+    localGameStorage.getPendingCount.mockRejectedValueOnce(new Error('recount failed'));
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await GameSyncService.triggerSync();
+      expect(localGameStorage.deleteGame).toHaveBeenCalledTimes(1);
+      expect(localGameStorage.deleteGame).toHaveBeenCalledWith('only-copy');
+      expect(GameSyncService.getState()).toMatchObject({
+        status: 'error',
+        pendingCount: 1,
+        consecutiveFailures: 1,
+        lastSuccessfulSync: expect.any(Date),
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('performs a no-op sync when there are no pending games', async () => {

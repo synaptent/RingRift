@@ -189,15 +189,24 @@ class GameSyncServiceImpl {
       pendingGames = await getUnsyncedGames();
     } catch (err) {
       console.error('[GameSyncService] Failed to get unsynced games:', err);
+      this.updateState({
+        status: 'error',
+        lastSyncAttempt: new Date(),
+        consecutiveFailures: this.state.consecutiveFailures + 1,
+      });
       return;
     }
 
     if (pendingGames.length === 0) {
-      this.updateState({ pendingCount: 0, status: 'idle' });
+      this.updateState({ pendingCount: 0, status: 'idle', consecutiveFailures: 0 });
       return;
     }
 
-    this.updateState({ status: 'syncing', lastSyncAttempt: new Date() });
+    this.updateState({
+      status: 'syncing',
+      pendingCount: pendingGames.length,
+      lastSyncAttempt: new Date(),
+    });
 
     let syncedCount = 0;
     let failedCount = 0;
@@ -233,8 +242,20 @@ class GameSyncServiceImpl {
       }
     }
 
-    // Update state based on results
-    const newPendingCount = await getPendingCount().catch(() => pendingGames.length - syncedCount);
+    let newPendingCount: number;
+    try {
+      newPendingCount = await getPendingCount();
+    } catch (err) {
+      // Account for durable receipts without claiming a successful queue refresh.
+      console.error('[GameSyncService] Failed to recount pending games:', err);
+      this.updateState({
+        status: 'error',
+        pendingCount: pendingGames.length - syncedCount,
+        lastSuccessfulSync: syncedCount > 0 ? new Date() : this.state.lastSuccessfulSync,
+        consecutiveFailures: this.state.consecutiveFailures + 1,
+      });
+      return;
+    }
 
     if (failedCount === 0 && syncedCount > 0) {
       // All games synced successfully

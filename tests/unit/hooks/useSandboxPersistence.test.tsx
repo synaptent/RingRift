@@ -1,4 +1,5 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
+import toast from 'react-hot-toast';
 import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
 import type { ClientSandboxEngine } from '../../../src/client/services/ClientSandboxEngine';
 import type { GameState } from '../../../src/shared/types/game';
@@ -284,6 +285,26 @@ describe('useSandboxPersistence', () => {
   });
 
   describe('auto-save on victory', () => {
+    it('keeps a committed local save and the previous count on queue read failure', async () => {
+      const engine = createMockEngine();
+      mockStoreGame.mockResolvedValue({ success: false });
+      mockStoreGameLocally.mockResolvedValue({ success: true });
+      mockGetPendingCount.mockRejectedValue(new Error('recount failed'));
+      const { result, rerender } = renderHook(() =>
+        useSandboxPersistence({ engine, playerTypes: ['human', 'human'], numPlayers: 2 })
+      );
+      act(() => mockSubscribers.forEach((cb) => cb({ pendingCount: 3 })));
+      (engine.getVictoryResult as jest.Mock).mockReturnValue({ winner: 1, reason: 'territory' });
+      await act(async () => rerender());
+      expect(result.current.gameSaveStatus).toBe('saved-local');
+      expect(result.current.pendingLocalGames).toBe(3);
+      expect(toast.success).toHaveBeenCalledWith(
+        'Game saved locally (will sync when server available)',
+        expect.anything()
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
     it('does not save when autoSaveGames is false', async () => {
       // Create engine that simulates game that started and ended (victory)
       // Note: The hook captures initial state when moveHistory is empty,

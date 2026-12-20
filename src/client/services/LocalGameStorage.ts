@@ -178,21 +178,17 @@ export function getGuestGame(id: string): Promise<LocalGameRecord | null> {
 }
 
 /**
- * Get all unsynced games from local storage.
+ * Get queued games. Reject on read failure so callers can distinguish an
+ * inaccessible queue from a successfully verified empty queue.
  */
 export async function getUnsyncedGames(): Promise<LocalGameRecord[]> {
-  try {
-    return await withStore('readonly', (store) => {
-      const request = store.getAll();
-      return () =>
-        (request.result as LocalGameRecord[]).filter(
-          (record) => record.synced === false && allowsSync(record.metadata)
-        );
-    });
-  } catch (error) {
-    console.error('[LocalGameStorage] Failed to get unsynced games:', error);
-    return [];
-  }
+  return withStore('readonly', (store) => {
+    const request = store.getAll();
+    return () =>
+      (request.result as LocalGameRecord[]).filter(
+        (record) => record.synced === false && allowsSync(record.metadata)
+      );
+  });
 }
 
 /**
