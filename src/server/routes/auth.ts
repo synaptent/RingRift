@@ -86,6 +86,29 @@ type FailedLoginRecord = {
 
 const inMemoryFailedLogins = new Map<string, FailedLoginRecord>();
 const inMemoryLockouts = new Map<string, number>();
+let lastLoginStatePruneAt = 0;
+
+/**
+ * Drop expired in-memory login state: failure records whose window has ended
+ * and lockouts whose expiry has passed. Runs at most once per window so the
+ * cost is amortised; map size stays bounded by recent activity.
+ */
+const pruneExpiredLoginState = (now: number, windowMs: number): void => {
+  if (now - lastLoginStatePruneAt < windowMs) {
+    return;
+  }
+  lastLoginStatePruneAt = now;
+  for (const [email, record] of inMemoryFailedLogins) {
+    if (now - record.firstFailureAt > windowMs) {
+      inMemoryFailedLogins.delete(email);
+    }
+  }
+  for (const [email, lockoutUntil] of inMemoryLockouts) {
+    if (lockoutUntil <= now) {
+      inMemoryLockouts.delete(email);
+    }
+  }
+};
 
 /**
  * Hash raw refresh tokens before persisting them, so that a database leak
@@ -208,6 +231,7 @@ const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<voi
   }
 
   // In-memory fallback when Redis is not available.
+  pruneExpiredLoginState(now, windowMs);
   const existingRecord = inMemoryFailedLogins.get(normalizedEmail);
   let record: FailedLoginRecord;
 
@@ -1551,6 +1575,12 @@ router.post(
 export const __testResetLoginLockoutState = () => {
   inMemoryFailedLogins.clear();
   inMemoryLockouts.clear();
+  lastLoginStatePruneAt = 0;
 };
+
+export const __testGetLoginStateSizes = () => ({
+  failures: inMemoryFailedLogins.size,
+  lockouts: inMemoryLockouts.size,
+});
 
 export default router;

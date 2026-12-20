@@ -4,6 +4,7 @@ import { mockDb, prismaStub, resetPrismaMockDb } from '../utils/prismaTestUtils'
 
 let authRoutes: any;
 let __testResetLoginLockoutState: (() => void) | null = null;
+let __testGetLoginStateSizes: (() => { failures: number; lockouts: number }) | null = null;
 let errorHandler: any;
 let createError: typeof import('../../src/server/middleware/errorHandler').createError;
 let authModule: typeof import('../../src/server/middleware/auth');
@@ -17,6 +18,7 @@ const loadAuthRouteTestDeps = () => {
     | {
         authRoutes: any;
         __testResetLoginLockoutState: () => void;
+        __testGetLoginStateSizes: () => { failures: number; lockouts: number };
         errorHandler: any;
         createError: typeof import('../../src/server/middleware/errorHandler').createError;
         authModule: typeof import('../../src/server/middleware/auth');
@@ -47,6 +49,7 @@ const loadAuthRouteTestDeps = () => {
     deps = {
       authRoutes: routesMod.default,
       __testResetLoginLockoutState: routesMod.__testResetLoginLockoutState,
+      __testGetLoginStateSizes: routesMod.__testGetLoginStateSizes,
       errorHandler: errorMod.errorHandler,
       createError: errorMod.createError,
       authModule: authMod,
@@ -173,6 +176,7 @@ describe('Auth HTTP routes', () => {
     const deps = loadAuthRouteTestDeps();
     authRoutes = deps.authRoutes;
     __testResetLoginLockoutState = deps.__testResetLoginLockoutState;
+    __testGetLoginStateSizes = deps.__testGetLoginStateSizes;
     errorHandler = deps.errorHandler;
     createError = deps.createError;
     authModule = deps.authModule;
@@ -526,6 +530,37 @@ describe('Auth HTTP routes', () => {
       } finally {
         config.auth.lockoutDurationSeconds = originalLockoutDuration;
         dateNowSpy?.mockRestore();
+      }
+    });
+
+    it('prunes expired in-memory failed-login records for distinct emails', async () => {
+      const app = createTestApp();
+      const baseTimeMs = new Date('2020-01-01T00:00:00.000Z').getTime();
+      const dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => baseTimeMs);
+
+      try {
+        for (let i = 0; i < 5; i++) {
+          await request(app)
+            .post('/api/auth/login')
+            .type('json')
+            .send({ email: `typo-${i}@example.com`, password: 'Wrong123' })
+            .expect(401);
+        }
+        expect(__testGetLoginStateSizes!().failures).toBe(5);
+
+        const laterMs = baseTimeMs + (config.auth.failedLoginWindowSeconds + 1) * 1000;
+        dateNowSpy.mockImplementation(() => laterMs);
+
+        await request(app)
+          .post('/api/auth/login')
+          .type('json')
+          .send({ email: 'fresh@example.com', password: 'Wrong123' })
+          .expect(401);
+
+        // Only the fresh record remains; the five expired ones were dropped.
+        expect(__testGetLoginStateSizes!().failures).toBe(1);
+      } finally {
+        dateNowSpy.mockRestore();
       }
     });
 
