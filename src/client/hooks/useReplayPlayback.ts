@@ -83,8 +83,6 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   const [state, setState] = useState<ReplayPlaybackState>(INITIAL_STATE);
   const queryClient = useQueryClient();
   const service = getReplayService();
-  const playIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isPlayingRef = useRef(false);
   const mountedRef = useRef(true);
   // Only the most recent navigation can publish state, even for the same game or move.
   const requestRef = useRef<{ kind: 'load' | 'seek' } | null>(null);
@@ -93,23 +91,8 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      isPlayingRef.current = false;
-      if (playIntervalRef.current) {
-        clearTimeout(playIntervalRef.current);
-      }
     };
   }, []);
-
-  // Stop playback when reaching the end
-  useEffect(() => {
-    if (state.isPlaying && state.currentMoveNumber >= state.totalMoves) {
-      setState((s) => ({ ...s, isPlaying: false }));
-      if (playIntervalRef.current) {
-        clearTimeout(playIntervalRef.current);
-        playIntervalRef.current = null;
-      }
-    }
-  }, [state.isPlaying, state.currentMoveNumber, state.totalMoves]);
 
   /**
    * Fetch and cache state at a move number.
@@ -213,19 +196,12 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
       const request = { kind: 'load' } as const;
       requestRef.current = request;
       const isCurrent = () => mountedRef.current && requestRef.current === request;
-      isPlayingRef.current = false;
       setState((s) => ({
         ...s,
         isLoading: true,
         error: null,
         isPlaying: false,
       }));
-
-      // Stop any existing playback
-      if (playIntervalRef.current) {
-        clearTimeout(playIntervalRef.current);
-        playIntervalRef.current = null;
-      }
 
       try {
         // Fetch game metadata
@@ -274,11 +250,6 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    */
   const unloadGame = useCallback(() => {
     requestRef.current = null;
-    isPlayingRef.current = false;
-    if (playIntervalRef.current) {
-      clearTimeout(playIntervalRef.current);
-      playIntervalRef.current = null;
-    }
     setState(INITIAL_STATE);
   }, []);
 
@@ -343,6 +314,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         setState((s) => ({
           ...s,
           isLoading: false,
+          isPlaying: false,
           error: err instanceof Error ? err.message : 'Failed to load state',
         }));
       }
@@ -382,99 +354,50 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
     await jumpToMove(state.totalMoves);
   }, [state.totalMoves, jumpToMove]);
 
-  /**
-   * Ref to track current speed for the play loop.
-   */
-  const speedRef = useRef<PlaybackSpeed>(1);
+  const lastTickRef = useRef(0);
 
-  // The timer outlives a render. Each tick needs the step for the latest
-  // position, including any manual seek while playback is running.
-  const stepForwardRef = useRef(stepForward);
-  useEffect(() => {
-    stepForwardRef.current = stepForward;
-  }, [stepForward]);
-
-  // Keep refs in sync with state
-  useEffect(() => {
-    isPlayingRef.current = state.isPlaying;
-  }, [state.isPlaying]);
-
-  useEffect(() => {
-    speedRef.current = state.playbackSpeed;
-  }, [state.playbackSpeed]);
-
-  /**
-   * Start auto-play using a recursive setTimeout pattern.
-   * This is more reliable than setInterval because:
-   * 1. It waits for the async fetch to complete before scheduling next
-   * 2. It doesn't drift over time
-   * 3. It can cleanly stop mid-iteration
-   */
   const play = useCallback(() => {
-    if (state.currentMoveNumber >= state.totalMoves) {
-      return; // Already at end
+    if (state.currentMoveNumber >= state.totalMoves || requestRef.current?.kind === 'load') {
+      return;
     }
-
+    lastTickRef.current = performance.now();
     setState((s) => ({ ...s, isPlaying: true }));
-    isPlayingRef.current = true;
+  }, [state.currentMoveNumber, state.totalMoves]);
 
-    // Clear any existing timeout
-    if (playIntervalRef.current) {
-      clearTimeout(playIntervalRef.current);
-      playIntervalRef.current = null;
-    }
-
-    // Recursive play loop
-    const playLoop = async () => {
-      // Check if we should still be playing
-      if (!isPlayingRef.current) {
-        return;
-      }
-
-      const startTime = performance.now();
-
-      await stepForwardRef.current();
-
-      // Check again after async operation
-      if (!isPlayingRef.current) {
-        return;
-      }
-
-      // Get current state to check if we've reached the end
-      setState((current) => {
-        if (current.currentMoveNumber >= current.totalMoves) {
-          // Reached end, stop playing
-          isPlayingRef.current = false;
-          return { ...current, isPlaying: false };
-        }
-        return current;
-      });
-
-      // If still playing, schedule next iteration
-      if (isPlayingRef.current) {
-        const elapsed = performance.now() - startTime;
-        const targetDelay = Math.max(MIN_DELAY_MS, getDelayMs(speedRef.current));
-        const remainingDelay = Math.max(0, targetDelay - elapsed);
-
-        playIntervalRef.current = setTimeout(playLoop, remainingDelay);
-      }
-    };
-
-    // Start the first iteration after initial delay
-    playIntervalRef.current = setTimeout(playLoop, getDelayMs(state.playbackSpeed));
-  }, [state.currentMoveNumber, state.totalMoves, state.playbackSpeed]);
-
-  /**
-   * Pause auto-play.
-   */
   const pause = useCallback(() => {
-    isPlayingRef.current = false;
     setState((s) => ({ ...s, isPlaying: false }));
-    if (playIntervalRef.current) {
-      clearTimeout(playIntervalRef.current);
-      playIntervalRef.current = null;
-    }
   }, []);
+
+  // Only the current position owns a timer. Pending moves never rearm it
+  // themselves, even if playback pauses and resumes during the request.
+  useEffect(() => {
+    if (!state.isPlaying) return;
+    if (state.currentMoveNumber >= state.totalMoves) {
+      pause();
+      return;
+    }
+    if (state.isLoading) return;
+
+    // Include the time spent fetching the move in the playback interval.
+    const elapsed = performance.now() - lastTickRef.current;
+    const delay = Math.max(MIN_DELAY_MS, getDelayMs(state.playbackSpeed));
+    const timer = setTimeout(
+      () => {
+        lastTickRef.current = performance.now();
+        void stepForward();
+      },
+      Math.max(0, delay - elapsed)
+    );
+    return () => clearTimeout(timer);
+  }, [
+    state.isPlaying,
+    state.isLoading,
+    state.currentMoveNumber,
+    state.totalMoves,
+    state.playbackSpeed,
+    stepForward,
+    pause,
+  ]);
 
   /**
    * Toggle play/pause.
@@ -489,11 +412,9 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
   /**
    * Set playback speed.
-   * The play loop automatically picks up the new speed via speedRef.
    */
   const setSpeed = useCallback((speed: PlaybackSpeed) => {
     setState((s) => ({ ...s, playbackSpeed: speed }));
-    // speedRef is updated via useEffect, play loop will use new speed on next iteration
   }, []);
 
   /**

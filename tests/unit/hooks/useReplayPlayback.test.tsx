@@ -208,6 +208,117 @@ describe('useReplayPlayback', () => {
       return { result, client, unmount };
     }
 
+    describe('autoplay with a pending move', () => {
+      async function tick(ms = 1000) {
+        await act(async () => {
+          jest.advanceTimersByTime(ms);
+        });
+      }
+
+      async function start() {
+        const { result } = setup();
+        await act(() => result.current.loadGame('A'));
+        const first = deferred<ReplayStateResponse>();
+        mockService.getStateAtMove.mockClear().mockReturnValueOnce(first.promise);
+        act(() => result.current.play());
+        await tick();
+        expect(mockService.getStateAtMove.mock.calls).toEqual([['A', 1]]);
+        return { result, first };
+      }
+
+      it('keeps just one timer after pausing and resuming before the move arrives', async () => {
+        const { result, first } = await start();
+        act(() => result.current.pause());
+        act(() => result.current.play());
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick();
+        expect(result.current.currentMoveNumber).toBe(2);
+        await tick();
+        expect(result.current.currentMoveNumber).toBe(3);
+        expect(mockService.getStateAtMove.mock.calls).toEqual([
+          ['A', 1],
+          ['A', 2],
+          ['A', 3],
+        ]);
+      });
+
+      it('waits for an outstanding request instead of fetching the same move twice', async () => {
+        const { result, first } = await start();
+        act(() => result.current.pause());
+        act(() => result.current.play());
+        await tick(2000);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(1);
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick();
+        expect(result.current.currentMoveNumber).toBe(2);
+      });
+
+      it('includes fetch time in the interval at the new speed', async () => {
+        const { result, first } = await start();
+        await tick(200);
+        act(() => result.current.setSpeed(2));
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick(299);
+        expect(result.current.currentMoveNumber).toBe(1);
+        await tick(1);
+        expect(result.current.currentMoveNumber).toBe(2);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(2);
+      });
+
+      it('stays paused when a pending move arrives', async () => {
+        const { result, first } = await start();
+        act(() => result.current.pause());
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick(3000);
+        expect(result.current.isPlaying).toBe(false);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(1);
+      });
+
+      it('cancels the next tick when the replay panel closes', async () => {
+        const { result, unmount } = setup();
+        await act(() => result.current.loadGame('A'));
+        mockService.getStateAtMove.mockClear();
+        act(() => result.current.play());
+        unmount();
+        await tick(3000);
+        expect(mockService.getStateAtMove).not.toHaveBeenCalled();
+      });
+
+      it('stops on failure and retries only when Play is pressed again', async () => {
+        const { result, first } = await start();
+        await act(async () => first.reject(new Error('State unavailable')));
+        await tick(3000);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(1);
+        expect(result.current).toMatchObject({
+          isPlaying: false,
+          isLoading: false,
+          error: 'State unavailable',
+          currentMoveNumber: 0,
+        });
+        act(() => result.current.play());
+        await tick();
+        expect(result.current).toMatchObject({ currentMoveNumber: 1, error: null });
+        await tick();
+        expect(mockService.getStateAtMove.mock.calls).toEqual([
+          ['A', 1],
+          ['A', 1],
+          ['A', 2],
+        ]);
+      });
+
+      it('does not revive an old timer when a different game starts playing', async () => {
+        const { result, first } = await start();
+        act(() => result.current.unloadGame());
+        await act(() => result.current.loadGame('B'));
+        act(() => result.current.play());
+        mockService.getStateAtMove.mockClear();
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick();
+        expect(mockService.getStateAtMove.mock.calls).toEqual([['B', 1]]);
+        expect(result.current).toMatchObject({ gameId: 'B', currentMoveNumber: 1 });
+      });
+    });
+
     it.each(['resolve', 'reject'] as const)('ignores a late load that will %s', async (outcome) => {
       const { result, client } = setup();
       const first = deferred<ReplayGameMetadata>();
