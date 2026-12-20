@@ -37,16 +37,21 @@ function checkState(state: GameState, label: string): void {
 }
 
 describe('hasAnyPlacementOption equals enumerate...().length > 0', () => {
-  it.each(games.map((g) => [`${g.board} ${g.players}p seed ${g.seed}`, g] as const))(
-    '%s',
-    async (_name, game) => {
+  it('checked more than 10,000 (state, player) pairs, covering both outcomes', async () => {
+    // Counters are local to this test, so the thresholds below cannot pass
+    // or fail because of test order or test selection.
+    statesChecked = 0;
+    placementTrue = 0;
+    placementFalse = 0;
+    for (const game of games) {
       const engine = new CanonicalReplayEngine({
         strictReplay: true,
         gameId: `early-exit-${game.seed}`,
         boardType: game.board as BoardType,
         numPlayers: game.players,
       });
-      checkState(engine.getState(), 'initial');
+      const name = `${game.board} ${game.players}p seed ${game.seed}`;
+      checkState(engine.getState(), `${name} initial`);
       for (let i = 0; i < game.moves.length; i++) {
         const move: any = {
           ...game.moves[i],
@@ -56,12 +61,14 @@ describe('hasAnyPlacementOption equals enumerate...().length > 0', () => {
         };
         if (!move.to) move.to = { x: 0, y: 0 };
         const result: any = await engine.applyMove(move);
-        expect({ i, ok: result.success }).toEqual({ i, ok: true });
+        expect({ game: name, i, ok: result.success }).toEqual({ game: name, i, ok: true });
         checkState(engine.getState(), `${game.board}-${game.seed} move ${i + 1}`);
       }
-    },
-    600_000
-  );
+    }
+    expect(statesChecked).toBeGreaterThan(10_000);
+    expect(placementTrue).toBeGreaterThan(0);
+    expect(placementFalse).toBeGreaterThan(0);
+  }, 1_800_000);
 
   afterAll(() => {
     // eslint-disable-next-line no-console
@@ -69,12 +76,6 @@ describe('hasAnyPlacementOption equals enumerate...().length > 0', () => {
       `placementEarlyExit: ${statesChecked} (state, player) pairs checked; ` +
         `${placementTrue} with a placement, ${placementFalse} without`
     );
-  });
-
-  it('checked more than 10,000 (state, player) pairs, covering both outcomes', () => {
-    expect(statesChecked).toBeGreaterThan(10_000);
-    expect(placementTrue).toBeGreaterThan(0);
-    expect(placementFalse).toBeGreaterThan(0);
   });
 });
 

@@ -121,18 +121,22 @@ function checkState(state: GameState, label: string): void {
 }
 
 describe('findDisconnectedRegions equals the pre-change implementation', () => {
-  it.each(
-    games.filter(inDefaultSet).map((g) => [`${g.board} ${g.players}p seed ${g.seed}`, g] as const)
-  )(
-    'recorded game %s',
-    async (_name, game) => {
+  const boardTypes = Object.keys(BOARD_CONFIGS) as BoardType[];
+
+  it('covered enough states and boards, with regions present', async () => {
+    // Every counter is produced and asserted in this one test, so the
+    // thresholds cannot pass or fail because of test order or selection.
+    for (const k of Object.keys(stats) as Array<keyof typeof stats>) stats[k] = 0;
+
+    for (const game of games.filter(inDefaultSet)) {
+      const name = `${game.board} ${game.players}p seed ${game.seed}`;
       const engine = new CanonicalReplayEngine({
         strictReplay: true,
         gameId: `territory-equiv-${game.seed}`,
         boardType: game.board as BoardType,
         numPlayers: game.players,
       });
-      checkState(engine.getState(), 'initial');
+      checkState(engine.getState(), `${name} initial`);
       for (let i = 0; i < game.moves.length; i++) {
         const move: any = {
           ...game.moves[i],
@@ -142,28 +146,12 @@ describe('findDisconnectedRegions equals the pre-change implementation', () => {
         };
         if (!move.to) move.to = { x: 0, y: 0 };
         const result: any = await engine.applyMove(move);
-        expect({ i, ok: result.success }).toEqual({ i, ok: true });
+        expect({ game: name, i, ok: result.success }).toEqual({ game: name, i, ok: true });
         checkState(engine.getState(), `${game.board}-${game.seed} move ${i + 1}`);
       }
-    },
-    900_000
-  );
+    }
 
-  const boardTypes = Object.keys(BOARD_CONFIGS) as BoardType[];
-
-  it.each(boardTypes)('valid-position order is stable for %s', (bt) => {
-    // The new code iterates the cached adjacency graph; it is built from
-    // generateValidPositions, so the first (and every) region cell order below
-    // depends on this order. Pin the reference order's shape here.
-    const config = BOARD_CONFIGS[bt];
-    const keys = referenceValidPositions({ type: bt, size: config.size } as BoardState);
-    expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(config.totalSpaces);
-  });
-
-  it.each(boardTypes)(
-    '2,000+ seeded random %s boards',
-    (bt) => {
+    for (const bt of boardTypes) {
       const config = BOARD_CONFIGS[bt];
       const keys = referenceValidPositions({ type: bt, size: config.size } as BoardState);
       const rand = mulberry32(0x5eed + bt.length * 7919 + config.size);
@@ -176,9 +164,25 @@ describe('findDisconnectedRegions equals the pre-change implementation', () => {
         compare(board, 1 + Math.floor(rand() * 4), label, 'board', false);
         if (n % 10 === 0) assertFresh(board, 0, label);
       }
-    },
-    600_000
-  );
+    }
+
+    expect(stats.states).toBeGreaterThan(FULL ? 5_000 : 1_000);
+    expect(stats.stateWith1).toBeGreaterThan(0);
+    expect(stats.boards).toBe(boardTypes.reduce((n, bt) => n + randomBoardCount(bt), 0));
+    expect(stats.freshChecks).toBeGreaterThan(100);
+    expect(stats.boardWith1).toBeGreaterThan(1000);
+    expect(stats.boardWith2).toBeGreaterThan(100);
+  }, 1_800_000);
+
+  it.each(boardTypes)('valid-position order is stable for %s', (bt) => {
+    // The new code iterates the cached adjacency graph; it is built from
+    // generateValidPositions, so the first (and every) region cell order below
+    // depends on this order. Pin the reference order's shape here.
+    const config = BOARD_CONFIGS[bt];
+    const keys = referenceValidPositions({ type: bt, size: config.size } as BoardState);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.length).toBe(config.totalSpaces);
+  });
 
   it('boards whose size differs from the configured size also match', () => {
     const rand = mulberry32(99);
@@ -205,15 +209,6 @@ describe('findDisconnectedRegions equals the pre-change implementation', () => {
         `${stats.boardWith2} with >=2), ${stats.labelChecks} label checks, ${stats.freshChecks} freshness checks; ` +
         `reference ${stats.refMs.toFixed(0)} ms, new ${stats.newMs.toFixed(0)} ms`
     );
-  });
-
-  it('covered enough states and boards, with regions present', () => {
-    expect(stats.states).toBeGreaterThan(FULL ? 5_000 : 1_000);
-    expect(stats.stateWith1).toBeGreaterThan(0);
-    expect(stats.boards).toBe(boardTypes.reduce((n, bt) => n + randomBoardCount(bt), 0));
-    expect(stats.freshChecks).toBeGreaterThan(100);
-    expect(stats.boardWith1).toBeGreaterThan(1000);
-    expect(stats.boardWith2).toBeGreaterThan(100);
   });
 });
 
