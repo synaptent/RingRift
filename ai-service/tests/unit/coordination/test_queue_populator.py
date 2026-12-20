@@ -39,6 +39,17 @@ PopulatorConfig = QueuePopulatorConfig
 QueuePopulator = UnifiedQueuePopulator
 
 
+@pytest.fixture(autouse=True)
+def pin_claimable_workers(monkeypatch):
+    """Pin cluster-dependent worker count so populate() does not depend on the host.
+
+    _count_claimable_workers reads the host's cluster config (distributed_hosts.yaml)
+    and circuit breakers; with no GPU nodes it returns 0 and populate() skips.
+    These tests intend "at least one worker can claim work".
+    """
+    monkeypatch.setattr(UnifiedQueuePopulator, "_count_claimable_workers", lambda self: 1)
+
+
 # =============================================================================
 # BoardType Enum Tests
 # =============================================================================
@@ -747,6 +758,7 @@ class TestQueuePopulatorWorkItems:
         assert item.config["engine_mode"] in ("gumbel", "heuristic-only", "policy-only", "descent")
         assert item.config.get("model_id") == "model_123"
 
+    @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._find_canonical_model", new=lambda self, board_type, num_players: "canonical_model")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
     def test_create_selfplay_item_large_board_uses_gumbel(self, mock_scale, mock_load):
@@ -754,9 +766,10 @@ class TestQueuePopulatorWorkItems:
         populator = QueuePopulator()
         item = populator._create_selfplay_item("square19", 2)
 
-        # Large boards always use gumbel regardless of model availability
+        # Large boards use gumbel when a canonical model exists (heuristic-only otherwise, since a4171a1e7)
         assert item.config["engine_mode"] == "gumbel"
 
+    @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._find_canonical_model", new=lambda self, board_type, num_players: "canonical_model")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
     def test_create_selfplay_item_hexagonal_uses_gumbel(self, mock_scale, mock_load):
