@@ -23,24 +23,8 @@ import os
 import stat
 import tempfile
 from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
-
-
-def _read_umask() -> int:
-    old = os.umask(0)
-    os.umask(old)
-    return old
-
-
-# Read once at import (single-threaded at that point): reading the umask means
-# briefly setting it to 0, which must not happen while other threads create files.
-_UMASK = _read_umask()
-
-
-def _default_file_mode() -> int:
-    """Return ``0o666 & ~umask``, the mode ``open(path, "w")`` would create."""
-    return 0o666 & ~_UMASK
 
 
 @contextmanager
@@ -74,49 +58,22 @@ def atomic_write(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    # mkstemp creates 0600; keep the target's mode, or use the umask default.
-    try:
-        target_mode = stat.S_IMODE(os.stat(path).st_mode)
-    except FileNotFoundError:
-        target_mode = _default_file_mode()
-
-    # Create temp file in same directory to ensure same filesystem
-    fd, tmp_path = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp"
-    )
-
-    try:
-        os.fchmod(fd, target_mode)
-    except BaseException:
-        os.close(fd)
-        with suppress(FileNotFoundError):
-            os.unlink(tmp_path)
-        raise
-
-    try:
-        if "b" in mode:
-            with os.fdopen(fd, mode) as f:
-                yield f
-                if sync:
-                    f.flush()
-                    os.fsync(f.fileno())
-        else:
-            with os.fdopen(fd, mode, encoding=encoding) as f:
-                yield f
-                if sync:
-                    f.flush()
-                    os.fsync(f.fileno())
-
-        # Atomic rename (same filesystem guaranteed)
+    # Create the file normally inside a private directory on the same volume.
+    # The kernel applies the current umask without a process-wide change.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".atomic-") as staging:
+        tmp_path = Path(staging) / "payload"
+        with tmp_path.open(mode, encoding=None if "b" in mode else encoding) as f:
+            yield f
+            f.flush()
+            try:
+                target_mode = stat.S_IMODE(path.stat().st_mode)
+            except FileNotFoundError:
+                pass  # Keep the mode assigned at creation.
+            else:
+                os.fchmod(f.fileno(), target_mode)
+            if sync:
+                os.fsync(f.fileno())
         os.replace(tmp_path, path)
-
-    except BaseException:
-        # Clean up temp file on any error
-        with suppress(FileNotFoundError):
-            os.unlink(tmp_path)
-        raise
 
 
 def write_atomic(

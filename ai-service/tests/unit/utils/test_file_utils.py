@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from app.utils import file_utils
 from app.utils.file_utils import (
     atomic_write,
     backup_file,
@@ -31,9 +30,8 @@ class TestAtomicWriteMode:
 
     @pytest.mark.parametrize("mode", ["w", "wb"])
     @pytest.mark.parametrize("umask", [0o022, 0o077])
-    def test_new_file_gets_umask_default(self, tmp_path, monkeypatch, mode, umask):
+    def test_new_file_gets_umask_default(self, tmp_path, mode, umask):
         old = os.umask(umask)
-        monkeypatch.setattr(file_utils, "_UMASK", umask)
         try:
             file_path = tmp_path / "new.dat"
             with atomic_write(file_path, mode=mode) as f:
@@ -52,12 +50,14 @@ class TestAtomicWriteMode:
             raise OSError("fchmod failed")
 
         monkeypatch.setattr(os, "fchmod", boom)
+        target = tmp_path / "f.txt"
+        target.write_text("original")
         before = fds()
         with pytest.raises(OSError), atomic_write(tmp_path / "f.txt") as f:
             f.write("x")
         assert fds() == before
-        assert not list(tmp_path.glob("*.tmp"))
-        assert not (tmp_path / "f.txt").exists()
+        assert list(tmp_path.iterdir()) == [target]
+        assert target.read_text() == "original"
 
     @pytest.mark.parametrize("mode", ["w", "wb"])
     @pytest.mark.parametrize("existing", [0o644, 0o640])
