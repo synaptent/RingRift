@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Seeded TS-vs-Python parity fuzz matrix.
 
-For every (board type x player count) cell, play fresh random-only games in
-Python (scripts/run_self_play_soak.py, seed = seed_base + i), record them into a
+For every (board type x player count) cell, play fresh games (--engine-mode,
+default random-only) in Python (scripts/run_self_play_soak.py, seed = seed_base + i), record them into a
 fresh temp DB, then replay the DB strictly in TypeScript with
 scripts/check_ts_python_replay_parity.py (canonical mode).
 
 Outputs, in --out-dir:
-  summary.json      per cell: games, moves, divergent games, seconds
+  summary.json      per cell: games, moves, divergent games, seconds, and a
+                    `coverage` block (move types, chain lengths, territory,
+                    lines, recovery, forced elimination, endings) per cell and
+                    in total
   mismatches.jsonl  one line per divergent game (board, players, seed, ...)
 
 Exit code 1 if any divergence, 0 otherwise.
@@ -59,6 +62,119 @@ def _game_rows(db_path: Path) -> list[tuple[str, int]]:
         con.close()
 
 
+COVERAGE_ENGINE_MODES = ("random-only", "heuristic-only")
+
+_TERRITORY_MOVES = {"choose_territory_option", "process_territory_region", "eliminate_rings_from_stack"}
+_TERRITORY_REGION_MOVES = {"choose_territory_option", "process_territory_region"}
+_CAPTURE_START = {"overtaking_capture"}
+
+
+def _empty_coverage() -> dict:
+    return {
+        "move_types": {},
+        "chain_capture": {"chains": 0, "chains_len_ge2": 0, "chains_len_ge3": 0, "max_chain_len": 0},
+        "territory": {
+            "region_moves": 0,
+            "turns_with_region_move": 0,
+            "turns_with_multiple_region_moves": 0,
+            "regions_available_gt1": None,  # options offered are not recorded in the DB
+        },
+        "lines": {"process_line": 0, "choice_moves": 0},
+        "recovery_moves": 0,
+        "forced_elimination_moves": 0,
+        "swap_sides_moves": 0,
+        "endings_by_victory_type": {},
+        "games_without_ending": 0,
+    }
+
+
+def _merge_coverage(total: dict, part: dict) -> None:
+    """Add `part` into `total` in place (both from _empty_coverage)."""
+    for k, v in part["move_types"].items():
+        total["move_types"][k] = total["move_types"].get(k, 0) + v
+    for k, v in part["endings_by_victory_type"].items():
+        total["endings_by_victory_type"][k] = total["endings_by_victory_type"].get(k, 0) + v
+    for sec in ("chain_capture", "territory", "lines"):
+        for k, v in part[sec].items():
+            if v is None or total[sec][k] is None:
+                total[sec][k] = None
+            elif k == "max_chain_len":
+                total[sec][k] = max(total[sec][k], v)
+            else:
+                total[sec][k] += v
+    for k in ("recovery_moves", "forced_elimination_moves", "swap_sides_moves", "games_without_ending"):
+        total[k] += part[k]
+
+
+def compute_coverage(db_path: Path) -> dict:
+    """Count rules features in the games recorded in `db_path` (read-only).
+
+    Chain length = 1 + the run of continue_capture_segment moves that follows
+    an overtaking_capture by the same player. Territory "multiple regions" is
+    the number of turns in which >1 region-processing move was made (the
+    options offered are not recorded, so regions_available_gt1 stays null).
+    Ending victory type comes from games.termination_reason.
+    """
+    cov = _empty_coverage()
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        games = [r[0] for r in con.execute("SELECT game_id FROM games ORDER BY rowid")]
+        for gid in games:
+            rows = con.execute(
+                "SELECT player, move_type, turn_number FROM game_moves WHERE game_id=? ORDER BY move_number",
+                (gid,),
+            ).fetchall()
+            chain_len = 0
+            chain_player = None
+            region_by_turn: dict[int, int] = {}
+
+            def close_chain() -> None:
+                nonlocal chain_len
+                if chain_len:
+                    c = cov["chain_capture"]
+                    c["chains"] += 1
+                    c["chains_len_ge2"] += chain_len >= 2
+                    c["chains_len_ge3"] += chain_len >= 3
+                    c["max_chain_len"] = max(c["max_chain_len"], chain_len)
+                chain_len = 0
+
+            for player, mtype, turn in rows:
+                cov["move_types"][mtype] = cov["move_types"].get(mtype, 0) + 1
+                if mtype in _CAPTURE_START:
+                    close_chain()
+                    chain_len, chain_player = 1, player
+                elif mtype == "continue_capture_segment" and chain_len and player == chain_player:
+                    chain_len += 1
+                else:
+                    close_chain()
+                if mtype in _TERRITORY_REGION_MOVES:
+                    cov["territory"]["region_moves"] += 1
+                    region_by_turn[turn] = region_by_turn.get(turn, 0) + 1
+                elif mtype == "process_line":
+                    cov["lines"]["process_line"] += 1
+                elif mtype in ("choose_line_option", "choose_line_reward"):
+                    cov["lines"]["choice_moves"] += 1
+                elif mtype in ("recovery_slide", "skip_recovery"):
+                    cov["recovery_moves"] += 1
+                elif mtype == "forced_elimination":
+                    cov["forced_elimination_moves"] += 1
+                elif mtype == "swap_sides":
+                    cov["swap_sides_moves"] += 1
+            close_chain()
+            cov["territory"]["turns_with_region_move"] += len(region_by_turn)
+            cov["territory"]["turns_with_multiple_region_moves"] += sum(1 for n in region_by_turn.values() if n > 1)
+            r = con.execute("SELECT game_status, termination_reason FROM games WHERE game_id=?", (gid,)).fetchone()
+            reason = (r[1] or "") if r else ""
+            if reason.startswith("status:completed:"):
+                key = reason[len("status:completed:") :]
+                cov["endings_by_victory_type"][key] = cov["endings_by_victory_type"].get(key, 0) + 1
+            else:
+                cov["games_without_ending"] += 1
+    finally:
+        con.close()
+    return cov
+
+
 def _dimension(entry: dict) -> str:
     if entry.get("structure") not in (None, "good", "mid_snapshot"):
         return "structure"
@@ -75,7 +191,14 @@ def _dimension(entry: dict) -> str:
 
 
 def run_cell(
-    board: str, players: int, games: int, seed_base: int, max_moves: int, out_dir: Path, timeout: int
+    board: str,
+    players: int,
+    games: int,
+    seed_base: int,
+    max_moves: int,
+    out_dir: Path,
+    timeout: int,
+    engine_mode: str = "random-only",
 ) -> tuple[dict, list[dict]]:
     cell = f"{board}_{players}p"
     cell_dir = out_dir / cell
@@ -87,6 +210,7 @@ def run_cell(
     info: dict = {
         "board": board,
         "players": players,
+        "engine_mode": engine_mode,
         "games_attempted": games,
         "games_skipped": 0,
         "games": 0,
@@ -113,7 +237,7 @@ def run_cell(
             "--num-players",
             str(players),
             "--engine-mode",
-            "random-only",
+            engine_mode,
             "--seed",
             str(seed),
             "--max-moves",
@@ -140,6 +264,7 @@ def run_cell(
     info["moves"] = sum(m for _, m in rows)
     # The soak does not record games cut off by --max-moves (env_done_flag).
     info["games_skipped"] = games - len(rows)
+    info["coverage"] = compute_coverage(db) if rows else _empty_coverage()
     if rows:
         summary_json = cell_dir / "parity.json"
         if summary_json.exists():  # never read a stale report from an earlier run
@@ -194,13 +319,20 @@ def run_cell(
 
 
 def run_matrix(
-    boards: list[str], players: list[int], games: int, seed_base: int, max_moves: int, out_dir: Path, timeout: int = 900
+    boards: list[str],
+    players: list[int],
+    games: int,
+    seed_base: int,
+    max_moves: int,
+    out_dir: Path,
+    timeout: int = 900,
+    engine_mode: str = "random-only",
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     cells, all_mm = [], []
     for board in boards:
         for p in players:
-            info, mm = run_cell(board, p, games, seed_base, max_moves, out_dir, timeout)
+            info, mm = run_cell(board, p, games, seed_base, max_moves, out_dir, timeout, engine_mode)
             cells.append(info)
             all_mm += mm
             print(
@@ -208,7 +340,13 @@ def run_matrix(
                 f"divergent={info['divergent_games']} errors={len(info['errors'])} {info['seconds']}s",
                 flush=True,
             )
+    total_cov = _empty_coverage()
+    for c in cells:
+        if c.get("coverage"):
+            _merge_coverage(total_cov, c["coverage"])
     summary = {
+        "engine_mode": engine_mode,
+        "coverage": total_cov,
         "seed_base": seed_base,
         "games_per_cell": games,
         "max_moves": max_moves,
@@ -240,6 +378,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed-base", type=int, default=1222)
     ap.add_argument("--max-moves", type=int, default=5000)
     ap.add_argument("--out-dir", default=None, help="default: a fresh temp dir outside the repo")
+    ap.add_argument(
+        "--engine-mode",
+        choices=COVERAGE_ENGINE_MODES,
+        default="random-only",
+        help="move choice for the Python games (default random-only keeps old results reproducible)",
+    )
     ap.add_argument("--jobs", type=int, default=1, help="reserved; cells run sequentially")
     ap.add_argument("--timeout", type=int, default=900, help="per-subprocess timeout (s)")
     a = ap.parse_args(argv)
@@ -252,6 +396,7 @@ def main(argv: list[str] | None = None) -> int:
         a.max_moves,
         out,
         a.timeout,
+        a.engine_mode,
     )
     print(
         f"[fuzz] total games={s['total_games']} moves={s['total_moves']} "

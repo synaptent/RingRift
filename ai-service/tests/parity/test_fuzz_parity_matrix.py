@@ -58,3 +58,28 @@ def test_fuzz_matrix_square8_2p_smoke(tmp_path):
     assert cell["moves"] > 0
     assert summary["total_divergent_games"] == 0
     assert (tmp_path / "mismatches.jsonl").read_text() == ""
+    assert cell["engine_mode"] == "random-only"
+    cov = cell["coverage"]
+    assert cov["move_types"], cov
+    assert sum(cov["move_types"].values()) == cell["moves"]
+    assert summary["coverage"]["move_types"] == cov["move_types"]
+    assert cov["territory"]["regions_available_gt1"] is None
+
+
+@needs_node
+def test_fuzz_matrix_square8_2p_heuristic_only(tmp_path):
+    summary = run_matrix(
+        ["square8"],
+        [2],
+        games=1,
+        seed_base=1222,
+        max_moves=400,
+        out_dir=tmp_path,
+        timeout=300,
+        engine_mode="heuristic-only",
+    )
+    cell = summary["cells"][0]
+    assert summary["engine_mode"] == cell["engine_mode"] == "heuristic-only"
+    assert cell["errors"] == [], cell["errors"]
+    assert summary["total_divergent_games"] == 0
+    assert sum(cell["coverage"]["move_types"].values()) == cell["moves"]
