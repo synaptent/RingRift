@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional, TypeVar, cast
 
 from app.utils.checksum_utils import compute_file_checksum
+from app.utils.file_utils import atomic_write
 from app.utils.torch_utils import safe_load_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -1025,7 +1026,7 @@ class HeartbeatMonitor:
                         'timestamp': self.last_heartbeat.isoformat(),
                         'pid': os.getpid()
                     }
-                    with open(self.heartbeat_file, 'w') as f:
+                    with atomic_write(self.heartbeat_file) as f:
                         json.dump(data, f)
                 except OSError:
                     pass
@@ -1386,7 +1387,7 @@ class DistributedFaultHandler:
             'step': step,
             'timestamp': datetime.now().isoformat()
         }
-        with open(self._status_file, 'w') as f:
+        with atomic_write(self._status_file) as f:
             json.dump(data, f)
 
     def report_heartbeat(self):
@@ -1396,7 +1397,7 @@ class DistributedFaultHandler:
             'timestamp': datetime.now().isoformat(),
             'pid': os.getpid()
         }
-        with open(self._heartbeat_file, 'w') as f:
+        with atomic_write(self._heartbeat_file) as f:
             json.dump(data, f)
 
     def check_all_workers_alive(self, timeout: float | None = None) -> list[int]:

@@ -1028,3 +1028,63 @@ class TestJitterBehavior:
         assert delays[0] == pytest.approx(0.01, rel=0.1)
         assert delays[1] == pytest.approx(0.02, rel=0.1)
         assert delays[2] == pytest.approx(0.04, rel=0.1)
+
+
+class TestAtomicHeartbeatWrites:
+    """Heartbeat/status files must never be visible half-written."""
+
+    def test_beat_interrupted_write_keeps_previous_heartbeat(self, tmp_path):
+        heartbeat_file = tmp_path / "heartbeat.json"
+        monitor = HeartbeatMonitor()
+        monitor.heartbeat_file = heartbeat_file
+        monitor.beat()
+        before = heartbeat_file.read_text()
+        assert HeartbeatMonitor.check_external_heartbeat(heartbeat_file)
+
+        with patch.object(json, "dump", side_effect=OSError("disk full")):
+            monitor.beat()  # OSError is swallowed, as before
+
+        assert heartbeat_file.read_text() == before
+        assert HeartbeatMonitor.check_external_heartbeat(heartbeat_file)
+
+    def test_report_heartbeat_interrupted_write_keeps_previous(self, tmp_path):
+        handler = DistributedFaultHandler(2, 0, tmp_path / "coord", timeout=5.0)
+        handler.report_heartbeat()
+        hb = tmp_path / "coord" / "worker_0_heartbeat.json"
+        before = hb.read_text()
+
+        with patch.object(json, "dump", side_effect=OSError("disk full")):
+            with pytest.raises(OSError):
+                handler.report_heartbeat()
+
+        assert hb.read_text() == before
+        assert 0 not in handler.check_all_workers_alive()
+
+    def test_report_status_interrupted_write_keeps_previous(self, tmp_path):
+        handler = DistributedFaultHandler(2, 0, tmp_path / "coord", timeout=5.0)
+        handler.report_status("running", epoch=1, step=10)
+        status = tmp_path / "coord" / "worker_0_status.json"
+        before = status.read_text()
+
+        with patch.object(json, "dump", side_effect=OSError("disk full")):
+            with pytest.raises(OSError):
+                handler.report_status("running", epoch=2, step=20)
+
+        assert status.read_text() == before
+        assert json.loads(before)["epoch"] == 1
+
+    def test_no_tmp_files_left_after_successful_writes(self, tmp_path):
+        monitor = HeartbeatMonitor()
+        monitor.heartbeat_file = tmp_path / "hb" / "heartbeat.json"
+        monitor.heartbeat_file.parent.mkdir()
+        monitor.beat()
+        handler = DistributedFaultHandler(1, 0, tmp_path / "coord", timeout=5.0)
+        handler.report_heartbeat()
+        handler.report_status("running", epoch=1, step=1)
+
+        names = [p.name for d in (tmp_path / "hb", tmp_path / "coord")
+                 for p in d.iterdir()]
+        assert not [n for n in names if n.endswith(".tmp")]
+        assert "heartbeat.json" in names
+        assert "worker_0_heartbeat.json" in names
+        assert "worker_0_status.json" in names
