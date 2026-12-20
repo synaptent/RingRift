@@ -331,7 +331,7 @@ const ws = new WebSocket('wss://ringrift.example.com/ws');
 
 **Fix:** Ensure all resources use HTTPS:
 
-- Update `VITE_API_URL` in client build
+- Update `VITE_API_URL` in client build (it must include the API path, e.g. `https://ringrift.example.com/api`)
 - Check for hardcoded `http://` URLs
 
 ---
@@ -346,7 +346,9 @@ NODE_ENV=production
 PORT=3000
 
 # URLs (use HTTPS)
-VITE_API_URL=https://ringrift.example.com
+# VITE_API_URL is the full HTTP base including the API path (default: same-origin /api)
+VITE_API_URL=https://ringrift.example.com/api
+# VITE_WS_URL is a bare origin (no path); optional, derived from VITE_API_URL's origin when unset
 VITE_WS_URL=wss://ringrift.example.com
 
 # Trust proxy (tells Express it's behind a reverse proxy)
