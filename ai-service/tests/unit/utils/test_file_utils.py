@@ -1,11 +1,13 @@
 """Tests for file operation utilities."""
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from app.utils import file_utils
 from app.utils.file_utils import (
     atomic_write,
     backup_file,
@@ -18,6 +20,59 @@ from app.utils.file_utils import (
     remove_safe,
     write_atomic,
 )
+
+
+class TestAtomicWriteMode:
+    """atomic_write must not leave files with mkstemp's 0600 mode."""
+
+    @staticmethod
+    def _mode(path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    @pytest.mark.parametrize("mode", ["w", "wb"])
+    @pytest.mark.parametrize("umask", [0o022, 0o077])
+    def test_new_file_gets_umask_default(self, tmp_path, monkeypatch, mode, umask):
+        old = os.umask(umask)
+        monkeypatch.setattr(file_utils, "_UMASK", umask)
+        try:
+            file_path = tmp_path / "new.dat"
+            with atomic_write(file_path, mode=mode) as f:
+                f.write("x" if mode == "w" else b"x")
+            assert self._mode(file_path) == 0o666 & ~umask
+            # umask must be unchanged afterwards
+            assert os.umask(umask) == umask
+        finally:
+            os.umask(old)
+
+    def test_fchmod_failure_leaks_no_fd_or_tmp(self, tmp_path, monkeypatch):
+        def fds():
+            return set(os.listdir("/dev/fd"))
+
+        def boom(fd, mode):
+            raise OSError("fchmod failed")
+
+        monkeypatch.setattr(os, "fchmod", boom)
+        before = fds()
+        with pytest.raises(OSError), atomic_write(tmp_path / "f.txt") as f:
+            f.write("x")
+        assert fds() == before
+        assert not list(tmp_path.glob("*.tmp"))
+        assert not (tmp_path / "f.txt").exists()
+
+    @pytest.mark.parametrize("mode", ["w", "wb"])
+    @pytest.mark.parametrize("existing", [0o644, 0o640])
+    def test_replace_keeps_existing_mode(self, tmp_path, mode, existing):
+        old = os.umask(0o077)
+        try:
+            file_path = tmp_path / "old.dat"
+            file_path.write_text("old")
+            os.chmod(file_path, existing)
+            with atomic_write(file_path, mode=mode) as f:
+                f.write("new" if mode == "w" else b"new")
+            assert self._mode(file_path) == existing
+            assert file_path.read_bytes() == b"new"
+        finally:
+            os.umask(old)
 
 
 class TestAtomicWrite:

@@ -20,10 +20,27 @@ Usage:
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+
+
+def _read_umask() -> int:
+    old = os.umask(0)
+    os.umask(old)
+    return old
+
+
+# Read once at import (single-threaded at that point): reading the umask means
+# briefly setting it to 0, which must not happen while other threads create files.
+_UMASK = _read_umask()
+
+
+def _default_file_mode() -> int:
+    """Return ``0o666 & ~umask``, the mode ``open(path, "w")`` would create."""
+    return 0o666 & ~_UMASK
 
 
 @contextmanager
@@ -57,12 +74,26 @@ def atomic_write(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    # mkstemp creates 0600; keep the target's mode, or use the umask default.
+    try:
+        target_mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        target_mode = _default_file_mode()
+
     # Create temp file in same directory to ensure same filesystem
     fd, tmp_path = tempfile.mkstemp(
         dir=path.parent,
         prefix=f".{path.name}.",
         suffix=".tmp"
     )
+
+    try:
+        os.fchmod(fd, target_mode)
+    except BaseException:
+        os.close(fd)
+        with suppress(FileNotFoundError):
+            os.unlink(tmp_path)
+        raise
 
     try:
         if "b" in mode:
