@@ -211,6 +211,88 @@ describe('scenarioLoader', () => {
         expect(warnSpy).toHaveBeenCalledTimes(1);
       });
 
+      describe('damaged scenario metadata', () => {
+        it.each<[string, Record<string, unknown>]>([
+          ['name', { name: null }],
+          ['description', { description: { text: 'legacy' } }],
+          ['tags', { tags: [null, false, 3] }],
+        ])('still finds a valid position beside an invalid %s', (_label, fields) => {
+          const keep = {
+            ...createMockScenario('kept'),
+            description: 'closing a line',
+            tags: ['Bridge'],
+          };
+          const broken = { ...createMockScenario('broken'), ...fields };
+          localStorageMock.getItem.mockReturnValueOnce(JSON.stringify([broken, keep]));
+          const loaded = loadCustomScenarios();
+          expect(loaded).toHaveLength(2);
+          for (const searchQuery of ['KePt', 'CLOSING', 'bRiDge']) {
+            expect(filterScenarios(loaded, { searchQuery })).toEqual([keep]);
+          }
+        });
+
+        it('keeps usable tags and the board without writing display repairs to storage', () => {
+          const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+          const saved = {
+            ...createMockScenario('damaged'),
+            state: { board: { type: 'square8' }, currentPlayer: 2 },
+            name: { text: 'Old name' },
+            description: null,
+            category: { invalid: true },
+            difficulty: '__proto__',
+            tags: [42, 'Defense', null, 'Rules_capture'],
+          };
+          localStorageMock.setItem(key, JSON.stringify([saved]));
+          localStorageMock.setItem.mockClear();
+          const loaded = loadCustomScenarios();
+          expect(loaded).toHaveLength(1);
+          expect(loaded[0].name).toBe(saved.id);
+          expect(loaded[0].category).toBe('custom');
+          expect(loaded[0].difficulty).toBeUndefined();
+          expect(loaded[0].description).toBe('');
+          expect(loaded[0].tags).toEqual(['Defense', 'Rules_capture']);
+          expect(loaded[0].state).toEqual(saved.state);
+          expect(filterScenarios(loaded, { searchQuery: 'DEFENSE' })).toEqual(loaded);
+          expect(localStorageMock.setItem).not.toHaveBeenCalled();
+          saveCustomScenario(createMockScenario('other'));
+          expect(deleteCustomScenario('other')).toBe(true);
+          expect(localStorageMock.getItem(key)).toBe(JSON.stringify([saved]));
+        });
+        it('preserves unreadable rows on unrelated saves and deletes', () => {
+          const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+          const other = createMockScenario('other');
+          const broken = [
+            { state: { value: 42 } },
+            null,
+            'old format',
+            { ...createMockScenario('bad-tags'), tags: 123 },
+            { ...createMockScenario('bad-board'), boardType: {} },
+            { ...createMockScenario('bad-count'), playerCount: [] },
+          ];
+          localStorageMock.setItem(key, JSON.stringify([other, ...broken]));
+          expect(loadCustomScenarios()).toEqual([other]);
+          expect(deleteCustomScenario('other')).toBe(true);
+          expect(localStorageMock.getItem(key)).toBe(JSON.stringify(broken));
+          saveCustomScenario(other);
+          expect(localStorageMock.getItem(key)).toBe(JSON.stringify([other, ...broken]));
+        });
+
+        it('limits visible positions without evicting unreadable rows', () => {
+          const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+          const saved = Array.from({ length: MAX_CUSTOM_SCENARIOS }, (_, i) =>
+            createMockScenario(String(i))
+          );
+          const hidden = { state: { board: {} } };
+          localStorageMock.setItem(key, JSON.stringify([hidden, ...saved]));
+          const first = createMockScenario('new');
+          saveCustomScenario(first);
+          expect(loadCustomScenarios()).toEqual([first, ...saved.slice(0, -1)]);
+          expect(localStorageMock.getItem(key)).toBe(
+            JSON.stringify([first, hidden, ...saved.slice(0, -1)])
+          );
+        });
+      });
+
       it('should keep only valid entries from a mixed array', () => {
         const valid = createMockScenario('ok');
         localStorageMock.getItem.mockReturnValueOnce(

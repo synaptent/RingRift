@@ -23,7 +23,12 @@ import type {
   ContractTestVector,
   CuratedScenarioBundle,
 } from './scenarioTypes';
-import { CUSTOM_SCENARIOS_STORAGE_KEY, MAX_CUSTOM_SCENARIOS } from './scenarioTypes';
+import {
+  CATEGORY_LABELS,
+  CUSTOM_SCENARIOS_STORAGE_KEY,
+  DIFFICULTY_LABELS,
+  MAX_CUSTOM_SCENARIOS,
+} from './scenarioTypes';
 import type { BoardType } from '../../shared/types/game';
 
 /**
@@ -140,16 +145,51 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
  */
 export function loadCustomScenarios(): LoadableScenario[] {
   try {
-    return readCustomScenarios();
+    // Repair only the picker's copy. An unrelated save must not rewrite a
+    // position's original metadata or discard an entry we cannot display.
+    return readCustomScenarios()
+      .filter(hasScenarioCard)
+      .map((s) => ({
+        ...s,
+        name: typeof s.name === 'string' ? s.name : s.id,
+        description: typeof s.description === 'string' ? s.description : '',
+        tags: s.tags.filter((tag) => typeof tag === 'string'),
+        category:
+          typeof s.category === 'string' &&
+          Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, s.category)
+            ? s.category
+            : 'custom',
+        difficulty:
+          typeof s.difficulty === 'string' &&
+          Object.prototype.hasOwnProperty.call(DIFFICULTY_LABELS, s.difficulty)
+            ? s.difficulty
+            : undefined,
+      }));
   } catch (err) {
     console.warn('Failed to load custom scenarios from localStorage', err);
     return [];
   }
 }
 
+function hasScenarioId(row: unknown): row is { id: string } {
+  return typeof row === 'object' && row !== null && 'id' in row && typeof row.id === 'string';
+}
+
+// Only screen fields needed for the card. The position itself is validated
+// separately when the player chooses it.
+function hasScenarioCard(row: unknown): row is LoadableScenario {
+  if (!hasScenarioId(row)) return false;
+  const card = row as Partial<LoadableScenario>;
+  return (
+    Array.isArray(card.tags) &&
+    typeof card.boardType === 'string' &&
+    typeof card.playerCount === 'number'
+  );
+}
+
 // Display can fall back to an empty list. A writer must stop if it couldn't
 // read the list, or it could replace every saved position with its own edit.
-function readCustomScenarios(): LoadableScenario[] {
+function readCustomScenarios(): unknown[] {
   const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
   if (!stored) return [];
 
@@ -159,12 +199,7 @@ function readCustomScenarios(): LoadableScenario[] {
       console.warn('Ignoring custom scenarios in localStorage: stored value is not an array');
       return [];
     }
-    // Keep only entries callers can use: `id` for lookups/replace/delete, and
-    // `tags` because the picker's card render and search call array methods on it.
-    return parsed.filter(
-      (s): s is LoadableScenario =>
-        typeof s === 'object' && s !== null && typeof s.id === 'string' && Array.isArray(s.tags)
-    );
+    return parsed;
   } catch (err) {
     console.warn('Failed to parse custom scenarios from localStorage', err);
     return [];
@@ -182,13 +217,17 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
     const existing = readCustomScenarios();
 
-    // Remove existing scenario with same ID, add new one at front
-    const updated = [scenario, ...existing.filter((s) => s.id !== scenario.id)];
+    // Count only visible cards toward the limit, keeping unrecognized rows
+    // in their original order so they cannot displace a usable position.
+    let visible = 1;
+    const retained = existing.filter((row) => {
+      if (hasScenarioId(row) && row.id === scenario.id) return false;
+      if (!hasScenarioCard(row)) return true;
+      visible += 1;
+      return visible <= MAX_CUSTOM_SCENARIOS;
+    });
 
-    // Limit to max scenarios
-    const trimmed = updated.slice(0, MAX_CUSTOM_SCENARIOS);
-
-    localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(trimmed));
+    localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([scenario, ...retained]));
   } catch (err) {
     console.error('Failed to save custom scenario to localStorage', err);
     throw new Error('Failed to save scenario. Check browser storage access and available space.');
@@ -204,7 +243,7 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
 export function deleteCustomScenario(id: string): boolean {
   try {
     const existing = readCustomScenarios();
-    const filtered = existing.filter((s) => s.id !== id);
+    const filtered = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
     return true;
   } catch (err) {
