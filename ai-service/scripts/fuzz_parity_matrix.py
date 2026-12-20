@@ -13,7 +13,8 @@ Outputs, in --out-dir:
                     in total
   mismatches.jsonl  one line per divergent game (board, players, seed, ...)
 
-Exit code 1 if any divergence, 0 otherwise.
+Exit code 1 if any divergence, if any cell's checker did not exit 0 with the gate true and exactly the
+generated game count checked, or if the matrix is empty; 0 otherwise.
 
 Usage (from ai-service/):
   PYTHONPATH=. python scripts/fuzz_parity_matrix.py --games 2 --seed-base 1222
@@ -191,6 +192,26 @@ def _dimension(entry: dict) -> str:
     return kinds[0] if kinds else "unknown"
 
 
+def _verify_checker(info: dict, rep: dict, generated: int) -> None:
+    """Fail the cell (append to info["errors"]) unless the checker really checked every generated game."""
+    rc = info["checker_rc"]
+    checked = rep.get("total_games_checked")
+    gate = rep.get("passed_canonical_parity_gate")
+    info["total_games_checked"] = checked if isinstance(checked, int) else 0
+    info["gate"] = gate if isinstance(gate, bool) else None
+    if rc != 0:
+        info["errors"].append(f"checker rc={rc}")
+    if gate is not True:
+        info["errors"].append(f"checker gate passed_canonical_parity_gate={gate!r} (need true)")
+    if not isinstance(checked, int) or isinstance(checked, bool) or checked <= 0:
+        info["errors"].append(f"checker checked 0 games (total_games_checked={checked!r})")
+    elif checked != generated:
+        info["errors"].append(f"checker checked {checked} of {generated} generated games")
+    bad = len(rep.get("semantic_divergences") or []) + len(rep.get("structural_issues") or [])
+    if bad:
+        info["errors"].append(f"checker reported {bad} semantic/structural divergences")
+
+
 def run_cell(
     board: str,
     players: int,
@@ -226,6 +247,9 @@ def run_cell(
         "games": 0,
         "moves": 0,
         "divergent_games": 0,
+        "checker_rc": None,
+        "total_games_checked": 0,
+        "gate": None,
         "seconds": 0.0,
         "slow_games": [],
         "errors": [],
@@ -293,11 +317,20 @@ def run_cell(
             str(summary_json),
         ]
         try:
-            subprocess.run(cmd, cwd=AI_SERVICE_ROOT, capture_output=True, text=True, timeout=timeout * max(1, games))
+            chk = subprocess.run(
+                cmd, cwd=AI_SERVICE_ROOT, capture_output=True, text=True, timeout=timeout * max(1, games)
+            )
+            info["checker_rc"] = chk.returncode
         except subprocess.TimeoutExpired:
             info["errors"].append("parity check timeout")
         if summary_json.exists():
-            rep = json.loads(summary_json.read_text())
+            try:
+                rep = json.loads(summary_json.read_text())
+                if not isinstance(rep, dict):
+                    raise ValueError("not a JSON object")
+            except ValueError as exc:
+                rep = {}
+                info["errors"].append(f"parity check summary unparsable: {exc}")
             entries = []
             for key in (
                 "semantic_divergences",
@@ -324,6 +357,9 @@ def run_cell(
                     }
                 )
             info["divergent_games"] = len({m["game_id"] for m in mismatches})
+            # Always verify, even for an empty or unparsable summary ({}), so a
+            # failed checker can never pass by writing nothing useful.
+            _verify_checker(info, rep, len(rows))
         else:
             info["errors"].append("parity check produced no summary")
     info["seconds"] = round(time.time() - t0, 1)
@@ -379,7 +415,9 @@ def run_matrix(
 
 
 def exit_code(summary: dict) -> int:
-    """1 on any divergence, harness error (e.g. missing checker summary) or skipped game."""
+    """1 on any divergence, harness error (e.g. missing checker summary), skipped game, or an empty matrix."""
+    if not summary["cells"] or summary["total_games"] <= 0:
+        return 1
     bad = summary["total_divergent_games"] or summary["total_errors"] or summary["total_games_skipped"]
     return 1 if bad else 0
 
