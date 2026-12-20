@@ -19,6 +19,7 @@ declare -a PASSED_TESTS
 declare -a FAILED_TESTS
 declare -a TIMEOUT_TESTS
 declare -a OOM_TESTS
+declare -a UNCLEAR_TESTS
 
 echo "============================================="
 echo "Test Runner with Hard Timeout"
@@ -133,7 +134,7 @@ for test_file in $TEST_FILES; do
             PASSED_TESTS+=("$test_file")
         else
             echo -e "  ${YELLOW}? UNCLEAR (${duration}s)${NC}"
-            PASSED_TESTS+=("$test_file")
+            UNCLEAR_TESTS+=("$test_file")
         fi
     else
         echo -e "  ${RED}✗ FAILED (exit code: $EXIT_CODE, ${duration}s)${NC}"
@@ -181,18 +182,26 @@ for t in "${OOM_TESTS[@]}"; do
 done
 
 echo ""
+echo -e "${YELLOW}UNCLEAR (exit 0 but no PASS/passed line): ${#UNCLEAR_TESTS[@]}${NC}"
+for t in "${UNCLEAR_TESTS[@]}"; do
+    echo "  ? $t"
+done
+
+echo ""
 echo "============================================="
 TOTAL_PASSED=${#PASSED_TESTS[@]}
 TOTAL_FAILED=${#FAILED_TESTS[@]}
 TOTAL_TIMEOUT=${#TIMEOUT_TESTS[@]}
 TOTAL_OOM=${#OOM_TESTS[@]}
-TOTAL_PROBLEMATIC=$((TOTAL_FAILED + TOTAL_TIMEOUT + TOTAL_OOM))
+TOTAL_UNCLEAR=${#UNCLEAR_TESTS[@]}
+TOTAL_PROBLEMATIC=$((TOTAL_FAILED + TOTAL_TIMEOUT + TOTAL_OOM + TOTAL_UNCLEAR))
 
 echo "Total: $TOTAL_FILES files"
 echo "Passed: $TOTAL_PASSED"
 echo "Failed: $TOTAL_FAILED"
 echo "Timeout: $TOTAL_TIMEOUT"
 echo "OOM: $TOTAL_OOM"
+echo "Unclear: $TOTAL_UNCLEAR"
 echo ""
 
 if [ $TOTAL_PROBLEMATIC -eq 0 ]; then
