@@ -557,6 +557,70 @@ export function enumeratePlacementOptions(state: GameState, player: number): Pla
 }
 
 /**
+ * True when `enumeratePlacementOptions(state, player)` would return at least
+ * one option. Uses the same setup, iteration order and per-cell validity test
+ * as the enumerator but stops at the first valid (cell, count).
+ */
+export function hasAnyPlacementOption(state: GameState, player: number): boolean {
+  const playerObj = state.players.find((p) => p.playerNumber === player);
+  if (!playerObj) return false;
+
+  if (playerObj.ringsInHand <= 0) return false;
+
+  const boardType = state.board.type;
+  const boardConfig = BOARD_CONFIGS[boardType];
+  const board = state.board;
+  const ringsPerPlayerCap = state.rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
+
+  const ctx: PlacementContext = {
+    boardType,
+    player,
+    ringsInHand: playerObj.ringsInHand,
+    ringsPerPlayerCap,
+    ringsOnBoard: computeRingsOnBoardForPlayer(board, player),
+  };
+
+  const remainingByCap = ctx.ringsPerPlayerCap - (ctx.ringsOnBoard ?? 0);
+  const maxAvailableGlobal = Math.min(remainingByCap, ctx.ringsInHand);
+  ctx.maxAvailableGlobal = maxAvailableGlobal;
+
+  if (maxAvailableGlobal <= 0) return false;
+
+  const size = board.size;
+
+  const cellHasOption = (pos: Position): boolean => {
+    const stack = board.stacks.get(positionToString(pos));
+    const perCellCap = stack && stack.rings.length > 0 ? 1 : 3;
+    const maxCount = Math.min(perCellCap, maxAvailableGlobal);
+    for (let count = 1; count <= maxCount; count++) {
+      if (validatePlacementOnBoard(board, pos, count, ctx).valid) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    const radius = (size - 1) / 2;
+    for (let q = -radius; q <= radius; q++) {
+      const r1 = Math.max(-radius, -q - radius);
+      const r2 = Math.min(radius, -q + radius);
+      for (let r = r1; r <= r2; r++) {
+        if (cellHasOption({ x: q, y: r, z: -q - r })) return true;
+      }
+    }
+  } else {
+    for (let x = 0; x < size; x++) {
+      for (let y = 0; y < size; y++) {
+        if (cellHasOption({ x, y })) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Enumerate all cells where some placement (1-3 rings) is legal for a player.
  */
 export function enumeratePlacementPositions(state: GameState, player: number): Position[] {

@@ -6,7 +6,7 @@ import {
   computeProgressSnapshot,
 } from './core';
 import {
-  enumeratePlacementPositions,
+  hasAnyPlacementOption,
   evaluateSkipPlacementEligibility,
   SkipPlacementEligibilityResult,
 } from './aggregates/PlacementAggregate';
@@ -125,8 +125,7 @@ export function hasGlobalPlacementAction(state: GameState, player: number): bool
   if (!playerState || playerState.ringsInHand <= 0) {
     return false;
   }
-  const positions = enumeratePlacementPositions(state, player);
-  return positions.length > 0;
+  return hasAnyPlacementOption(state, player);
 }
 
 /**
