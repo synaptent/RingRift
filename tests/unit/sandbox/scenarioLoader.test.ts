@@ -129,6 +129,47 @@ describe('scenarioLoader', () => {
       expect(scenarios).toEqual([]);
     });
 
+    describe('scenario storage failure', () => {
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const original = JSON.stringify([createMockScenario('one'), createMockScenario('two')]);
+
+      beforeEach(() => {
+        localStorageMock.setItem(key, original);
+        localStorageMock.setItem.mockClear();
+        localStorageMock.getItem.mockImplementationOnce(() => {
+          throw new Error('Storage temporarily unavailable');
+        });
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+      });
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      it('leaves existing positions intact when a save cannot read them', () => {
+        expect(() => saveCustomScenario(createMockScenario('new'))).toThrow();
+        expect(localStorageMock.setItem).not.toHaveBeenCalled();
+        expect(localStorageMock.getItem(key)).toBe(original);
+        saveCustomScenario(createMockScenario('new'));
+        expect(loadCustomScenarios().map((s) => s.id)).toEqual(['new', 'one', 'two']);
+      });
+
+      it('does not erase unrelated positions when a delete cannot read them', () => {
+        deleteCustomScenario('one');
+        expect(localStorageMock.setItem).not.toHaveBeenCalled();
+        expect(localStorageMock.getItem(key)).toBe(original);
+        deleteCustomScenario('one');
+        expect(loadCustomScenarios().map((s) => s.id)).toEqual(['two']);
+      });
+
+      it('still recovers on the next display read', () => {
+        expect(loadCustomScenarios()).toEqual([]);
+        expect(localStorageMock.setItem).not.toHaveBeenCalled();
+        expect(loadCustomScenarios().map((s) => s.id)).toEqual(['one', 'two']);
+      });
+    });
+
     it('should return stored scenarios', () => {
       const mockScenarios = [createMockScenario('1'), createMockScenario('2')];
       localStorageMock.getItem.mockReturnValueOnce(JSON.stringify(mockScenarios));

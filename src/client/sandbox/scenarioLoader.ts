@@ -140,9 +140,20 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
  */
 export function loadCustomScenarios(): LoadableScenario[] {
   try {
-    const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
-    if (!stored) return [];
+    return readCustomScenarios();
+  } catch (err) {
+    console.warn('Failed to load custom scenarios from localStorage', err);
+    return [];
+  }
+}
 
+// Display can fall back to an empty list. A writer must stop if it couldn't
+// read the list, or it could replace every saved position with its own edit.
+function readCustomScenarios(): LoadableScenario[] {
+  const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+  if (!stored) return [];
+
+  try {
     const parsed: unknown = JSON.parse(stored);
     if (!Array.isArray(parsed)) {
       console.warn('Ignoring custom scenarios in localStorage: stored value is not an array');
@@ -155,7 +166,7 @@ export function loadCustomScenarios(): LoadableScenario[] {
         typeof s === 'object' && s !== null && typeof s.id === 'string' && Array.isArray(s.tags)
     );
   } catch (err) {
-    console.warn('Failed to load custom scenarios from localStorage', err);
+    console.warn('Failed to parse custom scenarios from localStorage', err);
     return [];
   }
 }
@@ -169,7 +180,7 @@ export function loadCustomScenarios(): LoadableScenario[] {
  */
 export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
-    const existing = loadCustomScenarios();
+    const existing = readCustomScenarios();
 
     // Remove existing scenario with same ID, add new one at front
     const updated = [scenario, ...existing.filter((s) => s.id !== scenario.id)];
@@ -180,7 +191,7 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(trimmed));
   } catch (err) {
     console.error('Failed to save custom scenario to localStorage', err);
-    throw new Error('Failed to save scenario. LocalStorage may be full.');
+    throw new Error('Failed to save scenario. Check browser storage access and available space.');
   }
 }
 
@@ -191,7 +202,7 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
  */
 export function deleteCustomScenario(id: string): void {
   try {
-    const existing = loadCustomScenarios();
+    const existing = readCustomScenarios();
     const filtered = existing.filter((s) => s.id !== id);
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
   } catch (err) {
