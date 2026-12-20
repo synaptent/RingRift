@@ -87,17 +87,14 @@ describe('GameSession edge-case branches', () => {
 
       session.gameEngine.getValidMoves = jest.fn().mockReturnValue([
         {
-          type: 'process_line',
+          type: 'move_stack',
           id: 'move-1',
         },
       ]);
 
-      (session as any).classifyDecisionSurface = jest.fn(() => null);
-
       (session as any).scheduleDecisionPhaseTimeout(state);
 
       expect(session.gameEngine.getValidMoves).toHaveBeenCalledWith(1);
-      expect((session as any).classifyDecisionSurface).toHaveBeenCalled();
       expect(session.getDecisionPhaseRemainingMs()).toBeNull();
     });
   });
