@@ -12,6 +12,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
 import type {
   GameResult,
   GameState,
@@ -52,12 +53,19 @@ jest.mock('../../../src/client/components/BoardView', () => {
     BoardView: jest.fn((props: any) => {
       lastBoardViewProps = props;
       const { board, boardType } = props;
+      // Mirror BoardView: the direct prop wins, the view model is the fallback.
+      const highlights = props.decisionHighlights ?? props.viewModel?.decisionHighlights;
       const cells: React.ReactNode[] = [];
       const size = board?.size ?? 8;
       for (let y = 0; y < size; y++) {
         for (let x = 0; x < size; x++) {
           const key = `${x},${y}`;
-          const decisionHighlight = props.decisionHighlights?.cells?.get?.(key);
+          const decisionHighlightEntry = highlights?.highlights?.find?.(
+            (h: any) => h.positionKey === key
+          );
+          const decisionHighlight = decisionHighlightEntry
+            ? { type: decisionHighlightEntry.intensity }
+            : undefined;
           cells.push(
             React.createElement(
               'button',
@@ -68,16 +76,22 @@ jest.mock('../../../src/client/components/BoardView', () => {
                 'data-testid': `cell-${x}-${y}`,
                 'data-decision-highlight': decisionHighlight?.type,
                 className: [
-                  decisionHighlight?.type === 'primary' ? 'decision-pulse-capture' : '',
                   decisionHighlight?.type === 'primary' &&
-                  props.decisionHighlights?.choiceKind === 'ring_elimination'
+                  highlights?.choiceKind === 'capture_direction'
+                    ? 'decision-pulse-capture'
+                    : '',
+                  decisionHighlight?.type === 'primary' &&
+                  highlights?.choiceKind === 'ring_elimination'
                     ? 'decision-pulse-elimination'
                     : '',
                   decisionHighlight?.type === 'primary' &&
-                  props.decisionHighlights?.choiceKind === 'region_order'
+                  highlights?.choiceKind === 'territory_region_order'
                     ? 'decision-pulse-territory'
                     : '',
-                  decisionHighlight?.type === 'secondary' ? 'capture-target-pulse' : '',
+                  decisionHighlight?.type === 'secondary' &&
+                  highlights?.choiceKind === 'capture_direction'
+                    ? 'capture-target-pulse'
+                    : '',
                 ]
                   .filter(Boolean)
                   .join(' '),
@@ -89,8 +103,7 @@ jest.mock('../../../src/client/components/BoardView', () => {
                 },
               },
               // Add child for elimination stack pulse
-              decisionHighlight?.type === 'primary' &&
-                props.decisionHighlights?.choiceKind === 'ring_elimination'
+              decisionHighlight?.type === 'primary' && highlights?.choiceKind === 'ring_elimination'
                 ? React.createElement('span', { className: 'decision-elimination-stack-pulse' })
                 : null
             )
@@ -119,6 +132,12 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
 }));
 
 jest.mock('../../../src/client/services/api');
+
+jest.mock('../../../src/client/utils/aiOpponent', () => ({
+  __esModule: true,
+  ...jest.requireActual('../../../src/client/utils/aiOpponent'),
+  checkOpponents: jest.fn().mockResolvedValue('service'),
+}));
 
 jest.mock('../../../src/client/services/LocalGameStorage', () => ({
   __esModule: true,
@@ -179,16 +198,6 @@ jest.mock('../../../src/client/components/ReplayPanel', () => ({
   ReplayPanel: () => null,
 }));
 
-jest.mock('../../../src/client/components/sandbox', () => {
-  const React = require('react');
-  return {
-    __esModule: true,
-    SandboxBoardSection: (props: any) =>
-      React.createElement('div', { 'data-testid': 'sandbox-board-section' }, props.children),
-    SandboxGameSidebar: () => React.createElement('div', { 'data-testid': 'sandbox-game-sidebar' }),
-  };
-});
-
 jest.mock('../../../src/client/components/VictoryModal', () => ({
   __esModule: true,
   VictoryModal: () => null,
@@ -208,13 +217,8 @@ jest.mock('../../../src/client/components/ChoiceDialog', () => {
                 'button',
                 {
                   key: i,
-                  onClick: () =>
-                    props.onSelectOption?.({
-                      choiceId: props.choice.id,
-                      playerNumber: props.choice.playerNumber,
-                      choiceType: props.choice.type,
-                      selectedOption: typeof opt === 'string' ? opt : opt?.id,
-                    }),
+                  // ChoiceDialog calls onSelectOption(choice, option); the host builds the response.
+                  onClick: () => props.onSelectOption?.(props.choice, opt),
                 },
                 typeof opt === 'string'
                   ? opt === 'option_1_collapse_all_and_eliminate'
@@ -268,6 +272,7 @@ jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
+  ...jest.requireActual('../../../src/client/components/TeachingOverlay'),
   TeachingOverlay: () => null,
 }));
 jest.mock('../../../src/client/components/AIServiceStatusBanner', () => ({
@@ -342,16 +347,6 @@ jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useSandboxScenarios', () => ({
-  __esModule: true,
-  useSandboxScenarios: () => ({
-    loadedScenario: null,
-    loadScenario: jest.fn(),
-    clearScenario: jest.fn(),
-    isLoadingScenario: false,
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useSandboxClock', () => ({
   __esModule: true,
   useSandboxClock: () => ({
@@ -412,14 +407,6 @@ jest.mock('../../../src/client/hooks/useBoardViewProps', () => ({
     setShowTerritoryOverlays: jest.fn(),
     resetOverlays: jest.fn(),
   }),
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxBoardSelection', () => ({
-  __esModule: true,
-  useSandboxBoardSelection: () => [
-    { selectedCell: null, highlightedCells: [] },
-    { setSelectedCell: jest.fn(), setHighlightedCells: jest.fn(), clearSelection: jest.fn() },
-  ],
 }));
 
 jest.mock('../../../src/client/hooks/useSandboxGameLifecycle', () => ({
@@ -501,11 +488,10 @@ import {
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TODO(2026-01-20): Tests split from SandboxGameHost.test.tsx for memory isolation.
-// The original tests were skipped due to OOM issues. After splitting, tests now run
-// in separate Jest workers but need assertion updates for current component structure.
-// The component's internal rendering changed since these tests were written.
-describe.skip('SandboxGameHost - Pending Decisions', () => {
+// Split from SandboxGameHost.test.tsx for memory isolation. Hooks that own the behaviour under
+// test (lifecycle, scenarios, persistence, diagnostics, board selection) run for real; only
+// network, storage and heavy UI children are mocked.
+describe('SandboxGameHost - Pending Decisions', () => {
   let consoleErrorSpy: jest.SpyInstance;
   let consoleWarnSpy: jest.SpyInstance;
 
@@ -567,7 +553,11 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       setSandboxPendingChoice,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     expect(screen.getByText('Full Collapse + Elimination Bonus')).toBeInTheDocument();
     expect(screen.getByText('Minimum Collapse')).toBeInTheDocument();
@@ -623,7 +613,11 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       sandboxCaptureTargets: captureTargets,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     const panel = screen.getByTestId('sandbox-touch-controls');
     expect(panel).toHaveTextContent('Capture segments');
@@ -695,7 +689,11 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       sandboxCaptureTargets: [{ x: 0, y: 3 }],
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     expect(lastBoardViewProps).not.toBeNull();
     const { chainCapturePath, viewModel } = lastBoardViewProps;
@@ -745,7 +743,11 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       sandboxCaptureTargets: captureTargets,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     const targetCell = getSquareCell(0, 1);
     expect(targetCell).toHaveAttribute('data-decision-highlight', 'secondary');
@@ -790,7 +792,11 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       sandboxPendingChoice: pendingChoice,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     const highlightedCell = getSquareCell(0, 0);
     expect(highlightedCell).toHaveAttribute('data-decision-highlight', 'primary');
@@ -850,9 +856,13 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       sandboxPendingChoice: pendingChoice,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
-    const decisionHintText = 'Territory claimed \u2013 choose region to process or skip';
+    const decisionHintText = 'Territory claimed \u2014 choose a region to claim or skip';
 
     const hintElements = screen.getAllByText(decisionHintText);
     expect(hintElements.length).toBeGreaterThanOrEqual(2);
@@ -868,12 +878,11 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
   });
 
   it('replays canonical self-play moves into the sandbox engine for scenarios with selfPlayMeta.moves', async () => {
-    const applyCanonicalMoveForReplay = jest.fn().mockResolvedValue(undefined);
     const initFromSerializedState = jest.fn();
 
     const engine = {
       initFromSerializedState,
-      applyCanonicalMoveForReplay,
+      configureOpponents: jest.fn(),
       getGameState: jest.fn(() => createSandboxGameState()),
       getVictoryResult: jest.fn(() => null as GameResult | null),
       getGameEndExplanation: jest.fn(() => null),
@@ -886,14 +895,23 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       setSandboxStateVersion,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     expect(scenarioPickerProps).not.toBeNull();
     if (!scenarioPickerProps) {
       throw new Error('ScenarioPickerModal props were not captured');
     }
 
+    // The host replays recordings through the real rules engine, so the recording
+    // must be a legal game from a legal start: an empty board in ring placement.
     const initialState = createSandboxGameState({
+      board: createEmptySquareBoard(8),
+      currentPhase: 'ring_placement',
+      currentPlayer: 1,
       moveHistory: [],
       history: [],
     });
@@ -916,10 +934,10 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       },
       {
         id: 'm2',
-        type: 'eliminate_rings_from_stack',
+        type: 'move_stack',
         player: 1,
-        from: undefined,
-        to: { x: 0, y: 0 },
+        from: { x: 0, y: 0 },
+        to: { x: 0, y: 1 },
         timestamp: now,
         thinkTime: 0,
         moveNumber: 2,
@@ -949,9 +967,13 @@ describe.skip('SandboxGameHost - Pending Decisions', () => {
       scenarioPickerProps.onSelectScenario(scenario);
     });
 
+    // The host now replays the recorded moves up front (prepareRecordedPlayback) and hands
+    // the engine one snapshot per move, instead of applying each move to the engine.
     await waitFor(() => {
-      expect(applyCanonicalMoveForReplay).toHaveBeenCalledTimes(moves.length);
+      expect(initFromSerializedState).toHaveBeenCalledTimes(1);
     });
+    const playback = initFromSerializedState.mock.calls[0][4];
+    expect(playback.snapshots).toHaveLength(moves.length);
 
     expect(setSandboxStateVersion).toHaveBeenCalled();
   });
