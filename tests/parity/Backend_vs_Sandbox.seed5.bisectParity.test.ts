@@ -13,19 +13,11 @@ import { diffSnapshots, ComparableSnapshot } from '../utils/stateSnapshots';
  *   3) Logs a concise snapshot/marker diff at the earliest mismatching prefix
  *      so targeted micro-tests can be added around the offending move.
  *
- * It is intentionally diagnostic and remains skipped; when investigating
- * parity issues you can temporarily enable it locally.
- *
- * NOTE: Skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * produces intentionally different snapshot structure due to unified processing
- * (intentional divergence from legacy backend-vs-sandbox comparison).
+ * Replays move for move without auto-advancing phases (RULES_CANONICAL_SPEC R075/R076),
+ * so backend and sandbox snapshots must be equal at every prefix.
  */
 
-// Skip this test suite when orchestrator adapter is enabled - snapshot structure differs
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const maybeDescribe = skipWithOrchestrator ? describe.skip : describe;
-
-maybeDescribe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', () => {
+describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', () => {
   const boardType: BoardType = 'square8';
   const numPlayers = 2;
   const seed = 5;

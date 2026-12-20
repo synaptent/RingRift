@@ -88,10 +88,7 @@ class BackendEngineHandle implements EngineHandle {
       return false;
     }
 
-    // Mirror the existing bisect/internalStateParity harness semantics by
-    // stepping through any remaining automatic bookkeeping phases so the
-    // backend reaches the same post-move boundary as the sandbox.
-    await this.engine.stepAutomaticPhasesForTesting();
+    // No auto-stepping of phases: replay hosts must not auto-fill no-action moves (R076).
 
     const after = this.engine.getGameState();
     return JSON.stringify(before) !== JSON.stringify(after);
