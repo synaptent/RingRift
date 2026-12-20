@@ -15,12 +15,13 @@ import { OpponentNotice } from '../components/OpponentNotice';
 import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
 import { PlayerClockRow } from '../components/GameHUD';
 import { BackendBoardSection } from '../components/backend/BackendBoardSection';
-import { BackendGameSidebar } from '../components/backend/BackendGameSidebar';
 import {
-  ScreenReaderAnnouncer,
-  useGameAnnouncements,
-  useGameStateAnnouncements,
-} from '../components/ScreenReaderAnnouncer';
+  BackendDecisionClock,
+  useCurrentDecision,
+  DecisionAnnouncements,
+  TimedGameSidebar,
+} from '../components/backend/BackendDecisionClock';
+import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
 import { GameState, GameResult, Position, positionToString } from '../../shared/types/game';
 import {
   toBoardViewModel,
@@ -45,7 +46,6 @@ import { getWeirdStateReasonForGameResult } from '../../shared/engine/weirdState
 import { useGameState } from '../hooks/useGameState';
 import { useGameConnection } from '../hooks/useGameConnection';
 import { useGameActions, useChatMessages, type PartialMove } from '../hooks/useGameActions';
-import { useDecisionCountdown } from '../hooks/useDecisionCountdown';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import { useInvalidMoveFeedback } from '../hooks/useInvalidMoveFeedback';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -61,7 +61,6 @@ import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
-import { useBackendDecisionUI } from '../hooks/useBackendDecisionUI';
 import { useAutoAdvancePhases } from '../hooks/useAutoAdvancePhases';
 
 /**
@@ -120,7 +119,13 @@ export interface BackendGameHostProps {
  * Rules semantics remain in the shared TS engine + orchestrator; this host
  * only orchestrates UI and backend integration.
  */
-export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeGameId }) => {
+export const BackendGameHost: React.FC<BackendGameHostProps> = (props) => (
+  <BackendDecisionClock>
+    <BackendGameContent {...props} />
+  </BackendDecisionClock>
+);
+
+const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameId }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const {
@@ -164,29 +169,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
 
   const isMobile = useIsMobile();
 
-  // DecisionUI: pending choice state + countdown timer
-  const {
-    pendingChoice,
-    choiceDeadline,
-    choiceTimeRemainingMs,
-    respondToChoice,
-    pendingChoiceView,
-  } = useBackendDecisionUI();
-
-  // Decision countdown: reconcile client-side timer with server timeout warnings.
-  // The hook owns all reconciliation semantics between the client-local
-  // baseline (from usePendingChoice) and any authoritative server warning.
-  const decisionCountdown = useDecisionCountdown({
-    pendingChoice,
-    baseTimeRemainingMs: choiceTimeRemainingMs,
-    timeoutWarning: decisionPhaseTimeoutWarning,
-  });
-
-  // Prefer the reconciled effective time when available, but retain a
-  // conservative fallback to the local baseline for the ChoiceDialog so
-  // that existing behaviour is preserved if the hook returns null.
-  const reconciledDecisionTimeRemainingMs =
-    decisionCountdown.effectiveTimeRemainingMs ?? choiceTimeRemainingMs ?? null;
+  const { pendingChoice, choiceDeadline, respondToChoice } = useCurrentDecision();
 
   // DiagnosticsPanel: phase/player/choice + connection status logs
   const { eventLog, showSystemEventsInLog, setShowSystemEventsInLog } = useBackendDiagnosticsLog(
@@ -415,9 +398,6 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
   // Square rank from bottom: always true for square boards (not user-configurable)
   const squareRankFromBottom = true;
 
-  // Screen reader announcements for accessibility - using priority queue
-  const { queue: announcementQueue, announce, removeAnnouncement } = useGameAnnouncements();
-
   // Derive current player info for announcements
   const currentPlayerForAnnouncements = gameState?.players.find(
     (p) => p.playerNumber === gameState.currentPlayer
@@ -440,8 +420,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     }
   };
 
-  // Use the automatic game state announcements hook
-  useGameStateAnnouncements({
+  const announcements: Omit<GameStateAnnouncementOptions, 'announce' | 'timeRemaining'> = {
     ...(playing && {
       currentPlayerName,
       isYourTurn: currentPlayerForAnnouncements?.id === user?.id,
@@ -449,7 +428,6 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     }),
     previousPhase: undefined, // Let the hook track this internally
     phaseDescription: undefined,
-    timeRemaining: reconciledDecisionTimeRemainingMs,
     isGameOver: !!victoryState,
     winnerName:
       victoryState?.winner !== undefined
@@ -460,8 +438,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     isWinner:
       victoryState?.winner !== undefined &&
       gameState?.players.find((p) => p.playerNumber === victoryState.winner)?.id === user?.id,
-    announce,
-  });
+  };
 
   // Derived HUD state
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
@@ -1151,8 +1128,6 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     colorVisionMode,
     pendingChoice,
     choiceDeadline,
-    choiceTimeRemainingMs: reconciledDecisionTimeRemainingMs,
-    decisionIsServerCapped: decisionCountdown.isServerCapped,
     victoryState,
     // Pass LPS tracking from server GameState for UI display (RR-CANON-R172)
     lpsTracking: gameState.lpsTracking,
@@ -1245,10 +1220,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="container mx-auto px-2 sm:px-4 pt-0.5 pb-1 sm:pt-1 sm:pb-2 space-y-0.5">
         {/* Screen reader live region for game announcements */}
-        <ScreenReaderAnnouncer
-          queue={announcementQueue}
-          onAnnouncementSpoken={removeAnnouncement}
-        />
+        <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
 
@@ -1463,7 +1435,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
             onShowBoardControls={() => setShowBoardControls(true)}
           />
 
-          <BackendGameSidebar
+          <TimedGameSidebar
             hudViewModel={hudViewModel}
             gameState={gameState}
             boardType={boardType}
@@ -1482,10 +1454,7 @@ export const BackendGameHost: React.FC<BackendGameHostProps> = ({ gameId: routeG
             phaseHint={undefined}
             onClearSelection={() => setSelected(undefined)}
             pendingChoice={pendingChoice}
-            pendingChoiceView={pendingChoiceView}
             choiceDeadline={choiceDeadline}
-            reconciledDecisionTimeRemainingMs={reconciledDecisionTimeRemainingMs}
-            isDecisionServerCapped={decisionCountdown.isServerCapped}
             decisionAutoResolved={decisionAutoResolved}
             moveHistory={gameState.moveHistory}
             currentMoveIndex={gameState.moveHistory.length - 1}

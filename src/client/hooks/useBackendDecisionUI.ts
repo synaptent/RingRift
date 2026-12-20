@@ -20,6 +20,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { useCallback } from 'react';
 import { usePendingChoice, type PendingChoiceView } from './useGameActions';
 import type { PlayerChoice } from '../../shared/types/game';
 
@@ -62,15 +63,18 @@ export interface BackendDecisionUIState {
 export function useBackendDecisionUI(): BackendDecisionUIState {
   const { choice, deadline, respond, timeRemaining, view } = usePendingChoice();
 
+  // Keep the action stable while only the remaining milliseconds change.
+  // usePendingChoice always targets the current decision.
+  const respondToChoice = useCallback<BackendDecisionUIState['respondToChoice']>(
+    (_choice, selectedOption) => respond(selectedOption as PlayerChoice['options'][number]),
+    [respond]
+  );
+
   return {
     pendingChoice: choice,
     choiceDeadline: deadline,
     choiceTimeRemainingMs: timeRemaining,
-    // The underlying hook already knows which choice is pending; we ignore the
-    // explicit choice argument and delegate to respond() for safety.
-    respondToChoice: (_choice, selectedOption) => {
-      respond(selectedOption as PlayerChoice['options'][number]);
-    },
+    respondToChoice,
     pendingChoiceView: view,
   };
 }
