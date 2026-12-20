@@ -123,6 +123,18 @@ class TestAtomicWrite:
         temp_files = list(tmp_path.glob(".*test.txt*.tmp"))
         assert temp_files == []
 
+    def test_cleans_up_temp_file_on_non_os_error(self, tmp_path):
+        import json
+
+        file_path = tmp_path / "test.json"
+        file_path.write_text("original")
+
+        with pytest.raises(TypeError), atomic_write(file_path) as f:
+            json.dump({1: object()}, f)
+
+        assert file_path.read_text() == "original"
+        assert list(tmp_path.glob(".test.json.*.tmp")) == []
+
 
 class TestWriteAtomic:
     """Tests for write_atomic convenience function."""
