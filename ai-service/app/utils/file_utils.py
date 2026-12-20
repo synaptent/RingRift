@@ -112,8 +112,8 @@ def atomic_write(
         # Atomic rename (same filesystem guaranteed)
         os.replace(tmp_path, path)
 
-    except (OSError, ValueError):
-        # Clean up temp file on error
+    except BaseException:
+        # Clean up temp file on any error
         with suppress(FileNotFoundError):
             os.unlink(tmp_path)
         raise
