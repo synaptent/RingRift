@@ -31,6 +31,7 @@ import {
   VerifyEmailSchema,
   ForgotPasswordSchema,
   ResetPasswordSchema,
+  normalizeEmail,
 } from '../../shared/validation/schemas';
 import { validateBody } from '../middleware/validateRequest';
 import { getCacheService, CacheKeys } from '../cache/redis';
@@ -118,7 +119,7 @@ const pruneExpiredLoginState = (now: number, windowMs: number): void => {
 const hashRefreshToken = (token: string): string =>
   crypto.createHash('sha256').update(token).digest('hex');
 
-const normalizeEmailForLockout = (email: string): string => email.trim().toLowerCase();
+const normalizeEmailForLockout = normalizeEmail;
 
 const isLoginLockoutEnabled = (): boolean => config.auth.loginLockoutEnabled;
 
@@ -347,7 +348,8 @@ router.post(
   authRegisterRateLimiter,
   validateBody(RegisterSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const { email, username, password } = req.body;
+    const { username, password } = req.body;
+    const email = normalizeEmail(req.body.email);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -584,7 +586,7 @@ router.post(
   validateBody(LoginSchema),
   asyncHandler(async (req: Request, res: Response) => {
     const { email, password, rememberMe } = req.body;
-    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = normalizeEmail(email);
 
     // Determine token expiry based on rememberMe flag
     const tokenExpiryMs = rememberMe ? REMEMBER_ME_EXPIRY_MS : REFRESH_TOKEN_EXPIRY_MS;
@@ -605,7 +607,7 @@ router.post(
     // Find user (exclude soft-deleted users)
     const user = await prisma.user.findFirst({
       where: {
-        email,
+        email: normalizedEmail,
         deletedAt: null,
       },
       select: {
@@ -1370,7 +1372,7 @@ router.post(
       throw createError('Invalid request', 400, 'INVALID_REQUEST');
     }
 
-    const { email } = parsed.data;
+    const email = normalizeEmail(parsed.data.email);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
