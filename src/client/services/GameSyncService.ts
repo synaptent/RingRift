@@ -47,6 +47,7 @@ class GameSyncServiceImpl {
   private syncIntervalId: ReturnType<typeof setInterval> | null = null;
   private cleanupIntervalId: ReturnType<typeof setInterval> | null = null;
   private isSyncing = false;
+  private session = Symbol();
 
   /**
    * Start the sync service.
@@ -83,17 +84,22 @@ class GameSyncServiceImpl {
    * Stop the sync service.
    */
   stop(): void {
+    // Invalidate old reads, but let a dispatched upload commit its receipt.
+    this.session = Symbol();
     window.removeEventListener('online', this.handleOnline);
     window.removeEventListener('offline', this.handleOffline);
 
-    if (this.syncIntervalId) {
+    if (this.syncIntervalId !== null) {
       clearInterval(this.syncIntervalId);
       this.syncIntervalId = null;
     }
 
-    if (this.cleanupIntervalId) {
+    if (this.cleanupIntervalId !== null) {
       clearInterval(this.cleanupIntervalId);
       this.cleanupIntervalId = null;
+    }
+    if (this.state.status === 'syncing') {
+      this.updateState({ status: 'idle' });
     }
   }
 
@@ -133,8 +139,10 @@ class GameSyncServiceImpl {
   };
 
   private async updatePendingCount(): Promise<void> {
+    const session = this.session;
     try {
       const count = await getPendingCount();
+      if (session !== this.session) return;
       this.updateState({ pendingCount: count });
     } catch (err) {
       console.error('[GameSyncService] Failed to get pending count:', err);
@@ -172,22 +180,30 @@ class GameSyncServiceImpl {
     }
 
     // Multiple online, manual and timer triggers can race the same IndexedDB read.
+    const session = this.session;
     this.isSyncing = true;
     try {
-      await this.syncPendingGames(replayService);
+      await this.syncPendingGames(replayService, session);
     } finally {
       this.isSyncing = false;
+      // A restart during this pass couldn't start its own initial sync.
+      // Read the queue again only after the previous receipt has settled.
+      if (session !== this.session && this.syncIntervalId !== null) {
+        void this.attemptSync();
+      }
     }
   }
 
   private async syncPendingGames(
-    replayService: ReturnType<typeof getReplayService>
+    replayService: ReturnType<typeof getReplayService>,
+    session: symbol
   ): Promise<void> {
     // Get pending games
     let pendingGames: LocalGameRecord[];
     try {
       pendingGames = await getUnsyncedGames();
     } catch (err) {
+      if (session !== this.session) return;
       console.error('[GameSyncService] Failed to get unsynced games:', err);
       this.updateState({
         status: 'error',
@@ -197,6 +213,7 @@ class GameSyncServiceImpl {
       return;
     }
 
+    if (session !== this.session) return;
     if (pendingGames.length === 0) {
       this.updateState({ pendingCount: 0, status: 'idle', consecutiveFailures: 0 });
       return;
@@ -212,6 +229,7 @@ class GameSyncServiceImpl {
     let failedCount = 0;
 
     for (const game of pendingGames) {
+      if (session !== this.session) return;
       try {
         // Older sandboxes all used a shared placeholder. The IndexedDB key is
         // stable across retries and unique per recording. Leave the original intact.
@@ -242,10 +260,12 @@ class GameSyncServiceImpl {
       }
     }
 
+    if (session !== this.session) return;
     let newPendingCount: number;
     try {
       newPendingCount = await getPendingCount();
     } catch (err) {
+      if (session !== this.session) return;
       // Account for durable receipts without claiming a successful queue refresh.
       console.error('[GameSyncService] Failed to recount pending games:', err);
       this.updateState({
@@ -257,6 +277,7 @@ class GameSyncServiceImpl {
       return;
     }
 
+    if (session !== this.session) return;
     if (failedCount === 0 && syncedCount > 0) {
       // All games synced successfully
       this.updateState({
