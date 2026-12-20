@@ -123,6 +123,23 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
       fallbackUsed: false,
     });
   });
+  it.each([99, 1.5, 0, 3])(
+    'rejects playerNumber %s with 400 before calling the AI',
+    async (playerNumber) => {
+      const app = createTestApp();
+      const serialized = serializeGameState(createMinimalActiveState('square8', 2));
+      const mockGetAIMove = jest.fn();
+      (getAIServiceClient as unknown as jest.Mock).mockReturnValue({ getAIMove: mockGetAIMove });
+
+      await request(app)
+        .post('/api/games/sandbox/ai/move')
+        .send({ state: serialized, difficulty: 5, playerNumber })
+        .expect(400);
+
+      expect(mockGetAIMove).not.toHaveBeenCalled();
+    }
+  );
+
   it('reports a service-side engine downgrade and names no model', async () => {
     const app = createTestApp();
     const serialized = serializeGameState(createMinimalActiveState('hex8', 2));
