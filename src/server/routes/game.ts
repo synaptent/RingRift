@@ -409,6 +409,13 @@ sandboxHelperRoutes.post(
 
     const gameState = deserializeGameState(body.state);
     const playerNumber = body.playerNumber ?? gameState.currentPlayer;
+    if (
+      !Number.isInteger(playerNumber) ||
+      playerNumber < 1 ||
+      playerNumber > gameState.players.length
+    ) {
+      throw createError('Invalid playerNumber', 400, 'INVALID_REQUEST');
+    }
 
     const difficultyRaw = body.difficulty;
     const difficulty =
