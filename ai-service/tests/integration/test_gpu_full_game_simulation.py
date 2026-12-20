@@ -148,7 +148,9 @@ class TestFullGameSimulation:
                 break
 
         # Check victory types
-        valid_victory_types = {"elimination", "territory", "lps", "draw", "move_limit"}
+        # Labels returned by GPUBatchState.derive_victory_type for finished games
+        # ("ring_elimination" matches GameResult.reason in the shared TS types).
+        valid_victory_types = {"ring_elimination", "territory", "lps", "stalemate", "draw", "move_limit"}
         for g in range(batch_size):
             if runner.state.game_status[g].item() == GameStatus.COMPLETED:
                 victory_type, _details = runner.state.derive_victory_type(g, max_moves=500)

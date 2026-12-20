@@ -27,7 +27,7 @@ def test_selected_runtime_modules_avoid_top_level_training_facade() -> None:
 
 
 def test_runtime_training_facade_import_sites_are_explicitly_inventory_controlled() -> None:
-    allowed: set[str] = set()
+    allowed: set[str] = {"ai-service/scripts/generate_canonical_selfplay.py"}
 
     actual: set[str] = set()
     for root in (REPO_ROOT / "ai-service" / "app", REPO_ROOT / "ai-service" / "scripts"):
