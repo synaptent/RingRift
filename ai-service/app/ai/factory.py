@@ -820,6 +820,7 @@ class AIFactory:
         config: AIConfig,
         *,
         allow_neural_demo: bool | None = None,
+        board_type: str | BoardType | None = None,
     ) -> BaseAI:
         """Create an AI instance with explicit type and configuration.
 
@@ -829,6 +830,10 @@ class AIFactory:
             config: AI configuration
             allow_neural_demo: Override env check for NEURAL_DEMO type.
                                If None, checks AI_ENGINE_NEURAL_DEMO_ENABLED env var.
+            board_type: Board type (string or BoardType). Currently forwarded to
+                        GUMBEL_MCTS only, which otherwise defaults to square8 and
+                        loads the wrong model class on hex boards. None keeps the
+                        constructor default.
 
         Returns:
             Configured AI instance
@@ -850,6 +855,14 @@ class AIFactory:
                 ai_type = AIType.HEURISTIC
 
         ai_class = cls._get_ai_class(ai_type)
+        if ai_type == AIType.GUMBEL_MCTS and board_type is not None:
+            from app.models import BoardType as _BT
+
+            bt_enum = (
+                board_type if isinstance(board_type, _BT)
+                else _tournament_board_type(str(board_type))
+            )
+            return ai_class(player_number, config, board_type=bt_enum)
         return ai_class(player_number, config)
 
     @classmethod
@@ -902,7 +915,9 @@ class AIFactory:
             use_neural_net=profile["use_neural_net"],
         )
 
-        return cls.create(profile["ai_type"], player_number, config)
+        return cls.create(
+            profile["ai_type"], player_number, config, board_type=board_type
+        )
 
     @classmethod
     def create_custom(
