@@ -668,6 +668,9 @@ class AIConfig(BaseModel):
 
     difficulty: int = Field(ge=1, le=10)
     think_time: Optional[int] = None
+    # Opt-in wall-clock cap (ms) honoured inside the Gumbel MCTS CPU search;
+    # None (default) leaves the search unchanged.
+    hard_deadline_ms: Optional[int] = None
     randomness: Optional[float] = Field(None, ge=0, le=1)
     rng_seed: Optional[int] = Field(None, alias="rngSeed")
     heuristic_profile_id: Optional[str] = None
