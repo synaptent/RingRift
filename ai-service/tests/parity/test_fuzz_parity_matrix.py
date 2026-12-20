@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import scripts.fuzz_parity_matrix as fz  # noqa: E402
 from scripts.fuzz_parity_matrix import run_matrix  # noqa: E402
 
+SWAP_SEED_BASE = 15003  # chosen so the soak's forced swap (probability 0.5) fires
+
 needs_node = pytest.mark.skipif(
     shutil.which("npx") is None or shutil.which("node") is None,
     reason="node/npx not available for TS replay",
@@ -83,3 +85,44 @@ def test_fuzz_matrix_square8_2p_heuristic_only(tmp_path):
     assert cell["errors"] == [], cell["errors"]
     assert summary["total_divergent_games"] == 0
     assert sum(cell["coverage"]["move_types"].values()) == cell["moves"]
+
+
+@needs_node
+def test_fuzz_matrix_square8_2p_swap_rule_on(tmp_path):
+    """With the pie rule on, the soak's forced swap fires and TS replays swap_sides without divergence."""
+    summary = run_matrix(
+        ["square8"],
+        [2],
+        games=2,
+        seed_base=SWAP_SEED_BASE,
+        max_moves=400,
+        out_dir=tmp_path,
+        timeout=300,
+        swap_rule="on",
+    )
+    cell = summary["cells"][0]
+    assert summary["swap_rule"] == cell["swap_rule"] == "on"
+    assert cell["errors"] == [], cell["errors"]
+    assert cell["games"] >= 1
+    assert cell["coverage"]["swap_sides_moves"] >= 1, cell["coverage"]["move_types"]
+    assert summary["total_divergent_games"] == 0
+    assert (tmp_path / "mismatches.jsonl").read_text() == ""
+
+
+def test_swap_rule_flag_scoped_to_2p(tmp_path, monkeypatch):
+    """--swap-rule on sets the soak env for 2p cells only; the default leaves the env untouched."""
+    seen = []
+
+    class _P:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        seen.append((cmd[cmd.index("--num-players") + 1] if "--num-players" in cmd else None, kw.get("env")))
+        return _P()
+
+    monkeypatch.setattr(fz.subprocess, "run", fake_run)
+    for players, swap in ((2, "on"), (3, "on"), (2, "off")):
+        fz.run_cell("square8", players, 1, 1, 10, tmp_path / f"{players}{swap}", 5, swap_rule=swap)
+    envs = {(p, i is not None and i.get("RINGRIFT_TRAINING_ENABLE_SWAP_RULE") == "1") for p, i in seen if p}
+    assert envs == {("2", True), ("3", False), ("2", False)}

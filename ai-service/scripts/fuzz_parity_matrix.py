@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -199,6 +200,7 @@ def run_cell(
     out_dir: Path,
     timeout: int,
     engine_mode: str = "random-only",
+    swap_rule: str = "off",
 ) -> tuple[dict, list[dict]]:
     cell = f"{board}_{players}p"
     cell_dir = out_dir / cell
@@ -207,10 +209,18 @@ def run_cell(
     if db.exists():  # never mix with games from an earlier run: move it aside
         db.rename(db.with_name(f"games.{int(time.time())}.db.old"))
     t0 = time.time()
+    # The pie rule applies to 2-player games only (RULES_CANONICAL_SPEC.md, RR-CANON-R180); 3-4p cells
+    # are left unchanged. The soak child reads the opt-in flag through app/training/initial_state.py.
+    swap_on = swap_rule == "on" and players == 2
+    child_env = None
+    if swap_on:
+        child_env = dict(os.environ, RINGRIFT_TRAINING_ENABLE_SWAP_RULE="1")
+        child_env.pop("RINGRIFT_TRAINING_DISABLE_SWAP_RULE", None)
     info: dict = {
         "board": board,
         "players": players,
         "engine_mode": engine_mode,
+        "swap_rule": "on" if swap_on else "off",
         "games_attempted": games,
         "games_skipped": 0,
         "games": 0,
@@ -248,7 +258,9 @@ def run_cell(
             str(cell_dir / "soak.jsonl"),
         ]
         try:
-            proc = subprocess.run(cmd, cwd=AI_SERVICE_ROOT, capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(
+                cmd, cwd=AI_SERVICE_ROOT, capture_output=True, text=True, timeout=timeout, env=child_env
+            )
             if proc.returncode != 0:
                 info["errors"].append(f"seed {seed}: soak rc={proc.returncode}: {proc.stderr[-300:]}")
         except subprocess.TimeoutExpired:
@@ -327,12 +339,13 @@ def run_matrix(
     out_dir: Path,
     timeout: int = 900,
     engine_mode: str = "random-only",
+    swap_rule: str = "off",
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     cells, all_mm = [], []
     for board in boards:
         for p in players:
-            info, mm = run_cell(board, p, games, seed_base, max_moves, out_dir, timeout, engine_mode)
+            info, mm = run_cell(board, p, games, seed_base, max_moves, out_dir, timeout, engine_mode, swap_rule)
             cells.append(info)
             all_mm += mm
             print(
@@ -346,6 +359,7 @@ def run_matrix(
             _merge_coverage(total_cov, c["coverage"])
     summary = {
         "engine_mode": engine_mode,
+        "swap_rule": swap_rule,
         "coverage": total_cov,
         "seed_base": seed_base,
         "games_per_cell": games,
@@ -384,6 +398,12 @@ def main(argv: list[str] | None = None) -> int:
         default="random-only",
         help="move choice for the Python games (default random-only keeps old results reproducible)",
     )
+    ap.add_argument(
+        "--swap-rule",
+        choices=("off", "on"),
+        default="off",
+        help="on: enable the pie rule (swap_sides) for 2-player cells; 3-4p cells are unchanged (default off)",
+    )
     ap.add_argument("--jobs", type=int, default=1, help="reserved; cells run sequentially")
     ap.add_argument("--timeout", type=int, default=900, help="per-subprocess timeout (s)")
     a = ap.parse_args(argv)
@@ -397,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         out,
         a.timeout,
         a.engine_mode,
+        a.swap_rule,
     )
     print(
         f"[fuzz] total games={s['total_games']} moves={s['total_moves']} "
