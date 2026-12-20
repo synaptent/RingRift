@@ -579,9 +579,8 @@ Python Service see the same RNG stream per game, modulo any non-determinism in l
 
 - `Math.random` is still used in a few **non-semantic** or legacy places:
   - UUID / debug ID helpers in rules modules (`GameEngine.generateUUID`, capture/Territory helpers).
-  - Unused legacy AI base class [`AIPlayer`](../../src/server/game/ai/AIPlayer.ts), which is explicitly
-    documented as **not part of the production AI pipeline** and must not be reintroduced without an
-    injected RNG refactor.
+  - (Removed 20 Dec 2026, Mission 1220: the unused legacy AI base class `AIPlayer`, which was not part
+    of the production AI pipeline. Any reintroduction needs an injected RNG.)
   - Test-only helpers that monkey-patch `Math.random` for deterministic simulations.
 - None of these sites influence **which move** is selected in live games when `GameSession` and
   sandbox engines are supplying seeded RNG hooks.
