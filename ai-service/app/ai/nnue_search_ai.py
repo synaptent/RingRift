@@ -21,13 +21,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+import numpy as np
 
 from app.ai.base import BaseAI
+from app.ai.nnue_adapter import NNUEMCTSAdapter
 from app.models import AIConfig, BoardType, GameState, Move
-
-if TYPE_CHECKING:
-    from app.ai.nnue_adapter import NNUEMCTSAdapter, NNUEWithPolicyAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -37,41 +37,46 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
-def find_nnue_model(board_type: BoardType, num_players: int) -> Path | None:
+def _as_board_type(board_type: BoardType | str) -> BoardType:
+    """Accept a BoardType or its string value / name."""
+    if isinstance(board_type, BoardType):
+        return board_type
+    text = str(board_type).lower()
+    for bt in BoardType:
+        if text in (str(bt.value).lower(), bt.name.lower()):
+            return bt
+    raise ValueError(f"Unknown board type: {board_type!r}")
+
+
+def find_nnue_model(board_type: BoardType | str, num_players: int) -> Path | None:
     """Find the canonical NNUE model for a board/player configuration.
 
-    Searches common model paths for NNUE checkpoints.
+    The checkpoints live in ``models/nnue`` as ``nnue_{board}_{n}p.pt`` (the
+    path ``app.ai.nnue.get_nnue_model_path`` and the Minimax NNUE baseline
+    use); ``nnue_canonical_{board}_{n}p.pt`` is a symlink alias to it.
+
+    (An earlier version imported ``find_canonical_model_path`` from
+    ``app.models.discovery``; that function never existed there, so every
+    NNUE search player failed on its first move.)
 
     Args:
         board_type: Board type (enum or string)
         num_players: Number of players
 
     Returns:
-        Path to NNUE model if found, None otherwise
+        Path to the NNUE model if found, None otherwise
     """
-    from app.models.discovery import find_canonical_model_path
+    from app.ai.nnue import get_nnue_model_path
 
-    # Handle both BoardType enum and string arguments
-    if hasattr(board_type, "value"):
-        board_type_value = board_type.value
-        board_type_name = board_type.name.lower()
-    else:
-        # board_type is a string
-        board_type_value = str(board_type).lower()
-        board_type_name = str(board_type).lower()
-
-    # Try various NNUE naming conventions
-    prefixes = [
-        f"nnue_{board_type_value}_{num_players}p",
-        f"nnue_{board_type_name}_{num_players}p",
-        f"canonical_nnue_{board_type_value}_{num_players}p",
+    bt = _as_board_type(board_type)
+    primary = get_nnue_model_path(bt, num_players)
+    candidates = [
+        primary,
+        primary.parent / f"nnue_canonical_{bt.value}_{num_players}p.pt",
     ]
-
-    for prefix in prefixes:
-        path = find_canonical_model_path(prefix)
-        if path and path.exists():
+    for path in candidates:
+        if path.exists():
             return path
-
     return None
 
 
@@ -79,8 +84,14 @@ def get_nnue_adapter(
     board_type: BoardType,
     num_players: int,
     model_path: str | Path | None = None,
-) -> "NNUEMCTSAdapter | NNUEWithPolicyAdapter":
-    """Get or create an NNUE adapter for search.
+) -> NNUEMCTSAdapter:
+    """Get or create an NNUE adapter (value + derived policy) for search.
+
+    The checkpoint is loaded through the verified loader in ``app.ai.nnue``
+    (digest/permission check, board and seat checks, multi-player output
+    layers folded into one value). ``UnifiedModelLoader`` is not used: it
+    rejects the shipped 3p/4p checkpoints. Value-only NNUE is supported;
+    the policy is derived from child-position values.
 
     Args:
         board_type: Board type
@@ -92,22 +103,356 @@ def get_nnue_adapter(
 
     Raises:
         FileNotFoundError: If no NNUE model is found
+        ValueError: If the checkpoint is blocked, corrupt or for another board
     """
-    from app.ai.nnue_adapter import create_nnue_for_search
-
-    if model_path is None:
-        model_path = find_nnue_model(board_type, num_players)
-        if model_path is None:
-            raise FileNotFoundError(
-                f"No NNUE model found for {board_type.value} {num_players}p. "
-                "Train an NNUE model or specify model_path explicitly."
-            )
-
-    return create_nnue_for_search(
-        model_path=model_path,
+    board_type = _as_board_type(board_type)
+    path = _resolve_model_path(board_type, num_players, model_path)
+    return _NNUEValueAdapter(
+        nnue_model=_load_verified_nnue(path, board_type, num_players),
         board_type=board_type,
         num_players=num_players,
     )
+
+
+def _load_verified_nnue(path: str | Path, board_type: BoardType, num_players: int):
+    """Load a single-output NNUE value network on CPU with integrity checks."""
+    from app.ai import nnue as nnue_mod
+
+    path = Path(path)
+    digest = nnue_mod.checkpoint_digest(path)
+    if not digest:
+        raise FileNotFoundError(f"NNUE model not found at {path}")
+    # Raises ValueError on a blocked, mismatching or corrupt checkpoint:
+    # that must surface, not turn into a silent heuristic player.
+    model = nnue_mod._read_verified_nnue(path, board_type, num_players, digest)
+    model.eval()
+    return model
+
+
+def _resolve_model_path(
+    board_type: BoardType, num_players: int, model_path: str | Path | None
+) -> Path:
+    """Explicit path (must exist) or the discovered canonical model."""
+    if model_path is not None:
+        path = Path(model_path)
+        if not path.exists():
+            raise FileNotFoundError(f"NNUE model not found at {path}")
+        return path
+    found = find_nnue_model(board_type, num_players)
+    if found is None:
+        raise FileNotFoundError(
+            f"No NNUE model found for {board_type.value} {num_players}p. "
+            "Train an NNUE model or specify model_path explicitly."
+        )
+    return found
+
+
+class _NNUEValueAdapter(NNUEMCTSAdapter):
+    """NNUEMCTSAdapter that the current search code can actually consume.
+
+    Three things in ``NNUEMCTSAdapter`` no longer match the callers:
+
+    * ``_derive_policies`` calls ``GameEngine.get_legal_moves``, which no
+      longer exists (``get_valid_moves(state, player)`` replaced it).
+    * The policy rows are logits clipped to [-10, 10]; ``legal_priors``
+      (used by MCTSAI and GumbelMCTSAI) requires probabilities in [0, 1] and
+      rejects anything else as ``neural_inference_failed``, which silently
+      turned the NNUE policy into a uniform prior.
+    * ``get_action_encoder`` returns None for hex boards; the hex policy
+      layout is the one in ``canonical_move_encoding``.
+
+    Same idea as before (softmax over child-value advantages of the legal
+    moves), with the layout and probabilities the callers expect.
+    ``batches`` counts evaluate_batch calls.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.batches = 0
+        self._policy_size = int(getattr(self._action_encoder, "policy_size", 0)) or (
+            self._fallback_policy_size()
+        )
+
+    def _fallback_policy_size(self) -> int:
+        from app.ai.neural_net import get_policy_size_for_board
+
+        return get_policy_size_for_board(self.board_type)
+
+    def _get_action_encoder(self):  # type: ignore[override]
+        if self.board_type in (BoardType.HEX8, BoardType.HEXAGONAL):
+            from app.ai.canonical_move_encoding import get_encoder_for_board
+
+            return get_encoder_for_board(self.board_type)
+        return super()._get_action_encoder()
+
+    @staticmethod
+    def _legal_moves(state: GameState) -> list[Move]:
+        from app.game_engine import GameEngine
+
+        return GameEngine.get_valid_moves(state, state.current_player)
+
+    def evaluate_batch(self, states, value_head=None):  # type: ignore[override]
+        self.batches += 1
+        return super().evaluate_batch(states, value_head)
+
+    def _derive_policies(self, states, parent_values, value_head=None):  # type: ignore[override]
+        from app.game_engine import GameEngine
+
+        cfg = self.config
+        size = self._policy_size
+        policies = np.zeros((len(states), size), dtype=np.float32)
+
+        for row, (state, parent_value) in enumerate(zip(states, parent_values, strict=False)):
+            child_states: list[GameState] = []
+            slots: list[int] = []
+            for move in self._legal_moves(state):
+                try:
+                    child = GameEngine.apply_move(state, move)
+                except (ValueError, RuntimeError) as e:
+                    logger.debug(f"Skipping invalid move: {e}")
+                    continue
+                idx = self._action_encoder.encode_move(move, state.board)
+                if idx is not None and 0 <= idx < size:
+                    child_states.append(child)
+                    slots.append(idx)
+            if not child_states:
+                policies[row, :] = 1.0 / size  # no encodable move: no information
+                continue
+            # Score children from the mover's seat (the parent value is the
+            # mover's); a child's own side to move may be the next player.
+            child_values = self._evaluate_values(
+                child_states, value_head or state.current_player
+            )
+            logits = np.clip(
+                (np.asarray(child_values, dtype=np.float64) - parent_value) / cfg.temperature,
+                cfg.min_logit,
+                cfg.max_logit,
+            )
+            probs = np.exp(logits - logits.max())
+            probs /= probs.sum()
+            for idx, prob in zip(slots, probs, strict=True):
+                policies[row, idx] += prob  # moves sharing an index share its mass
+        return policies
+
+    def get_policy_logits(self, game_state: GameState) -> dict[Move, float]:  # type: ignore[override]
+        _, policies = self.evaluate_batch([game_state])
+        out: dict[Move, float] = {}
+        for move in self._legal_moves(game_state):
+            idx = self._action_encoder.encode_move(move, game_state.board)
+            ok = idx is not None and 0 <= idx < policies.shape[1]
+            out[move] = float(np.log(max(policies[0, idx], 1e-10))) if ok else 0.0
+        return out
+
+
+class NNUEScorer:
+    """Per-player scores from a verified single-output NNUE value network.
+
+    Used by the MaxN and BRS wrappers. The network is loaded with the same
+    integrity checks as the Minimax NNUE baseline (``app.ai.nnue``); the
+    multi-player output layer of 3p/4p checkpoints is folded into one value
+    there, so the value for seat ``p`` is obtained by encoding the position
+    from seat ``p``'s perspective.
+
+    ``forward_calls`` / ``rows_scored`` count real network use.
+    """
+
+    SCALE = 100.0  # heuristic-score range used by MaxNAI / BRSAI
+
+    def __init__(self, model_path: str | Path, board_type: BoardType, num_players: int):
+        path = Path(model_path)
+        self.model = _load_verified_nnue(path, board_type, num_players)
+        self.model_path = path
+        self.board_type = board_type
+        self.num_players = num_players
+        self.forward_calls = 0
+        self.rows_scored = 0
+
+    def scores(self, state: GameState, players: list[int]) -> dict[int, float]:
+        """Value of ``state`` for each seat in ``players`` (heuristic scale)."""
+        import torch
+
+        from app.ai.nnue import extract_features_from_gamestate
+
+        feats = np.stack(
+            [extract_features_from_gamestate(state, p) for p in players], axis=0
+        )
+        with torch.no_grad():
+            out = self.model(torch.from_numpy(feats).float())
+        self.forward_calls += 1
+        self.rows_scored += len(players)
+        vals = out.reshape(len(players), -1)[:, 0].tolist()
+        for v in vals:
+            if not -1.0 <= v <= 1.0:
+                raise ValueError("Invalid NNUE tanh output")
+        return {p: float(v) * self.SCALE for p, v in zip(players, vals, strict=True)}
+
+
+def _make_nnue_maxn(player_number: int, config: AIConfig, scorer: NNUEScorer | None):
+    from app.ai.maxn_ai import MaxNAI
+
+    if scorer is None:
+        return MaxNAI(player_number, config)
+
+    class _NNUEMaxN(MaxNAI):
+        """MaxNAI whose leaf evaluation is the NNUE value of every seat."""
+
+        def _ensure_nn_initialized(self) -> bool:
+            return True
+
+        def _evaluate_all_players_nn(self, state):  # type: ignore[override]
+            immutable = state.to_immutable()
+            n = self._num_players or len(immutable.players)
+            return scorer.scores(immutable, list(range(1, n + 1)))
+
+    ai = _NNUEMaxN(player_number, config)
+    ai.use_neural_net = True
+    ai._nn_initialized = True
+    return ai
+
+
+def _make_nnue_brs(player_number: int, config: AIConfig, scorer: NNUEScorer | None):
+    from app.ai.maxn_ai import BRSAI
+
+    if scorer is None:
+        return BRSAI(player_number, config)
+
+    class _NNUEBRS(BRSAI):
+        """BRSAI whose leaf evaluation is the NNUE value for this seat."""
+
+        def _ensure_nn_initialized(self) -> bool:
+            return True
+
+        def _evaluate_for_me_nn(self, state):  # type: ignore[override]
+            immutable = state.to_immutable()
+            return scorer.scores(immutable, [self.player_number])[self.player_number]
+
+    ai = _NNUEBRS(player_number, config)
+    ai.use_neural_net = True
+    ai._nn_initialized = True
+    return ai
+
+
+# =============================================================================
+# Shared base
+# =============================================================================
+
+
+class _NNUESearchBase(BaseAI):
+    """Common board/seat resolution, model loading and fallback handling.
+
+    The board type and the number of seats are taken from the first game
+    state the AI sees (the game is the truth); constructor values are only
+    used to look the model up early. If the state differs from what was
+    initialised, the search is rebuilt for the new board/seat count.
+
+    A missing model follows the documented fallback: a warning and a
+    heuristic search (``using_heuristic_fallback`` is True). Pass
+    ``strict=True`` to raise ``FileNotFoundError`` instead. A model that
+    exists but is blocked, corrupt or for another board raises.
+    """
+
+    MIN_PLAYERS = 2
+
+    def __init__(
+        self,
+        player_number: int,
+        config: AIConfig,
+        board_type: BoardType | str | None = None,
+        num_players: int | None = None,
+        model_path: str | Path | None = None,
+        strict: bool = False,
+    ):
+        super().__init__(player_number, config)
+        self._board_type: BoardType | None = (
+            _as_board_type(board_type) if board_type is not None else None
+        )
+        self._num_players: int | None = num_players
+        self._model_path = model_path
+        self._strict = strict
+        self._nnue_adapter = None
+        self._init_key: tuple[BoardType, int] | None = None
+        self.using_heuristic_fallback = False
+        # Fail at construction when the target is already known and its
+        # weights are missing (explicit path, or board and seats given).
+        if model_path is not None or (self._board_type is not None and num_players):
+            self._check_model_available()
+
+    # -- model availability -------------------------------------------------
+
+    def _check_model_available(self) -> None:
+        try:
+            _resolve_model_path(
+                self._board_type or BoardType.SQUARE8,
+                self._num_players or self.MIN_PLAYERS,
+                self._model_path,
+            )
+        except FileNotFoundError:
+            if self._strict:
+                raise
+            logger.warning(
+                "%s: NNUE model not found for %s %sp; will use heuristic fallback",
+                self.AI_NAME,
+                self._board_type.value if self._board_type else "?",
+                self._num_players,
+            )
+
+    def _resolve_target(self, game_state: GameState) -> tuple[BoardType, int]:
+        board = getattr(game_state, "board", None)
+        if board is not None and getattr(board, "type", None) is not None:
+            self._board_type = _as_board_type(board.type)
+        elif self._board_type is None:
+            self._board_type = BoardType.SQUARE8
+        players = getattr(game_state, "players", None)
+        if players:
+            self._num_players = len(players)
+        elif self._num_players is None:
+            self._num_players = self.MIN_PLAYERS
+        return self._board_type, self._num_players
+
+    def _ensure_initialized(self, game_state: GameState) -> None:
+        key = self._resolve_target(game_state)
+        if self._init_key == key:
+            return
+        board_type, num_players = key
+        self._nnue_adapter = None
+        self.using_heuristic_fallback = False
+        try:
+            self._build(board_type, num_players)
+        except FileNotFoundError:
+            if self._strict:
+                raise
+            logger.warning(
+                "%s: NNUE model not found for %s %sp; falling back to heuristic",
+                self.AI_NAME,
+                board_type.value,
+                num_players,
+            )
+            self.using_heuristic_fallback = True
+            self._build_fallback(board_type, num_players)
+        self._init_key = key
+
+    def _build(self, board_type: BoardType, num_players: int) -> None:
+        raise NotImplementedError
+
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+        raise NotImplementedError
+
+    def _heuristic(self):
+        from app.ai.heuristic_ai import HeuristicAI
+
+        return HeuristicAI(self.player_number, self.config)
+
+    def evaluate_position(self, game_state: GameState) -> float:
+        """Evaluate position using NNUE (heuristic if running on fallback)."""
+        self._ensure_initialized(game_state)
+
+        if self._nnue_adapter is None:
+            return self._heuristic().evaluate_position(game_state)
+
+        values, _ = self._nnue_adapter.evaluate_batch(
+            [game_state], value_head=self.player_number
+        )
+        return values[0] if values else 0.0
 
 
 # =============================================================================
@@ -115,7 +460,7 @@ def get_nnue_adapter(
 # =============================================================================
 
 
-class NNUEGumbelAI(BaseAI):
+class NNUEGumbelAI(_NNUESearchBase):
     """NNUE-powered Gumbel MCTS AI.
 
     Combines NNUE evaluation (value + optional policy) with Gumbel MCTS
@@ -132,76 +477,64 @@ class NNUEGumbelAI(BaseAI):
     """
 
     AI_NAME = "NNUE_GUMBEL"
-    AI_VERSION = "1.0.0"
+    AI_VERSION = "1.1.0"
 
     def __init__(
         self,
         player_number: int,
         config: AIConfig,
-        board_type: BoardType | None = None,
-        num_players: int = 2,
+        board_type: BoardType | str | None = None,
+        num_players: int | None = None,
         model_path: str | Path | None = None,
+        strict: bool = False,
     ):
         """Initialize NNUE Gumbel AI.
 
         Args:
             player_number: Player number (1-indexed)
             config: AI configuration
-            board_type: Board type (detected from config if None)
-            num_players: Number of players
+            board_type: Board type (taken from the game state if None)
+            num_players: Number of players (taken from the game state if None)
             model_path: Optional explicit NNUE model path
+            strict: Raise FileNotFoundError instead of using the heuristic
+                fallback when no model exists
         """
-        super().__init__(player_number, config)
-
-        self._board_type = board_type or BoardType.SQUARE8
-        self._num_players = num_players
-        self._model_path = model_path
-
-        # Lazy initialization
-        self._nnue_adapter = None
+        super().__init__(player_number, config, board_type, num_players, model_path, strict)
         self._gumbel_ai = None
 
-    def _ensure_initialized(self, game_state: GameState) -> None:
-        """Ensure NNUE adapter and Gumbel AI are initialized."""
-        if self._gumbel_ai is not None:
-            return
+    def _build(self, board_type: BoardType, num_players: int) -> None:
+        self._gumbel_ai = None
+        self._nnue_adapter = get_nnue_adapter(
+            board_type=board_type,
+            num_players=num_players,
+            model_path=self._model_path,
+        )
 
-        # Detect board type from game state if not set
-        if hasattr(game_state, "board") and hasattr(game_state.board, "type"):
-            self._board_type = game_state.board.type
-
-        # Create NNUE adapter
-        try:
-            self._nnue_adapter = get_nnue_adapter(
-                board_type=self._board_type,
-                num_players=self._num_players,
-                model_path=self._model_path,
-            )
-        except FileNotFoundError:
-            logger.warning(
-                f"NNUE model not found for {self._board_type.value}, "
-                "falling back to heuristic"
-            )
-            self._nnue_adapter = None
-
-        # Create GumbelMCTSAI with NNUE adapter as neural_net
         from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 
-        # Configure Gumbel based on difficulty
         budget = self._get_simulation_budget()
-
-        self._gumbel_ai = GumbelMCTSAI(
-            neural_net=self._nnue_adapter,
-            simulation_budget=budget,
-            num_sampled_actions=min(16, budget // 10),
-            c_puct=1.5,
-            dirichlet_alpha=0.3,
+        inner_config = self.config.model_copy(
+            update={
+                "gumbel_simulation_budget": budget,
+                "gumbel_num_sampled_actions": max(2, min(16, budget // 10)),
+                # The constructor loads the CNN for the board; the NNUE adapter
+                # replaces it below, so a missing CNN must not abort us.
+                "allow_fresh_weights": True,
+                "use_gpu_tree": False,
+            }
         )
+        gumbel = GumbelMCTSAI(self.player_number, inner_config, board_type)
+        gumbel.neural_net = self._nnue_adapter
+        self._gumbel_ai = gumbel
 
         logger.info(
-            f"NNUEGumbelAI initialized: {self._board_type.value}, "
-            f"budget={budget}, has_nnue={self._nnue_adapter is not None}"
+            f"NNUEGumbelAI initialized: {board_type.value} {num_players}p, "
+            f"budget={budget}, adapter={type(self._nnue_adapter).__name__}"
         )
+
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+        self._gumbel_ai = None
+        self._nnue_adapter = None
 
     def _get_simulation_budget(self) -> int:
         """Get simulation budget based on config."""
@@ -221,36 +554,18 @@ class NNUEGumbelAI(BaseAI):
             return GUMBEL_BUDGET_THROUGHPUT
 
     def select_move(self, game_state: GameState) -> Move:
-        """Select the best move using NNUE + Gumbel MCTS.
-
-        Args:
-            game_state: Current game state
-
-        Returns:
-            Selected move
-        """
+        """Select the best move using NNUE + Gumbel MCTS."""
         self._ensure_initialized(game_state)
 
         if self._gumbel_ai is None:
-            # Fallback to heuristic
-            from app.ai.heuristic_ai import HeuristicAI
-
-            fallback = HeuristicAI(self.player_number, self.config)
-            return fallback.select_move(game_state)
+            return self._heuristic().select_move(game_state)
 
         return self._gumbel_ai.select_move(game_state)
 
     def select_move_with_details(
         self, game_state: GameState
     ) -> tuple[Move, dict[str, Any]]:
-        """Select move with detailed search information.
-
-        Args:
-            game_state: Current game state
-
-        Returns:
-            Tuple of (move, details dict)
-        """
+        """Select move with detailed search information."""
         self._ensure_initialized(game_state)
 
         if self._gumbel_ai is None:
@@ -259,106 +574,62 @@ class NNUEGumbelAI(BaseAI):
 
         return self._gumbel_ai.select_move_with_details(game_state)
 
-    def evaluate_position(self, game_state: GameState) -> float:
-        """Evaluate position using NNUE.
-
-        Args:
-            game_state: Current game state
-
-        Returns:
-            Position value in [-1, 1]
-        """
-        self._ensure_initialized(game_state)
-
-        if self._nnue_adapter is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            fallback = HeuristicAI(self.player_number, self.config)
-            return fallback.evaluate_position(game_state)
-
-        values, _ = self._nnue_adapter.evaluate_batch(
-            [game_state], value_head=self.player_number
-        )
-        return values[0] if values else 0.0
-
 
 # =============================================================================
 # NNUE + Standard MCTS
 # =============================================================================
 
 
-class NNUEMCTSAI(BaseAI):
+class NNUEMCTSAI(_NNUESearchBase):
     """NNUE-powered standard MCTS AI.
 
-    Uses NNUE for position evaluation within MCTS tree search.
+    Uses NNUE for position evaluation within MCTS tree search. The search is
+    wall-clock limited (``config.think_time``).
     """
 
     AI_NAME = "NNUE_MCTS"
-    AI_VERSION = "1.0.0"
+    AI_VERSION = "1.1.0"
 
     def __init__(
         self,
         player_number: int,
         config: AIConfig,
-        board_type: BoardType | None = None,
-        num_players: int = 2,
+        board_type: BoardType | str | None = None,
+        num_players: int | None = None,
         model_path: str | Path | None = None,
+        strict: bool = False,
     ):
-        super().__init__(player_number, config)
-        self._board_type = board_type or BoardType.SQUARE8
-        self._num_players = num_players
-        self._model_path = model_path
-        self._nnue_adapter = None
+        super().__init__(player_number, config, board_type, num_players, model_path, strict)
         self._mcts_ai = None
 
-    def _ensure_initialized(self, game_state: GameState) -> None:
-        if self._mcts_ai is not None:
-            return
-
-        if hasattr(game_state, "board") and hasattr(game_state.board, "type"):
-            self._board_type = game_state.board.type
-
-        try:
-            self._nnue_adapter = get_nnue_adapter(
-                board_type=self._board_type,
-                num_players=self._num_players,
-                model_path=self._model_path,
-            )
-        except FileNotFoundError:
-            logger.warning("NNUE model not found, falling back to heuristic")
-            self._nnue_adapter = None
+    def _build(self, board_type: BoardType, num_players: int) -> None:
+        self._mcts_ai = None
+        self._nnue_adapter = get_nnue_adapter(
+            board_type=board_type,
+            num_players=num_players,
+            model_path=self._model_path,
+        )
 
         from app.ai.mcts_ai import MCTSAI
 
+        # use_neural_net=False keeps MCTSAI from loading its CNN; the NNUE
+        # adapter is installed as its evaluator below.
+        inner_config = self.config.model_copy(update={"use_neural_net": False})
+        mcts = MCTSAI(self.player_number, inner_config)
+        mcts.neural_net = self._nnue_adapter
+        self._mcts_ai = mcts
+
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+        from app.ai.mcts_ai import MCTSAI
+
+        self._nnue_adapter = None
         self._mcts_ai = MCTSAI(
-            self.player_number,
-            self.config,
-            neural_net=self._nnue_adapter,
+            self.player_number, self.config.model_copy(update={"use_neural_net": False})
         )
 
     def select_move(self, game_state: GameState) -> Move:
         self._ensure_initialized(game_state)
-
-        if self._mcts_ai is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            return HeuristicAI(self.player_number, self.config).select_move(game_state)
-
         return self._mcts_ai.select_move(game_state)
-
-    def evaluate_position(self, game_state: GameState) -> float:
-        """Evaluate position using NNUE."""
-        self._ensure_initialized(game_state)
-
-        if self._nnue_adapter is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            return HeuristicAI(self.player_number, self.config).evaluate_position(game_state)
-
-        values, _ = self._nnue_adapter.evaluate_batch(
-            [game_state], value_head=self.player_number
-        )
-        return values[0] if values else 0.0
 
 
 # =============================================================================
@@ -366,94 +637,49 @@ class NNUEMCTSAI(BaseAI):
 # =============================================================================
 
 
-class NNUEBRSAI(BaseAI):
+class NNUEBRSAI(_NNUESearchBase):
     """NNUE-powered Best Reply Search AI for multiplayer games.
 
     BRS is faster than MaxN but less accurate. Good for 3-4 player games
-    where computational budget is limited.
+    where computational budget is limited. It also runs on 2-player games
+    (with the 2-player model). Wall-clock limited (``config.think_time``).
     """
 
     AI_NAME = "NNUE_BRS"
-    AI_VERSION = "1.0.0"
+    AI_VERSION = "1.1.0"
 
     def __init__(
         self,
         player_number: int,
         config: AIConfig,
-        board_type: BoardType | None = None,
-        num_players: int = 3,
+        board_type: BoardType | str | None = None,
+        num_players: int | None = None,
         model_path: str | Path | None = None,
+        strict: bool = False,
     ):
-        super().__init__(player_number, config)
-        self._board_type = board_type or BoardType.SQUARE8
-        self._num_players = max(num_players, 3)  # BRS is for 3+ players
-        self._model_path = model_path
-        self._nnue_adapter = None
+        super().__init__(player_number, config, board_type, num_players, model_path, strict)
         self._brs_ai = None
+        self._scorer: NNUEScorer | None = None
 
-    def _ensure_initialized(self, game_state: GameState) -> None:
-        if self._brs_ai is not None:
-            return
+    def _build(self, board_type: BoardType, num_players: int) -> None:
+        self._brs_ai = None
+        path = _resolve_model_path(board_type, num_players, self._model_path)
+        self._scorer = NNUEScorer(path, board_type, num_players)
+        self._brs_ai = _make_nnue_brs(self.player_number, self.config, self._scorer)
 
-        if hasattr(game_state, "board") and hasattr(game_state.board, "type"):
-            self._board_type = game_state.board.type
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+        self._scorer = None
+        self._brs_ai = _make_nnue_brs(self.player_number, self.config, None)
 
-        try:
-            self._nnue_adapter = get_nnue_adapter(
-                board_type=self._board_type,
-                num_players=self._num_players,
-                model_path=self._model_path,
-            )
-        except FileNotFoundError:
-            logger.warning("NNUE model not found, falling back to heuristic BRS")
-            self._nnue_adapter = None
-
-        from app.ai.maxn_ai import BRSAI
-
-        # BRS with NNUE evaluation function
-        self._brs_ai = BRSAI(
-            self.player_number,
-            self.config,
-            evaluator=self._create_evaluator(),
-        )
-
-    def _create_evaluator(self):
-        """Create an evaluation function using NNUE."""
-        if self._nnue_adapter is None:
-            return None
-
-        def nnue_evaluator(game_state: GameState, player: int) -> float:
-            """Evaluate position from player's perspective using NNUE."""
-            values, _ = self._nnue_adapter.evaluate_batch(
-                [game_state], value_head=player
-            )
-            return values[0] if values else 0.0
-
-        return nnue_evaluator
+    def evaluate_position(self, game_state: GameState) -> float:
+        self._ensure_initialized(game_state)
+        if self._scorer is None:
+            return self._heuristic().evaluate_position(game_state)
+        return self._scorer.scores(game_state, [self.player_number])[self.player_number] / NNUEScorer.SCALE
 
     def select_move(self, game_state: GameState) -> Move:
         self._ensure_initialized(game_state)
-
-        if self._brs_ai is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            return HeuristicAI(self.player_number, self.config).select_move(game_state)
-
         return self._brs_ai.select_move(game_state)
-
-    def evaluate_position(self, game_state: GameState) -> float:
-        """Evaluate position using NNUE."""
-        self._ensure_initialized(game_state)
-
-        if self._nnue_adapter is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            return HeuristicAI(self.player_number, self.config).evaluate_position(game_state)
-
-        values, _ = self._nnue_adapter.evaluate_batch(
-            [game_state], value_head=self.player_number
-        )
-        return values[0] if values else 0.0
 
 
 # =============================================================================
@@ -461,89 +687,47 @@ class NNUEBRSAI(BaseAI):
 # =============================================================================
 
 
-class NNUEMaxNAI(BaseAI):
+class NNUEMaxNAI(_NNUESearchBase):
     """NNUE-powered MaxN Search AI for multiplayer games.
 
     MaxN is the most accurate multiplayer search but also the slowest.
-    Each player maximizes their own score independently.
+    Each player maximizes their own score independently. Also runs on
+    2-player games (with the 2-player model). Wall-clock limited
+    (``config.think_time``); depth follows ``config.difficulty``.
     """
 
     AI_NAME = "NNUE_MAXN"
-    AI_VERSION = "1.0.0"
+    AI_VERSION = "1.1.0"
 
     def __init__(
         self,
         player_number: int,
         config: AIConfig,
-        board_type: BoardType | None = None,
-        num_players: int = 3,
+        board_type: BoardType | str | None = None,
+        num_players: int | None = None,
         model_path: str | Path | None = None,
+        strict: bool = False,
     ):
-        super().__init__(player_number, config)
-        self._board_type = board_type or BoardType.SQUARE8
-        self._num_players = max(num_players, 3)
-        self._model_path = model_path
-        self._nnue_adapter = None
+        super().__init__(player_number, config, board_type, num_players, model_path, strict)
         self._maxn_ai = None
+        self._scorer: NNUEScorer | None = None
 
-    def _ensure_initialized(self, game_state: GameState) -> None:
-        if self._maxn_ai is not None:
-            return
+    def _build(self, board_type: BoardType, num_players: int) -> None:
+        self._maxn_ai = None
+        path = _resolve_model_path(board_type, num_players, self._model_path)
+        self._scorer = NNUEScorer(path, board_type, num_players)
+        self._maxn_ai = _make_nnue_maxn(self.player_number, self.config, self._scorer)
 
-        if hasattr(game_state, "board") and hasattr(game_state.board, "type"):
-            self._board_type = game_state.board.type
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+        self._scorer = None
+        self._maxn_ai = _make_nnue_maxn(self.player_number, self.config, None)
 
-        try:
-            self._nnue_adapter = get_nnue_adapter(
-                board_type=self._board_type,
-                num_players=self._num_players,
-                model_path=self._model_path,
-            )
-        except FileNotFoundError:
-            logger.warning("NNUE model not found, falling back to heuristic MaxN")
-            self._nnue_adapter = None
-
-        from app.ai.maxn_ai import MaxNAI
-
-        self._maxn_ai = MaxNAI(
-            self.player_number,
-            self.config,
-            evaluator=self._create_evaluator(),
-        )
-
-    def _create_evaluator(self):
-        """Create an evaluation function using NNUE."""
-        if self._nnue_adapter is None:
-            return None
-
-        def nnue_evaluator(game_state: GameState, player: int) -> float:
-            values, _ = self._nnue_adapter.evaluate_batch(
-                [game_state], value_head=player
-            )
-            return values[0] if values else 0.0
-
-        return nnue_evaluator
+    def evaluate_position(self, game_state: GameState) -> float:
+        self._ensure_initialized(game_state)
+        if self._scorer is None:
+            return self._heuristic().evaluate_position(game_state)
+        return self._scorer.scores(game_state, [self.player_number])[self.player_number] / NNUEScorer.SCALE
 
     def select_move(self, game_state: GameState) -> Move:
         self._ensure_initialized(game_state)
-
-        if self._maxn_ai is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            return HeuristicAI(self.player_number, self.config).select_move(game_state)
-
         return self._maxn_ai.select_move(game_state)
-
-    def evaluate_position(self, game_state: GameState) -> float:
-        """Evaluate position using NNUE."""
-        self._ensure_initialized(game_state)
-
-        if self._nnue_adapter is None:
-            from app.ai.heuristic_ai import HeuristicAI
-
-            return HeuristicAI(self.player_number, self.config).evaluate_position(game_state)
-
-        values, _ = self._nnue_adapter.evaluate_batch(
-            [game_state], value_head=self.player_number
-        )
-        return values[0] if values else 0.0
