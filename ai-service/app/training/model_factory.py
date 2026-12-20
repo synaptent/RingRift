@@ -411,6 +411,14 @@ def validate_model_value_head(
                     )
 
 
+def warn_if_resume_path_missing(resume_path: str | None) -> bool:
+    """Log a WARNING when --resume names a path that does not exist (training starts at epoch 0)."""
+    if resume_path is not None and not os.path.exists(resume_path):
+        logger.warning("Resume checkpoint not found: %s; starting from epoch 0", resume_path)
+        return True
+    return False
+
+
 def prepare_training_model_artifacts(
     *,
     config: Any,
@@ -841,13 +849,15 @@ def prepare_training_model_artifacts(
         )
 
     start_epoch = 0
+    if resume_path is not None:
+        warn_if_resume_path_missing(resume_path)
     if resume_path is not None and os.path.exists(resume_path):
         model_to_load = model.module if distributed else model
         start_epoch, _ = load_checkpoint(
             resume_path,
             model_to_load,
             optimizer,
-            scheduler=epoch_scheduler,
+            scheduler=epoch_scheduler if epoch_scheduler is not None else plateau_scheduler,
             early_stopping=early_stopper,
             device=device,
         )

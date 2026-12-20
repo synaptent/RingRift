@@ -46,6 +46,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import random
 import signal
 import warnings
 from collections import deque
@@ -72,6 +73,7 @@ try:
 except ImportError:
     HAS_BRIDGE_MANAGER = False
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -88,6 +90,48 @@ from app.utils.resource_guard import LIMITS, check_disk_space, get_disk_usage
 from app.utils.torch_utils import safe_load_checkpoint
 
 logger = logging.getLogger(__name__)
+
+
+RNG_STATE_KEY = 'rng_state'
+
+
+def capture_rng_state() -> dict[str, Any]:
+    """Snapshot torch (CPU/CUDA/MPS), numpy and python RNG state as plain data."""
+    state: dict[str, Any] = {
+        'torch': torch.get_rng_state().tolist(),
+        'python': list(random.getstate()),
+    }
+    np_state = np.random.get_state()
+    state['numpy'] = [np_state[0], np_state[1].tolist(), int(np_state[2]), int(np_state[3]), float(np_state[4])]
+    if torch.cuda.is_available():
+        state['cuda'] = [s.tolist() for s in torch.cuda.get_rng_state_all()]
+    mps = getattr(torch, 'mps', None)
+    if mps is not None and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+        state['mps'] = mps.get_rng_state().tolist()
+    return state
+
+
+def restore_rng_state(state: dict[str, Any] | None) -> bool:
+    """Restore RNG state from capture_rng_state(); no-op (False) when absent."""
+    if not state:
+        return False
+    try:
+        if 'torch' in state:
+            torch.set_rng_state(torch.tensor(state['torch'], dtype=torch.uint8))
+        if 'python' in state:
+            ver, internal, gauss = state['python']
+            random.setstate((ver, tuple(internal), gauss))
+        if 'numpy' in state:
+            name, keys, pos, has_gauss, cached = state['numpy']
+            np.random.set_state((name, np.array(keys, dtype=np.uint32), pos, has_gauss, cached))
+        if 'cuda' in state and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all([torch.tensor(s, dtype=torch.uint8) for s in state['cuda']])
+        if 'mps' in state and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            torch.mps.set_rng_state(torch.tensor(state['mps'], dtype=torch.uint8))
+    except Exception as e:  # noqa: BLE001 - never block a resume on RNG restoration
+        logger.warning(f"Could not restore RNG state from checkpoint: {e}")
+        return False
+    return True
 
 
 def save_checkpoint(
@@ -135,6 +179,7 @@ def save_checkpoint(
         training_info = {
             'epoch': epoch,
             'loss': float(loss),
+            RNG_STATE_KEY: capture_rng_state(),
         }
         if early_stopping is not None:
             training_info['early_stopping'] = {
@@ -198,6 +243,7 @@ def save_checkpoint(
             'model_state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(),
             'loss': loss,
+            RNG_STATE_KEY: capture_rng_state(),
         }
         if scheduler is not None:
             checkpoint['scheduler_state_dict'] = scheduler.state_dict()
@@ -326,6 +372,8 @@ class AsyncCheckpointer:
                 if early_stopping.best_state else None,
             }
 
+        rng_state = capture_rng_state()
+
         # Submit to background thread
         future = self._executor.submit(
             self._save_worker,
@@ -337,6 +385,7 @@ class AsyncCheckpointer:
             scheduler_state,
             early_stopping_state,
             use_versioning,
+            rng_state,
         )
         self._pending.append((path, future))
         logger.debug(f"Queued async checkpoint save: {path}")
@@ -351,6 +400,7 @@ class AsyncCheckpointer:
         scheduler_state: dict | None,
         early_stopping_state: dict | None,
         use_versioning: bool,
+        rng_state: dict[str, Any] | None = None,
     ) -> None:
         """Background worker that performs the actual save."""
         dir_path = os.path.dirname(path) if os.path.dirname(path) else '.'
@@ -363,6 +413,8 @@ class AsyncCheckpointer:
             'optimizer_state_dict': optimizer_state,
             'loss': loss,
         }
+        if rng_state is not None:
+            checkpoint[RNG_STATE_KEY] = rng_state
         if scheduler_state is not None:
             checkpoint['scheduler_state_dict'] = scheduler_state
         if early_stopping_state is not None:
@@ -599,6 +651,14 @@ def load_checkpoint(
                 early_stopping.best_loss = es_state['best_loss']
                 early_stopping.counter = es_state['counter']
                 early_stopping.best_state = es_state.get('best_state')
+
+    # Restore RNG state (optional key; absent in older checkpoints)
+    rng_state = checkpoint.get(RNG_STATE_KEY)
+    if rng_state is None:
+        meta = checkpoint.get(manager.METADATA_KEY)
+        if isinstance(meta, dict):
+            rng_state = (meta.get('training_info') or {}).get(RNG_STATE_KEY)
+    restore_rng_state(rng_state)
 
     logger.info(
         f"Loaded checkpoint from {path} (epoch {epoch}, loss {loss:.4f})"
