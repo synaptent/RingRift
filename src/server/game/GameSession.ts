@@ -2779,6 +2779,8 @@ export class GameSession {
     this.aiWatchdogHandle = setInterval(() => {
       void this.checkAIWatchdog();
     }, 10000);
+    // Don't keep the process alive for the watchdog (unref absent under Jest fake timers)
+    this.aiWatchdogHandle.unref?.();
 
     this.lastAITurnCheck = Date.now();
   }

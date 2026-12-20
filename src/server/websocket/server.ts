@@ -367,6 +367,8 @@ export class WebSocketServer {
         });
       }
     }, CLEANUP_INTERVAL_MS);
+    // Don't keep the process alive just for cleanup (unref absent under Jest fake timers)
+    this.cleanupTimer.unref?.();
   }
 
   /** Socket.IO owns the attached HTTP listener. Closing HTTP first would
