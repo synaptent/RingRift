@@ -724,6 +724,11 @@ class GumbelMCTSAI(BaseAI):
         budget = self._time_filled_budget(key, configured_budget)
         sims_this_move = budget if self._use_gpu_tree else None
         t0 = time.perf_counter()
+        # Opt-in wall-clock cap (config.hard_deadline_ms); None keeps the
+        # search exactly as before.
+        hard_ms = getattr(self.config, "hard_deadline_ms", None)
+        deadline_at = t0 + hard_ms / 1000.0 if hard_ms and hard_ms > 0 else None
+        self._hard_deadline_at = deadline_at
         try:
             self.simulation_budget = budget
             if sims_this_move is None:
@@ -731,6 +736,11 @@ class GumbelMCTSAI(BaseAI):
             best_move = self._gumbel_mcts_search(game_state, valid_moves)
         finally:
             self.simulation_budget = configured_budget
+            self._hard_deadline_at = None
+        if deadline_at is not None and not self._use_gpu_tree:
+            # A cut search ran fewer simulations than the budget; rate the
+            # simulations actually done so the next budget is not inflated.
+            sims_this_move = sum(a.visit_count for a in self._last_search_actions) or None
         if self._use_gpu_tree and self._last_search_stats is not None:
             # Reply mode may exhaust legal continuations or stop at the last
             # complete phase. Dividing by a target overstates throughput and
@@ -745,6 +755,24 @@ class GumbelMCTSAI(BaseAI):
     # Seconds per simulation, shared by all instances in the process, keyed by
     # board, player count and search mode (AIs are often built per request).
     _SECONDS_PER_SIM: ClassVar[dict[tuple, float]] = {}
+
+    # perf_counter() instant after which the CPU search stops and returns its
+    # current best action; None (default) means no deadline. Set per move by
+    # select_move from config.hard_deadline_ms. Not honoured by the GPU tree.
+    _hard_deadline_at: float | None = None
+
+    def _deadline_hit(self) -> bool:
+        at = self._hard_deadline_at
+        return at is not None and time.perf_counter() >= at
+
+    def _best_so_far(self, game_state: GameState, remaining: list[GumbelAction]) -> GumbelAction:
+        """Best candidate by completed Q among those already visited; the
+        top-ranked candidate if none was visited. Never None."""
+        visited = [a for a in remaining if a.visit_count > 0]
+        if not visited:
+            return remaining[0]
+        max_visits = max(a.visit_count for a in visited)
+        return max(visited, key=lambda a: a.completed_q(max_visits))
 
     def _time_fill_key(self, game_state: GameState) -> tuple:
         board_type = getattr(game_state, "board_type", None)
@@ -1571,11 +1599,24 @@ class GumbelMCTSAI(BaseAI):
             # Use tree-based search for proper MCTS exploration
             for action in remaining:
                 check_search_cancelled()
+                if self._hard_deadline_at is not None:
+                    if self._deadline_hit():
+                        return self._best_so_far(game_state, remaining)
+                    self._sims_done = 0
+                    value_sum = self._simulate_action(
+                        game_state, action.move, sims_per_action
+                    )
+                    action.visit_count += self._sims_done
+                    action.total_value += value_sum
+                    continue
                 value_sum = self._simulate_action(
                     game_state, action.move, sims_per_action
                 )
                 action.visit_count += sims_per_action
                 action.total_value += value_sum
+
+            if self._deadline_hit():
+                return self._best_so_far(game_state, remaining)
 
             # Sort by completed Q-value and keep top half
             # Session 17.24: Use adaptive c_visit for phase/board-aware exploration
@@ -1658,6 +1699,8 @@ class GumbelMCTSAI(BaseAI):
                 # Run simulations, collecting leaf states
                 for sim_idx in range(sims_per_action):
                     check_search_cancelled()
+                    if self._hard_deadline_at is not None and self._deadline_hit():
+                        break
                     sim_mstate = RulesSearchState.from_immutable(mstate.to_immutable())
                     leaf_state, is_terminal, terminal_value, is_opponent = (
                         self._collect_leaf_state(sim_mstate)
@@ -1691,6 +1734,9 @@ class GumbelMCTSAI(BaseAI):
                 values = action_values[action_idx]
                 action.visit_count += len(values)
                 action.total_value += sum(values)
+
+            if self._deadline_hit():
+                return self._best_so_far(game_state, remaining)
 
             # Phase 4: Sort by completed Q-value and keep top half
             # Session 17.24: Use adaptive c_visit for phase/board-aware exploration
@@ -1790,6 +1836,7 @@ class GumbelMCTSAI(BaseAI):
             else:
                 value = -1.0
             mstate.unmake_move(undo)
+            self._sims_done = num_sims
             return value * num_sims
 
         # Create root node for tree search from this position
@@ -1803,12 +1850,17 @@ class GumbelMCTSAI(BaseAI):
         total_value = 0.0
 
         # Run tree simulations
+        done = 0
         for _ in range(num_sims):
             check_search_cancelled()
+            if self._hard_deadline_at is not None and self._deadline_hit():
+                break
             # Clone state for each simulation (tree simulation modifies state)
             sim_mstate = RulesSearchState.from_immutable(mstate.to_immutable())
             value = self._run_tree_simulation(sim_mstate, root, max_depth=10)
             total_value += value
+            done += 1
+        self._sims_done = done
 
         # Unmake the action
         mstate.unmake_move(undo)
