@@ -1,402 +1,356 @@
 import { GameEngine } from '../../src/server/game/GameEngine';
-import {
-  BoardState,
-  BoardType,
-  GameState,
-  Move,
-  Player,
-  Position,
-  Territory,
-  TimeControl,
-  positionToString,
-} from '../../src/shared/types/game';
+import { PlayerInteractionManager } from '../../src/server/game/PlayerInteractionManager';
 import {
   ClientSandboxEngine,
   SandboxConfig,
   SandboxInteractionHandler,
 } from '../../src/client/sandbox/ClientSandboxEngine';
 import {
-  enumerateProcessTerritoryRegionMoves,
-  applyProcessTerritoryRegionDecision,
-} from '../../src/shared/engine/territoryDecisionHelpers';
-import { createTestBoard, createTestPlayer, pos, addStack } from '../utils/fixtures';
+  type GameState,
+  type Move,
+  type Player,
+  type Position,
+  type RegionOrderChoice,
+  type RingEliminationChoice,
+  type Territory,
+  positionToString,
+} from '../../src/shared/types/game';
+import { enumerateProcessTerritoryRegionMoves } from '../../src/shared/engine/territoryDecisionHelpers';
+import { addMarker, addStack, createTestBoard, createTestPlayer } from '../utils/fixtures';
 import { snapshotFromGameState, snapshotsEqual, diffSnapshots } from '../utils/stateSnapshots';
 
 /**
- * Territory decision-phase parity tests (C4) for multi-region scenarios.
+ * Territory decision multi-region parity (C4): backend GameEngine vs ClientSandboxEngine.
+ * Both regions are found by the shared detector (findDisconnectedRegions) from
+ * the board itself: each holds only Player 2 stacks and is fenced on every side
+ * by Player 1 markers. Nothing is injected through testOverrideRegions.
  *
- * Goal:
- *   - For a two-region layout where both regions are eligible for the same
- *     moving player, verify that backend GameEngine and ClientSandboxEngine:
- *       1) Enumerate the same choose_territory_option decisions (legacy alias:
- *          choose_territory_option) from
- *          getValidMoves / sandbox territory helpers,
- *       2) Process both regions in the same region-key order,
- *       3) Surface explicit eliminate_rings_from_stack decisions once all
- *          regions are processed,
- *       4) Choose equivalent elimination targets under deterministic stubs,
- *       5) End with matching board+player snapshots, phases, and
- *          pendingTerritorySelfElimination flags.
+ * Layout note: the original fixture put the first region on the board edge at (1,1),(1,2);
+ * fencing it would close an empty pocket at (0,0) that is itself a region. It is
+ * therefore placed at (2,2),(2,3), clear of the edge.
  *
- * This test intentionally stubs the disconnected-region detectors on both
- * engines to return a shared pair of Territory objects so that we can focus
- * purely on move-driven decision semantics and pending-flag lifecycle
- * without being sensitive to detector internals.
+ * Canonical flow on a real board (R145): after a region is processed the mover
+ * must pay a self-elimination before the next region is offered, so the cycle is
+ * first region, eliminate, second region, eliminate. The test pays from a different
+ * outside stack each time.
  *
- * NOTE: Skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * auto-processes single regions differently (intentional divergence).
+ * Host difference (kept as is, src/ untouched): given an interaction manager, the
+ * backend GameEngine drives the whole territory phase inside one makeMove call:
+ * it pays for the first region, raises a region_order choice for the next region, pays
+ * for the second, and only then returns. The sandbox exposes each step as its own
+ * canonical move. So the backend's pending decisions are observed as the
+ * region_order and ring_elimination choices it raises, the sandbox is stepped
+ * through the same decisions, and the two hosts are compared at the end.
  */
+describe('Territory decision multi-region parity (GameEngine vs ClientSandboxEngine)', () => {
+  const key = (p: Position): string => positionToString(p);
+  const keyFromSpaces = (spaces: Position[]): string => spaces.map(key).sort().join('|');
 
-// Skip this test suite when orchestrator adapter is enabled - territory processing behavior differs intentionally
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
+  function clonePlayers(players: Player[]): Player[] {
+    return players.map((p) => ({ ...p }));
+  }
 
-(skipWithOrchestrator ? describe.skip : describe)(
-  'Territory decision multi-region parity (GameEngine vs ClientSandboxEngine)',
-  () => {
-    const boardType: BoardType = 'square8';
-    const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
+  function findMoveForRegion(moves: Move[], region: Territory): Move {
+    const targetKey = keyFromSpaces(region.spaces);
+    const match = moves.find(
+      (m) => keyFromSpaces(m.disconnectedRegions?.[0]?.spaces ?? []) === targetKey
+    );
+    if (!match) {
+      throw new Error(`No move found for region with key ${targetKey}`);
+    }
+    return match;
+  }
 
-    interface MultiRegionFixture {
-      board: BoardState;
-      players: Player[];
-      movingPlayer: number;
-      regions: Territory[];
-      outsideStacks: Position[];
+  /** Von Neumann border of a region: every neighbouring cell that is not in it. */
+  function fenceCells(spaces: Position[]): Position[] {
+    const inRegion = new Set(spaces.map(key));
+    const border = new Map<string, Position>();
+    for (const p of spaces) {
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const n = { x: p.x + dx, y: p.y + dy };
+        if (!inRegion.has(key(n))) border.set(key(n), n);
+      }
+    }
+    return [...border.values()];
+  }
+
+  test('two-region move-driven territory cycle stays in parity through region decisions and elimination', async () => {
+    const initialState = {
+      board: createTestBoard('square8'),
+      players: [createTestPlayer(1), createTestPlayer(2)],
+      currentPlayer: 1,
+      timeControl: { initialTime: 600, increment: 0, type: 'blitz' as const },
+      totalRingsEliminated: 0,
+    };
+
+    // Two regions, each holding only Player 2 victim stacks, found from the board
+    // by the detector. Canonical (sorted-key) order: the (2,2) region goes first.
+    const firstRegion: Territory = {
+      spaces: [
+        { x: 2, y: 2 },
+        { x: 2, y: 3 },
+      ],
+      controllingPlayer: 1,
+      isDisconnected: true,
+    };
+    const secondRegion: Territory = {
+      spaces: [
+        { x: 5, y: 5 },
+        { x: 5, y: 6 },
+      ],
+      controllingPlayer: 1,
+      isDisconnected: true,
+    };
+    const outsideStackPositions: Position[] = [
+      { x: 0, y: 0 },
+      { x: 7, y: 7 },
+    ];
+    const board0 = initialState.board;
+    for (const p of [...firstRegion.spaces, ...secondRegion.spaces]) addStack(board0, p, 2, 1);
+    for (const p of outsideStackPositions) addStack(board0, p, initialState.currentPlayer, 2);
+    for (const r of [firstRegion, secondRegion]) {
+      fenceCells(r.spaces).forEach((p) => addMarker(board0, p, initialState.currentPlayer));
     }
 
-    function cloneBoard(board: BoardState): BoardState {
-      return {
-        ...board,
-        stacks: new Map(board.stacks),
-        markers: new Map(board.markers),
-        collapsedSpaces: new Map(board.collapsedSpaces),
-        territories: new Map(board.territories),
-        formedLines: [...board.formedLines],
-        eliminatedRings: { ...board.eliminatedRings },
-      };
-    }
+    const basePlayers = initialState.players;
+    const boardType = initialState.board.type;
+    const movingPlayer = initialState.currentPlayer;
+    const [firstPay, secondPay] = outsideStackPositions.map(key);
 
-    function clonePlayers(players: Player[]): Player[] {
-      return players.map((p) => ({ ...p }));
-    }
+    const cloneBoard = () => ({
+      ...initialState.board,
+      stacks: new Map(initialState.board.stacks),
+      markers: new Map(initialState.board.markers),
+      collapsedSpaces: new Map(initialState.board.collapsedSpaces),
+      territories: new Map(initialState.board.territories),
+      formedLines: [...initialState.board.formedLines],
+      eliminatedRings: { ...initialState.board.eliminatedRings },
+    });
 
-    /**
-     * Build a simple two-region territory fixture on square8:
-     *
-     *   - Region A: cells (1,1) and (1,2) with victim stacks for Player 2.
-     *   - Region B: cells (5,5) and (5,6) with victim stacks for Player 2.
-     *   - Moving player: Player 1.
-     *   - Outside stacks for Player 1:
-     *       - One at (0,0) of height 2,
-     *       - One at (7,7) of height 2.
-     *
-     * Both regions satisfy the self-elimination prerequisite for Player 1
-     * (they have stacks outside both regions). We do not rely on detector
-     * internals to discover these regions; instead we stub the detectors on
-     * both engines to return these Territories while skipping any region whose
-     * spaces have fully collapsed in board.collapsedSpaces.
-     */
-    function buildMultiRegionFixture(): MultiRegionFixture {
-      const board = createTestBoard(boardType);
-
-      const players: Player[] = [createTestPlayer(1), createTestPlayer(2)];
-
-      const movingPlayer = 1;
-
-      const regionASpaces: Position[] = [pos(1, 1), pos(1, 2)];
-      const regionBSpaces: Position[] = [pos(5, 5), pos(5, 6)];
-
-      // Victim stacks (Player 2) inside each region.
-      regionASpaces.forEach((p) => addStack(board, p, 2, 1));
-      regionBSpaces.forEach((p) => addStack(board, p, 2, 1));
-
-      // Outside stacks for Player 1 used for self-elimination decisions.
-      const outside1 = pos(0, 0);
-      const outside2 = pos(7, 7);
-      addStack(board, outside1, 1, 2);
-      addStack(board, outside2, 1, 2);
-
-      const regions: Territory[] = [
-        {
-          spaces: regionASpaces,
-          controllingPlayer: 1,
-          isDisconnected: true,
-        },
-        {
-          spaces: regionBSpaces,
-          controllingPlayer: 1,
-          isDisconnected: true,
-        },
-      ];
-
-      return {
-        board,
-        players,
-        movingPlayer,
-        regions,
-        outsideStacks: [outside1, outside2],
-      };
-    }
-
-    function keyFromSpaces(spaces: Position[]): string {
-      return spaces
-        .map((p) => positionToString(p))
-        .sort()
-        .join('|');
-    }
-
-    test('two-region move-driven territory cycle stays in parity through region decisions and elimination', async () => {
-      const fixture = buildMultiRegionFixture();
-      const baseBoard = fixture.board;
-      const basePlayers = fixture.players;
-      const movingPlayer = fixture.movingPlayer;
-      const regionKeyMap: Record<string, Territory> = {};
-      fixture.regions.forEach((r) => {
-        regionKeyMap[keyFromSpaces(r.spaces)] = r;
-      });
-
-      // --- Backend setup ---
-      const backendPlayers = clonePlayers(basePlayers);
-      const backendEngine = new GameEngine(
-        'territory-decisions-multi-region',
-        boardType,
-        backendPlayers,
-        timeControl,
-        false
-      );
-      backendEngine.enableMoveDrivenDecisionPhases();
-
-      const backendAny: any = backendEngine;
-      const backendState0: GameState = backendEngine.getGameState();
-      const backendBoard = cloneBoard(baseBoard);
-
-      backendAny.gameState = {
-        ...backendState0,
-        board: backendBoard,
-        players: backendPlayers,
-        currentPlayer: movingPlayer,
-        currentPhase: 'territory_processing',
-        gameStatus: 'active',
-        history: [],
-        moveHistory: [],
-        totalRingsEliminated: 0,
-      } as GameState;
-
-      const backendBoardManager: any = backendAny.boardManager;
-
-      // --- Sandbox setup ---
-      const sandboxConfig: SandboxConfig = {
-        boardType,
-        numPlayers: basePlayers.length,
-        playerKinds: basePlayers.map((p) => p.type as 'human' | 'ai'),
-      };
-
-      const sandboxHandler: SandboxInteractionHandler = {
-        async requestChoice(choice: any) {
-          const options = ((choice as any).options as any[]) ?? [];
-          const selectedOption = options.length > 0 ? options[0] : undefined;
+    // --- Backend setup: records each self-elimination choice, pays first from
+    // the first outside stack, then from the second ---
+    const eliminationChoices: RingEliminationChoice[] = [];
+    const regionChoices: RegionOrderChoice[] = [];
+    const payOrder = [firstPay, secondPay];
+    const interaction = new PlayerInteractionManager({
+      async requestChoice(choice: any) {
+        if (choice.type === 'region_order') {
+          regionChoices.push(choice as RegionOrderChoice);
+          const selectedOption = (choice.options as RegionOrderChoice['options']).find(
+            (o) => o.spaces && keyFromSpaces(o.spaces) === keyFromSpaces(secondRegion.spaces)
+          );
           return {
-            choiceId: (choice as any).id,
-            playerNumber: (choice as any).playerNumber,
-            choiceType: (choice as any).type,
+            choiceId: choice.id,
+            playerNumber: choice.playerNumber,
+            choiceType: choice.type,
             selectedOption,
           } as any;
-        },
-      };
-
-      const sandboxEngine = new ClientSandboxEngine({
-        config: sandboxConfig,
-        interactionHandler: sandboxHandler,
-        traceMode: true,
-      });
-      const sandboxAny: any = sandboxEngine;
-      const sandboxState0: GameState = sandboxEngine.getGameState();
-      const sandboxBoard = cloneBoard(baseBoard);
-      const sandboxPlayers = clonePlayers(basePlayers);
-
-      sandboxAny.gameState = {
-        ...sandboxState0,
-        board: sandboxBoard,
-        players: sandboxPlayers,
-        currentPlayer: movingPlayer,
-        currentPhase: 'territory_processing',
-        gameStatus: 'active',
-        history: [],
-        moveHistory: [],
-        totalRingsEliminated: 0,
-      } as GameState;
-
-      // Sanity: initial snapshots identical.
-      const backendInitialSnap = snapshotFromGameState(
-        'backend-initial',
-        backendEngine.getGameState()
-      );
-      const sandboxInitialSnap = snapshotFromGameState(
-        'sandbox-initial',
-        sandboxEngine.getGameState()
-      );
-      expect(snapshotsEqual(backendInitialSnap, sandboxInitialSnap)).toBe(true);
-
-      // --- Step 1: enumerate initial territory region decisions in both engines ---
-      const backendRegionMovesInitial: Move[] = enumerateProcessTerritoryRegionMoves(
-        backendEngine.getGameState(),
-        movingPlayer,
-        { testOverrideRegions: fixture.regions }
-      );
-
-      const sandboxRegionMovesInitial: Move[] = enumerateProcessTerritoryRegionMoves(
-        sandboxEngine.getGameState(),
-        movingPlayer,
-        { testOverrideRegions: fixture.regions }
-      );
-
-      expect(backendRegionMovesInitial.length).toBe(2);
-      expect(sandboxRegionMovesInitial.length).toBe(2);
-
-      const backendRegionByKey: Record<string, Move> = {};
-      backendRegionMovesInitial.forEach((m) => {
-        const spaces = (m.disconnectedRegions && m.disconnectedRegions[0]?.spaces) || [];
-        const key = keyFromSpaces(spaces);
-        backendRegionByKey[key] = m;
-      });
-
-      const sandboxRegionByKey: Record<string, Move> = {};
-      sandboxRegionMovesInitial.forEach((m) => {
-        const spaces = (m.disconnectedRegions && m.disconnectedRegions[0]?.spaces) || [];
-        const key = keyFromSpaces(spaces);
-        sandboxRegionByKey[key] = m;
-      });
-
-      const regionKeys = Object.keys(regionKeyMap).sort();
-      expect(Object.keys(backendRegionByKey).sort()).toEqual(regionKeys);
-      expect(Object.keys(sandboxRegionByKey).sort()).toEqual(regionKeys);
-
-      // --- Step 2: process both regions in canonical key order ---
-      for (const regionKey of regionKeys) {
-        const backendMove = backendRegionByKey[regionKey];
-        const sandboxMove = sandboxRegionByKey[regionKey];
-        expect(backendMove).toBeDefined();
-        expect(sandboxMove).toBeDefined();
-        // Parity: Both engines should enumerate the same move type and target region
-        expect(backendMove.type).toBe(sandboxMove.type);
-        expect(backendMove.player).toBe(sandboxMove.player);
-
-        // Backend: apply via the shared helper so we focus purely on the
-        // canonical territory-processing semantics. This bypasses
-        // RuleEngine.validateTerritoryProcessingMove's structural coupling
-        // to detector geometry, which is intentionally not consulted when
-        // using testOverrideRegions.
-        {
-          const backendStateBefore = backendEngine.getGameState();
-          const outcome = applyProcessTerritoryRegionDecision(
-            backendStateBefore,
-            backendMove as Move
-          );
-          const backendAnyInternal: any = backendEngine;
-          backendAnyInternal.gameState = outcome.nextState;
-
-          // Mirror GameEngine's move-driven territory flag lifecycle:
-          // after processing at least one disconnected region, a mandatory
-          // self-elimination decision is required.
-          backendAnyInternal.pendingTerritorySelfElimination = true;
         }
-
-        // Sandbox: apply via canonical move.
-        await sandboxEngine.applyCanonicalMove(sandboxMove as Move);
-
-        const backendAfterRegion = backendEngine.getGameState();
-        const sandboxAfterRegion = sandboxEngine.getGameState();
-
-        const backendAnyAfter: any = backendEngine;
-        const sandboxAnyAfter: any = sandboxEngine;
-
-        // Both engines should still be in territory_processing for the same player,
-        // and both should have a pending self-elimination requirement.
-        expect(backendAfterRegion.currentPhase).toBe('territory_processing');
-        expect(sandboxAfterRegion.currentPhase).toBe('territory_processing');
-        expect(backendAfterRegion.currentPlayer).toBe(movingPlayer);
-        expect(sandboxAfterRegion.currentPlayer).toBe(movingPlayer);
-
-        expect(backendAnyAfter.pendingTerritorySelfElimination).toBe(true);
-        expect(sandboxAnyAfter._pendingTerritorySelfElimination).toBe(true);
-      }
-
-      // --- Step 3: after both regions are processed, enumerate elimination decisions ---
-      const backendMovesAfterRegions = backendEngine.getValidMoves(movingPlayer);
-      const backendElimMoves = backendMovesAfterRegions.filter(
-        (m) => m.type === 'eliminate_rings_from_stack'
-      );
-      expect(backendElimMoves.length).toBeGreaterThan(0);
-
-      const sandboxElimMoves: Move[] =
-        sandboxAny.getValidEliminationDecisionMovesForCurrentPlayer() ?? [];
-      expect(sandboxElimMoves.length).toBeGreaterThan(0);
-
-      const backendElimTargets = backendElimMoves
-        .map((m) => (m.to ? positionToString(m.to) : ''))
-        .filter((k) => k.length > 0)
-        .sort();
-      const sandboxElimTargets = sandboxElimMoves
-        .map((m) => (m.to ? positionToString(m.to) : ''))
-        .filter((k) => k.length > 0)
-        .sort();
-
-      expect(backendElimTargets).toEqual(sandboxElimTargets);
-      expect(backendElimTargets.length).toBeGreaterThan(0);
-
-      const chosenElimKey = backendElimTargets[0];
-
-      const backendElimMove = backendElimMoves.find(
-        (m) => m.to && positionToString(m.to) === chosenElimKey
-      );
-      const sandboxElimMove = sandboxElimMoves.find(
-        (m) => m.to && positionToString(m.to) === chosenElimKey
-      );
-
-      expect(backendElimMove).toBeDefined();
-      expect(sandboxElimMove).toBeDefined();
-      // Parity: Both engines should select equivalent elimination targets with same move type
-      expect(backendElimMove!.type).toBe(sandboxElimMove!.type);
-      expect(backendElimMove!.player).toBe(sandboxElimMove!.player);
-
-      // Apply elimination in both engines.
-      {
-        const { id, timestamp, moveNumber, ...payload } = backendElimMove as any;
-        const result = await backendEngine.makeMove(
-          payload as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>
+        eliminationChoices.push(choice as RingEliminationChoice);
+        const wanted = payOrder[eliminationChoices.length - 1];
+        const selectedOption = (choice.options as RingEliminationChoice['options']).find(
+          (o) => key(o.stackPosition) === wanted
         );
-        expect(result.success).toBe(true);
-      }
-
-      await sandboxEngine.applyCanonicalMove(sandboxElimMove as Move);
-
-      const backendFinal = backendEngine.getGameState();
-      const sandboxFinal = sandboxEngine.getGameState();
-
-      const backendAnyFinal: any = backendEngine;
-      const sandboxAnyFinal: any = sandboxEngine;
-
-      // Pending flags must be cleared and both engines must have left the
-      // territory_processing phase for this player.
-      expect(backendAnyFinal.pendingTerritorySelfElimination).toBe(false);
-      expect(sandboxAnyFinal._pendingTerritorySelfElimination).toBe(false);
-
-      expect(backendFinal.currentPhase).not.toBe('territory_processing');
-      expect(sandboxFinal.currentPhase).not.toBe('territory_processing');
-
-      // Current player should have advanced identically.
-      expect(backendFinal.currentPlayer).toBe(sandboxFinal.currentPlayer);
-
-      const backendFinalSnap = snapshotFromGameState('backend-final', backendFinal);
-      const sandboxFinalSnap = snapshotFromGameState('sandbox-final', sandboxFinal);
-
-      if (!snapshotsEqual(backendFinalSnap, sandboxFinalSnap)) {
-        console.error('[TerritoryDecisions.GameEngine_vs_Sandbox] final snapshot mismatch', {
-          diff: diffSnapshots(backendFinalSnap, sandboxFinalSnap),
-        });
-      }
-
-      expect(snapshotsEqual(backendFinalSnap, sandboxFinalSnap)).toBe(true);
+        return {
+          choiceId: choice.id,
+          playerNumber: choice.playerNumber,
+          choiceType: choice.type,
+          selectedOption,
+        } as any;
+      },
     });
-  }
-);
+
+    const backendPlayers = clonePlayers(basePlayers);
+    const backendEngine = new GameEngine(
+      'territory-decisions-multi-region',
+      boardType,
+      backendPlayers,
+      initialState.timeControl,
+      false,
+      interaction
+    );
+    backendEngine.enableMoveDrivenDecisionPhases();
+
+    const backendAny: any = backendEngine;
+    backendAny.gameState = {
+      ...backendEngine.getGameState(),
+      board: cloneBoard(),
+      players: backendPlayers,
+      currentPlayer: movingPlayer,
+      currentPhase: 'territory_processing',
+      gameStatus: 'active',
+      history: [],
+      moveHistory: [],
+      totalRingsEliminated: initialState.totalRingsEliminated,
+    } as GameState;
+
+    // --- Sandbox setup ---
+    const sandboxConfig: SandboxConfig = {
+      boardType,
+      numPlayers: basePlayers.length,
+      playerKinds: basePlayers.map((p) => p.type as 'human' | 'ai'),
+    };
+
+    const sandboxHandler: SandboxInteractionHandler = {
+      async requestChoice(choice: any) {
+        const options = ((choice as any).options as any[]) ?? [];
+        const selectedOption = options.length > 0 ? options[0] : undefined;
+        return {
+          choiceId: (choice as any).id,
+          playerNumber: (choice as any).playerNumber,
+          choiceType: (choice as any).type,
+          selectedOption,
+        } as any;
+      },
+    };
+
+    const sandboxEngine = new ClientSandboxEngine({
+      config: sandboxConfig,
+      interactionHandler: sandboxHandler,
+      traceMode: true,
+    });
+    const sandboxAny: any = sandboxEngine;
+    const sandboxPlayers = clonePlayers(basePlayers);
+
+    sandboxAny.gameState = {
+      ...sandboxEngine.getGameState(),
+      board: cloneBoard(),
+      players: sandboxPlayers,
+      currentPlayer: movingPlayer,
+      currentPhase: 'territory_processing',
+      gameStatus: 'active',
+      history: [],
+      moveHistory: [],
+      totalRingsEliminated: initialState.totalRingsEliminated,
+    } as GameState;
+
+    // Sanity: initial snapshots identical.
+    expect(
+      snapshotsEqual(
+        snapshotFromGameState('backend-initial', backendEngine.getGameState()),
+        snapshotFromGameState('sandbox-initial', sandboxEngine.getGameState())
+      )
+    ).toBe(true);
+
+    // --- Step 1: both hosts derive both regions from the board itself ---
+    const backendMoves: Move[] = enumerateProcessTerritoryRegionMoves(
+      backendEngine.getGameState(),
+      movingPlayer
+    );
+    const sandboxMoves: Move[] = enumerateProcessTerritoryRegionMoves(
+      sandboxEngine.getGameState(),
+      movingPlayer
+    );
+    const expectedKeys = [
+      keyFromSpaces(secondRegion.spaces),
+      keyFromSpaces(firstRegion.spaces),
+    ].sort();
+    for (const moves of [backendMoves, sandboxMoves]) {
+      expect(
+        moves.map((m) => keyFromSpaces(m.disconnectedRegions?.[0]?.spaces ?? [])).sort()
+      ).toEqual(expectedKeys);
+    }
+
+    const backendBMove = findMoveForRegion(backendMoves, firstRegion);
+    const sandboxBMove = findMoveForRegion(sandboxMoves, firstRegion);
+    expect(backendBMove.type).toBe(sandboxBMove.type);
+    expect(backendBMove.player).toBe(sandboxBMove.player);
+
+    // --- Step 2: backend. One makeMove(first region) drives the whole territory phase:
+    // it pays for it, asks which region is next (only the second remains), then pays for that. ---
+    {
+      const { id, timestamp, moveNumber, ...payload } = backendBMove as any;
+      const result = await backendEngine.makeMove(
+        payload as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>
+      );
+      expect(result.success).toBe(true);
+    }
+
+    expect(regionChoices.length).toBe(1);
+    expect(
+      regionChoices[0].options
+        .filter((o) => o.spaces)
+        .map((o) => keyFromSpaces(o.spaces as Position[]))
+    ).toEqual([keyFromSpaces(secondRegion.spaces)]);
+
+    expect(eliminationChoices.length).toBe(2);
+    for (const choice of eliminationChoices) {
+      expect(choice.eliminationContext).toBe('territory');
+      expect(choice.playerNumber).toBe(movingPlayer);
+    }
+    const backendTargetsFor = (i: number): string[] =>
+      eliminationChoices[i].options.map((o) => key(o.stackPosition)).sort();
+    // First region: both outside stacks are offered; the test pays from the first.
+    expect(backendTargetsFor(0)).toEqual([firstPay, secondPay].sort());
+    // Second region: only the second outside stack is left to pay from.
+    expect(backendTargetsFor(1)).toEqual([secondPay]);
+
+    // --- Step 3: sandbox, one explicit decision at a time, must offer the same
+    // targets and pay the same stacks. ---
+    async function sandboxCycle(move: Move, index: number): Promise<void> {
+      await sandboxEngine.applyCanonicalMove(move);
+
+      expect(sandboxEngine.getGameState().currentPhase).toBe('territory_processing');
+      expect(sandboxEngine.getGameState().currentPlayer).toBe(movingPlayer);
+      const elimMoves: Move[] = sandboxEngine
+        .getValidMoves(movingPlayer)
+        .filter((m) => m.type === 'eliminate_rings_from_stack');
+      const targets = elimMoves
+        .map((m) => (m.to ? key(m.to) : ''))
+        .filter((k) => k.length > 0)
+        .sort();
+      expect(targets).toEqual(backendTargetsFor(index));
+
+      const elimMove = elimMoves.find((m) => m.to && key(m.to) === payOrder[index]);
+      expect(elimMove).toBeDefined();
+      await sandboxEngine.applyCanonicalMove(elimMove as Move);
+    }
+
+    await sandboxCycle(sandboxBMove, 0);
+
+    // The first region is gone, the second is untouched and still on offer to the mover.
+    for (const p of firstRegion.spaces) {
+      expect(sandboxEngine.getGameState().board.stacks.has(key(p))).toBe(false);
+    }
+    for (const p of secondRegion.spaces) {
+      expect(sandboxEngine.getGameState().board.stacks.has(key(p))).toBe(true);
+    }
+    expect(sandboxEngine.getGameState().board.eliminatedRings[movingPlayer]).toBe(4);
+    const sandboxAMoves = enumerateProcessTerritoryRegionMoves(
+      sandboxEngine.getGameState(),
+      movingPlayer
+    );
+    expect(sandboxAMoves.length).toBe(1);
+
+    await sandboxCycle(findMoveForRegion(sandboxAMoves, secondRegion), 1);
+
+    // --- Step 4: end states match ---
+    const backendFinal = backendEngine.getGameState();
+    const sandboxFinal = sandboxEngine.getGameState();
+    for (const p of [...secondRegion.spaces, ...firstRegion.spaces, ...outsideStackPositions]) {
+      expect(backendFinal.board.stacks.has(key(p))).toBe(false);
+      expect(sandboxFinal.board.stacks.has(key(p))).toBe(false);
+    }
+    expect(sandboxFinal.board.eliminatedRings[movingPlayer]).toBe(8);
+    expect(backendFinal.board.eliminatedRings[movingPlayer]).toBe(8);
+
+    // Everything is processed: both hosts left territory_processing, same next player.
+    expect(backendFinal.currentPhase).not.toBe('territory_processing');
+    expect(sandboxFinal.currentPhase).not.toBe('territory_processing');
+    expect(backendFinal.currentPlayer).toBe(sandboxFinal.currentPlayer);
+
+    const backendFinalSnap = snapshotFromGameState('backend-final', backendFinal);
+    const sandboxFinalSnap = snapshotFromGameState('sandbox-final', sandboxFinal);
+    if (!snapshotsEqual(backendFinalSnap, sandboxFinalSnap)) {
+      console.error('[TerritoryDecisions.GameEngine_vs_Sandbox] final snapshot mismatch', {
+        diff: diffSnapshots(backendFinalSnap, sandboxFinalSnap),
+      });
+    }
+    expect(snapshotsEqual(backendFinalSnap, sandboxFinalSnap)).toBe(true);
+  });
+});
