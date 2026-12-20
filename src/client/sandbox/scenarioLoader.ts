@@ -23,12 +23,8 @@ import type {
   ContractTestVector,
   CuratedScenarioBundle,
 } from './scenarioTypes';
-import {
-  CATEGORY_LABELS,
-  CUSTOM_SCENARIOS_STORAGE_KEY,
-  DIFFICULTY_LABELS,
-  MAX_CUSTOM_SCENARIOS,
-} from './scenarioTypes';
+import { CUSTOM_SCENARIOS_STORAGE_KEY, MAX_CUSTOM_SCENARIOS } from './scenarioTypes';
+import { scenarioDisplayMetadata } from './scenarioMetadata';
 import type { BoardType } from '../../shared/types/game';
 
 /**
@@ -152,18 +148,7 @@ export function loadCustomScenarios(): LoadableScenario[] {
       .map((s) => ({
         ...s,
         name: typeof s.name === 'string' ? s.name : s.id,
-        description: typeof s.description === 'string' ? s.description : '',
-        tags: s.tags.filter((tag) => typeof tag === 'string'),
-        category:
-          typeof s.category === 'string' &&
-          Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, s.category)
-            ? s.category
-            : 'custom',
-        difficulty:
-          typeof s.difficulty === 'string' &&
-          Object.prototype.hasOwnProperty.call(DIFFICULTY_LABELS, s.difficulty)
-            ? s.difficulty
-            : undefined,
+        ...scenarioDisplayMetadata(s),
       }));
   } catch (err) {
     console.warn('Failed to load custom scenarios from localStorage', err);

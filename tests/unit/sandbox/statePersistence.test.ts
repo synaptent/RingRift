@@ -5,6 +5,7 @@
 import {
   saveCurrentGameState,
   exportScenarioToFile,
+  importAndSaveScenarioFromFile,
   importScenarioFromFile,
 } from '../../../src/client/sandbox/statePersistence';
 import type { GameState } from '../../../src/shared/types/game';
@@ -328,6 +329,74 @@ describe('statePersistence', () => {
         territoryVictoryThreshold: 33,
       },
     };
+
+    describe('imported scenario metadata', () => {
+      const read = (fields: Record<string, unknown>) =>
+        importScenarioFromFile(createMockFile(JSON.stringify({ ...validScenarioData, ...fields })));
+
+      it.each([
+        { category: 'missing', difficulty: 'unknown' },
+        { category: 12, difficulty: false },
+        { category: { label: 'capture' }, difficulty: ['advanced'] },
+        { category: '__proto__', difficulty: 'constructor' },
+      ])('ignores invalid labels in %j', async (fields) => {
+        const scenario = await read(fields);
+        expect(scenario.category).toBe('custom');
+        expect(scenario.difficulty).toBeUndefined();
+        expect(scenario.state).toEqual(validScenarioData.state);
+      });
+
+      it('keeps valid labels, whitespace and tag order', async () => {
+        const labels = {
+          category: 'capture',
+          difficulty: 'advanced',
+          description: '  Win this turn  ',
+          tags: ['Strategy', 'Rules_capture'],
+        };
+        expect(await read(labels)).toMatchObject(labels);
+      });
+
+      it('passes only displayable text to the save operation', async () => {
+        const file = createMockFile(
+          JSON.stringify({
+            ...validScenarioData,
+            description: { note: 'old' },
+            category: ['capture'],
+            difficulty: 3,
+            tags: [1, 'keep', null, {}, ['nested'], 'also keep'],
+          })
+        );
+        const scenario = await importAndSaveScenarioFromFile(file);
+        expect(scenario).toMatchObject({
+          description: '',
+          category: 'custom',
+          tags: ['keep', 'also keep'],
+          state: validScenarioData.state,
+        });
+        expect(scenario.difficulty).toBeUndefined();
+        expect(mockSaveCustomScenario).toHaveBeenCalledTimes(1);
+        expect(mockSaveCustomScenario).toHaveBeenCalledWith(scenario);
+      });
+
+      it('does not coerce arbitrary JSON into labels', async () => {
+        const scenario = await read({ description: { toString: null }, tags: 'bad' });
+        expect(scenario.description).toBe('');
+        expect(scenario.tags).toEqual([]);
+      });
+
+      it('keeps only text tags in a sandbox fixture', async () => {
+        const scenario = await read({
+          kind: 'ringrift_sandbox_fixture_v1',
+          tags: [{ toString: null }, 'opening', false],
+        });
+        expect(scenario.tags).toEqual(['opening']);
+      });
+
+      it('retains the default fixture labels when no text tags remain', async () => {
+        const scenario = await read({ kind: 'ringrift_sandbox_fixture_v1', tags: [false] });
+        expect(scenario.tags).toEqual(['sandbox', 'fixture']);
+      });
+    });
 
     it('should import valid scenario file', async () => {
       const file = createMockFile(JSON.stringify(validScenarioData));

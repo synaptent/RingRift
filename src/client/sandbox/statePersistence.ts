@@ -28,6 +28,7 @@ import type {
   Move,
 } from '../../shared/types/game';
 import type { LoadableScenario, ScenarioCategory } from './scenarioTypes';
+import { scenarioDisplayMetadata, scenarioTags } from './scenarioMetadata';
 import { type SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { computeGlobalLegalActionsSummary, evaluateVictory, isANMState } from '../../shared/engine';
 import { saveCustomScenario } from './scenarioLoader';
@@ -330,10 +331,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     );
     const initialSerializedState = getSerializedState({ ...initialState, gameStatus: 'active' });
 
-    const tags =
-      Array.isArray(fixture.tags) && fixture.tags.length > 0
-        ? (fixture.tags as unknown[]).map(String)
-        : ['sandbox', 'fixture'];
+    const tags = scenarioTags(fixture.tags);
 
     const name =
       typeof fixture.name === 'string' && fixture.name.trim()
@@ -364,7 +362,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       name,
       description,
       category: 'custom',
-      tags,
+      tags: tags.length > 0 ? tags : ['sandbox', 'fixture'],
       boardType,
       playerCount,
       createdAt: new Date().toISOString(),
@@ -426,10 +424,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
   const scenario: LoadableScenario = {
     id: `imported_${Date.now()}_${String(obj.id)}`,
     name: String(obj.name),
-    description: String(obj.description || ''),
-    category: (obj.category as ScenarioCategory) || 'custom',
-    difficulty: obj.difficulty as LoadableScenario['difficulty'],
-    tags: Array.isArray(obj.tags) ? obj.tags.map(String) : [],
+    ...scenarioDisplayMetadata(obj),
     boardType: obj.boardType as BoardType,
     playerCount,
     createdAt: new Date().toISOString(),
