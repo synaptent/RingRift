@@ -129,6 +129,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const [gameSaveStatus, setGameSaveStatus] = useState<GameSaveStatus>('idle');
   const [pendingLocalGames, setPendingLocalGames] = useState(0);
   const [syncState, setSyncState] = useState<SyncState | null>(null);
+  // A pending count can outlive a sign-out and even the next sign-in.
+  const syncSessionRef = useRef<symbol | null>(null);
 
   // Refs for tracking saves
   const initialGameStateRef = useRef<GameState | null>(null);
@@ -168,16 +170,18 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       return;
     }
 
+    syncSessionRef.current = Symbol();
     GameSyncService.start();
     const unsubscribe = GameSyncService.subscribe((state) => {
       setSyncState(state);
       setPendingLocalGames(state.pendingCount);
     });
     return () => {
+      syncSessionRef.current = null;
       unsubscribe();
       GameSyncService.stop();
     };
-  }, []);
+  }, [serverPersistenceEnabled]);
 
   // Auto-save completed games to replay database when victory is detected
   useEffect(() => {
@@ -192,6 +196,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     // An older game may still need its local fallback. Complete the write but
     // never publish that result into the next game's controls or refs.
     const isCurrent = () => recordingRef.current === recording;
+    const syncSession = syncSessionRef.current;
 
     const saveCompletedGame = async () => {
       const finalState = engine?.getGameState();
@@ -240,9 +245,12 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
           if (localResult.success) {
             gameSavedRef.current = true;
             setGameSaveStatus('saved-local');
-            const newCount = await getPendingCount().catch(() => null);
-            if (!isCurrent()) return;
-            if (newCount !== null) setPendingLocalGames(newCount);
+            if (!localOnly) {
+              if (syncSession !== syncSessionRef.current) return;
+              const newCount = await getPendingCount().catch(() => null);
+              if (!isCurrent() || syncSession !== syncSessionRef.current) return;
+              if (newCount !== null) setPendingLocalGames(newCount);
+            }
             toast.success(
               !localOnly
                 ? 'Game saved locally (will sync when server available)'
@@ -322,8 +330,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
-    pendingLocalGames,
-    syncState,
+    // Hide account controls on the first guest render, before effect cleanup.
+    pendingLocalGames: serverPersistenceEnabled ? pendingLocalGames : 0,
+    syncState: serverPersistenceEnabled ? syncState : null,
     initialGameStateRef,
     gameSavedRef,
     cloneInitialGameState,
