@@ -336,6 +336,7 @@ clients.
 | `HISTORY_CONFLICT`              | 409         | Reload the game to verify the recorded moves       |
 | `GAME_STATUS_CHANGED`           | 409         | Refresh before leaving a game whose status changed |
 | `INVITE_CODE_GENERATION_FAILED` | 500         | The server could not create a unique invite code   |
+| `PAYLOAD_TOO_LARGE`             | 413         | The sandbox state exceeds the request size limit   |
 | `GAME_FULL`                     | 400         | Game is at maximum players                         |
 | `GAME_ACCESS_DENIED`            | 403         | Access to this game is denied                      |
 | `GAME_INVALID_MOVE`             | 400         | Invalid game move for the current game state       |
