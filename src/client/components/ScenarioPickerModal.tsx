@@ -74,7 +74,11 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   }, [isOpen]);
 
   const handleDelete = useCallback((id: string) => {
-    deleteCustomScenario(id);
+    if (!deleteCustomScenario(id)) {
+      setError('Could not delete this scenario. Check browser storage access and try again.');
+      return;
+    }
+    setError(null);
     setScenarios((prev) => ({
       ...prev,
       custom: prev.custom.filter((s) => s.id !== id),

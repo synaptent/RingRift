@@ -82,6 +82,7 @@ describe('ScenarioPickerModal', () => {
     mockLoadCuratedScenarios.mockResolvedValue(mockCuratedScenarios);
     mockLoadVectorScenarios.mockResolvedValue(mockVectorScenarios);
     mockLoadCustomScenarios.mockReturnValue(mockCustomScenarios);
+    mockDeleteCustomScenario.mockReturnValue(true);
     mockFilterScenarios.mockImplementation((scenarios) => scenarios);
   });
 
@@ -297,6 +298,21 @@ describe('ScenarioPickerModal', () => {
       });
     });
 
+    it('keeps the row visible after a scenario deletion failure and allows retry', async () => {
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(screen.getByText('My Saved Game')).toBeInTheDocument();
+      expect(screen.getByText(/could not delete/i)).toBeInTheDocument();
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(mockDeleteCustomScenario.mock.calls).toEqual([['custom-1'], ['custom-1']]);
+      expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
+      expect(screen.queryByText(/could not delete/i)).not.toBeInTheDocument();
+    });
+
     it('should call deleteCustomScenario when Delete is clicked', async () => {
       const { user } = await renderOpenModal({ developerToolsEnabled: true });
 
@@ -309,6 +325,7 @@ describe('ScenarioPickerModal', () => {
       await user.click(screen.getByRole('button', { name: 'Delete' }));
 
       expect(mockDeleteCustomScenario).toHaveBeenCalledWith('custom-1');
+      expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
     });
 
     it('should call exportScenarioToFile when Export is clicked', async () => {

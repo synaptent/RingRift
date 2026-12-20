@@ -199,14 +199,17 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
  * Delete a custom scenario from localStorage.
  *
  * @param id - ID of the scenario to delete
+ * @returns True once the updated list has been written, including when the ID was absent.
  */
-export function deleteCustomScenario(id: string): void {
+export function deleteCustomScenario(id: string): boolean {
   try {
     const existing = readCustomScenarios();
     const filtered = existing.filter((s) => s.id !== id);
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
+    return true;
   } catch (err) {
     console.error('Failed to delete custom scenario from localStorage', err);
+    return false;
   }
 }
 

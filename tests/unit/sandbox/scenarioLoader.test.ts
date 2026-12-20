@@ -156,10 +156,10 @@ describe('scenarioLoader', () => {
       });
 
       it('does not erase unrelated positions when a delete cannot read them', () => {
-        deleteCustomScenario('one');
+        expect(deleteCustomScenario('one')).toBe(false);
         expect(localStorageMock.setItem).not.toHaveBeenCalled();
         expect(localStorageMock.getItem(key)).toBe(original);
-        deleteCustomScenario('one');
+        expect(deleteCustomScenario('one')).toBe(true);
         expect(loadCustomScenarios().map((s) => s.id)).toEqual(['two']);
       });
 
@@ -334,6 +334,24 @@ describe('scenarioLoader', () => {
       state: {} as any,
     });
 
+    it('reports a scenario deletion failure when the browser refuses to write', () => {
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const original = JSON.stringify([createMockScenario('target'), createMockScenario('keep')]);
+      localStorageMock.setItem(key, original);
+      localStorageMock.setItem.mockImplementationOnce(() => {
+        throw new Error('Storage unavailable');
+      });
+      const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect(deleteCustomScenario('target')).toBe(false);
+        expect(localStorageMock.getItem(key)).toBe(original);
+        expect(deleteCustomScenario('target')).toBe(true);
+        expect(loadCustomScenarios().map((item) => item.id)).toEqual(['keep']);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     it('should delete scenario by ID', () => {
       const existing = [
         createMockScenario('keep-1'),
@@ -342,7 +360,7 @@ describe('scenarioLoader', () => {
       ];
       localStorageMock.getItem.mockReturnValueOnce(JSON.stringify(existing));
 
-      deleteCustomScenario('delete-me');
+      expect(deleteCustomScenario('delete-me')).toBe(true);
 
       const savedArg = localStorageMock.setItem.mock.calls[0][1];
       const saved = JSON.parse(savedArg);
@@ -354,7 +372,7 @@ describe('scenarioLoader', () => {
       const existing = [createMockScenario('existing')];
       localStorageMock.getItem.mockReturnValueOnce(JSON.stringify(existing));
 
-      deleteCustomScenario('non-existent');
+      expect(deleteCustomScenario('non-existent')).toBe(true);
 
       const savedArg = localStorageMock.setItem.mock.calls[0][1];
       const saved = JSON.parse(savedArg);
