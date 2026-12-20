@@ -1,3 +1,4 @@
+import { filteredLeaderboard } from '../services/filteredLeaderboard';
 import { replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
 import { Prisma, GameStatus as PrismaGameStatus } from '@prisma/client';
@@ -911,129 +912,13 @@ router.get(
     const hasFilters = (boardType && boardType !== 'all') || dateFilter;
 
     if (hasFilters) {
-      // Build game filter conditions for Prisma query
-      const gameWhere: Prisma.GameWhereInput = {
-        status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
-        isRated: true,
-      };
-
-      if (boardType && boardType !== 'all') {
-        gameWhere.boardType = boardType;
-      }
-
-      if (dateFilter) {
-        gameWhere.endedAt = { gte: dateFilter };
-      }
-
-      // First, get all games matching the filter criteria
-      const matchingGamesResult = await withQueryTimeoutStrict(
-        prisma.game.findMany({
-          where: gameWhere,
-          select: {
-            id: true,
-            winnerId: true,
-            player1Id: true,
-            player2Id: true,
-            player3Id: true,
-            player4Id: true,
-          },
-        })
+      const result = await withQueryTimeoutStrict(
+        filteredLeaderboard(prisma, { boardType, limit, offset }, dateFilter)
       );
-
-      if (!matchingGamesResult.success) {
+      if (!result.success) {
         throw createError('Leaderboard query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
       }
-
-      const matchingGames = matchingGamesResult.data;
-
-      // Aggregate stats per user from matching games
-      const userStats = new Map<string, { gamesPlayed: number; gamesWon: number }>();
-
-      for (const game of matchingGames) {
-        const playerIds = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-          (id): id is string => !!id
-        );
-
-        for (const playerId of playerIds) {
-          const stats = userStats.get(playerId) || { gamesPlayed: 0, gamesWon: 0 };
-          stats.gamesPlayed++;
-          if (game.winnerId === playerId) {
-            stats.gamesWon++;
-          }
-          userStats.set(playerId, stats);
-        }
-      }
-
-      const userIds = Array.from(userStats.keys());
-
-      if (userIds.length === 0) {
-        // No users match the filter
-        res.json({
-          success: true,
-          data: {
-            users: [],
-            filters: {
-              boardType: boardType || 'all',
-              timePeriod: timePeriod || 'all',
-            },
-            pagination: {
-              total: 0,
-              limit,
-              offset,
-              hasMore: false,
-            },
-          },
-        });
-        return;
-      }
-
-      // Get user details for those who played matching games
-      const usersResult = await withQueryTimeoutStrict(
-        prisma.user.findMany({
-          where: {
-            id: { in: userIds },
-            isActive: true,
-          },
-          select: {
-            id: true,
-            username: true,
-            rating: true,
-          },
-          orderBy: { rating: 'desc' },
-        })
-      );
-
-      if (!usersResult.success) {
-        throw createError('Leaderboard query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-
-      const users = usersResult.data;
-
-      // Combine user data with filtered stats
-      const usersWithStats = users
-        .map((user) => {
-          const stats = userStats.get(user.id) || { gamesPlayed: 0, gamesWon: 0 };
-          return {
-            ...user,
-            gamesPlayed: stats.gamesPlayed,
-            gamesWon: stats.gamesWon,
-            winRate:
-              stats.gamesPlayed > 0
-                ? Math.round((stats.gamesWon / stats.gamesPlayed) * 10000) / 100
-                : 0,
-          };
-        })
-        .filter((u) => u.gamesPlayed > 0);
-
-      // Apply pagination
-      const total = usersWithStats.length;
-      const paginatedUsers = usersWithStats.slice(offset, offset + limit);
-
-      // Add rank
-      const usersWithRank = paginatedUsers.map((user, index) => ({
-        ...user,
-        rank: offset + index + 1,
-      }));
+      const { users: usersWithRank, total } = result.data;
 
       res.json({
         success: true,
