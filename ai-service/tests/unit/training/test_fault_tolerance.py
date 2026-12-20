@@ -1098,3 +1098,31 @@ class TestAtomicHeartbeatWrites:
         assert "heartbeat.json" in names
         assert "worker_0_heartbeat.json" in names
         assert "worker_0_status.json" in names
+
+
+class TestLegacyCheckpointMetadataAtomic:
+    def test_interrupted_metadata_save_keeps_previous_checkpoints(self, tmp_path):
+        from app.training.fault_tolerance import _LegacyCheckpointManager
+
+        manager = _LegacyCheckpointManager(tmp_path)
+        manager.checkpoints = [
+            CheckpointMetadata(
+                checkpoint_id="ckpt_001",
+                checkpoint_type=CheckpointType.REGULAR,
+                epoch=1,
+                global_step=10,
+                timestamp=datetime(2025, 1, 15, 12, 0, 0),
+                metrics={"loss": 0.5},
+                training_config={},
+                file_path="/path/to/ckpt.pt",
+                file_hash="abc123",
+            )
+        ]
+        manager._save_metadata()
+
+        with patch.object(json, "dump", side_effect=OSError("disk full")):
+            with pytest.raises(OSError):
+                manager._save_metadata()
+
+        fresh = _LegacyCheckpointManager(tmp_path)
+        assert [c.checkpoint_id for c in fresh.checkpoints] == ["ckpt_001"]
