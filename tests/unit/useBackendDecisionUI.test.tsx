@@ -131,11 +131,20 @@ describe('useBackendDecisionUI', () => {
       expect(mockPending.respond.mock.calls[0][0]).toBe(option);
     });
 
-    it('is a new function on every render', () => {
+    it('keeps the handler stable for ticks and replaces it for a new responder', () => {
       const { result, rerender } = renderHook(() => useBackendDecisionUI());
       const first = result.current.respondToChoice;
+      mockPending = { ...mockPending, timeRemaining: 1000 };
+      rerender();
+      expect(result.current.respondToChoice).toBe(first);
+      const previous = mockPending.respond;
+      const next = makeChoice('new');
+      mockPending = { ...mockPending, choice: next, respond: jest.fn() };
       rerender();
       expect(result.current.respondToChoice).not.toBe(first);
+      result.current.respondToChoice(next, next.options[0]);
+      expect(mockPending.respond).toHaveBeenCalledWith(next.options[0]);
+      expect(previous).not.toHaveBeenCalled();
     });
   });
 });

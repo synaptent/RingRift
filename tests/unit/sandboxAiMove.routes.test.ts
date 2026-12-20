@@ -123,6 +123,43 @@ describe('POST /api/games/sandbox/ai/move (contract)', () => {
       fallbackUsed: false,
     });
   });
+  it('rejects an oversized serialized state with 413 PAYLOAD_TOO_LARGE before calling the AI', async () => {
+    // Own app with a larger body-parser limit, so the route's own size check is what refuses it.
+    const app = express();
+    app.use(express.json({ limit: '1mb' }));
+    app.use('/api/games', sandboxHelperRoutes);
+    app.use(errorHandler as any);
+    const serialized = serializeGameState(createMinimalActiveState('square8', 2));
+    const oversized = { ...serialized, padding: 'x'.repeat(110 * 1024) };
+    const mockGetAIMove = jest.fn();
+    (getAIServiceClient as unknown as jest.Mock).mockReturnValue({ getAIMove: mockGetAIMove });
+
+    const res = await request(app)
+      .post('/api/games/sandbox/ai/move')
+      .send({ state: oversized, difficulty: 5 })
+      .expect(413);
+
+    expect(JSON.stringify(res.body)).toContain('PAYLOAD_TOO_LARGE');
+    expect(mockGetAIMove).not.toHaveBeenCalled();
+  });
+
+  it.each([99, 1.5, 0, 3])(
+    'rejects playerNumber %s with 400 before calling the AI',
+    async (playerNumber) => {
+      const app = createTestApp();
+      const serialized = serializeGameState(createMinimalActiveState('square8', 2));
+      const mockGetAIMove = jest.fn();
+      (getAIServiceClient as unknown as jest.Mock).mockReturnValue({ getAIMove: mockGetAIMove });
+
+      await request(app)
+        .post('/api/games/sandbox/ai/move')
+        .send({ state: serialized, difficulty: 5, playerNumber })
+        .expect(400);
+
+      expect(mockGetAIMove).not.toHaveBeenCalled();
+    }
+  );
+
   it('reports a service-side engine downgrade and names no model', async () => {
     const app = createTestApp();
     const serialized = serializeGameState(createMinimalActiveState('hex8', 2));

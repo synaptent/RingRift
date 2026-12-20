@@ -31,6 +31,7 @@ import {
   VerifyEmailSchema,
   ForgotPasswordSchema,
   ResetPasswordSchema,
+  normalizeEmail,
 } from '../../shared/validation/schemas';
 import { validateBody } from '../middleware/validateRequest';
 import { getCacheService, CacheKeys } from '../cache/redis';
@@ -86,6 +87,29 @@ type FailedLoginRecord = {
 
 const inMemoryFailedLogins = new Map<string, FailedLoginRecord>();
 const inMemoryLockouts = new Map<string, number>();
+let lastLoginStatePruneAt = 0;
+
+/**
+ * Drop expired in-memory login state: failure records whose window has ended
+ * and lockouts whose expiry has passed. Runs at most once per window so the
+ * cost is amortised; map size stays bounded by recent activity.
+ */
+const pruneExpiredLoginState = (now: number, windowMs: number): void => {
+  if (now - lastLoginStatePruneAt < windowMs) {
+    return;
+  }
+  lastLoginStatePruneAt = now;
+  for (const [email, record] of inMemoryFailedLogins) {
+    if (now - record.firstFailureAt > windowMs) {
+      inMemoryFailedLogins.delete(email);
+    }
+  }
+  for (const [email, lockoutUntil] of inMemoryLockouts) {
+    if (lockoutUntil <= now) {
+      inMemoryLockouts.delete(email);
+    }
+  }
+};
 
 /**
  * Hash raw refresh tokens before persisting them, so that a database leak
@@ -95,7 +119,7 @@ const inMemoryLockouts = new Map<string, number>();
 const hashRefreshToken = (token: string): string =>
   crypto.createHash('sha256').update(token).digest('hex');
 
-const normalizeEmailForLockout = (email: string): string => email.trim().toLowerCase();
+const normalizeEmailForLockout = normalizeEmail;
 
 const isLoginLockoutEnabled = (): boolean => config.auth.loginLockoutEnabled;
 
@@ -208,6 +232,7 @@ const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<voi
   }
 
   // In-memory fallback when Redis is not available.
+  pruneExpiredLoginState(now, windowMs);
   const existingRecord = inMemoryFailedLogins.get(normalizedEmail);
   let record: FailedLoginRecord;
 
@@ -323,7 +348,8 @@ router.post(
   authRegisterRateLimiter,
   validateBody(RegisterSchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const { email, username, password } = req.body;
+    const { username, password } = req.body;
+    const email = normalizeEmail(req.body.email);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -560,7 +586,7 @@ router.post(
   validateBody(LoginSchema),
   asyncHandler(async (req: Request, res: Response) => {
     const { email, password, rememberMe } = req.body;
-    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = normalizeEmail(email);
 
     // Determine token expiry based on rememberMe flag
     const tokenExpiryMs = rememberMe ? REMEMBER_ME_EXPIRY_MS : REFRESH_TOKEN_EXPIRY_MS;
@@ -581,7 +607,7 @@ router.post(
     // Find user (exclude soft-deleted users)
     const user = await prisma.user.findFirst({
       where: {
-        email,
+        email: normalizedEmail,
         deletedAt: null,
       },
       select: {
@@ -1346,7 +1372,7 @@ router.post(
       throw createError('Invalid request', 400, 'INVALID_REQUEST');
     }
 
-    const { email } = parsed.data;
+    const email = normalizeEmail(parsed.data.email);
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -1551,6 +1577,12 @@ router.post(
 export const __testResetLoginLockoutState = () => {
   inMemoryFailedLogins.clear();
   inMemoryLockouts.clear();
+  lastLoginStatePruneAt = 0;
 };
+
+export const __testGetLoginStateSizes = () => ({
+  failures: inMemoryFailedLogins.size,
+  lockouts: inMemoryLockouts.size,
+});
 
 export default router;

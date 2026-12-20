@@ -91,6 +91,10 @@ export const ErrorCodes = {
   RESOURCE_ROUTE_NOT_FOUND: 'RESOURCE_ROUTE_NOT_FOUND',
   /** Access denied to resource */
   RESOURCE_ACCESS_DENIED: 'RESOURCE_ACCESS_DENIED',
+  /** Game history append conflicted with stored history */
+  HISTORY_CONFLICT: 'HISTORY_CONFLICT',
+  /** Game status changed while the request was in flight */
+  GAME_STATUS_CHANGED: 'GAME_STATUS_CHANGED',
 
   // ============================================================================
   // Server Errors (SERVER_*)
@@ -103,6 +107,9 @@ export const ErrorCodes = {
   SERVER_SERVICE_UNAVAILABLE: 'SERVER_SERVICE_UNAVAILABLE',
   /** Failed to send email */
   SERVER_EMAIL_SEND_FAILED: 'SERVER_EMAIL_SEND_FAILED',
+  /** Could not generate a unique invite code */
+  INVITE_CODE_GENERATION_FAILED: 'INVITE_CODE_GENERATION_FAILED',
+  PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   /** Request timed out (gateway timeout) */
   SERVER_GATEWAY_TIMEOUT: 'SERVER_GATEWAY_TIMEOUT',
 
@@ -202,12 +209,16 @@ export const ErrorCodeToStatus: Record<ErrorCode, number> = {
   [ErrorCodes.RESOURCE_USERNAME_EXISTS]: 409,
   [ErrorCodes.RESOURCE_ROUTE_NOT_FOUND]: 404,
   [ErrorCodes.RESOURCE_ACCESS_DENIED]: 403,
+  [ErrorCodes.HISTORY_CONFLICT]: 409,
+  [ErrorCodes.GAME_STATUS_CHANGED]: 409,
 
   // Server errors
   [ErrorCodes.SERVER_INTERNAL_ERROR]: 500,
   [ErrorCodes.SERVER_DATABASE_UNAVAILABLE]: 503,
   [ErrorCodes.SERVER_SERVICE_UNAVAILABLE]: 503,
   [ErrorCodes.SERVER_EMAIL_SEND_FAILED]: 500,
+  [ErrorCodes.INVITE_CODE_GENERATION_FAILED]: 500,
+  [ErrorCodes.PAYLOAD_TOO_LARGE]: 413,
   [ErrorCodes.SERVER_GATEWAY_TIMEOUT]: 504,
 
   // AI service errors
@@ -282,12 +293,16 @@ export const ErrorCodeMessages: Record<ErrorCode, string> = {
   [ErrorCodes.RESOURCE_USERNAME_EXISTS]: 'Username already taken',
   [ErrorCodes.RESOURCE_ROUTE_NOT_FOUND]: 'Route not found',
   [ErrorCodes.RESOURCE_ACCESS_DENIED]: 'Access denied',
+  [ErrorCodes.HISTORY_CONFLICT]: 'Game history conflict',
+  [ErrorCodes.GAME_STATUS_CHANGED]: 'Game status changed',
 
   // Server errors
   [ErrorCodes.SERVER_INTERNAL_ERROR]: 'Internal server error',
   [ErrorCodes.SERVER_DATABASE_UNAVAILABLE]: 'Database not available',
   [ErrorCodes.SERVER_SERVICE_UNAVAILABLE]: 'Service temporarily unavailable',
   [ErrorCodes.SERVER_EMAIL_SEND_FAILED]: 'Failed to send email',
+  [ErrorCodes.INVITE_CODE_GENERATION_FAILED]: 'Failed to generate invite code',
+  [ErrorCodes.PAYLOAD_TOO_LARGE]: 'Request body too large',
   [ErrorCodes.SERVER_GATEWAY_TIMEOUT]: 'Request timed out',
 
   // AI service errors

@@ -324,21 +324,25 @@ clients.
 
 #### Game Errors (`GAME_*`)
 
-| Code                  | HTTP Status | Description                                  |
-| --------------------- | ----------- | -------------------------------------------- |
-| `GAME_NOT_FOUND`      | 404         | Game does not exist                          |
-| `GAME_INVALID_ID`     | 400         | Invalid game ID format                       |
-| `GAME_NOT_JOINABLE`   | 400         | Game is not accepting new players            |
-| `GAME_ALREADY_JOINED` | 400         | Player has already joined this game          |
-| `GAME_SEATS_CHANGED`  | 409         | Refresh the game before retrying the join    |
-| `GAME_NOT_ACTIVE`     | 409         | Refresh to see the current result            |
-| `INVITE_REQUIRED`     | 403         | Use the invitation to join this private game |
-| `GAME_FULL`           | 400         | Game is at maximum players                   |
-| `GAME_ACCESS_DENIED`  | 403         | Access to this game is denied                |
-| `GAME_INVALID_MOVE`   | 400         | Invalid game move for the current game state |
-| `GAME_NOT_YOUR_TURN`  | 400         | Not your turn to move                        |
-| `GAME_ALREADY_ENDED`  | 400         | Game has already ended                       |
-| `GAME_AI_UNRATED`     | 400         | AI games cannot be rated                     |
+| Code                            | HTTP Status | Description                                        |
+| ------------------------------- | ----------- | -------------------------------------------------- |
+| `GAME_NOT_FOUND`                | 404         | Game does not exist                                |
+| `GAME_INVALID_ID`               | 400         | Invalid game ID format                             |
+| `GAME_NOT_JOINABLE`             | 400         | Game is not accepting new players                  |
+| `GAME_ALREADY_JOINED`           | 400         | Player has already joined this game                |
+| `GAME_SEATS_CHANGED`            | 409         | Refresh the game before retrying the join          |
+| `GAME_NOT_ACTIVE`               | 409         | Refresh to see the current result                  |
+| `INVITE_REQUIRED`               | 403         | Use the invitation to join this private game       |
+| `HISTORY_CONFLICT`              | 409         | Reload the game to verify the recorded moves       |
+| `GAME_STATUS_CHANGED`           | 409         | Refresh before leaving a game whose status changed |
+| `INVITE_CODE_GENERATION_FAILED` | 500         | The server could not create a unique invite code   |
+| `PAYLOAD_TOO_LARGE`             | 413         | The sandbox state exceeds the request size limit   |
+| `GAME_FULL`                     | 400         | Game is at maximum players                         |
+| `GAME_ACCESS_DENIED`            | 403         | Access to this game is denied                      |
+| `GAME_INVALID_MOVE`             | 400         | Invalid game move for the current game state       |
+| `GAME_NOT_YOUR_TURN`            | 400         | Not your turn to move                              |
+| `GAME_ALREADY_ENDED`            | 400         | Game has already ended                             |
+| `GAME_AI_UNRATED`               | 400         | AI games cannot be rated                           |
 
 #### Rate Limiting Errors (`RATE_LIMIT_*`)
 

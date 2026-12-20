@@ -366,6 +366,21 @@ export const CreateGameSchema = createGameFields.refine(
 export type CreateGameInput = z.infer<typeof CreateGameSchema>;
 
 // User registration validation
+/**
+ * Canonical form of an email address for storage and lookup: trimmed and
+ * lowercased. The single normalisation rule shared by schemas and server code.
+ */
+export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
+
+/** Email field: normalised first, then validated. */
+const normalizedEmailField = () =>
+  z
+    .string()
+    .transform(normalizeEmail)
+    .pipe(
+      z.string().email('Invalid email address').max(255, 'Email must be at most 255 characters')
+    );
+
 export const RegisterSchema = z
   .object({
     username: z
@@ -376,10 +391,7 @@ export const RegisterSchema = z
         /^[a-zA-Z0-9_-]+$/,
         'Username can only contain letters, numbers, underscores, and hyphens'
       ),
-    email: z
-      .string()
-      .email('Invalid email address')
-      .max(255, 'Email must be at most 255 characters'),
+    email: normalizedEmailField(),
     password: z
       .string()
       .min(8, 'Password must be at least 8 characters')
@@ -397,7 +409,7 @@ export const RegisterSchema = z
 
 // User login validation
 export const LoginSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: normalizedEmailField(),
   password: z.string().min(1, 'Password is required'),
   rememberMe: z.boolean().optional(),
 });
@@ -412,7 +424,7 @@ export const VerifyEmailSchema = z.object({
 });
 
 export const ForgotPasswordSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: normalizedEmailField(),
 });
 
 export const ResetPasswordSchema = z.object({
@@ -434,11 +446,7 @@ export const UpdateProfileSchema = z.object({
       'Username can only contain letters, numbers, underscores, and hyphens'
     )
     .optional(),
-  email: z
-    .string()
-    .email('Invalid email address')
-    .max(255, 'Email must be at most 255 characters')
-    .optional(),
+  email: normalizedEmailField().optional(),
 });
 
 // Password change validation

@@ -1,3 +1,8 @@
+import {
+  mapPhaseToTimeoutPhase,
+  classifyDecisionSurface,
+  selectTimeoutMove,
+} from './decisionTimeoutPolicy';
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
 import { matchesFinalScore } from '../../shared/engine/finalScore';
@@ -48,8 +53,6 @@ import {
   GamePhase,
   MoveType,
   PlayerChoiceType,
-  LineInfo,
-  Territory,
   AIControlMode,
   AITacticType,
 } from '../../shared/types/game';
@@ -2305,23 +2308,6 @@ export class GameSession {
   }
 
   /**
-   * Internal helper to map a GamePhase to the narrower timeout phase union
-   * used by DecisionPhaseTimeoutWarningPayload / DecisionPhaseTimedOutPayload.
-   */
-  private mapPhaseToTimeoutPhase(
-    phase: GamePhase
-  ): DecisionPhaseTimeoutWarningPayload['data']['phase'] | null {
-    if (
-      phase === 'line_processing' ||
-      phase === 'territory_processing' ||
-      phase === 'chain_capture'
-    ) {
-      return phase;
-    }
-    return null;
-  }
-
-  /**
    * Inspect the latest GameState and (re)schedule decision-phase timeout
    * timers when the active player is a human and the phase exposes
    * canonical decision moves.
@@ -2335,7 +2321,7 @@ export class GameSession {
     }
 
     const phase = state.currentPhase;
-    const timeoutPhase = this.mapPhaseToTimeoutPhase(phase);
+    const timeoutPhase = mapPhaseToTimeoutPhase(phase);
     if (!timeoutPhase) {
       return;
     }
@@ -2348,16 +2334,12 @@ export class GameSession {
 
     const allMoves = this.gameEngine.getValidMoves(currentPlayerNumber);
 
-    const classification = this.classifyDecisionSurface(phase, allMoves);
+    const classification = classifyDecisionSurface(phase, allMoves);
     if (!classification) {
       return;
     }
 
-    const { choiceType, choiceKind, candidateTypes } = classification;
-    const decisionCandidates = allMoves.filter((m) => candidateTypes.includes(m.type));
-    if (decisionCandidates.length === 0) {
-      return;
-    }
+    const { choiceType, choiceKind } = classification;
 
     const now = Date.now();
     // Use fixture timeout override if available (for E2E testing), otherwise use global config
@@ -2398,68 +2380,6 @@ export class GameSession {
   }
 
   /**
-   * Derive the logical PlayerChoiceType / DecisionChoiceKind and candidate
-   * Move types for the current decision surface.
-   */
-  private classifyDecisionSurface(
-    phase: GamePhase,
-    moves: Move[]
-  ): {
-    choiceType: PlayerChoiceType;
-    choiceKind: DecisionAutoResolvedMeta['choiceKind'];
-    candidateTypes: MoveType[];
-  } | null {
-    if (phase === 'line_processing') {
-      if (moves.some((m) => m.type === 'process_line')) {
-        return {
-          choiceType: 'line_order',
-          choiceKind: 'line_order',
-          candidateTypes: ['process_line'],
-        };
-      }
-      if (moves.some((m) => m.type === 'choose_line_option')) {
-        return {
-          choiceType: 'line_reward_option',
-          choiceKind: 'line_reward',
-          candidateTypes: ['choose_line_option'],
-        };
-      }
-      return null;
-    }
-
-    if (phase === 'territory_processing') {
-      if (moves.some((m) => m.type === 'choose_territory_option')) {
-        return {
-          choiceType: 'region_order',
-          choiceKind: 'territory_region_order',
-          candidateTypes: ['choose_territory_option', 'skip_territory_processing'],
-        };
-      }
-      if (moves.some((m) => m.type === 'eliminate_rings_from_stack')) {
-        return {
-          choiceType: 'ring_elimination',
-          choiceKind: 'ring_elimination',
-          candidateTypes: ['eliminate_rings_from_stack'],
-        };
-      }
-      return null;
-    }
-
-    if (phase === 'chain_capture') {
-      if (moves.some((m) => m.type === 'continue_capture_segment')) {
-        return {
-          choiceType: 'capture_direction',
-          choiceKind: 'capture_direction',
-          candidateTypes: ['continue_capture_segment'],
-        };
-      }
-      return null;
-    }
-
-    return null;
-  }
-
-  /**
    * Emit a warning event shortly before the decision timeout elapses.
    */
   private emitDecisionPhaseTimeoutWarning(): void {
@@ -2472,7 +2392,7 @@ export class GameSession {
       return;
     }
 
-    const timeoutPhase = this.mapPhaseToTimeoutPhase(this.decisionTimeoutPhase);
+    const timeoutPhase = mapPhaseToTimeoutPhase(this.decisionTimeoutPhase);
     if (!timeoutPhase) {
       return;
     }
@@ -2582,7 +2502,7 @@ export class GameSession {
       return;
     }
 
-    const timeoutPhase = this.mapPhaseToTimeoutPhase(state.currentPhase);
+    const timeoutPhase = mapPhaseToTimeoutPhase(state.currentPhase);
     if (!timeoutPhase) {
       return;
     }
@@ -2593,101 +2513,21 @@ export class GameSession {
     }
 
     const allMoves = this.gameEngine.getValidMoves(playerSnapshot);
-    const classification = this.classifyDecisionSurface(state.currentPhase, allMoves);
+    const classification = classifyDecisionSurface(state.currentPhase, allMoves);
     if (!classification) {
       return;
     }
 
-    const { candidateTypes } = classification;
-    const decisionCandidates = allMoves.filter((m) => candidateTypes.includes(m.type));
-    if (decisionCandidates.length === 0) {
+    const selected = selectTimeoutMove(allMoves, classification.candidateTypes);
+    if (!selected) {
       return;
     }
-
-    /**
-     * Build a stable, geometry-driven sort key for a decision candidate.
-     * This relies only on canonical Move fields and is therefore
-     * deterministic for a given GameState, independent of host/order.
-     */
-    const positionKey = (pos: Position | undefined | null): string => {
-      if (!pos) {
-        return '~';
-      }
-      // Position has x, y required; z is optional
-      const x = typeof pos.x === 'number' ? pos.x : 0;
-      const y = typeof pos.y === 'number' ? pos.y : 0;
-      const z = typeof pos.z === 'number' ? pos.z : 0;
-      return `${x},${y},${z}`;
-    };
-
-    const positionsKey = (positions: Position[] | undefined | null): string => {
-      if (!positions || positions.length === 0) {
-        return '~';
-      }
-      return positions.map((p) => positionKey(p)).join('|');
-    };
-
-    const sortKeyForDecisionMove = (move: Move): string => {
-      switch (move.type) {
-        case 'process_line':
-        case 'choose_line_option': {
-          // Move.formedLines is optional LineInfo[] on the Move type
-          const formedLines = move.formedLines as LineInfo[] | undefined;
-          const primaryLine = formedLines && formedLines.length > 0 ? formedLines[0] : null;
-          const lineKey = primaryLine ? positionsKey(primaryLine.positions) : '~';
-          return `line:${lineKey}`;
-        }
-        case 'choose_territory_option': {
-          // Move.disconnectedRegions is optional Territory[] on the Move type
-          const regions = move.disconnectedRegions as Territory[] | undefined;
-          const primaryRegion = regions && regions.length > 0 ? regions[0] : null;
-          const regionKey = primaryRegion ? positionsKey(primaryRegion.spaces) : '~';
-          return `territory:${regionKey}`;
-        }
-        case 'eliminate_rings_from_stack': {
-          // Move.eliminationFromStack is optional on the Move type
-          const eliminationFromStack = move.eliminationFromStack;
-          const basePos = move.to || eliminationFromStack?.position;
-          const stackKey = positionKey(basePos ?? null);
-          return `elim:${stackKey}`;
-        }
-        case 'continue_capture_segment': {
-          const fromKey = positionKey(move.from ?? null);
-          // Move.captureTarget is optional Position on the Move type
-          const captureTarget = move.captureTarget;
-          const targetKey = positionKey(captureTarget ?? null);
-          const toKey = positionKey(move.to ?? null);
-          return `chain:${fromKey}|${targetKey}|${toKey}`;
-        }
-        default:
-          // Fallback for any future decision types: rely on type + id only.
-          return `other:${move.type}:${move.id}`;
-      }
-    };
-
-    // Deterministic auto-selection: pick the candidate with the smallest
-    // sort key, using Move.id as a final tie-breaker.
-    const sortedCandidates = [...decisionCandidates].sort((a, b) => {
-      const keyA = sortKeyForDecisionMove(a);
-      const keyB = sortKeyForDecisionMove(b);
-
-      if (keyA < keyB) return -1;
-      if (keyA > keyB) return 1;
-
-      // In extremely rare cases where the geometry-derived keys match,
-      // fall back to the canonical Move.id, which is itself deterministic.
-      if (a.id < b.id) return -1;
-      if (a.id > b.id) return 1;
-      return 0;
-    });
 
     // Record a move rejection signal for a human decision that timed out and
     // was auto-resolved by the host rather than explicitly chosen by the
     // player. This feeds the ringrift_moves_rejected_total metric used by
     // the Rules Correctness dashboard.
     getMetricsService().recordMoveRejected('decision_timeout_auto_rejected');
-
-    const selected = sortedCandidates[0];
 
     let result: RulesResult;
     try {
@@ -2779,6 +2619,8 @@ export class GameSession {
     this.aiWatchdogHandle = setInterval(() => {
       void this.checkAIWatchdog();
     }, 10000);
+    // Don't keep the process alive for the watchdog (unref absent under Jest fake timers)
+    this.aiWatchdogHandle.unref?.();
 
     this.lastAITurnCheck = Date.now();
   }

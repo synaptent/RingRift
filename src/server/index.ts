@@ -6,7 +6,7 @@ import path from 'path';
 import compression from 'compression';
 import { WebSocketServer } from './websocket/server';
 import { setupRoutes } from './routes';
-import { errorHandler } from './middleware/errorHandler';
+import { errorHandler, createError } from './middleware/errorHandler';
 import { rateLimiter } from './middleware/rateLimiter';
 import { requestContext } from './middleware/requestContext';
 import { apiRequestLogger } from './middleware/requestLogger';
@@ -159,6 +159,25 @@ app.use(apiRequestLogger);
 if (metricsEnabled) {
   app.use(metricsMiddleware);
 }
+
+// Public telemetry endpoints are unauthenticated and accept tiny payloads, so
+// cap them before the global 10 MB parser below. body-parser skips a body that
+// is already parsed, so the global parser is a no-op for this path. The limit
+// is enforced while the body streams in (works for chunked uploads with no
+// Content-Length). 8 KB matches MAX_REQUEST_BODY_SIZE in routes/rulesUxTelemetry.ts,
+// which also covers the small difficulty-calibration events. Both parsers are
+// mounted because the 10 MB urlencoded parser would otherwise accept large forms.
+app.use(
+  '/api/telemetry',
+  express.json({ limit: '8kb' }),
+  express.urlencoded({ extended: true, limit: '8kb' }),
+  (err: unknown, _req: Request, _res: Response, next: express.NextFunction) => {
+    if ((err as { type?: string } | null)?.type === 'entity.too.large') {
+      return next(createError('Request body too large', 413, 'PAYLOAD_TOO_LARGE'));
+    }
+    return next(err);
+  }
+);
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
