@@ -39,6 +39,202 @@ function getAdjacencyGraph(boardType: string): Map<string, string[]> {
 }
 
 /**
+ * Index-based view of the cached adjacency graph: cell i is keys[i] (same
+ * order as generateValidPositions), adj[i] lists neighbour indices in the same
+ * order as the string graph.
+ */
+interface Topology {
+  keys: string[];
+  index: Map<string, number>;
+  adj: number[][];
+  coords: Position[];
+}
+
+const topologyCache = new Map<string, Topology>();
+
+/**
+ * Returns null when the board's size differs from the configured size the
+ * cached graph is built for; callers then use the string-based legacy path.
+ */
+function getTopology(board: BoardState): Topology | null {
+  const config = BOARD_CONFIGS[board.type as keyof typeof BOARD_CONFIGS];
+  if (!config || config.size !== board.size) return null;
+  const cached = topologyCache.get(board.type);
+  if (cached) return cached;
+
+  const graph = getAdjacencyGraph(board.type);
+  const keys = [...graph.keys()];
+  const index = new Map<string, number>();
+  keys.forEach((k, i) => index.set(k, i));
+  const adj = keys.map((k) => (graph.get(k) as string[]).map((n) => index.get(n) as number));
+  const coords = keys.map(stringToPosition);
+  const topo: Topology = { keys, index, adj, coords };
+  topologyCache.set(board.type, topo);
+  return topo;
+}
+
+function freshPosition(p: Position): Position {
+  return p.z === undefined ? { x: p.x, y: p.y } : { x: p.x, y: p.y, z: p.z };
+}
+
+/** Per-call lookup tables over the topology. */
+interface BoardMasks {
+  collapsed: Uint8Array;
+  /** Marker owner per cell, or -1 when the cell has no marker. */
+  marker: Int32Array;
+  /** Last flood that reached the cell (per-flood visited marks). */
+  seen: Int32Array;
+  floodId: number;
+}
+
+function buildMasks(topo: Topology, board: BoardState): BoardMasks {
+  const n = topo.keys.length;
+  const collapsed = new Uint8Array(n);
+  const marker = new Int32Array(n).fill(-1);
+  if (board.collapsedSpaces.size > 0 || board.markers.size > 0) {
+    for (let i = 0; i < n; i++) {
+      const key = topo.keys[i];
+      if (board.collapsedSpaces.has(key)) collapsed[i] = 1;
+      const m = board.markers.get(key);
+      if (m) marker[i] = m.player;
+    }
+  }
+  return { collapsed, marker, seen: new Int32Array(n), floodId: 0 };
+}
+
+/**
+ * Flood fill from start over the cached graph. Pops (and marks visited) every
+ * reachable cell, including border cells, in the same order as the legacy
+ * queue-based fill, and returns the non-border cells in pop order.
+ */
+function floodFast(
+  topo: Topology,
+  masks: BoardMasks,
+  start: number,
+  borderColor: number | null,
+  visited: Uint8Array
+): number[] {
+  const region: number[] = [];
+  const id = ++masks.floodId;
+  const { seen, collapsed, marker } = masks;
+  const adj = topo.adj;
+  const queue: number[] = [start];
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    if (seen[cur] === id) continue;
+    seen[cur] = id;
+    visited[cur] = 1;
+    if (collapsed[cur] === 1) continue;
+    if (borderColor !== null && marker[cur] === borderColor) continue;
+    region.push(cur);
+    const neighbors = adj[cur];
+    for (let j = 0; j < neighbors.length; j++) {
+      const nb = neighbors[j];
+      if (seen[nb] !== id) queue.push(nb);
+    }
+  }
+  return region;
+}
+
+function representedPlayersFast(topo: Topology, board: BoardState, region: number[]): Set<number> {
+  const represented = new Set<number>();
+  for (const i of region) {
+    const stack = board.stacks.get(topo.keys[i]);
+    if (stack) represented.add(stack.controllingPlayer);
+  }
+  return represented;
+}
+
+function regionPositions(topo: Topology, region: number[]): Position[] {
+  const out: Position[] = new Array(region.length);
+  for (let i = 0; i < region.length; i++) out[i] = freshPosition(topo.coords[region[i]]);
+  return out;
+}
+
+function findRegionsWithBorderColorFast(
+  topo: Topology,
+  masks: BoardMasks,
+  board: BoardState,
+  borderColor: number,
+  activePlayers: Set<number>
+): Territory[] {
+  const disconnectedRegions: Territory[] = [];
+  const n = topo.keys.length;
+  const visited = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (visited[i] === 1) continue;
+    if (masks.collapsed[i] === 1 || masks.marker[i] === borderColor) {
+      visited[i] = 1;
+      continue;
+    }
+    const region = floodFast(topo, masks, i, borderColor, visited);
+    if (region.length === 0) continue;
+    if (representedPlayersFast(topo, board, region).size < activePlayers.size) {
+      disconnectedRegions.push({
+        spaces: regionPositions(topo, region),
+        controllingPlayer: borderColor,
+        isDisconnected: true,
+      });
+    }
+  }
+  return disconnectedRegions;
+}
+
+function findRegionsWithoutMarkerBorderFast(
+  topo: Topology,
+  masks: BoardMasks,
+  board: BoardState,
+  activePlayers: Set<number>,
+  movingPlayer: number
+): Territory[] {
+  const disconnectedRegions: Territory[] = [];
+  const n = topo.keys.length;
+  const visited = new Uint8Array(n);
+  const inRegion = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (visited[i] === 1) continue;
+    if (masks.collapsed[i] === 1) {
+      visited[i] = 1;
+      continue;
+    }
+    const region = floodFast(topo, masks, i, null, visited);
+    if (region.length === 0) continue;
+    for (const c of region) inRegion[c] = 1;
+    const bordered = isBorderedByCollapsedOnlyFast(topo, masks, region, inRegion);
+    for (const c of region) inRegion[c] = 0;
+    if (!bordered) continue;
+    const representedPlayers = representedPlayersFast(topo, board, region);
+    if (representedPlayers.size < activePlayers.size) {
+      const [solePlayer] = representedPlayers;
+      disconnectedRegions.push({
+        spaces: regionPositions(topo, region),
+        controllingPlayer: representedPlayers.size === 1 ? solePlayer : movingPlayer,
+        isDisconnected: true,
+      });
+    }
+  }
+  return disconnectedRegions;
+}
+
+function isBorderedByCollapsedOnlyFast(
+  topo: Topology,
+  masks: BoardMasks,
+  region: number[],
+  inRegion: Uint8Array
+): boolean {
+  for (const c of region) {
+    const neighbors = topo.adj[c];
+    for (let j = 0; j < neighbors.length; j++) {
+      const nb = neighbors[j];
+      if (inRegion[nb] === 1) continue;
+      if (masks.collapsed[nb] === 1) continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Find all disconnected regions on the board. Pass the moving player
  * when constructing decisions. A board-only scan can return an unattributed
  * (0) island until the actor is known. Never record that placeholder.
@@ -72,18 +268,23 @@ export function findDisconnectedRegions(board: BoardState, movingPlayer = 0): Te
     markerColors.add(marker.player);
   }
 
+  const topo = getTopology(board);
+  const masks = topo ? buildMasks(topo, board) : null;
+
   // Check for disconnection with respect to each marker color
   for (const borderColor of markerColors) {
-    const regions = findRegionsWithBorderColor(board, borderColor, activePlayers);
+    const regions =
+      topo && masks
+        ? findRegionsWithBorderColorFast(topo, masks, board, borderColor, activePlayers)
+        : findRegionsWithBorderColor(board, borderColor, activePlayers);
     disconnectedRegions.push(...regions);
   }
 
   // Also check for regions surrounded by only collapsed spaces and edges (no marker borders)
-  const regionsWithoutMarkerBorder = findRegionsWithoutMarkerBorder(
-    board,
-    activePlayers,
-    movingPlayer
-  );
+  const regionsWithoutMarkerBorder =
+    topo && masks
+      ? findRegionsWithoutMarkerBorderFast(topo, masks, board, activePlayers, movingPlayer)
+      : findRegionsWithoutMarkerBorder(board, activePlayers, movingPlayer);
   disconnectedRegions.push(...regionsWithoutMarkerBorder);
 
   // An island behind collapsed cells is discovered once for every unrelated
@@ -298,6 +499,36 @@ export function matchesLegacyIslandLabel(
 }
 
 function isRegionBorderedByCollapsedOnly(regionSpaces: Position[], board: BoardState): boolean {
+  const topo = getTopology(board);
+  if (topo) {
+    const cells: number[] = [];
+    for (const space of regionSpaces) {
+      const idx = topo.index.get(positionToString(space));
+      if (idx === undefined) {
+        cells.length = 0;
+        break;
+      }
+      cells.push(idx);
+    }
+    if (cells.length === regionSpaces.length) {
+      const inRegion = new Set<number>(cells);
+      for (const c of cells) {
+        for (const nb of topo.adj[c]) {
+          if (inRegion.has(nb)) continue;
+          if (board.collapsedSpaces.has(topo.keys[nb])) continue;
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+  return isRegionBorderedByCollapsedOnlyLegacy(regionSpaces, board);
+}
+
+function isRegionBorderedByCollapsedOnlyLegacy(
+  regionSpaces: Position[],
+  board: BoardState
+): boolean {
   const regionSet = new Set(regionSpaces.map(positionToString));
   const adjacencyType = BOARD_CONFIGS[board.type].territoryAdjacency;
 
