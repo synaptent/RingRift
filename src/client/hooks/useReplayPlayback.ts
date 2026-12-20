@@ -367,6 +367,13 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    */
   const speedRef = useRef<PlaybackSpeed>(1);
 
+  // The timer outlives a render. Each tick needs the step for the latest
+  // position, including any manual seek while playback is running.
+  const stepForwardRef = useRef(stepForward);
+  useEffect(() => {
+    stepForwardRef.current = stepForward;
+  }, [stepForward]);
+
   // Keep refs in sync with state
   useEffect(() => {
     isPlayingRef.current = state.isPlaying;
@@ -406,8 +413,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
       const startTime = performance.now();
 
-      // Step forward
-      await stepForward();
+      await stepForwardRef.current();
 
       // Check again after async operation
       if (!isPlayingRef.current) {
@@ -436,7 +442,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
     // Start the first iteration after initial delay
     playIntervalRef.current = setTimeout(playLoop, getDelayMs(state.playbackSpeed));
-  }, [state.currentMoveNumber, state.totalMoves, state.playbackSpeed, stepForward]);
+  }, [state.currentMoveNumber, state.totalMoves, state.playbackSpeed]);
 
   /**
    * Pause auto-play.

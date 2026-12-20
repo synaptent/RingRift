@@ -5,7 +5,6 @@
  * stepping through moves, and auto-play functionality.
  */
 
-import React, { useState } from 'react';
 import { render, screen, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -544,26 +543,45 @@ describe('useReplayPlayback', () => {
       expect(screen.getByTestId('is-playing').textContent).toBe('false');
     });
 
-    it('should auto-advance moves during playback', async () => {
-      // Return sequential states
-      let callCount = 0;
-      mockService.getStateAtMove.mockImplementation((_gameId, moveNumber) => {
-        callCount++;
-        return Promise.resolve(createMockStateResponse(moveNumber));
-      });
-
+    async function tick() {
       await act(async () => {
-        screen.getByTestId('play').click();
+        jest.advanceTimersByTime(1000);
       });
+      return Number(screen.getByTestId('current-move').textContent);
+    }
 
-      // Advance time to trigger move
-      await act(async () => {
-        jest.advanceTimersByTime(1100);
-      });
+    it('plays every move in sequence and stops fetching at the end', async () => {
+      await act(async () => screen.getByTestId('play').click());
 
-      await waitFor(() => {
-        expect(parseInt(screen.getByTestId('current-move').textContent!)).toBeGreaterThan(0);
-      });
+      // Observe the displayed position. Prefetch can request later moves before their turn.
+      const positions = [];
+      for (let i = 0; i < 10; i++) {
+        positions.push(await tick());
+      }
+      expect(positions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(screen.getByTestId('is-playing').textContent).toBe('false');
+      const requests = mockService.getStateAtMove.mock.calls.length;
+      expect(await tick()).toBe(10);
+      expect(await tick()).toBe(10);
+      expect(mockService.getStateAtMove).toHaveBeenCalledTimes(requests);
+    });
+
+    it('resumes from the paused move without repeating it or skipping ahead', async () => {
+      await act(async () => screen.getByTestId('play').click());
+      expect(await tick()).toBe(1);
+      expect(await tick()).toBe(2);
+      await act(async () => screen.getByTestId('pause').click());
+      expect(await tick()).toBe(2);
+      await act(async () => screen.getByTestId('play').click());
+      expect(await tick()).toBe(3);
+      expect(await tick()).toBe(4);
+    });
+
+    it('continues from a manual seek during playback', async () => {
+      await act(async () => screen.getByTestId('play').click());
+      expect(await tick()).toBe(1);
+      await act(async () => screen.getByTestId('jump-to-5').click());
+      expect(await tick()).toBe(6);
     });
 
     it('should stop when reaching end', async () => {
@@ -667,7 +685,7 @@ describe('useReplayPlayback', () => {
         expect(screen.getByTestId('current-move').textContent).toBe('1');
       });
 
-      const moveData = JSON.parse(screen.getByTestId('current-move-data').textContent!);
+      const moveData = JSON.parse(screen.getByTestId('current-move-data').textContent ?? '');
       expect(moveData.moveNumber).toBe(1);
       expect(moveData.moveType).toBe('move_stack');
     });
@@ -902,8 +920,9 @@ describe('useReplayPlayback', () => {
         expect(screen.getByTestId('current-move').textContent).toBe('5');
       });
 
-      // getStateAtMove should not have been called again since we had cache
-      // (it may have been called for prefetch, but the main navigation used cache)
+      // Prefetch may fetch adjacent positions, but the cached move needs no request.
+      const requested = mockService.getStateAtMove.mock.calls.slice(fetchCallsBefore);
+      expect(requested.map(([, move]) => move)).not.toContain(5);
     });
 
     it('should not step forward when at total moves', async () => {
