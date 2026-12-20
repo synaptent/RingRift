@@ -379,3 +379,39 @@ class TestUnifiedCheckpointManagerBasic:
 
             latest = manager.get_latest_checkpoint()
             assert latest is None
+
+    def test_save_metadata_is_atomic_on_failure(self):
+        """A failed metadata save must not destroy the previous metadata file."""
+        from app.training.checkpoint_unified import (
+            CheckpointMetadata,
+            CheckpointType,
+            UnifiedCheckpointConfig,
+            UnifiedCheckpointManager,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = UnifiedCheckpointConfig(checkpoint_dir=Path(tmpdir))
+            manager = UnifiedCheckpointManager(config)
+            manager.checkpoints = [
+                CheckpointMetadata(
+                    checkpoint_id="ckpt-001",
+                    checkpoint_type=CheckpointType.EPOCH,
+                    epoch=1,
+                    global_step=10,
+                    timestamp=datetime.now(),
+                    metrics={"loss": 0.5},
+                    training_config={},
+                    file_path="/path/to/ckpt.pt",
+                    file_hash="abc",
+                )
+            ]
+            manager._save_metadata()
+
+            with patch(
+                "app.training.checkpoint_unified.json.dump",
+                side_effect=OSError("interrupted"),
+            ), pytest.raises(OSError):
+                manager._save_metadata()
+
+            fresh = UnifiedCheckpointManager(config)
+            assert [c.checkpoint_id for c in fresh.checkpoints] == ["ckpt-001"]

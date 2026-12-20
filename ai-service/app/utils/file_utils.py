@@ -20,9 +20,10 @@ Usage:
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -57,35 +58,22 @@ def atomic_write(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Create temp file in same directory to ensure same filesystem
-    fd, tmp_path = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp"
-    )
-
-    try:
-        if "b" in mode:
-            with os.fdopen(fd, mode) as f:
-                yield f
-                if sync:
-                    f.flush()
-                    os.fsync(f.fileno())
-        else:
-            with os.fdopen(fd, mode, encoding=encoding) as f:
-                yield f
-                if sync:
-                    f.flush()
-                    os.fsync(f.fileno())
-
-        # Atomic rename (same filesystem guaranteed)
+    # Create the file normally inside a private directory on the same volume.
+    # The kernel applies the current umask without a process-wide change.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".atomic-") as staging:
+        tmp_path = Path(staging) / "payload"
+        with tmp_path.open(mode, encoding=None if "b" in mode else encoding) as f:
+            yield f
+            f.flush()
+            try:
+                target_mode = stat.S_IMODE(path.stat().st_mode)
+            except FileNotFoundError:
+                pass  # Keep the mode assigned at creation.
+            else:
+                os.fchmod(f.fileno(), target_mode)
+            if sync:
+                os.fsync(f.fileno())
         os.replace(tmp_path, path)
-
-    except (OSError, ValueError):
-        # Clean up temp file on error
-        with suppress(FileNotFoundError):
-            os.unlink(tmp_path)
-        raise
 
 
 def write_atomic(

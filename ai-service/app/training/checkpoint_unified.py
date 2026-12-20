@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 # Use shared lazy torch import to prevent OOM
 from app.training.utils import get_torch
+from app.utils.file_utils import atomic_write
 from app.utils.torch_utils import safe_load_checkpoint
 
 # Event emission for checkpoint observability (optional)
@@ -257,7 +258,7 @@ class UnifiedCheckpointManager:
             },
             'updated_at': datetime.now().isoformat()
         }
-        with open(self.metadata_file, 'w') as f:
+        with atomic_write(self.metadata_file) as f:
             json.dump(data, f, indent=2)
 
     def _compute_hash(self, file_path: Path) -> str:
