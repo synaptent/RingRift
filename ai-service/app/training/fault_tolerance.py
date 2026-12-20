@@ -773,7 +773,7 @@ class _LegacyCheckpointManager:
             'checkpoints': [c.to_dict() for c in self.checkpoints],
             'updated_at': datetime.now().isoformat()
         }
-        with open(self.metadata_file, 'w') as f:
+        with atomic_write(self.metadata_file) as f:
             json.dump(data, f, indent=2)
 
     def _compute_hash(self, file_path: Path) -> str:
