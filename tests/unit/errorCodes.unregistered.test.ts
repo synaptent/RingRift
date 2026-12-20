@@ -27,8 +27,7 @@ import {
  * owner to decide; until then they surface as SERVER_INTERNAL_ERROR.
  */
 const OWNER_ALLOW_LIST: readonly string[] = [
-  // Thrown as 413 by telemetry (rulesUxTelemetry.ts, index.ts) but as 400 by game.ts:288/406; the owner picks which.
-  'PAYLOAD_TOO_LARGE',
+  // Empty: PAYLOAD_TOO_LARGE was registered as 413 once game.ts moved its size checks from 400 to 413 (owner, 20 Dec).
 ];
 
 const SERVER_ROOT = process.env.ERROR_CODES_GUARD_ROOT
@@ -185,8 +184,8 @@ describe('unregistered error codes guard', () => {
     expect(unknown).toEqual([]);
   });
 
-  it('the allow-list holds exactly the one owner string, still used and unmapped', () => {
-    expect([...OWNER_ALLOW_LIST].sort()).toEqual(['PAYLOAD_TOO_LARGE']);
+  it('the allow-list is empty, and anything on it is still used and unmapped', () => {
+    expect([...OWNER_ALLOW_LIST].sort()).toEqual([]);
     const used = new Set(sites.map((s) => s.code));
     for (const code of OWNER_ALLOW_LIST) {
       expect(registeredValues.has(code)).toBe(false);

@@ -109,6 +109,7 @@ export const ErrorCodes = {
   SERVER_EMAIL_SEND_FAILED: 'SERVER_EMAIL_SEND_FAILED',
   /** Could not generate a unique invite code */
   INVITE_CODE_GENERATION_FAILED: 'INVITE_CODE_GENERATION_FAILED',
+  PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   /** Request timed out (gateway timeout) */
   SERVER_GATEWAY_TIMEOUT: 'SERVER_GATEWAY_TIMEOUT',
 
@@ -217,6 +218,7 @@ export const ErrorCodeToStatus: Record<ErrorCode, number> = {
   [ErrorCodes.SERVER_SERVICE_UNAVAILABLE]: 503,
   [ErrorCodes.SERVER_EMAIL_SEND_FAILED]: 500,
   [ErrorCodes.INVITE_CODE_GENERATION_FAILED]: 500,
+  [ErrorCodes.PAYLOAD_TOO_LARGE]: 413,
   [ErrorCodes.SERVER_GATEWAY_TIMEOUT]: 504,
 
   // AI service errors
@@ -300,6 +302,7 @@ export const ErrorCodeMessages: Record<ErrorCode, string> = {
   [ErrorCodes.SERVER_SERVICE_UNAVAILABLE]: 'Service temporarily unavailable',
   [ErrorCodes.SERVER_EMAIL_SEND_FAILED]: 'Failed to send email',
   [ErrorCodes.INVITE_CODE_GENERATION_FAILED]: 'Failed to generate invite code',
+  [ErrorCodes.PAYLOAD_TOO_LARGE]: 'Request body too large',
   [ErrorCodes.SERVER_GATEWAY_TIMEOUT]: 'Request timed out',
 
   // AI service errors

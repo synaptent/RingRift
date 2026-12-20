@@ -284,7 +284,7 @@ sandboxHelperRoutes.post(
     if (stateSize > MAX_SERIALIZED_STATE_SIZE) {
       throw createError(
         `Serialized state too large (${stateSize} bytes, max ${MAX_SERIALIZED_STATE_SIZE})`,
-        400,
+        413,
         'PAYLOAD_TOO_LARGE'
       );
     }
@@ -402,7 +402,7 @@ sandboxHelperRoutes.post(
     if (stateSize > MAX_SERIALIZED_STATE_SIZE) {
       throw createError(
         `Serialized state too large (${stateSize} bytes, max ${MAX_SERIALIZED_STATE_SIZE})`,
-        400,
+        413,
         'PAYLOAD_TOO_LARGE'
       );
     }

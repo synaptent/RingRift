@@ -117,9 +117,11 @@ describe('rulesUxTelemetry route handler', () => {
 
     const expectPayloadTooLarge = (thrown: unknown) => {
       expect(thrown).toBeDefined();
-      // createError normalises the unregistered 'PAYLOAD_TOO_LARGE' code, so assert on
-      // the status and message rather than on the code string.
-      expect(thrown).toMatchObject({ statusCode: 413, message: 'Request body too large' });
+      expect(thrown).toMatchObject({
+        statusCode: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request body too large',
+      });
     };
 
     it('rejects an oversized body with a truthful Content-Length', () => {
