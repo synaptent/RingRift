@@ -74,6 +74,27 @@ const inMemoryChatCounters = new Map<string, InMemoryRateLimitCounter>();
 const inMemoryMatchmakingCounters = new Map<string, InMemoryRateLimitCounter>();
 const inMemoryDiagnosticCounters = new Map<string, InMemoryRateLimitCounter>();
 
+/** Remove counters whose window has ended from all in-memory rate-limit maps. */
+export function sweepExpiredInMemoryRateLimitCounters(now: number = Date.now()): void {
+  for (const map of [
+    inMemoryChatCounters,
+    inMemoryMatchmakingCounters,
+    inMemoryDiagnosticCounters,
+  ]) {
+    for (const [key, counter] of map) {
+      if (counter.resetAt <= now) {
+        map.delete(key);
+      }
+    }
+  }
+}
+
+export const __testInMemoryCounters = {
+  chat: inMemoryChatCounters,
+  matchmaking: inMemoryMatchmakingCounters,
+  diagnostic: inMemoryDiagnosticCounters,
+};
+
 async function checkChatRateLimit(socket: AuthenticatedSocket, gameId: string): Promise<boolean> {
   const userKey = socket.userId ?? socket.id;
   const key = `chat:${gameId}:${userKey}`;
@@ -315,6 +336,7 @@ export class WebSocketServer {
     const CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
     this.cleanupTimer = setInterval(() => {
+      sweepExpiredInMemoryRateLimitCounters();
       let cleanedConnectionStates = 0;
       let cleanedPendingReconnections = 0;
 
@@ -345,6 +367,8 @@ export class WebSocketServer {
         });
       }
     }, CLEANUP_INTERVAL_MS);
+    // Don't keep the process alive just for cleanup (unref absent under Jest fake timers)
+    this.cleanupTimer.unref?.();
   }
 
   /** Socket.IO owns the attached HTTP listener. Closing HTTP first would

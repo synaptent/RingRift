@@ -447,14 +447,17 @@ router.get('/games/:gameId/state', (req: Request, res: Response) => {
     return;
   }
 
-  const moveNumber = parseInt(moveStr, 10);
-  if (isNaN(moveNumber) || moveNumber < 0) {
+  const parsedMove = /^\d+$/.test(moveStr)
+    ? parseBoundedInt(moveStr, 'move', 0, 0, 100000)
+    : ({ ok: false, error: 'Invalid move number' } as const);
+  if (!parsedMove.ok) {
     res.status(400).json({
       success: false,
       error: 'Invalid move number',
     });
     return;
   }
+  const moveNumber = parsedMove.value;
 
   try {
     const service = getSelfPlayGameService();

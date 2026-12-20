@@ -24,6 +24,7 @@ import {
   LeaderboardQuerySchema,
   LeaderboardQueryInput,
   DatabaseIdSchema,
+  normalizeEmail,
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
@@ -222,7 +223,8 @@ router.put(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = getAuthUserId(req);
 
-    const { username, email } = req.body;
+    const { username } = req.body;
+    const email = typeof req.body.email === 'string' ? normalizeEmail(req.body.email) : undefined;
 
     const prisma = getDatabaseClient();
     if (!prisma) {

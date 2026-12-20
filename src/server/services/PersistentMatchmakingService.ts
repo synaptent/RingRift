@@ -216,6 +216,7 @@ export class PersistentMatchmakingService {
     this.matchCheckInterval = setInterval(() => {
       void this.processQueue().catch((error) => logger.warn('Matchmaking tick failed', { error }));
     }, this.MATCH_CHECK_INTERVAL_MS);
+    this.matchCheckInterval.unref?.();
   }
 
   private startHeartbeatLoop() {
@@ -225,6 +226,7 @@ export class PersistentMatchmakingService {
       await this.updateHeartbeat();
       await this.retireOrphans();
     }, this.HEARTBEAT_INTERVAL_MS);
+    this.heartbeatInterval.unref?.();
   }
 
   private async updateHeartbeat() {

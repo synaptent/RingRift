@@ -4,6 +4,7 @@ import { mockDb, prismaStub, resetPrismaMockDb } from '../utils/prismaTestUtils'
 
 let authRoutes: any;
 let __testResetLoginLockoutState: (() => void) | null = null;
+let __testGetLoginStateSizes: (() => { failures: number; lockouts: number }) | null = null;
 let errorHandler: any;
 let createError: typeof import('../../src/server/middleware/errorHandler').createError;
 let authModule: typeof import('../../src/server/middleware/auth');
@@ -17,6 +18,7 @@ const loadAuthRouteTestDeps = () => {
     | {
         authRoutes: any;
         __testResetLoginLockoutState: () => void;
+        __testGetLoginStateSizes: () => { failures: number; lockouts: number };
         errorHandler: any;
         createError: typeof import('../../src/server/middleware/errorHandler').createError;
         authModule: typeof import('../../src/server/middleware/auth');
@@ -47,6 +49,7 @@ const loadAuthRouteTestDeps = () => {
     deps = {
       authRoutes: routesMod.default,
       __testResetLoginLockoutState: routesMod.__testResetLoginLockoutState,
+      __testGetLoginStateSizes: routesMod.__testGetLoginStateSizes,
       errorHandler: errorMod.errorHandler,
       createError: errorMod.createError,
       authModule: authMod,
@@ -173,6 +176,7 @@ describe('Auth HTTP routes', () => {
     const deps = loadAuthRouteTestDeps();
     authRoutes = deps.authRoutes;
     __testResetLoginLockoutState = deps.__testResetLoginLockoutState;
+    __testGetLoginStateSizes = deps.__testGetLoginStateSizes;
     errorHandler = deps.errorHandler;
     createError = deps.createError;
     authModule = deps.authModule;
@@ -316,6 +320,74 @@ describe('Auth HTTP routes', () => {
       expect(res.body.error).not.toHaveProperty('stack');
       // Validation errors now include field-level details
       expect(res.body.error.details).toBeDefined();
+    });
+  });
+
+  describe('email case normalisation', () => {
+    const baseUser = {
+      id: 'user-1',
+      username: 'alice',
+      passwordHash: 'hashed:Secret123',
+      role: 'USER',
+      isActive: true,
+      emailVerified: true,
+      createdAt: new Date(),
+    };
+
+    it('stores a mixed-case, padded registration email in lowercase', async () => {
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/register')
+        .type('json')
+        .send({
+          email: ' Alice@X.test ',
+          username: 'alice',
+          password: 'Secret123',
+          confirmPassword: 'Secret123',
+        })
+        .expect(201);
+
+      const createArg = (prismaStub.user.create as jest.Mock).mock.calls[0][0];
+      expect(createArg.data.email).toBe('alice@x.test');
+    });
+
+    it('treats a case variant of a registered email as a conflict', async () => {
+      mockDb.users.push({ ...baseUser, email: 'alice@x.test' });
+      const app = createTestApp();
+      const res = await request(app)
+        .post('/api/auth/register')
+        .type('json')
+        .send({
+          email: 'Alice@X.test',
+          username: 'someoneelse',
+          password: 'Secret123',
+          confirmPassword: 'Secret123',
+        })
+        .expect(409);
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+    });
+
+    it('logs in with a different case of the registered email', async () => {
+      mockDb.users.push({ ...baseUser, email: 'alice@x.test' });
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/login')
+        .type('json')
+        .send({ email: 'ALICE@x.test', password: 'Secret123' })
+        .expect(200);
+    });
+
+    it('forgot-password finds the account regardless of email case', async () => {
+      mockDb.users.push({ ...baseUser, email: 'alice@x.test' });
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/forgot-password')
+        .type('json')
+        .send({ email: 'Alice@X.test' })
+        .expect(200);
+
+      const stored = mockDb.users.find((u) => u.id === 'user-1');
+      expect(stored?.passwordResetToken).toBeDefined();
     });
   });
 
@@ -526,6 +598,37 @@ describe('Auth HTTP routes', () => {
       } finally {
         config.auth.lockoutDurationSeconds = originalLockoutDuration;
         dateNowSpy?.mockRestore();
+      }
+    });
+
+    it('prunes expired in-memory failed-login records for distinct emails', async () => {
+      const app = createTestApp();
+      const baseTimeMs = new Date('2020-01-01T00:00:00.000Z').getTime();
+      const dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => baseTimeMs);
+
+      try {
+        for (let i = 0; i < 5; i++) {
+          await request(app)
+            .post('/api/auth/login')
+            .type('json')
+            .send({ email: `typo-${i}@example.com`, password: 'Wrong123' })
+            .expect(401);
+        }
+        expect(__testGetLoginStateSizes!().failures).toBe(5);
+
+        const laterMs = baseTimeMs + (config.auth.failedLoginWindowSeconds + 1) * 1000;
+        dateNowSpy.mockImplementation(() => laterMs);
+
+        await request(app)
+          .post('/api/auth/login')
+          .type('json')
+          .send({ email: 'fresh@example.com', password: 'Wrong123' })
+          .expect(401);
+
+        // Only the fresh record remains; the five expired ones were dropped.
+        expect(__testGetLoginStateSizes!().failures).toBe(1);
+      } finally {
+        dateNowSpy.mockRestore();
       }
     });
 

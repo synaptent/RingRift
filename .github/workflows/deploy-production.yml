@@ -72,7 +72,8 @@ jobs:
             if [ -n "${DATABASE_URL:-}" ]; then
               npx prisma migrate deploy
             else
-              echo "WARNING: DATABASE_URL not set, skipping migrations"
+              echo "DATABASE_URL is required to migrate accounts before restarting the server" >&2
+              exit 1
             fi
 
             echo "==> Restarting server..."

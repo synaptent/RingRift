@@ -234,6 +234,24 @@ describe('User HTTP routes', () => {
     });
   });
 
+  describe('PUT /api/users/profile email normalisation', () => {
+    it('looks up and stores the lowercased email and reports a clash with the existing error', async () => {
+      mockFindFirst.mockResolvedValue({ id: 'other-user' });
+      const app = createTestApp();
+      const res = await request(app)
+        .put('/api/users/profile')
+        .send({ email: ' Other@Example.com ' })
+        .expect(409);
+
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+      expect(mockFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ email: 'other@example.com' }),
+        })
+      );
+    });
+  });
+
   describe('PUT /api/users/profile concurrent collisions', () => {
     it('returns 409 USERNAME_EXISTS when update hits P2002 on username', async () => {
       mockFindFirst.mockResolvedValue(null);

@@ -217,7 +217,28 @@ describe('GameSessionManager', () => {
 
     it('keeps the lock alive while a long operation runs', async () => {
       manager.lockTtlSeconds = 0.03; // heartbeat every 10 ms
-      const operation = jest.fn(() => new Promise((r) => setTimeout(() => r('done'), 80)));
+      // Operation finishes only after the heartbeat has called extendLock (no CPU-timing race).
+      let onExtend: () => void = () => {};
+      const extended = new Promise<void>((r) => {
+        onExtend = r;
+      });
+      mockExtendLock.mockImplementation(async () => {
+        onExtend();
+        return true;
+      });
+      const operation = jest.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            const safety = setTimeout(
+              () => reject(new Error('extendLock was never called by the heartbeat')),
+              5000
+            );
+            void extended.then(() => {
+              clearTimeout(safety);
+              resolve('done');
+            });
+          })
+      );
 
       await expect(manager.withGameLock('game-1', operation)).resolves.toBe('done');
 

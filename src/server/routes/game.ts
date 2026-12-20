@@ -284,7 +284,7 @@ sandboxHelperRoutes.post(
     if (stateSize > MAX_SERIALIZED_STATE_SIZE) {
       throw createError(
         `Serialized state too large (${stateSize} bytes, max ${MAX_SERIALIZED_STATE_SIZE})`,
-        400,
+        413,
         'PAYLOAD_TOO_LARGE'
       );
     }
@@ -402,13 +402,20 @@ sandboxHelperRoutes.post(
     if (stateSize > MAX_SERIALIZED_STATE_SIZE) {
       throw createError(
         `Serialized state too large (${stateSize} bytes, max ${MAX_SERIALIZED_STATE_SIZE})`,
-        400,
+        413,
         'PAYLOAD_TOO_LARGE'
       );
     }
 
     const gameState = deserializeGameState(body.state);
     const playerNumber = body.playerNumber ?? gameState.currentPlayer;
+    if (
+      !Number.isInteger(playerNumber) ||
+      playerNumber < 1 ||
+      playerNumber > gameState.players.length
+    ) {
+      throw createError('Invalid playerNumber', 400, 'INVALID_REQUEST');
+    }
 
     const difficultyRaw = body.difficulty;
     const difficulty =

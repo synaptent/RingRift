@@ -326,6 +326,21 @@ describe('Selfplay HTTP routes', () => {
       expect(res.body.error).toBe('Invalid move number');
     });
 
+    it.each(['2.7', '5abc', '100001'])(
+      'returns 400 when move is not a bounded integer (%s)',
+      async (move) => {
+        const app = createTestApp();
+        const res = await request(app)
+          .get('/api/selfplay/games/game-1/state')
+          .query({ db: TEST_DB_PATH, move })
+          .expect(400);
+
+        expect(res.body.success).toBe(false);
+        expect(res.body.error).toBe('Invalid move number');
+        expect(mockGetStateAtMove).not.toHaveBeenCalled();
+      }
+    );
+
     it('returns 404 when state not found', async () => {
       mockGetStateAtMove.mockReturnValue(null);
 
