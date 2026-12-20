@@ -323,6 +323,74 @@ describe('Auth HTTP routes', () => {
     });
   });
 
+  describe('email case normalisation', () => {
+    const baseUser = {
+      id: 'user-1',
+      username: 'alice',
+      passwordHash: 'hashed:Secret123',
+      role: 'USER',
+      isActive: true,
+      emailVerified: true,
+      createdAt: new Date(),
+    };
+
+    it('stores a mixed-case, padded registration email in lowercase', async () => {
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/register')
+        .type('json')
+        .send({
+          email: ' Alice@X.test ',
+          username: 'alice',
+          password: 'Secret123',
+          confirmPassword: 'Secret123',
+        })
+        .expect(201);
+
+      const createArg = (prismaStub.user.create as jest.Mock).mock.calls[0][0];
+      expect(createArg.data.email).toBe('alice@x.test');
+    });
+
+    it('treats a case variant of a registered email as a conflict', async () => {
+      mockDb.users.push({ ...baseUser, email: 'alice@x.test' });
+      const app = createTestApp();
+      const res = await request(app)
+        .post('/api/auth/register')
+        .type('json')
+        .send({
+          email: 'Alice@X.test',
+          username: 'someoneelse',
+          password: 'Secret123',
+          confirmPassword: 'Secret123',
+        })
+        .expect(409);
+      expect(res.body.error.code).toBe('RESOURCE_EMAIL_EXISTS');
+    });
+
+    it('logs in with a different case of the registered email', async () => {
+      mockDb.users.push({ ...baseUser, email: 'alice@x.test' });
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/login')
+        .type('json')
+        .send({ email: 'ALICE@x.test', password: 'Secret123' })
+        .expect(200);
+    });
+
+    it('forgot-password finds the account regardless of email case', async () => {
+      mockDb.users.push({ ...baseUser, email: 'alice@x.test' });
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/forgot-password')
+        .type('json')
+        .send({ email: 'Alice@X.test' })
+        .expect(200);
+
+      const stored = mockDb.users.find((u) => u.id === 'user-1');
+      expect(stored?.passwordResetToken).toBeDefined();
+    });
+  });
+
   describe('POST /api/auth/login', () => {
     it('returns 401 INVALID_CREDENTIALS when user not found', async () => {
       const app = createTestApp();
