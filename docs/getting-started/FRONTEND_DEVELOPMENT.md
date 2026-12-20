@@ -167,9 +167,12 @@ npm run test:watch
 Create `.env` file in project root:
 
 ```bash
-# API endpoints (defaults shown)
-VITE_API_URL=http://localhost:3000
-VITE_WS_URL=ws://localhost:3000
+# API endpoints (optional overrides; leave unset for the defaults:
+# same-origin /api for HTTP, and the browser origin for WebSocket,
+# with localhost:5173 mapped to localhost:3000)
+# VITE_API_URL must include the API path, e.g. http://localhost:3000/api
+# VITE_API_URL=http://localhost:3000/api
+# VITE_WS_URL=ws://localhost:3000
 
 # Feature flags
 VITE_ENABLE_DEV_TOOLS=true
