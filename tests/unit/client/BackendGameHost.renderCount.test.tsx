@@ -1,5 +1,4 @@
-import React from 'react';
-import { render, act, screen } from '@testing-library/react';
+import { render, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
@@ -17,7 +16,7 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
 }));
 
 // Render-count spy: counts every render of BoardView.
-const mockBoardViewRenders = { count: 0, host: 0, hostFn: 0, last: null as number | null };
+const mockBoardViewRenders = { count: 0 };
 jest.mock('../../../src/client/components/BoardView', () => ({
   __esModule: true,
   BoardView: () => {
@@ -26,19 +25,20 @@ jest.mock('../../../src/client/components/BoardView', () => ({
   },
 }));
 
-jest.mock('../../../src/client/hooks/useBackendDecisionUI', () => {
-  const actual = jest.requireActual('../../../src/client/hooks/useBackendDecisionUI');
-  return {
-    __esModule: true,
-    ...actual,
-    useBackendDecisionUI: () => {
-      const r = actual.useBackendDecisionUI();
-      mockBoardViewRenders.hostFn += 1;
-      mockBoardViewRenders.last = r.choiceTimeRemainingMs;
-      return r;
-    },
-  };
-});
+// Inspect values that reached the sidebar, not the timer's internal state.
+const mockTimer = jest.fn();
+jest.mock('../../../src/client/components/backend/BackendGameSidebar', () => ({
+  BackendGameSidebar: (
+    props: import('../../../src/client/components/backend/BackendGameSidebar').BackendGameSidebarProps
+  ) => {
+    mockTimer(
+      props.reconciledDecisionTimeRemainingMs,
+      props.hudViewModel.decisionPhase?.timeRemainingMs,
+      props.isDecisionServerCapped
+    );
+    return null;
+  },
+}));
 
 const mockedUseGame = useGame as jest.MockedFunction<typeof useGame>;
 const mockedUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
@@ -94,20 +94,18 @@ describe('BackendGameHost decision countdown re-renders', () => {
     jest.useRealTimers();
   });
 
-  // Currently FAILS (8 renders over 2 s): BackendBoardSection is not memoised and the host
-  // builds fresh props every render. Marked as failing until that is fixed (brief 024 STOP).
-  it.failing('does not re-render BoardView on each 250 ms countdown tick', () => {
+  it('does not re-render BoardView on each 250 ms countdown tick', () => {
     jest.useFakeTimers();
     mockBoardViewRenders.count = 0;
 
     mockedUseAuth.mockReturnValue({
-      user: { id: 'user-1' } as any,
+      user: { id: 'user-1' },
       isLoading: false,
       login: jest.fn(),
       register: jest.fn(),
       logout: jest.fn(),
       updateUser: jest.fn(),
-    } as any);
+    } as unknown as ReturnType<typeof useAuth>);
 
     const gameState = createGameState();
     const pendingChoice = {
@@ -117,10 +115,10 @@ describe('BackendGameHost decision countdown re-renders', () => {
       prompt: 'How do you want to process this line?',
       timeoutMs: 30_000,
       options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
-    } as any;
+    } as const;
 
     // Stable context value so only the internal countdown state changes.
-    mockedUseGame.mockReturnValue({
+    const session = {
       gameId: gameState.id,
       gameState,
       validMoves: [],
@@ -138,16 +136,15 @@ describe('BackendGameHost decision countdown re-renders', () => {
       connectionStatus: 'connected',
       lastHeartbeatAt: null,
       disconnectedOpponents: [],
-    } as any);
-
-    render(
+    } as unknown as ReturnType<typeof useGame>;
+    mockedUseGame.mockReturnValue(session);
+    const ui = () => (
       <MemoryRouter initialEntries={['/game/game-123']}>
-        <React.Profiler id="host" onRender={() => { mockBoardViewRenders.host += 1; }}>
-          <BackendGameHost gameId="game-123" />
-        </React.Profiler>
+        <BackendGameHost gameId="game-123" />
       </MemoryRouter>
     );
 
+    const { rerender } = render(ui());
     // Let mount effects settle, then measure only the ticking period.
     act(() => {
       jest.advanceTimersByTime(0);
@@ -155,16 +152,36 @@ describe('BackendGameHost decision countdown re-renders', () => {
     const before = mockBoardViewRenders.count;
     expect(before).toBeGreaterThan(0);
 
+    expect(mockTimer).toHaveBeenLastCalledWith(30000, 30000, false);
     // Advance tick by tick: a single act() would batch all updates into one render.
     for (let i = 0; i < 8; i += 1) {
       act(() => {
         jest.advanceTimersByTime(250);
       });
+      const left = 30000 - (i + 1) * 250;
+      expect(mockTimer).toHaveBeenLastCalledWith(left, left, false);
     }
 
-    const tickRenders = mockBoardViewRenders.count - before;
-    // eslint-disable-next-line no-console
+    expect(mockBoardViewRenders.count - before).toBe(0);
 
-    expect(tickRenders).toBeLessThanOrEqual(1);
+    mockedUseGame.mockReturnValue({
+      ...session,
+      decisionPhaseTimeoutWarning: {
+        data: { playerNumber: 1, choiceId: pendingChoice.id, remainingMs: 3500 },
+      } as NonNullable<typeof session.decisionPhaseTimeoutWarning>,
+    });
+    rerender(ui());
+    expect(mockTimer).toHaveBeenLastCalledWith(3500, 3500, true);
+
+    const afterWarning = mockBoardViewRenders.count;
+    mockedUseGame.mockReturnValue({
+      ...session,
+      pendingChoice: null,
+      choiceDeadline: null,
+      gameState: { ...gameState, currentPlayer: 2 },
+    });
+    rerender(ui());
+    expect(mockBoardViewRenders.count).toBeGreaterThan(afterWarning);
+    expect(mockTimer).toHaveBeenLastCalledWith(null, undefined, false);
   });
 });
