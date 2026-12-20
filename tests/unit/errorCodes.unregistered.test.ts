@@ -27,14 +27,8 @@ import {
  * owner to decide; until then they surface as SERVER_INTERNAL_ERROR.
  */
 const OWNER_ALLOW_LIST: readonly string[] = [
-  // 409 from game.ts history append: no registered "history conflict" code.
-  'HISTORY_CONFLICT',
-  // 413 request body too large (game.ts, rulesUxTelemetry.ts): no 413 code is registered.
+  // Thrown as 413 by telemetry (rulesUxTelemetry.ts, index.ts) but as 400 by game.ts:288/406; the owner picks which.
   'PAYLOAD_TOO_LARGE',
-  // 409 from leaveGameRoute.ts when the game status changed under the request: nothing fits.
-  'GAME_STATUS_CHANGED',
-  // 500 from createGameRoute.ts: SERVER_INTERNAL_ERROR is already the right code.
-  'INVITE_CODE_GENERATION_FAILED',
 ];
 
 const SERVER_ROOT = process.env.ERROR_CODES_GUARD_ROOT
@@ -191,13 +185,8 @@ describe('unregistered error codes guard', () => {
     expect(unknown).toEqual([]);
   });
 
-  it('the allow-list holds exactly the four owner strings, all still used and unmapped', () => {
-    expect([...OWNER_ALLOW_LIST].sort()).toEqual([
-      'GAME_STATUS_CHANGED',
-      'HISTORY_CONFLICT',
-      'INVITE_CODE_GENERATION_FAILED',
-      'PAYLOAD_TOO_LARGE',
-    ]);
+  it('the allow-list holds exactly the one owner string, still used and unmapped', () => {
+    expect([...OWNER_ALLOW_LIST].sort()).toEqual(['PAYLOAD_TOO_LARGE']);
     const used = new Set(sites.map((s) => s.code));
     for (const code of OWNER_ALLOW_LIST) {
       expect(registeredValues.has(code)).toBe(false);
