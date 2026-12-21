@@ -56,9 +56,20 @@ _SWAP_ENABLE = "RINGRIFT_TRAINING_ENABLE_SWAP_RULE"
 _SWAP_DISABLE = "RINGRIFT_TRAINING_DISABLE_SWAP_RULE"
 
 
+def _with_ai_service_path(env: dict) -> dict:
+    """Put ai-service first on PYTHONPATH: the children import `scripts.*` and `app.*`.
+
+    Without it, `check_ts_python_replay_parity.py` cannot import `scripts.lib.paths`
+    when the matrix is launched without `PYTHONPATH=.` and every cell fails with no summary.
+    """
+    parts = [str(AI_SERVICE_ROOT)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(parts))
+    return env
+
+
 def _child_env(swap_on: bool) -> dict:
     """Soak child env with both swap flags set explicitly, whatever the parent exports."""
-    env = dict(os.environ)
+    env = _with_ai_service_path(dict(os.environ))
     if swap_on:
         env[_SWAP_ENABLE] = "1"
         env.pop(_SWAP_DISABLE, None)
@@ -334,11 +345,18 @@ def run_cell(
             "--summary-json",
             str(summary_json),
         ]
+        stderr_tail: list[str] = []
         try:
             chk = subprocess.run(
-                cmd, cwd=AI_SERVICE_ROOT, capture_output=True, text=True, timeout=timeout * max(1, games)
+                cmd,
+                cwd=AI_SERVICE_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=timeout * max(1, games),
+                env=_with_ai_service_path(dict(os.environ)),
             )
             info["checker_rc"] = chk.returncode
+            stderr_tail = [ln for ln in (chk.stderr or "").strip().splitlines() if ln.strip()][-1:]
         except subprocess.TimeoutExpired:
             info["errors"].append("parity check timeout")
         if summary_json.exists():
@@ -379,7 +397,8 @@ def run_cell(
             # failed checker can never pass by writing nothing useful.
             _verify_checker(info, rep, len(rows))
         else:
-            info["errors"].append("parity check produced no summary")
+            why = f" (checker rc={info.get('checker_rc')}: {stderr_tail[0][:200]})" if stderr_tail else ""
+            info["errors"].append(f"parity check produced no summary{why}")
     info["seconds"] = round(time.time() - t0, 1)
     return info, mismatches
 

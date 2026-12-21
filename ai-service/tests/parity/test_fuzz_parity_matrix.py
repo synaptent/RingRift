@@ -314,3 +314,44 @@ def test_relative_out_dir_resolved_against_caller_cwd(tmp_path, monkeypatch):
     assert seen and all(p.is_absolute() for p in seen), seen
     assert seen[0] == (tmp_path / "rel_out" / "square8_2p" / "games.db").resolve()
     assert (tmp_path / "rel_out" / "summary.json").exists()
+
+
+def test_checker_runs_with_ai_service_on_pythonpath(tmp_path, monkeypatch):
+    """Launched without PYTHONPATH=., the checker still gets ai-service on its path."""
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    _fake_subprocess(monkeypatch, generated=1, rc=0, report=_good_report(1))
+    envs = {}
+    orig = fz.subprocess.run
+
+    def spy(cmd, **kw):
+        envs["checker" if "--summary-json" in cmd else "soak"] = kw.get("env")
+        return orig(cmd, **kw)
+
+    monkeypatch.setattr(fz.subprocess, "run", spy)
+    code, cell = _run_main(tmp_path, 1)
+    assert code == 0, cell
+    for name in ("soak", "checker"):
+        env = envs[name]
+        assert env is not None, name
+        assert env["PYTHONPATH"].split(fz.os.pathsep)[0] == str(fz.AI_SERVICE_ROOT), (name, env["PYTHONPATH"])
+
+
+def test_parent_pythonpath_kept_after_ai_service():
+    env = fz._with_ai_service_path({"PYTHONPATH": fz.os.pathsep.join(["/x", str(fz.AI_SERVICE_ROOT), "/y"])})
+    assert env["PYTHONPATH"].split(fz.os.pathsep) == [str(fz.AI_SERVICE_ROOT), "/x", "/y"]
+
+
+def test_missing_summary_error_names_the_checker_failure(tmp_path, monkeypatch):
+    _fake_subprocess(monkeypatch, generated=1, rc=1, report=None)
+    orig = fz.subprocess.run
+
+    def run(cmd, **kw):
+        res = orig(cmd, **kw)
+        if "--summary-json" in cmd:
+            res.stderr = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'scripts'\n"
+        return res
+
+    monkeypatch.setattr(fz.subprocess, "run", run)
+    code, cell = _run_main(tmp_path, 1)
+    assert code == 1
+    assert any("no summary" in e and "No module named 'scripts'" in e for e in cell["errors"]), cell["errors"]
