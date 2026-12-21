@@ -51,6 +51,43 @@ describe('reportClientError', () => {
     expect(JSON.parse(init.body).message).toBe('boom message');
   });
 
+  it.each([
+    ['/reset-password?token=sample-query#sample-fragment', '/reset-password'],
+    ['/join/AbCd1234', '/join/:code'],
+    ['/JOIN/AbCd1234?from=sample-query', '/join/:code'],
+    ['/%6Aoin/AbCd1234', '/join/:code'],
+    ['/game/game-123?view=sample-query#sample-fragment', '/game/game-123'],
+    ['/lobby', '/lobby'],
+    ['/join/%zz', undefined],
+  ])('keeps only the diagnostic page address for %s', async (path, expected) => {
+    const before = window.location.href;
+    const state = window.history.state;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    g.fetch = fetchMock;
+    try {
+      window.history.replaceState(null, '', path);
+      const { reportClientError } = load();
+      const error = new Error('Board failed');
+      error.stack = 'Error: Board failed at drawBoard';
+      const context = { type: 'render_error', phase: 'movement' };
+      await reportClientError(error, context);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const init = fetchMock.mock.calls[0][1];
+      const body = JSON.parse(init.body);
+      expect(body.url).toBe(expected ? window.location.origin + expected : undefined);
+      expect(body).toMatchObject({
+        name: error.name,
+        message: error.message,
+        stack: error.stack,
+        context,
+        type: context.type,
+      });
+      expect(init.referrerPolicy).toBe('no-referrer');
+    } finally {
+      window.history.replaceState(state, '', before);
+    }
+  });
+
   it('does not throw when fetch is not a function', async () => {
     g.fetch = undefined;
     const { reportClientError } = load();

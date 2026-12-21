@@ -82,8 +82,16 @@ function buildPayload(error: unknown, context?: ClientErrorContext): ClientError
   let url: string | undefined;
   let userAgent: string | undefined;
 
-  if (typeof window !== 'undefined') {
-    url = window.location?.href;
+  // Search and hash may contain account or replay data. Check the decoded
+  // route for invitation links, but keep ordinary paths in their encoded form.
+  if (typeof window !== 'undefined' && window.location) {
+    const { origin, pathname } = window.location;
+    try {
+      const invite = /\/(join|invite)\//i.exec(decodeURIComponent(pathname));
+      url = origin + (invite ? `/${invite[1].toLowerCase()}/:code` : pathname);
+    } catch {
+      // Omit an undecodable address without losing the report.
+    }
   }
 
   if (typeof navigator !== 'undefined') {
@@ -123,6 +131,8 @@ export async function reportClientError(
       headers: {
         'Content-Type': 'application/json',
       },
+      // A same-origin request would otherwise send the page URL again.
+      referrerPolicy: 'no-referrer',
       body: JSON.stringify(payload),
       keepalive: true,
     }).catch((e: unknown) => {
