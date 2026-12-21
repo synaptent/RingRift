@@ -1286,6 +1286,17 @@ class AIFactory:
             # Parse difficulty level: difficulty_5, level_7, etc.
             try:
                 level = int(agent_key.split("_")[1])
+                if os.environ.get("RINGRIFT_TOURNAMENT_ALIAS_FORWARD") == "1":
+                    # Opt-in (default off): forward seats/board so level_N
+                    # aliases honour num_players and board_type.
+                    return cls.create_from_difficulty(
+                        level,
+                        player_number,
+                        num_players=num_players,
+                        board_type=_tournament_board_type(board_type).value,
+                        rng_seed=rng_seed,
+                        nn_model_id=nn_model_id,
+                    )
                 return cls.create_from_difficulty(level, player_number, rng_seed=rng_seed, nn_model_id=nn_model_id)
             except (ValueError, IndexError):
                 pass
