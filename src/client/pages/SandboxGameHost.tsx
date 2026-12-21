@@ -986,16 +986,17 @@ export const SandboxGameHost: React.FC = () => {
   );
   const currentPlayerName =
     currentPlayerForAnnouncements?.username || `Player ${sandboxGameState?.currentPlayer ?? 1}`;
-  // In sandbox, player 1 is typically the local human player
-  const isLocalPlayerTurn = sandboxGameState?.currentPlayer === 1;
+  // Only one human seat gives personal feedback an unambiguous recipient.
+  // Use the current roster, including after a swap, rather than the initial setup.
+  const humanSeats = sandboxGameState?.players.filter((player) => player.type === 'human');
+  const humanSeat = humanSeats?.length === 1 ? humanSeats[0].playerNumber : undefined;
+  const isLocalPlayerTurn =
+    humanSeat !== undefined && sandboxGameState?.currentPlayer === humanSeat;
 
-  // Sound effects for game events (phase changes, turns, moves, game end)
-  // In sandbox mode, player 1 is the local human player
   useGameSoundEffects({
     gameState: sandboxGameState,
     victoryState: sandboxVictoryResult,
-    currentUserId: undefined, // No user auth in sandbox
-    myPlayerNumber: 1, // Local human is always player 1 in sandbox
+    ...(humanSeat !== undefined && { myPlayerNumber: humanSeat }),
   });
 
   // Map victory reason to the type expected by GameAnnouncements
@@ -1029,7 +1030,7 @@ export const SandboxGameHost: React.FC = () => {
     victoryCondition: sandboxVictoryResult
       ? mapVictoryCondition(sandboxVictoryResult.reason)
       : undefined,
-    isWinner: sandboxVictoryResult?.winner === 1, // Player 1 is typically local human
+    isWinner: humanSeat !== undefined && sandboxVictoryResult?.winner === humanSeat,
     announce,
   });
 

@@ -2,6 +2,10 @@ import React from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
+import * as announcements from '../../src/client/components/ScreenReaderAnnouncer';
+import * as persistence from '../../src/client/hooks/useSandboxPersistence';
+import * as sounds from '../../src/client/hooks/useGameSoundEffects';
+import { createTestGameState, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
@@ -133,6 +137,83 @@ describe('SandboxGameHost', () => {
       handleCellContextMenu: jest.fn(),
       maybeRunSandboxAiIfNeeded: jest.fn(),
     } as any);
+  });
+
+  describe('sandbox seat perspective', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+      sessionStorage.removeItem('ringrift_sandbox_session_record');
+    });
+
+    it.each([
+      ['second seat wins', ['ai', 'human'], 2, 2, 2],
+      ['first seat wins', ['human', 'ai'], 1, 1, 1],
+      ['AI wins', ['ai', 'human'], 1, 1, 2],
+      ['all AI', ['ai', 'ai'], 1, 1, undefined],
+      ['hot seat', ['human', 'human'], 1, 1, undefined],
+      ['third seat wins', ['ai', 'ai', 'human'], 3, 3, 3],
+    ] as const)(
+      'routes turn and victory feedback for %s',
+      (_label, kinds, currentPlayer, winner, seat) => {
+        jest.spyOn(persistence, 'useSandboxPersistence').mockReturnValue({
+          autoSaveGames: false,
+          setAutoSaveGames: jest.fn(),
+          gameSaveStatus: 'idle',
+          pendingLocalGames: 0,
+          syncState: null,
+          initialGameStateRef: { current: null },
+          gameSavedRef: { current: false },
+          cloneInitialGameState: (state) => state,
+        });
+        const sound = jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
+        const announce = jest
+          .spyOn(announcements, 'useGameStateAnnouncements')
+          .mockImplementation(() => {});
+        const players = kinds.map((type, index) => createTestPlayer(index + 1, { type }));
+        const active = createTestGameState({ players, currentPlayer, maxPlayers: players.length });
+        const result = {
+          reason: 'ring_elimination',
+          winner,
+          finalScore: {
+            territorySpaces: {},
+            ringsEliminated: { [winner]: 18 },
+            ringsRemaining: {},
+          },
+        };
+        const engine = {
+          getGameState: jest.fn(() => active),
+          getGameEndExplanation: () => null,
+          getVictoryResult: jest.fn<typeof result | null, []>(() => null),
+          getValidMoves: () => [],
+          getLpsTrackingState: () => undefined,
+        };
+        sandboxValue.sandboxEngine = engine;
+        sandboxValue.isConfigured = true;
+        const host = () => (
+          <MemoryRouter initialEntries={['/sandbox']}>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        const { rerender } = render(host());
+        const turnSeat = sound.mock.calls.at(-1)?.[0].myPlayerNumber;
+        const isYourTurn = announce.mock.calls.at(-1)?.[0].isYourTurn;
+        engine.getGameState.mockReturnValue({ ...active, gameStatus: 'completed' });
+        engine.getVictoryResult.mockReturnValue(result);
+        sandboxValue.sandboxStateVersion++;
+        rerender(host());
+        expect({
+          turnSeat,
+          isYourTurn,
+          isWinner: announce.mock.calls.at(-1)?.[0].isWinner,
+          endSeat: sound.mock.calls.at(-1)?.[0].myPlayerNumber,
+        }).toEqual({
+          turnSeat: seat,
+          isYourTurn: currentPlayer === seat,
+          isWinner: winner === seat,
+          endSeat: seat,
+        });
+      }
+    );
   });
 
   it('renders sandbox setup view when not configured', () => {
