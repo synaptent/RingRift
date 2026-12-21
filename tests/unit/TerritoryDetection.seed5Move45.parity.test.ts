@@ -1,4 +1,11 @@
-import { BoardType, GameState, Move, positionToString } from '../../src/shared/types/game';
+import {
+  BoardType,
+  GameState,
+  Move,
+  Territory,
+  positionToString,
+} from '../../src/shared/types/game';
+import { hashGameState } from '../../src/shared/engine/core';
 import { runSandboxAITrace } from '../utils/traces';
 import { BoardManager } from '../../src/server/game/BoardManager';
 import {
@@ -57,7 +64,7 @@ describe('Territory detection parity at seed 5 territory decision step', () => {
 
     const targetIndex = trace.entries.findIndex(
       (e) =>
-        e.action.type === 'choose_territory_option' || e.action.type === 'choose_territory_option'
+        e.action.type === 'choose_territory_option' || e.action.type === 'process_territory_region'
     );
     expect(targetIndex).toBeGreaterThanOrEqual(0);
 
@@ -68,42 +75,35 @@ describe('Territory detection parity at seed 5 territory decision step', () => {
     }
 
     const stateBefore = engine.getGameState();
+
+    // applyCanonicalMove can return silently, so prove the replay reached the
+    // exact decision under test and not an earlier or drifted position.
+    const targetEntry = trace.entries[targetIndex];
+    expect(stateBefore.currentPhase).toBe(targetEntry.phaseBefore);
+    expect(stateBefore.currentPlayer).toBe(targetEntry.actor);
+    expect(targetEntry.stateHashBefore).toBeDefined();
+    expect(hashGameState(stateBefore)).toBe(targetEntry.stateHashBefore);
+
     const movingPlayer = stateBefore.currentPlayer;
 
-    const sharedRegions = findDisconnectedRegionsShared(stateBefore.board);
-    const sharedRegionKeys = sharedRegions.map((region) =>
-      region.spaces.map(positionToString).sort()
-    );
+    const normalize = (regions: Territory[]) =>
+      regions
+        .map((region) => ({
+          controllingPlayer: region.controllingPlayer,
+          isDisconnected: region.isDisconnected,
+          spaces: region.spaces.map(positionToString).sort(),
+        }))
+        .sort((a, b) => (a.spaces[0] < b.spaces[0] ? -1 : a.spaces[0] > b.spaces[0] ? 1 : 0));
 
-    const sandboxRegions = findDisconnectedRegionsSandbox(stateBefore.board);
-    const sandboxRegionKeys = sandboxRegions.map((region) =>
-      region.spaces.map(positionToString).sort()
-    );
-
+    const shared = normalize(findDisconnectedRegionsShared(stateBefore.board, movingPlayer));
+    const sandbox = normalize(findDisconnectedRegionsSandbox(stateBefore.board, movingPlayer));
     const boardManager = new BoardManager(stateBefore.boardType);
-    const backendRegions = boardManager.findDisconnectedRegions(stateBefore.board, movingPlayer);
-    const backendRegionKeys = backendRegions.map((region) =>
-      region.spaces.map(positionToString).sort()
+    const backend = normalize(
+      boardManager.findDisconnectedRegions(stateBefore.board, movingPlayer)
     );
 
-    const counts = {
-      shared: sharedRegions.length,
-      sandbox: sandboxRegions.length,
-      backend: backendRegions.length,
-    };
-
-    // eslint-disable-next-line no-console
-    console.log('[TerritoryDetection.seed5Move45] regionCounts', counts, {
-      sharedRegionKeys,
-      sandboxRegionKeys,
-      backendRegionKeys,
-      movingPlayer,
-    });
-
-    // Diagnostic-only: this test is currently intended to surface detector
-    // differences via logging rather than enforcing parity. Once the
-    // underlying bug is fixed, these expectations can be tightened to
-    // require exact equality between detectors.
-    expect(sharedRegions.length).toBeGreaterThanOrEqual(0);
+    expect(shared.length).toBeGreaterThan(0);
+    expect(sandbox).toEqual(shared);
+    expect(backend).toEqual(shared);
   });
 });

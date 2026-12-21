@@ -344,7 +344,12 @@ class TestTriggerSync:
     @pytest.mark.asyncio
     async def test_trigger_sync_no_daemon(self, checker):
         """Test sync trigger when daemon unavailable."""
-        with patch.object(checker, "_get_sync_daemon", return_value=None):
+        # Skip the real unified sync (network attempts, ~30s) and go straight to
+        # the AutoSyncDaemon fallback, which is the path under test.
+        with patch(
+            "app.coordination.training_data_sync_daemon.sync_best_fresh_data",
+            side_effect=ImportError("fallback to AutoSyncDaemon"),
+        ), patch.object(checker, "_get_sync_daemon", return_value=None):
             result = await checker.trigger_sync("hex8", 2)
 
             assert result is False

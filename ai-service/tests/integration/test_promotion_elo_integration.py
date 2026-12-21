@@ -408,7 +408,7 @@ class TestMetricsEmission:
 
     def test_promotion_decision_emits_metrics(self):
         """Test promotion decision emits Prometheus metrics."""
-        with patch("app.metrics.record_promotion_decision") as mock_record:
+        with patch("app.metrics_base.record_promotion_decision") as mock_record:
             mock_elo = MagicMock()
             mock_rating = MagicMock()
             mock_rating.rating = 1550
@@ -434,7 +434,7 @@ class TestMetricsEmission:
 
     def test_elo_drift_emits_metrics(self):
         """Test Elo drift check emits Prometheus metrics."""
-        with patch("app.metrics.record_elo_drift") as mock_record:
+        with patch("app.metrics_base.record_elo_drift") as mock_record:
             temp_dir = tempfile.mkdtemp()
             try:
                 local_db = Path(temp_dir) / "local.db"

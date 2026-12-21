@@ -62,6 +62,17 @@ def _iter_parity_fixtures() -> Iterable[tuple[str, str]]:
     return pairs
 
 
+_FIXTURE_PAIRS = list(_iter_parity_fixtures())
+
+if not _FIXTURE_PAIRS:
+    pytest.skip(
+        "no committed GameReplayDB fixtures: parity_fixtures/generated records "
+        "hold absolute paths on one machine; fresh-game parity is covered by "
+        "scripts/fuzz_parity_matrix.py",
+        allow_module_level=True,
+    )
+
+
 @pytest.mark.slow
 @pytest.mark.xfail(
     reason=(
@@ -72,7 +83,7 @@ def _iter_parity_fixtures() -> Iterable[tuple[str, str]]:
     ),
     strict=False,
 )
-@pytest.mark.parametrize("db_path,game_id", _iter_parity_fixtures())
+@pytest.mark.parametrize("db_path,game_id", _FIXTURE_PAIRS)
 def test_replay_parity_fixture_eventually_converges(db_path: str, game_id: str) -> None:
     """For each recorded divergence fixture, assert eventual parity.
 
