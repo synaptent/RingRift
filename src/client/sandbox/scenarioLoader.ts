@@ -102,8 +102,33 @@ export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
       }
 
       const bundle: VectorBundle = await response.json();
-      const vectorScenarios = bundle.vectors.map(vectorToScenario);
-      scenarios.push(...vectorScenarios);
+      if (!Array.isArray(bundle?.vectors)) {
+        console.warn(`Missing or invalid vector list in ${filename}`);
+        continue;
+      }
+
+      let skipped = 0;
+      for (const vector of bundle.vectors) {
+        // Check the fields used by conversion, search and rendering here.
+        // Position validation still happens when a scenario is selected.
+        const state = vector?.input?.state;
+        if (
+          typeof vector?.id !== 'string' ||
+          !vector.id.trim() ||
+          typeof state?.board?.type !== 'string' ||
+          !Array.isArray(state.players) ||
+          typeof vector.description !== 'string' ||
+          typeof vector.category !== 'string' ||
+          vector.category in Object.prototype ||
+          (vector.tags != null &&
+            (!Array.isArray(vector.tags) || !vector.tags.every((tag) => typeof tag === 'string')))
+        ) {
+          skipped++;
+          continue;
+        }
+        scenarios.push(vectorToScenario(vector));
+      }
+      if (skipped) console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
     } catch (err) {
       console.warn(`Failed to load vector file: ${filename}`, err);
     }
