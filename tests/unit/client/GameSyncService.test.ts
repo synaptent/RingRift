@@ -104,6 +104,76 @@ describe('GameSyncService', () => {
       jest.useRealTimers();
     });
 
+    describe('pending count ownership', () => {
+      it('ignores an initial count that arrives after both receipts have cleared the queue', async () => {
+        pendingUpload('second');
+        const initial = deferred<number>();
+        localGameStorage.getPendingCount.mockReturnValueOnce(initial.promise).mockResolvedValue(0);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(localGameStorage.deleteGame).toHaveBeenCalledTimes(2);
+        const listener = jest.fn();
+        const unsubscribe = GameSyncService.subscribe(listener);
+        listener.mockClear();
+        try {
+          initial.resolve(2);
+          await jest.advanceTimersByTimeAsync(0);
+          expect(GameSyncService.getState()).toMatchObject({ status: 'idle', pendingCount: 0 });
+          expect(listener).not.toHaveBeenCalled();
+        } finally {
+          unsubscribe();
+        }
+      });
+
+      it('keeps a fresh empty read even if the prior total was also zero', async () => {
+        const initial = deferred<number>();
+        localGameStorage.getPendingCount.mockReturnValueOnce(initial.promise);
+        localGameStorage.getUnsyncedGames.mockResolvedValue([]);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        initial.resolve(5);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(GameSyncService.getState().pendingCount).toBe(0);
+      });
+
+      it('keeps the loaded queue size while the first upload is pending', async () => {
+        pendingUpload('second');
+        const initial = deferred<number>();
+        const upload = deferred<{ success: boolean }>();
+        localGameStorage.getPendingCount.mockReturnValueOnce(initial.promise).mockResolvedValue(0);
+        mockStoreGame.mockReturnValueOnce(upload.promise);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        initial.resolve(1);
+        await jest.advanceTimersByTimeAsync(0);
+        const during = GameSyncService.getState();
+        upload.resolve({ success: true });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(during).toMatchObject({ status: 'syncing', pendingCount: 2 });
+      });
+
+      it.each([
+        { online: false, configured: true, status: 'offline' },
+        { online: true, configured: false, status: 'idle' },
+      ])(
+        'uses the startup count when sync is unavailable %j',
+        async ({ online, configured, status }) => {
+          const spy = jest.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
+          try {
+            mockIsConfigured.mockReturnValue(configured);
+            localGameStorage.getPendingCount.mockResolvedValue(2);
+            GameSyncService.start();
+            await jest.advanceTimersByTimeAsync(0);
+            expect(GameSyncService.getState()).toMatchObject({ status, pendingCount: 2 });
+            expect(localGameStorage.getUnsyncedGames).not.toHaveBeenCalled();
+          } finally {
+            spy.mockRestore();
+            mockIsConfigured.mockReturnValue(true);
+          }
+        }
+      );
+    });
+
     describe('network changes', () => {
       let online: jest.SpyInstance;
       const connect = (value: boolean) => {

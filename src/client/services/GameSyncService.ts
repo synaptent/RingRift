@@ -49,6 +49,7 @@ class GameSyncServiceImpl {
   private isSyncing = false;
   private interrupted = false;
   private session = Symbol();
+  private pendingRevision = 0;
 
   /**
    * Start the sync service.
@@ -147,9 +148,10 @@ class GameSyncServiceImpl {
 
   private async updatePendingCount(): Promise<void> {
     const session = this.session;
+    const revision = this.pendingRevision;
     try {
       const count = await getPendingCount();
-      if (session !== this.session) return;
+      if (session !== this.session || revision !== this.pendingRevision) return;
       this.updateState({ pendingCount: count });
     } catch (err) {
       console.error('[GameSyncService] Failed to get pending count:', err);
@@ -325,6 +327,8 @@ class GameSyncServiceImpl {
   }
 
   private updateState(partial: Partial<SyncState>): void {
+    // A fresh count supersedes the startup read even if the value stayed at zero.
+    if (partial.pendingCount !== undefined) this.pendingRevision++;
     this.state = { ...this.state, ...partial };
     this.notifyListeners();
   }
