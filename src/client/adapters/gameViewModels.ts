@@ -742,20 +742,20 @@ function toPlayerViewModel(
   colorVisionMode?: ColorVisionMode
 ): PlayerViewModel {
   const colors = getPlayerColors(player.playerNumber, colorVisionMode);
+  // Inactive snapshots retain the seat number even when nobody can act.
+  const isCurrentPlayer =
+    gameState.gameStatus === 'active' && player.playerNumber === gameState.currentPlayer;
   return {
     id: player.id,
     playerNumber: player.playerNumber,
     username: player.username || `Player ${player.playerNumber}`,
-    isCurrentPlayer: player.playerNumber === gameState.currentPlayer,
+    isCurrentPlayer,
     isUserPlayer: player.id === currentUserId,
     colorClass: colors.card,
     ringStats: calculateRingStats(player, gameState),
     territorySpaces: player.territorySpaces ?? 0,
     timeRemaining: player.timeRemaining,
-    clockRunning:
-      gameState.gameStatus === 'active' &&
-      player.playerNumber === gameState.currentPlayer &&
-      player.type !== 'ai',
+    clockRunning: isCurrentPlayer && player.type !== 'ai',
     aiInfo: toAIInfoViewModel(player),
   };
 }
