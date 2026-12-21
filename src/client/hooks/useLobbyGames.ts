@@ -1,6 +1,7 @@
 import { createRef, useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { BOARD_CONFIGS, type Game } from '../../shared/types/game';
+import { InviteCodeSchema } from '../../shared/validation/schemas';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
 import { gameApi, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
@@ -67,6 +68,7 @@ function readRoomCard(game: Game): Game | undefined {
     typeof createdAt !== 'number'
   )
     return;
+  let card = game;
   if (host != null) {
     if (
       typeof host !== 'object' ||
@@ -77,10 +79,15 @@ function readRoomCard(game: Game): Game | undefined {
     if (host.rating != null && !Number.isFinite(host.rating)) {
       const player1 = { ...host };
       delete player1.rating;
-      return { ...game, player1 };
+      card = { ...game, player1 };
     }
   }
-  return game;
+  // A bad link must not prevent the host from returning to their room.
+  if (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) {
+    card = { ...card };
+    delete card.inviteCode;
+  }
+  return card;
 }
 
 type ResumeCard = Omit<GameSummary, 'playerCount' | 'moveCount'> & {

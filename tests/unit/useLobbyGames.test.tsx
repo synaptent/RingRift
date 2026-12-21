@@ -433,6 +433,29 @@ describe('room card metadata', () => {
     }
   );
 
+  it.each(['short', '123456789', 'abcd/efg', '\ud800', { code: '12345678' }])(
+    'omits invalid invitation format %# across lists, announcements and seat changes',
+    async (inviteCode) => {
+      const room = malformed({ inviteCode, player1: { ...host, rating: 'unknown' } });
+      mockAvailable.mockResolvedValueOnce(listOf([room]));
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      function check(id: string) {
+        const current = result.current.availableGames[0];
+        expect(current?.id).toBe(id);
+        expect(current?.inviteCode).toBeUndefined();
+        expect(current?.player1).toStrictEqual(host);
+      }
+      check('bad');
+      act(() => socket().fire('lobby:game_created', { ...room, id: 'live' }));
+      check('live');
+      mockGetGame.mockResolvedValueOnce(room);
+      await act(async () => socket().fire('lobby:game_joined', { gameId: room.id }));
+      check('bad');
+      expect(room.inviteCode).toBe(inviteCode);
+    }
+  );
+
   it.each([{}, 'high', NaN])(
     'omits unreadable host rating %j on all three paths without mutating the input',
     async (rating) => {

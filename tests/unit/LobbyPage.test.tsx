@@ -138,12 +138,38 @@ describe('LobbyPage', () => {
     expect(card('middle').getByText(/NewHost/)).toBeVisible();
   });
 
+  it('rejects a bad invitation format without hiding other rooms or Return to game', async () => {
+    const own = (id: string, inviteCode: string) =>
+      createMockGame({
+        id,
+        inviteCode,
+        player1Id: 'test-user',
+        player1: { id: 'test-user', username: 'Host' },
+      });
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+    (gameApi.getGames as jest.Mock).mockResolvedValueOnce({
+      games: [own('invalid', 'host-only'), own('valid', 'Host-_09')],
+    });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const invalid = within(screen.getByTestId('lobby-game-invalid'));
+    const valid = within(screen.getByTestId('lobby-game-valid'));
+    expect(invalid.getByRole('button', { name: 'Return to game' })).toBeEnabled();
+    expect(invalid.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
+    expect(valid.getByRole('button', { name: 'Copy Invite Link' })).toBeEnabled();
+  });
+
   it('rechecks personal seats without a public broadcast and resumes an active game without joining', async () => {
     const waiting = createMockGame({
       allowSpectators: false,
       maxPlayers: 3,
       player2Id: 'test-user',
-      inviteCode: 'host-only',
+      inviteCode: 'host-_01',
     });
     const promoted = createMockGame({
       ...waiting,
@@ -188,7 +214,7 @@ describe('LobbyPage', () => {
       maxPlayers: 3,
       allowSpectators: false,
       player2Id: 'test-user',
-      inviteCode: 'only-host',
+      inviteCode: 'onlyH0st',
     });
     (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
     (gameApi.getGames as jest.Mock).mockResolvedValue({ games: [game] });
