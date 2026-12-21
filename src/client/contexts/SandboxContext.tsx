@@ -190,6 +190,8 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
       interactionHandler: options.interactionHandler,
     });
 
+    setSandboxLastProgressAt(null);
+    setSandboxStallWarning(null);
     setSandboxEngine(engine);
     setIsConfigured(true);
     return engine;
@@ -203,6 +205,8 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetSandboxEngine = (): void => {
+    setSandboxLastProgressAt(null);
+    setSandboxStallWarning(null);
     setSandboxEngine(null);
     setIsConfigured(false);
   };
@@ -219,41 +223,43 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     const LOCAL_STALL_TIMEOUT_MS = 8000;
     const POLL_INTERVAL_MS = 1000;
 
+    const warning =
+      'Potential AI stall detected: sandbox AI has not advanced the game state for several seconds while an AI player is to move.';
+    // The AI loop stamps completed steps, not the intervening human turns.
+    // Compare snapshots outside the state updater, which React may replay.
+    let since = sandboxLastProgressAt;
+    let previousTurn: string | undefined;
+
     const id = window.setInterval(() => {
-      setSandboxStallWarning((prevWarning) => {
-        const last = sandboxLastProgressAt;
-        if (last === null) {
-          return prevWarning;
-        }
+      if (sandboxLastProgressAt === null) return;
+      const state = sandboxEngine?.getGameState();
+      const current = state?.players.find((p) => p.playerNumber === state.currentPlayer);
+      if (state?.gameStatus !== 'active' || current?.type !== 'ai') {
+        since = null;
+        setSandboxStallWarning(null);
+        return;
+      }
 
-        const engine = sandboxEngine;
-        if (!engine) {
-          return null;
-        }
-
-        const state = engine.getGameState();
-        const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
-        const now = Date.now();
-
-        if (state.gameStatus !== 'active' || !current || current.type !== 'ai') {
-          // Clear any previous warning when there is no active AI turn pending.
-          return null;
-        }
-
-        const allowance =
-          current.aiProfile?.mode === 'service'
-            ? sandboxMoveTimeoutMs(current.aiProfile.difficulty)
-            : LOCAL_STALL_TIMEOUT_MS;
-        if (now - last > allowance) {
-          return (
-            prevWarning ??
-            'Potential AI stall detected: sandbox AI has not advanced the game state for several seconds while an AI player is to move.'
-          );
-        }
-
-        // Below threshold but still in AI turn: preserve any existing warning
-        // (it may have been set by the diagnostics watcher or a previous poll).
-        return prevWarning;
+      const now = Date.now();
+      const turn = [
+        state.id,
+        state.currentPlayer,
+        state.moveHistory?.length,
+        state.history?.length,
+      ].join(':');
+      if (since === null || (previousTurn !== undefined && previousTurn !== turn)) {
+        since = now;
+      }
+      previousTurn = turn;
+      const allowance =
+        current.aiProfile?.mode === 'service'
+          ? sandboxMoveTimeoutMs(current.aiProfile.difficulty)
+          : LOCAL_STALL_TIMEOUT_MS;
+      const overdue = now - since > allowance;
+      setSandboxStallWarning((previous) => {
+        if (overdue) return previous ?? warning;
+        // Only clear this watchdog's warning, never a separate diagnostic.
+        return previous === warning ? null : previous;
       });
     }, POLL_INTERVAL_MS);
 

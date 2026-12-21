@@ -587,6 +587,108 @@ describe('SandboxContext', () => {
   });
 
   describe('Stall watchdog', () => {
+    describe('AI stall ownership', () => {
+      function watch(first: 'human' | 'ai', service = false) {
+        const { result } = renderHook(() => useSandbox(), { wrapper: SandboxProvider });
+        const state = {
+          id: 'board',
+          gameStatus: 'active',
+          currentPlayer: 1,
+          players: [
+            { playerNumber: 1, type: first, aiProfile: { mode: 'service', difficulty: 10 } },
+            {
+              playerNumber: 2,
+              type: 'ai',
+              aiProfile: service ? { mode: 'service', difficulty: 4 } : undefined,
+            },
+          ],
+          moveHistory: [] as number[],
+        };
+        mockGetGameState.mockImplementation(() => ({ ...state }));
+        const create = () =>
+          result.current.initLocalSandboxEngine({
+            boardType: 'square8',
+            numPlayers: 2,
+            playerTypes: [first, 'ai'],
+            interactionHandler: { requestChoice: jest.fn() },
+          });
+        act(() => {
+          create();
+          result.current.setSandboxLastProgressAt(Date.now());
+        });
+        function advance(ms: number) {
+          act(() => {
+            jest.advanceTimersByTime(ms);
+          });
+          return result.current.sandboxStallWarning;
+        }
+        return { state, advance, create, result };
+      }
+
+      it.each([false, true])(
+        'excludes human thinking time for the next AI (service %s)',
+        (service) => {
+          const { state, advance } = watch('human', service);
+          expect(advance(60000)).toBeNull();
+          state.currentPlayer = 2;
+          expect(advance(1000)).toBeNull();
+          expect(advance(service ? 37000 : 8000)).toBeNull();
+          expect(advance(1000)).toMatch(/Potential AI stall/);
+          state.currentPlayer = 1;
+          expect(advance(1000)).toBeNull();
+        }
+      );
+
+      it('does not charge the next local AI for a long service turn', () => {
+        const { state, advance } = watch('ai');
+        expect(advance(60000)).toBeNull();
+        state.currentPlayer = 2;
+        expect(advance(1000)).toBeNull();
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        state.gameStatus = 'completed';
+        expect(advance(1000)).toBeNull();
+      });
+
+      it('restarts the window on recorded progress by the same AI, even on a mutable board', () => {
+        const { state, advance } = watch('human');
+        state.currentPlayer = 2;
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        state.moveHistory.push(1);
+        expect(advance(1000)).toBeNull();
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+      });
+
+      it('preserves independent diagnostics during a healthy AI handoff', () => {
+        const { state, advance, result } = watch('ai');
+        expect(advance(1000)).toBeNull();
+        act(() => {
+          result.current.setSandboxStallWarning('Structural diagnostic');
+        });
+        state.currentPlayer = 2;
+        expect(advance(1000)).toBe('Structural diagnostic');
+      });
+
+      it('retires the old warning and progress when returning to setup', () => {
+        const { state, advance, result } = watch('human');
+        state.currentPlayer = 2;
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        act(() => result.current.resetSandboxEngine());
+        expect(result.current.sandboxLastProgressAt).toBeNull();
+        expect(result.current.sandboxStallWarning).toBeNull();
+      });
+
+      it('does not carry progress or a warning to a replacement board', () => {
+        const { state, advance, create, result } = watch('human');
+        state.currentPlayer = 2;
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        act(() => {
+          create();
+        });
+        expect(result.current.sandboxLastProgressAt).toBeNull();
+        expect(advance(1000)).toBeNull();
+      });
+    });
+
     it('allows a full level 10 request window but still diagnoses an overdue turn', () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <SandboxProvider>{children}</SandboxProvider>
