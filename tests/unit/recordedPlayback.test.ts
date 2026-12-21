@@ -135,6 +135,62 @@ it.each([
   expect(() => prepareRecordedPlayback(scenario)).toThrow(RecordingError);
 });
 
+describe('compact fixture playback', () => {
+  const load = (boardType: BoardType, moveHistory: unknown[]) =>
+    importScenarioFromFile({
+      text: async () =>
+        JSON.stringify({
+          kind: 'ringrift_sandbox_fixture_v1',
+          boardType,
+          rngSeed: 42,
+          moveHistory,
+        }),
+    } as File);
+
+  it.each(['square8', 'hex8'] as const)(
+    'replays the same %s frames with or without ordinal numbers',
+    async (board) => {
+      const numbered = recording(board).game.moves.slice(0, 4);
+      const compact = numbered.map(({ moveNumber: _n, ...move }) => move);
+      const reference = prepareRecordedPlayback(await load(board, numbered));
+      if (!reference) throw new Error('Numbered fixture has no timeline');
+      expect(reference.snapshots).toHaveLength(numbered.length);
+      const loaded = await load(board, compact);
+      const result = prepareRecordedPlayback(loaded);
+      if (!result) throw new Error('Compact fixture has no timeline');
+      expect(result.snapshots.map(digest)).toEqual(reference.snapshots.map(digest));
+      expect(result.final.moveHistory).toEqual(reference.final.moveHistory);
+      expect(result.final.moveHistory.map((move) => move.moveNumber)).toEqual([1, 2, 3, 4]);
+      expect(loaded.selfPlayMeta?.moves).toEqual(compact);
+    }
+  );
+
+  it.each([null, 0, 2])('refuses an explicit incorrect first number (%p)', async (moveNumber) => {
+    const first = recording('square8').game.moves[0];
+    await expect(load('square8', [{ ...first, moveNumber }])).rejects.toThrow('moveHistory[0]');
+    const saved = await load('square8', [first]);
+    const action = saved.selfPlayMeta?.moves?.[0];
+    if (!action) throw new Error('Missing fixture action');
+    Object.assign(action, { moveNumber });
+    expect(() => prepareRecordedPlayback(saved)).toThrow(RecordingError);
+  });
+
+  it('never renumbers a database recording even if its filename matches the fixture marker', () => {
+    const { scenario } = recording('square8');
+    const meta = scenario.selfPlayMeta;
+    if (!meta?.moves?.length) throw new Error('Missing archive actions');
+    meta.dbPath = 'sandbox_fixture';
+    Reflect.deleteProperty(meta.moves[0], 'moveNumber');
+    expect(() => prepareRecordedPlayback(scenario)).toThrow(RecordingError);
+  });
+
+  it('still rejects a wrong player when a compact action has no number', async () => {
+    const { moveNumber: _n, ...first } = recording('square8').game.moves[0];
+    const loaded = await load('square8', [{ ...first, player: 2 }]);
+    expect(() => prepareRecordedPlayback(loaded)).toThrow(RecordingError);
+  });
+});
+
 it('keeps an imported mid-turn fixture at its saved position without replaying its own prefix', async () => {
   const { scenario } = recording('hex8');
   const after = prepareRecordedPlayback(scenario)!.snapshots[0];
