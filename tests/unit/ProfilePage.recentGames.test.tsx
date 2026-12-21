@@ -401,8 +401,20 @@ describe('ProfilePage rating history from the stats reply', () => {
     expect(screen.queryByText('No rating history yet')).not.toBeInTheDocument();
   });
 
+  it('reserves the empty state for a successful empty history', async () => {
+    (userApi.getStats as jest.Mock).mockResolvedValue(statsWith([]));
+    renderPage();
+    expect(await screen.findByText('No rating history yet')).toBeInTheDocument();
+    expect(screen.queryByText('Could not load rating history')).not.toBeInTheDocument();
+    expect(screen.getByText('Stats by Board')).toBeInTheDocument();
+    expect(screen.getAllByText('Square 8x8')).toHaveLength(2);
+  });
+
   it.each([
-    ['an empty history', statsWith([])],
+    ['a missing data point', statsWith([null])],
+    ['an invalid date', statsWith([{ date: 'invalid', rating: 1200, change: 1 }])],
+    ['a missing change', statsWith([{ date: '2025-01-01', rating: 1200 }])],
+    ['a nonnumeric rating', statsWith([{ date: '2025-01-01', rating: 'oops', change: 1 }])],
     ['non-array history', { stats: { ratingHistory: { length: 3 } } }],
     ['no history field', { stats: { rating: 1200 } }],
     ['no stats object', {}],
@@ -416,7 +428,7 @@ describe('ProfilePage rating history from the stats reply', () => {
         ],
       },
     ],
-  ])('shows no history and does not crash for %s', async (_name, reply) => {
+  ])('marks rating history unavailable and keeps games for %s', async (_name, reply) => {
     (userApi.getStats as jest.Mock).mockResolvedValue(reply);
 
     renderPage();
@@ -424,16 +436,21 @@ describe('ProfilePage rating history from the stats reply', () => {
     expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
     // Once in the recent-games row and once in the per-board stats card.
     expect(screen.getAllByText('Square 8x8')).toHaveLength(2);
-    expect(screen.getByText('No rating history yet')).toBeInTheDocument();
+    expect(screen.getByText('Could not load rating history')).toHaveAttribute('role', 'alert');
+    expect(screen.queryByText('No rating history yet')).not.toBeInTheDocument();
     expect(screen.queryByText('Failed to load profile data')).not.toBeInTheDocument();
   });
 
-  it('shows no history when the stats request fails', async () => {
+  it('keeps the profile and games when the stats request fails', async () => {
     (userApi.getStats as jest.Mock).mockRejectedValue(new Error('Network error'));
 
     renderPage();
 
     expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
-    expect(screen.getByText('No rating history yet')).toBeInTheDocument();
+    expect(screen.getByText('Could not load rating history')).toHaveAttribute('role', 'alert');
+    expect(screen.getByTestId('profile-rating')).toHaveTextContent('1200');
+    expect(screen.getByText('Games Played').parentElement).toHaveTextContent('10');
+    expect(screen.queryByText('No rating history yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('Failed to load profile data')).not.toBeInTheDocument();
   });
 });

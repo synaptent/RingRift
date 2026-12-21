@@ -50,7 +50,7 @@ export default function ProfilePage() {
 function AccountProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<User | null>(null);
 
-  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[]>([]);
+  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>(null);
   const [allGames, setAllGames] = useState<GameSummary[]>([]);
   const recentGames = allGames.slice(0, 5);
   const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
@@ -82,9 +82,18 @@ function AccountProfile({ userId }: { userId: string }) {
         setProfile(userData);
         setGamesLoadFailed(gamesFailed);
 
-        // The server sends `{ stats: { ratingHistory } }`; a failed or malformed reply means no history.
+        // Reserve [] for an explicitly empty history. A partial chart can misstate the trend.
         const history = statsData?.stats?.ratingHistory;
-        setRatingHistory(Array.isArray(history) ? history : []);
+        const usableHistory =
+          Array.isArray(history) &&
+          history.every(
+            (point) =>
+              typeof point?.date === 'string' &&
+              Number.isFinite(Date.parse(point.date)) &&
+              Number.isFinite(point.rating) &&
+              Number.isFinite(point.change)
+          );
+        setRatingHistory(usableHistory ? history : null);
 
         const completedGames = userGamesData.games ?? [];
         setAllGames(completedGames);
@@ -242,7 +251,13 @@ function AccountProfile({ userId }: { userId: string }) {
 
               {/* Rating History Chart */}
               <div className="mt-6">
-                <RatingHistoryChart history={ratingHistory} currentRating={profile.rating} />
+                {ratingHistory === null ? (
+                  <p className="text-red-400 text-sm" role="alert">
+                    Could not load rating history
+                  </p>
+                ) : (
+                  <RatingHistoryChart history={ratingHistory} currentRating={profile.rating} />
+                )}
               </div>
             </>
           )}
