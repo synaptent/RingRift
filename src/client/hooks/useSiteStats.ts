@@ -35,25 +35,33 @@ export function useSiteStats(): SiteStats | null {
   const [stats, setStats] = useState<SiteStats | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const pending = new Map<number, AbortController>();
     let issued = 0;
     let lastSuccess = 0;
     let previous: SiteStats | null = null;
 
     const fetchStats = async () => {
       const request = ++issued;
+      // Keep one earlier poll eligible if this refresh fails. Retire a read
+      // still pending after two polling intervals, including a stalled body.
+      pending.get(request - 2)?.abort();
+      pending.delete(request - 2);
+      const controller = new AbortController();
+      pending.set(request, controller);
       try {
-        const res = await fetch(apiPath('/stats'));
+        const res = await fetch(apiPath('/stats'), { signal: controller.signal });
         if (!res.ok) return;
         const data = await res.json();
-        if (cancelled || request <= lastSuccess) return;
+        if (controller.signal.aborted || request <= lastSuccess) return;
         const next = readStats(data, previous);
         if (!next) return;
         previous = next;
         lastSuccess = request;
         setStats(next);
       } catch {
-        // Silently fail — stats are non-critical
+        // Keep the last usable counts on error or cancellation.
+      } finally {
+        pending.delete(request);
       }
     };
 
@@ -61,8 +69,9 @@ export function useSiteStats(): SiteStats | null {
     const interval = setInterval(fetchStats, 60_000);
 
     return () => {
-      cancelled = true;
       clearInterval(interval);
+      for (const controller of pending.values()) controller.abort();
+      pending.clear();
     };
   }, []);
 

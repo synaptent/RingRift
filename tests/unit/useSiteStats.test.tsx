@@ -114,7 +114,7 @@ describe('useSiteStats', () => {
     expect(apiPath).toHaveBeenCalledTimes(1);
     expect(apiPath).toHaveBeenCalledWith('/stats');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(URL);
+    expect(fetchMock).toHaveBeenCalledWith(URL, { signal: expect.any(AbortSignal) });
   });
 
   describe('field handling', () => {
@@ -374,7 +374,9 @@ describe('useSiteStats', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       await advance(1);
       expect(fetchMock).toHaveBeenCalledTimes(3);
-      expect(fetchMock.mock.calls).toEqual([[URL], [URL], [URL]]);
+      expect(fetchMock.mock.calls).toEqual(
+        [URL, URL, URL].map((url) => [url, { signal: expect.any(AbortSignal) }])
+      );
     });
 
     it('shows the value of each new poll', async () => {
@@ -415,6 +417,79 @@ describe('useSiteStats', () => {
       first.resolve(okResponse(FULL));
       await flush();
       expect(result.current).toEqual(FULL);
+    });
+  });
+
+  describe('slow polls', () => {
+    const signals = () =>
+      fetchMock.mock.calls.map(([, options]) => options?.signal as AbortSignal | undefined);
+
+    it.each(['request', 'body'])(
+      'limits pending %s reads to the two most recent polls',
+      async (stage) => {
+        const stalled = new Promise<never>(() => {});
+        if (stage === 'body') fetchMock.mockResolvedValue({ ok: true, json: () => stalled });
+        else fetchMock.mockReturnValue(stalled);
+        renderHook(useSiteStats);
+        const active: number[] = [];
+        for (let i = 0; i < 6; i++) {
+          await advance(i === 0 ? 0 : POLL_MS);
+          active.push(signals().filter((signal) => !signal?.aborted).length);
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+        expect(active).toEqual([1, 2, 2, 2, 2, 2]);
+        expect(signals().map((signal) => signal?.aborted)).toEqual([
+          true,
+          true,
+          true,
+          true,
+          false,
+          false,
+        ]);
+      }
+    );
+
+    it('cancels both stalled reads when leaving the page', async () => {
+      fetchMock.mockReturnValue(new Promise(() => {}));
+      const view = renderHook(useSiteStats);
+      await advance(POLL_MS);
+      view.unmount();
+      await advance(POLL_MS * 2);
+      expect(signals().map((signal) => signal?.aborted)).toEqual([true, true]);
+    });
+
+    it('discards a retired body even without a newer success and recovers on schedule', async () => {
+      const first = deferred<unknown>();
+      fetchMock
+        .mockResolvedValueOnce({ ok: true, json: () => first.promise })
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockResolvedValueOnce(okResponse({}))
+        .mockResolvedValueOnce(okResponse(FULL));
+      const { result } = renderHook(useSiteStats);
+      await advance(POLL_MS * 2);
+      first.resolve({ gamesPlayed: 99 });
+      await flush();
+      expect(result.current).toBeNull();
+      await advance(POLL_MS);
+      expect(result.current).toEqual(FULL);
+    });
+
+    it('does not abort completed requests when polling or unmounting', async () => {
+      fetchMock
+        .mockResolvedValueOnce(okResponse(FULL))
+        .mockResolvedValueOnce({ ok: false })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => {
+            throw new Error('bad JSON');
+          },
+        });
+      const { result, unmount } = renderHook(useSiteStats);
+      await advance(POLL_MS * 3);
+      unmount();
+      expect(result.current).toEqual(FULL);
+      expect(signals().map((signal) => signal?.aborted)).toEqual([false, false, false, false]);
     });
   });
 
