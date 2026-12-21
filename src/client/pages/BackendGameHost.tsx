@@ -104,6 +104,19 @@ function renderGameHeader(gameState: GameState) {
   );
 }
 
+// Mounted once per AI decision. Ordinary socket updates keep the same timer.
+function HostedAIProgress({ player }: { player: GameState['players'][number] }) {
+  const [startedAt] = useState(Date.now);
+  return (
+    <AIThinkTimeProgress
+      isAiThinking
+      thinkingStartedAt={startedAt}
+      aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
+      aiPlayerName={player.username || `AI-${player.playerNumber}`}
+    />
+  );
+}
+
 export interface BackendGameHostProps {
   /** Game id from the route (e.g. /game/:gameId or /spectate/:gameId) */
   gameId: string;
@@ -437,37 +450,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const isPlayer = !!myPlayer;
   const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
-  // AI think time tracking - show progress when AI is thinking
-  const [aiThinkingStartedAt, setAiThinkingStartedAt] = useState<number | null>(null);
-
-  // Derive if current player is AI and game is active
-  const isAiThinking = useMemo(() => {
-    if (!gameState || gameState.gameStatus !== 'active') return false;
-    if (!currentPlayer) return false;
-    // Check if current player is AI type
-    if (currentPlayer.type !== 'ai' || currentPlayer.aiProfile?.mode === 'local_heuristic')
-      return false;
-    // Don't show think time during pending human decisions
-    if (pendingChoice || aiFallback?.offerId) return false;
-    return true;
-  }, [gameState, currentPlayer, pendingChoice, aiFallback]);
-
-  // Get AI player info for display
-  const aiPlayerInfo = useMemo(() => {
-    if (!isAiThinking || !currentPlayer) return null;
-    const difficulty = currentPlayer.aiProfile?.difficulty ?? currentPlayer.aiDifficulty ?? 5;
-    const name = currentPlayer.username || `AI-${currentPlayer.playerNumber}`;
-    return { difficulty, name };
-  }, [isAiThinking, currentPlayer]);
-
-  // Track when AI turn begins - set timestamp when AI starts thinking
-  useEffect(() => {
-    if (isAiThinking && !aiThinkingStartedAt) {
-      setAiThinkingStartedAt(Date.now());
-    } else if (!isAiThinking && aiThinkingStartedAt) {
-      setAiThinkingStartedAt(null);
-    }
-  }, [isAiThinking, aiThinkingStartedAt]);
+  // Hide the search timer while someone answers a choice or fallback offer.
+  const thinkingAI =
+    gameState?.gameStatus === 'active' &&
+    currentPlayer?.type === 'ai' &&
+    currentPlayer.aiProfile?.mode !== 'local_heuristic' &&
+    !pendingChoice &&
+    !aiFallback?.offerId
+      ? currentPlayer
+      : null;
 
   // Sound effects for game events (phase changes, turns, moves, game end)
   useGameSoundEffects({
@@ -1387,12 +1378,17 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                     </div>
                   )}
                 </div>
-                {isAiThinking && aiThinkingStartedAt && aiPlayerInfo && (
-                  <AIThinkTimeProgress
-                    isAiThinking
-                    thinkingStartedAt={aiThinkingStartedAt}
-                    aiDifficulty={aiPlayerInfo.difficulty}
-                    aiPlayerName={aiPlayerInfo.name}
+                {thinkingAI && (
+                  <HostedAIProgress
+                    key={[
+                      gameState.id,
+                      thinkingAI.playerNumber,
+                      thinkingAI.id,
+                      gameState.currentPhase,
+                      gameState.moveHistory.length,
+                      gameState.history?.length,
+                    ].join(':')}
+                    player={thinkingAI}
                   />
                 )}
               </>

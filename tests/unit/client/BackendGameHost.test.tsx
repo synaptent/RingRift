@@ -409,6 +409,129 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(container.querySelector('[data-testid="mobile-game-hud"]')).not.toBeNull();
   });
 
+  describe('AI decision timer', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function show(state: GameState) {
+      mockGameState = state;
+      mockPlayers = state.players;
+      mockCurrentPlayer = state.players.find((p) => p.playerNumber === state.currentPlayer);
+      return <BackendGameHost gameId={state.id} />;
+    }
+
+    function thinkingGame() {
+      const game = createGameState();
+      game.players = game.players.map((p) => ({
+        ...p,
+        type: 'ai',
+        id: 'bot-' + p.playerNumber,
+        username: 'Bot ' + p.playerNumber,
+        aiProfile: { mode: 'service', difficulty: 4 },
+      }));
+      const view = render(show(game));
+      act(() => {
+        jest.advanceTimersByTime(5000);
+      });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('5.0s');
+      return {
+        game,
+        refresh: (change: Partial<GameState>) => view.rerender(show({ ...game, ...change })),
+      };
+    }
+
+    it('starts at zero for the next AI without an intervening human turn', () => {
+      const { refresh } = thinkingGame();
+      refresh({ currentPlayer: 2 });
+      const bar = screen.getByTestId('ai-think-time-progress');
+      expect(bar).toHaveAccessibleName('Bot 2 is thinking');
+      expect(bar).toHaveTextContent('0.0s');
+      expect(bar).not.toHaveTextContent('Still searching');
+    });
+
+    it('starts at zero on a new phase for the same AI', () => {
+      const { refresh } = thinkingGame();
+      refresh({ currentPhase: 'capture' });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+    });
+
+    it('starts at zero after a recorded action even when the same seat and phase continue', () => {
+      const { refresh } = thinkingGame();
+      refresh({
+        moveHistory: [
+          {
+            id: 'm1',
+            type: 'move_stack',
+            player: 1,
+            from: { x: 0, y: 0 },
+            to: { x: 0, y: 1 },
+            timestamp: new Date(),
+            thinkTime: 5000,
+            moveNumber: 1,
+          },
+        ],
+      });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+    });
+
+    it('continues through a refresh including player clock updates', () => {
+      const { game, refresh } = thinkingGame();
+      refresh({
+        players: game.players.map((p) => ({ ...p, timeRemaining: p.timeRemaining - 1000 })),
+      });
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('6.0s');
+    });
+
+    it('restarts after a fallback offer closes even if no move has been played', () => {
+      const { refresh } = thinkingGame();
+      mockFallback = {
+        offerId: 'offer',
+        playerNumber: 1,
+        aiTier: 4,
+        reason: 'timeout',
+        hostId: 'user-1',
+      };
+      refresh({});
+      expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
+      mockFallback = null;
+      refresh({});
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+    });
+
+    it.each(['human', 'local', 'choice'])(
+      'hides elapsed service time for a %s decision',
+      (kind) => {
+        const { game, refresh } = thinkingGame();
+        if (kind === 'choice') {
+          mockPendingChoice = {
+            id: 'capdir-1',
+            gameId: game.id,
+            playerNumber: 1,
+            type: 'capture_direction',
+            prompt: 'Select capture direction',
+            options: [],
+          };
+        }
+        refresh({
+          players: game.players.map((player) => {
+            if (kind === 'local')
+              return { ...player, aiProfile: { mode: 'local_heuristic', difficulty: 4 } };
+            if (kind === 'human') return { ...player, type: 'human' };
+            return player;
+          }),
+        });
+        expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
+      }
+    );
+  });
+
   it('submits a backend move when clicking source then target with a matching valid move', () => {
     const source: Position = { x: 0, y: 0 };
     const target: Position = { x: 0, y: 1 };
