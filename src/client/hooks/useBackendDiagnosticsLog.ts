@@ -111,6 +111,8 @@ export function useBackendDiagnosticsLog(
   decisionPhaseTimeoutWarning: DecisionPhaseTimeoutWarningPayload | null,
   victoryState: GameResult | null
 ): BackendDiagnosticsState {
+  const roomId = gameState?.id;
+  const [logRoom, setLogRoom] = useState(roomId);
   const [eventLog, setEventLog] = useState<string[]>([]);
   const [showSystemEventsInLog, setShowSystemEventsInLog] = useState(true);
 
@@ -122,6 +124,24 @@ export function useBackendDiagnosticsLog(
   const lastTimeoutWarningKeyRef = useRef<string | null>(null);
   const lastWeirdStateTypeRef = useRef<string | null>(null);
   const forcedElimContextRef = useRef<ForcedElimContext | null>(null);
+
+  // The same host can display a rematch. Reset before collecting its first
+  // events, keeping the prior room identity through a temporary loading gap.
+  useEffect(() => {
+    if (!roomId || roomId === logRoom) return;
+    setLogRoom(roomId);
+    if (!logRoom) return;
+
+    setEventLog([]);
+    lastPhaseRef.current = null;
+    lastCurrentPlayerRef.current = null;
+    lastChoiceIdRef.current = null;
+    lastAutoResolvedKeyRef.current = null;
+    lastConnectionStatusRef.current = null;
+    lastTimeoutWarningKeyRef.current = null;
+    lastWeirdStateTypeRef.current = null;
+    forcedElimContextRef.current = null;
+  }, [roomId, logRoom]);
 
   // Phase / current player / choice transitions
   useEffect(() => {
@@ -181,11 +201,11 @@ export function useBackendDiagnosticsLog(
     const label = describeDecisionAutoResolved(decisionAutoResolved);
 
     setEventLog((prev) => [label, ...prev].slice(0, 50));
-  }, [decisionAutoResolved]);
+  }, [decisionAutoResolved, roomId]);
 
   // Decision-phase timeout warning events
   useEffect(() => {
-    if (!decisionPhaseTimeoutWarning) {
+    if (!decisionPhaseTimeoutWarning || decisionPhaseTimeoutWarning.data.gameId !== roomId) {
       return;
     }
 
@@ -210,7 +230,7 @@ export function useBackendDiagnosticsLog(
     const label = `Decision timeout warning: P${playerNumber} in ${phase}${timing}`;
 
     setEventLog((prev) => [label, ...prev].slice(0, 50));
-  }, [decisionPhaseTimeoutWarning]);
+  }, [decisionPhaseTimeoutWarning, roomId]);
 
   // Connection status changes
   useEffect(() => {
@@ -230,7 +250,7 @@ export function useBackendDiagnosticsLog(
 
     setEventLog((prev) => [label, ...prev].slice(0, 50));
     lastConnectionStatusRef.current = connectionStatus;
-  }, [connectionStatus]);
+  }, [connectionStatus, roomId]);
 
   // Weird-state (ANM / forced elimination / structural stalemate / LPS) diagnostics.
   useEffect(() => {
@@ -326,7 +346,8 @@ export function useBackendDiagnosticsLog(
   }, [gameState, victoryState]);
 
   return {
-    eventLog,
+    // Never render the last room's entries during the first new snapshot.
+    eventLog: logRoom === roomId ? eventLog : [],
     showSystemEventsInLog,
     setShowSystemEventsInLog,
   };

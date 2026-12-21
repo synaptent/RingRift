@@ -322,11 +322,13 @@ function setIsMobile(value: boolean) {
 }
 
 function setBackendHostState(options: {
+  gameId?: string;
   phase?: GamePhase;
   validMoves?: Move[] | null;
   victoryState?: GameResult | null;
 }) {
   mockGameState = createGameState(options.phase ?? 'movement');
+  if (options.gameId) mockGameState.id = options.gameId;
   mockPlayers = mockGameState.players;
   mockCurrentPlayer = mockPlayers.find((p) => p.playerNumber === mockGameState!.currentPlayer);
   mockValidMoves = options.validMoves ?? null;
@@ -849,6 +851,54 @@ describe('BackendGameHost (React host behaviour)', () => {
     // This ensures the victory reason is clearly communicated to users.
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent(/last player standing/i);
+  });
+
+  describe('room history', () => {
+    it.each([true, false])('starts a new log on rematch (loading gap: %s)', (gap) => {
+      setBackendHostState({ phase: 'movement', validMoves: [] });
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByTestId('game-event-log')).toHaveTextContent('Phase: movement');
+
+      if (gap) {
+        mockGameState = null;
+        mockIsConnecting = true;
+        mockConnectionStatus = 'connecting';
+        rerender(<BackendGameHost gameId="rematch" />);
+      }
+
+      setBackendHostState({ gameId: 'rematch', phase: 'line_processing', validMoves: [] });
+      rerender(<BackendGameHost gameId="rematch" />);
+      const log = screen.getByTestId('game-event-log');
+      expect(log).not.toHaveTextContent('movement');
+      expect(log).toHaveTextContent('Phase: line_processing');
+      expect(log).toHaveTextContent('Current player: P1');
+    });
+
+    it('does not import a late timeout event from the previous room', () => {
+      setBackendHostState({ phase: 'line_processing', validMoves: [] });
+      mockDecisionPhaseTimeoutWarning = {
+        type: 'decision_phase_timeout_warning',
+        data: { gameId: 'old-room', playerNumber: 1, phase: 'line_processing', remainingMs: 5000 },
+        timestamp: '2026-01-01T00:00:00Z',
+      };
+      render(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByTestId('game-event-log')).not.toHaveTextContent(
+        'Decision timeout warning'
+      );
+    });
+
+    it('preserves earlier log entries while reconnecting to the same room', () => {
+      setBackendHostState({ phase: 'movement', validMoves: [] });
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      mockConnectionStatus = 'reconnecting';
+      rerender(<BackendGameHost gameId="game-123" />);
+      setBackendHostState({ phase: 'capture', validMoves: [] });
+      rerender(<BackendGameHost gameId="game-123" />);
+      const log = screen.getByTestId('game-event-log');
+      expect(log).toHaveTextContent('Phase: movement');
+      expect(log).toHaveTextContent('Connection interrupted');
+      expect(log).toHaveTextContent('Phase changed: movement → capture');
+    });
   });
 
   it('logs phase changes for line_processing → chain_capture → territory_processing and updates instructions', () => {
