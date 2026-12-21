@@ -61,10 +61,14 @@ describe('GameHistoryPage', () => {
     consoleError.mockRestore();
   });
 
-  async function downloadBoth() {
+  async function downloadBoth(filenames: string[] = []) {
     const blobs: Blob[] = [];
     const { createObjectURL, revokeObjectURL } = URL;
-    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      filenames.push(this.download);
+    });
     URL.createObjectURL = (blob) => {
       blobs.push(blob as Blob);
       return 'blob:history';
@@ -92,6 +96,67 @@ describe('GameHistoryPage', () => {
       )
     );
   }
+
+  describe('download scope', () => {
+    it('identifies the visible subset by count and page on both downloads', async () => {
+      const rows = Array.from({ length: 20 }, (_, i) => makeGame('first-' + i));
+      getUserGames
+        .mockResolvedValueOnce(reply(rows, 21))
+        .mockResolvedValueOnce(reply([makeGame('last')], 21, 20));
+      renderPage();
+      await screen.findByText('Page 1 of 2');
+      expect(screen.getByText('Downloads include only 20 of 21 games.')).toBeVisible();
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText('Page 2 of 2');
+      expect(screen.getByText('Downloads include only 1 of 21 games.')).toBeVisible();
+      for (const name of ['CSV', 'JSON']) {
+        expect(screen.getByRole('button', { name })).toHaveAccessibleDescription(
+          'Downloads include only 1 of 21 games.'
+        );
+      }
+      const names: string[] = [];
+      const [json, csv] = await downloadBoth(names);
+      expect(names).toEqual([
+        'ringrift-games-partial-page-2.json',
+        'ringrift-games-partial-page-2.csv',
+      ]);
+      expect(JSON.parse(json)).toEqual([expect.objectContaining({ gameId: 'last' })]);
+      expect(csv.split('\n')).toHaveLength(2);
+      expect(getUserGames).toHaveBeenCalledTimes(2);
+    });
+
+    it('marks a filtered page as partial and restores ordinary names after clearing filters', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([makeGame('one'), makeGame('two', { boardType: 'hex8' })])
+      );
+      renderPage();
+      const [board] = await screen.findAllByRole('combobox');
+      fireEvent.change(board, { target: { value: 'hex8' } });
+      const names: string[] = [];
+      await downloadBoth(names);
+      expect(names).toEqual([
+        'ringrift-games-partial-page-1.json',
+        'ringrift-games-partial-page-1.csv',
+      ]);
+      expect(screen.getByText('Downloads include only 1 of 2 games.')).toBeVisible();
+      fireEvent.change(board, { target: { value: 'all' } });
+      expect(screen.queryByText(/Downloads include only/)).toBeNull();
+      expect(screen.getByText('CSV')).not.toHaveAttribute('aria-describedby');
+      await downloadBoth(names);
+      expect(names.slice(2)).toEqual(['ringrift-games.json', 'ringrift-games.csv']);
+      expect(getUserGames).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves names for a complete history', async () => {
+      getUserGames.mockResolvedValueOnce(reply([makeGame('only')]));
+      renderPage();
+      await screen.findByText('JSON');
+      expect(screen.queryByText(/Downloads include only/)).toBeNull();
+      const names: string[] = [];
+      await downloadBoth(names);
+      expect(names).toEqual(['ringrift-games.json', 'ringrift-games.csv']);
+    });
+  });
 
   describe('recoverable history downloads', () => {
     it('exports valid rows with blank dates for unavailable timestamps', async () => {

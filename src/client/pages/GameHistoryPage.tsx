@@ -4,7 +4,7 @@ import {
   isCompletedPage,
   recordedReason,
 } from '../utils/completedGames';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { Link } from 'react-router-dom';
 import { readWithDeadline } from '../utils/replayRead';
 import { useAuth } from '../contexts/AuthContext';
@@ -29,7 +29,12 @@ function downloadFile(content: string, filename: string, mimeType: string) {
   }
 }
 
-function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json') {
+function exportGames(
+  games: GameSummary[],
+  userId: string,
+  format: 'csv' | 'json',
+  filename: string
+) {
   const rows = games.map((g) => ({
     date: historyDate(g.createdAt)?.toISOString() ?? '',
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
@@ -42,7 +47,7 @@ function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json
   }));
 
   if (format === 'json') {
-    downloadFile(JSON.stringify(rows, null, 2), 'ringrift-games.json', 'application/json');
+    downloadFile(JSON.stringify(rows, null, 2), `${filename}.json`, 'application/json');
   } else {
     const headers = Object.keys(rows[0] || {});
     const csv = [
@@ -53,16 +58,29 @@ function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json
           .join(',')
       ),
     ].join('\n');
-    downloadFile(csv, 'ringrift-games.csv', 'text/csv');
+    downloadFile(csv, `${filename}.csv`, 'text/csv');
   }
 }
 
-function HistoryDownloads({ games, userId }: { games: GameSummary[]; userId: string }) {
+function HistoryDownloads({
+  games,
+  userId,
+  total,
+  page,
+}: {
+  games: GameSummary[];
+  userId: string;
+  total: number;
+  page: number;
+}) {
+  const scopeId = useId();
+  const partial = games.length < total;
+  const filename = partial ? `ringrift-games-partial-page-${page}` : 'ringrift-games';
   const [error, setError] = useState<string | null>(null);
 
   function onDownload(format: 'csv' | 'json') {
     try {
-      exportGames(games, userId, format);
+      exportGames(games, userId, format, filename);
       setError(null);
     } catch {
       setError(`Could not start the ${format.toUpperCase()} download. Try again.`);
@@ -74,6 +92,7 @@ function HistoryDownloads({ games, userId }: { games: GameSummary[]; userId: str
       <div className="flex items-center gap-1">
         <button
           type="button"
+          aria-describedby={partial ? scopeId : undefined}
           onClick={() => onDownload('csv')}
           className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
         >
@@ -81,12 +100,18 @@ function HistoryDownloads({ games, userId }: { games: GameSummary[]; userId: str
         </button>
         <button
           type="button"
+          aria-describedby={partial ? scopeId : undefined}
           onClick={() => onDownload('json')}
           className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
         >
           JSON
         </button>
       </div>
+      {partial && (
+        <p id={scopeId} className="mt-1 text-xs text-slate-300">
+          Downloads include only {games.length} of {total} games.
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-1 text-xs text-red-400">
           {error}
@@ -204,11 +229,17 @@ function AccountHistory({ userId }: { userId: string }) {
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 className="text-2xl font-bold text-white">Game History</h1>
         <div className="flex items-center gap-3">
           {!error && filtered.length > 0 && (
-            <HistoryDownloads key={boardFilter + resultFilter} games={filtered} userId={userId} />
+            <HistoryDownloads
+              key={boardFilter + resultFilter}
+              games={filtered}
+              userId={userId}
+              page={currentPage}
+              total={total}
+            />
           )}
           <Link
             to="/profile"
