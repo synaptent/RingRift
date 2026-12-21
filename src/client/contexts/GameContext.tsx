@@ -204,6 +204,14 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
   const [choiceDeadline, setChoiceDeadline] = useState<number | null>(null);
+  // Events and clicks can arrive before the next render. A reissued prompt
+  // has its own object even when the server reuses its choice ID.
+  const liveChoice = useRef<{ choice: PlayerChoice; sending: boolean } | null>(null);
+  const updateChoice = useCallback((choice: PlayerChoice | null) => {
+    liveChoice.current = choice ? { choice, sending: false } : null;
+    setPendingChoice(choice);
+    setChoiceDeadline(choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);
+  }, []);
   const [victoryState, setVictoryState] = useState<GameResult | null>(null);
   const receivedChat = useRef(new Set<string>());
   const legacyMirror = useRef<ChatMessagePersisted | null>(null);
@@ -257,8 +265,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         // Any fresh game_state snapshot is treated as authoritative and
         // clears any previously pending choices/deadlines so the HUD does
         // not display stale decision banners after a reconnect or resync.
-        setPendingChoice(null);
-        setChoiceDeadline(null);
+        updateChoice(null);
         // Each fresh game_state diff summary replaces any prior auto-resolve
         // metadata and clears outstanding timeout warnings.
         setDecisionAutoResolved(data.meta?.diffSummary?.decisionAutoResolved ?? null);
@@ -279,27 +286,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setValidMoves(null);
         setIsConnecting(false);
         setError(null);
-        setPendingChoice(null);
-        setChoiceDeadline(null);
+        updateChoice(null);
         setDecisionAutoResolved(null);
         setDecisionPhaseTimeoutWarning(null);
       },
       onChoiceRequired: (choice: PlayerChoice) => {
         if (!isCurrentGame(choice?.gameId)) return;
-        setPendingChoice(choice);
-        const deadline = choice.timeoutMs ? Date.now() + choice.timeoutMs : null;
-        setChoiceDeadline(deadline);
+        updateChoice(choice);
       },
       onChoiceCanceled: (choiceId: string) => {
-        // Only clear deadline if we're actually clearing the matching pending choice
-        setPendingChoice((current) => {
-          if (current && current.id === choiceId) {
-            // Choice matches - clear it and also clear the deadline
-            setChoiceDeadline(null);
-            return null;
-          }
-          return current;
-        });
+        if (liveChoice.current?.choice.id === choiceId) updateChoice(null);
       },
       onChatMessage: (payload: ChatMessageServerPayload) => {
         const mirror = legacyMirror.current;
@@ -481,7 +477,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, []);
+  }, [updateChoice]);
 
   const disconnect = useCallback(() => {
     requestedGame.current = null;
@@ -493,8 +489,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setValidMoves(null);
     setIsConnecting(false);
     setError(null);
-    setPendingChoice(null);
-    setChoiceDeadline(null);
+    updateChoice(null);
     setVictoryState(null);
     receivedChat.current.clear();
     legacyMirror.current = null;
@@ -509,7 +504,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setRematchLastStatus(null);
     setEvaluationHistory([]);
     setDisconnectedOpponents([]);
-  }, []);
+  }, [updateChoice]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
@@ -580,11 +575,26 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      connection.respondToChoice(choice, selectedOption);
-      setPendingChoice(null);
-      setChoiceDeadline(null);
+      const current = liveChoice.current;
+      if (
+        !current ||
+        current.choice !== choice ||
+        current.sending ||
+        choice.gameId !== gameId ||
+        requestedGame.current?.gameId !== gameId
+      )
+        return;
+
+      current.sending = true;
+      try {
+        connection.respondToChoice(choice, selectedOption);
+      } finally {
+        current.sending = false;
+      }
+      // A synchronous replacement belongs to the next decision.
+      if (liveChoice.current === current) updateChoice(null);
     },
-    [gameId]
+    [gameId, updateChoice]
   );
 
   const submitMove = useCallback(

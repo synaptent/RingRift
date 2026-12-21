@@ -786,6 +786,125 @@ describe('GameContext', () => {
     });
   });
 
+  describe('reply lifecycle', () => {
+    const offer: PlayerChoice = {
+      gameId: 'a',
+      id: 'pick',
+      type: 'line_order',
+      playerNumber: 1,
+      prompt: 'Choose line',
+      options: [],
+      timeoutMs: 5000,
+    };
+    const selected = { moveId: 'line-1' };
+    const board = (gameId: string) =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp: '2026-01-01T00:00:00Z',
+        data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+      });
+
+    async function openPrompt() {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => {
+        board('a');
+        capturedHandlers?.onChoiceRequired(offer);
+      });
+      const reply = result.current.respondToChoice;
+      return { result, reply };
+    }
+
+    it.each(['pick', 'replacement'])('keeps a reissued prompt with ID %s', async (id) => {
+      const { result, reply } = await openPrompt();
+      const next = { ...offer, id, timeoutMs: 2500 };
+      act(() => capturedHandlers?.onChoiceRequired(next));
+      const deadline = result.current.choiceDeadline;
+      act(() => reply(offer, selected));
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(result.current.pendingChoice).toBe(next);
+      expect(result.current.choiceDeadline).toBe(deadline);
+      act(() => result.current.respondToChoice(next, selected));
+      expect(mockRespondToChoice).toHaveBeenCalledWith(next, selected);
+      expect(result.current.pendingChoice).toBeNull();
+      expect(result.current.choiceDeadline).toBeNull();
+    });
+
+    it('submits once for rapid duplicate selections before React renders', async () => {
+      const { result, reply } = await openPrompt();
+      act(() => {
+        reply(offer, selected);
+        reply(offer, selected);
+      });
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+      expect(result.current.pendingChoice).toBeNull();
+    });
+
+    it('does not send an old selection to the new room even with a reused ID', async () => {
+      const { result, reply } = await openPrompt();
+      await act(async () => result.current.connectToGame('b'));
+      const next = { ...offer, gameId: 'b' };
+      act(() => {
+        board('b');
+        capturedHandlers?.onChoiceRequired(next);
+        reply(offer, selected);
+      });
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(result.current.pendingChoice).toBe(next);
+      expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+    });
+
+    it('preserves a new prompt delivered during a submission', async () => {
+      const { result, reply } = await openPrompt();
+      const next = { ...offer, id: 'next' };
+      mockRespondToChoice.mockImplementationOnce(() => capturedHandlers?.onChoiceRequired(next));
+      act(() => reply(offer, selected));
+      expect(result.current.pendingChoice).toBe(next);
+      expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+    });
+
+    it.each(['cancel', 'snapshot', 'game over', 'leave'])(
+      'drops a reply after %s',
+      async (event) => {
+        const { result, reply } = await openPrompt();
+        act(() => {
+          if (event === 'cancel') capturedHandlers?.onChoiceCanceled(offer.id);
+          if (event === 'snapshot') board('a');
+          if (event === 'leave') result.current.disconnect();
+          if (event === 'game over')
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp: '2026-01-01T00:00:00Z',
+              data: {
+                gameId: 'a',
+                gameState: createMockGameState({ id: 'a' }),
+                gameResult: {
+                  reason: 'draw',
+                  finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+                },
+              },
+            });
+          reply(offer, selected);
+        });
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+      }
+    );
+
+    it('keeps the offer usable after a synchronous send failure', async () => {
+      const { result, reply } = await openPrompt();
+      mockRespondToChoice.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+      expect(() => reply(offer, selected)).toThrow('send failed');
+      expect(result.current.pendingChoice).toBe(offer);
+      act(() => reply(offer, selected));
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(2);
+      expect(result.current.pendingChoice).toBeNull();
+    });
+  });
+
   describe('WebSocket connection', () => {
     it('should connect to correct WebSocket URL', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
