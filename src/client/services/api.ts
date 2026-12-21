@@ -600,8 +600,10 @@ export const userApi = {
     return response.data.data as LeaderboardResponse;
   },
 
-  async getStats(): Promise<UserStatsResponse> {
-    const response = await api.get('/users/stats');
+  async getStats(signal?: AbortSignal): Promise<UserStatsResponse> {
+    const response = signal
+      ? await api.get('/users/stats', { signal })
+      : await api.get('/users/stats');
     return response.data.data as UserStatsResponse;
   },
 

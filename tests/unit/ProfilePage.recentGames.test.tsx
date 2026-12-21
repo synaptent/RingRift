@@ -83,6 +83,91 @@ describe('profile account lifetime', () => {
     (userApi.getStats as jest.Mock).mockResolvedValue({ stats: { ratingHistory: [] } });
   });
 
+  describe('profile read boundaries', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const statsSignal = () => (userApi.getStats as jest.Mock).mock.calls[0][0] as AbortSignal;
+    const gamesSignal = () =>
+      (gameApi.getUserGames as jest.Mock).mock.calls[0][1].signal as AbortSignal;
+    const advance = async (ms: number) => act(async () => jest.advanceTimersByTimeAsync(ms));
+
+    it.each(['ratings', 'games', 'both'])('renders the profile when %s stall', async (stalled) => {
+      if (stalled !== 'games') delay(userApi.getStats as jest.Mock);
+      if (stalled !== 'ratings') delay(gameApi.getUserGames as jest.Mock);
+      render(page());
+      await advance(15_000);
+      expect(screen.getByRole('heading', { name: 'TestUser' })).toBeInTheDocument();
+      expect(screen.queryAllByText('Could not load games')).toHaveLength(
+        stalled === 'ratings' ? 0 : 3
+      );
+      expect(screen.queryByText('No games played yet')).not.toBeInTheDocument();
+      expect(screen.queryAllByText('View Game')).toHaveLength(stalled === 'ratings' ? 1 : 0);
+      expect(
+        screen.getByText(
+          stalled === 'games' ? 'No rating history yet' : 'Could not load rating history'
+        )
+      ).toBeInTheDocument();
+      expect(statsSignal().aborted).toBe(stalled !== 'games');
+      expect(gamesSignal().aborted).toBe(stalled !== 'ratings');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('does not turn late optional results into games or overwrite a draft', async () => {
+      let finish!: () => void;
+      (gameApi.getUserGames as jest.Mock).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ games: [createMockGame()] });
+        })
+      );
+      render(page());
+      await advance(15_000);
+      fireEvent.click(screen.getByText('Edit Profile'));
+      fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Draft' } });
+      await act(async () => finish());
+      expect(screen.getByLabelText('Username')).toHaveValue('Draft');
+      expect(screen.queryByText('View Game')).not.toBeInTheDocument();
+    });
+
+    it('cancels both reads on account replacement and unmount', async () => {
+      for (const method of [userApi.getStats, gameApi.getUserGames]) {
+        delay(method as jest.Mock);
+        delay(method as jest.Mock);
+      }
+      const view = render(page());
+      setAccount(second);
+      view.rerender(page());
+      expect(statsSignal()?.aborted).toBe(true);
+      expect(gamesSignal()?.aborted).toBe(true);
+      view.unmount();
+      expect((userApi.getStats as jest.Mock).mock.calls[1][0].aborted).toBe(true);
+      expect((gameApi.getUserGames as jest.Mock).mock.calls[1][1].signal.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('keeps the required profile unavailable and cancels both reads on profile failure', async () => {
+      delay(userApi.getStats as jest.Mock);
+      delay(gameApi.getUserGames as jest.Mock);
+      const required = delay(authApi.getProfile as jest.Mock);
+      const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        render(page());
+        await act(async () => required.reject(new Error('unavailable')));
+        expect(screen.getByText('Failed to load profile data')).toBeInTheDocument();
+        expect(screen.queryByText('TestUser')).not.toBeInTheDocument();
+        expect(statsSignal()?.aborted).toBe(true);
+        expect(gamesSignal()?.aborted).toBe(true);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        errors.mockRestore();
+      }
+    });
+  });
+
   it.each(['success', 'failure'])(
     'ignores late profile %s after switching accounts',
     async (outcome) => {
@@ -215,6 +300,7 @@ describe('ProfilePage recent games reason labels', () => {
       expect(gameApi.getUserGames).toHaveBeenCalledWith(user.id, {
         limit: 100,
         status: 'completed',
+        signal: expect.any(AbortSignal),
       });
       expect(gameApi.getGames).not.toHaveBeenCalled();
 

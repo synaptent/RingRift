@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { readWithDeadline } from '../utils/replayRead';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   authApi,
@@ -80,12 +81,22 @@ function AccountProfile({ userId }: { userId: string }) {
 
   useEffect(() => {
     let current = true;
+    const ratings = new AbortController();
+    const games = new AbortController();
+    const cancelOptionalReads = () => {
+      ratings.abort();
+      games.abort();
+    };
     async function fetchProfileData() {
       try {
         const [userData, statsData, userGamesData] = await Promise.all([
           authApi.getProfile(),
-          userApi.getStats().catch(() => null),
-          gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => null),
+          readWithDeadline(ratings, 'Ratings request timed out.', (signal) =>
+            userApi.getStats(signal)
+          ).catch(() => null),
+          readWithDeadline(games, 'Recent games request timed out.', (signal) =>
+            gameApi.getUserGames(userId, { limit: 100, status: 'completed', signal })
+          ).catch(() => null),
         ]);
         if (!current) return;
         if (userData.id !== userId) {
@@ -135,6 +146,7 @@ function AccountProfile({ userId }: { userId: string }) {
         setEditForm({ username: userData.username ?? '' });
       } catch (err) {
         if (!current) return;
+        cancelOptionalReads();
         console.error('Failed to fetch profile:', err);
         setError('Failed to load profile data');
       } finally {
@@ -144,6 +156,7 @@ function AccountProfile({ userId }: { userId: string }) {
     void fetchProfileData();
     return () => {
       current = false;
+      cancelOptionalReads();
     };
   }, [userId]);
 

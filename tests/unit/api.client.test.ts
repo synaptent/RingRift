@@ -873,6 +873,16 @@ describe('API Client', () => {
   // USER API TESTS
   // =========================================================================
   describe('userApi', () => {
+    it('profile read boundaries forward the stats cancellation signal', async () => {
+      const { signal } = new AbortController();
+      const stats = { stats: { ratingHistory: [] } };
+      mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: stats } });
+      expect(await userApi.getStats(signal)).toEqual(stats);
+      const [url, config] = mockAxiosInstance.get.mock.calls[0];
+      expect(url).toBe('/users/stats');
+      expect(config?.signal === signal).toBe(true);
+    });
+
     describe('getLeaderboard', () => {
       it('should fetch the leaderboard with limit and offset', async () => {
         const topUsers = ['top1', 'top2', 'top3'].map((username, i) => ({
