@@ -23,6 +23,7 @@ import {
   addCollapsedSpace,
 } from '../utils/fixtures';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { validateMoveWithFSM } from '../../src/shared/engine/fsm/FSMAdapter';
 import { BOARD_CONFIGS } from '../../src/shared/types/game';
 import type { GameState, GamePhase } from '../../src/shared/types/game';
 
@@ -793,6 +794,55 @@ describe('isANMState – chain_capture continuations and the legacy territory al
       moveHistory: [territoryMove('choose_territory_option')],
     });
     expect(isANMState(state)).toBe(false);
+  });
+
+  it('territory: strict validation accepts the offered payment and refuses no_territory_action', () => {
+    const state = buildLiveState({
+      phase: 'territory_processing',
+      p1Stack: [5, 5],
+      p2Stack: [0, 7],
+      collapsedForP1: [0, 0],
+      moveHistory: [territoryMove('process_territory_region')],
+    });
+    const offered = getValidMoves(state);
+    const payment = offered.find((m) => m.type === 'eliminate_rings_from_stack');
+    if (!payment) throw new Error('expected an offered eliminate_rings_from_stack payment');
+    expect(validateMoveWithFSM(state, payment).valid).toBe(true);
+    const skip = { ...payment, type: 'no_territory_action' } as GameState['moveHistory'][number];
+    expect(validateMoveWithFSM(state, skip).valid).toBe(false);
+  });
+
+  it('chain_capture with chainCapturePosition unset falls back to the last landing', () => {
+    const landing = {
+      id: 'm-cap',
+      type: 'continue_capture_segment',
+      player: 1,
+      from: pos(3, 1),
+      captureTarget: pos(3, 2),
+      to: pos(3, 3),
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as unknown as GameState['moveHistory'][number];
+    const withContinuation = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [3, 5],
+      moveHistory: [landing],
+    });
+    expect(withContinuation.chainCapturePosition).toBeUndefined();
+    expect(getValidMoves(withContinuation).length).toBeGreaterThan(0);
+    expect(isANMState(withContinuation)).toBe(false);
+
+    const without = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [0, 7],
+      moveHistory: [landing],
+    });
+    expect(without.chainCapturePosition).toBeUndefined();
+    expect(getValidMoves(without)).toHaveLength(0);
+    expect(isANMState(without)).toBe(true);
   });
 });
 
