@@ -14,6 +14,15 @@ import {
 import { hasGlobalPlacementAction } from '../../src/shared/engine/globalActions';
 import { isValidPosition } from '../../src/shared/engine/validators/utils';
 import { BOARD_CONFIGS } from '../../src/shared/types/game';
+import {
+  addCollapsedSpace,
+  addMarker,
+  addStack,
+  createTestBoard,
+  createTestGameState,
+  createTestPlayer,
+  pos,
+} from '../utils/fixtures';
 import type { BoardType, GameState, Position } from '../../src/shared/types/game';
 
 const FULL = process.env.PLACEMENT_EQUIV_FULL === '1';
@@ -215,5 +224,62 @@ describe('isValidPosition with RINGRIFT_DEBUG_VALIDATION on and off', () => {
     } finally {
       spies.forEach((s) => s.mockRestore());
     }
+  });
+});
+
+// Branches the 12 recorded games never reach (found by mutation: each case below fails if the
+// stack-cell cap, the final "no legal cell" answer or the own-colour cap is changed).
+describe('hasAnyPlacementOption hand-built edge states', () => {
+  function collapseAllExcept(board: ReturnType<typeof createTestBoard>, keep: string[]): void {
+    for (let x = 0; x < 8; x++)
+      for (let y = 0; y < 8; y++)
+        if (!keep.includes(`${x},${y}`)) addCollapsedSpace(board, pos(x, y), 2);
+  }
+  function answers(state: GameState, player: number): [boolean, boolean, boolean] {
+    return [
+      hasAnyPlacementOption(state, player),
+      enumeratePlacementOptions(state, player).length > 0,
+      hasGlobalPlacementAction(state, player),
+    ];
+  }
+
+  it('only an own stack cell is placeable: true', () => {
+    const board = createTestBoard('square8');
+    collapseAllExcept(board, ['0,0', '1,0', '2,0']);
+    addStack(board, pos(0, 0), 1, 1);
+    addMarker(board, pos(1, 0), 2);
+    addMarker(board, pos(2, 0), 2);
+    const state = createTestGameState({
+      board,
+      players: [createTestPlayer(1, { ringsInHand: 5 }), createTestPlayer(2, { ringsInHand: 5 })],
+      currentPlayer: 1,
+      currentPhase: 'ring_placement',
+    });
+    expect(answers(state, 1)).toEqual([true, true, true]);
+  });
+
+  it('rings in hand and under the cap but no legal cell: false', () => {
+    const board = createTestBoard('square8');
+    collapseAllExcept(board, ['0,0']);
+    const state = createTestGameState({
+      board,
+      players: [createTestPlayer(1, { ringsInHand: 18 }), createTestPlayer(2, { ringsInHand: 18 })],
+      currentPlayer: 1,
+      currentPhase: 'ring_placement',
+    });
+    expect(answers(state, 1)).toEqual([false, false, false]);
+  });
+
+  it('own-colour cap reached while a ring remains in hand: false', () => {
+    const board = createTestBoard('square8');
+    addStack(board, pos(3, 3), 1, 1);
+    const state = createTestGameState({
+      board,
+      players: [createTestPlayer(1, { ringsInHand: 1 }), createTestPlayer(2, { ringsInHand: 1 })],
+      currentPlayer: 1,
+      currentPhase: 'ring_placement',
+      rulesOptions: { ringsPerPlayer: 1 },
+    });
+    expect(answers(state, 1)).toEqual([false, false, false]);
   });
 });
