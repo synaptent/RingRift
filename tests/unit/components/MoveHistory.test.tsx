@@ -165,6 +165,37 @@ describe('MoveHistory', () => {
     });
   });
 
+  describe('positionless history', () => {
+    it.each([
+      ['no_placement_action', 'No placement action'],
+      ['no_movement_action', 'No movement action'],
+      ['no_line_action', 'No line action'],
+      ['no_territory_action', 'No territory action'],
+      ['skip_placement', 'Pass'],
+      ['skip_capture', 'End Capture'],
+      ['skip_recovery', 'Skip Recovery'],
+      ['skip_territory_processing', 'Skip Territory'],
+      ['swap_sides', 'Swap Sides'],
+    ] as const)('explains %s without an invented square', (type, label) => {
+      const move = createTestMove(0, type, 2, { from: { x: 1, y: 1 }, to: { x: 0, y: 0 } });
+      render(<MoveHistory moves={[move]} boardType="square8" />);
+      const row = screen.getByRole('button');
+      expect(row).not.toHaveTextContent(/a1|b2|→/i);
+      expect(row).toHaveTextContent(label);
+      expect(row).toHaveAttribute('title', 'Move 1: P2: ' + label);
+    });
+
+    it.each(['place_ring', 'forced_elimination', 'recovery_slide'] as const)(
+      'keeps the selected square for %s',
+      (type) => {
+        render(<MoveHistory moves={[createTestMove(0, type, 1)]} boardType="square8" />);
+        const row = screen.getByRole('button');
+        expect(row).toHaveTextContent(/a1/i);
+        expect(row.title).toContain('a1');
+      }
+    );
+  });
+
   describe('player colors', () => {
     it('should display player 1 indicator', () => {
       const moves = [createTestMove(0, 'place_ring', 1)];

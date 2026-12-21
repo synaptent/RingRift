@@ -1,4 +1,5 @@
 import { useRef, useEffect } from 'react';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { formatMove, formatPosition, MoveNotationOptions } from '../../shared/engine/notation';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import type { Move, BoardType, GameHistoryEntry } from '../../shared/types/game';
@@ -125,12 +126,6 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
       }
       return `${typeSymbol}${formatPosition(move.to, options)}`;
     }
-    case 'swap_sides':
-      return `${typeSymbol} Swap`;
-    case 'skip_placement':
-      return `${typeSymbol} Pass`;
-    case 'skip_recovery':
-      return `${typeSymbol} Skip`;
     case 'recovery_slide': {
       // Recovery: ↻ a3→b3 or ↻ a3→b3 (min) for Option 2
       if (move.from) {
@@ -174,7 +169,11 @@ function MoveItem({
 }: MoveItemProps) {
   // Merge explicit notation options with boardType fallback
   const notationOptions: MoveNotationOptions = explicitOptions ?? { boardType };
-  const notation = formatMoveCompact(move, notationOptions);
+  const action = positionlessMoveLabel(move.type);
+  const notation = action
+    ? `${getMoveTypeSymbol(move)} ${action}`
+    : formatMoveCompact(move, notationOptions);
+  const description = action ? `P${move.player}: ${action}` : formatMove(move, notationOptions);
 
   // Get player indicator color class
   const playerColorClass = (() => {
@@ -207,7 +206,7 @@ function MoveItem({
       onClick={() => onClick?.(index)}
       disabled={!onClick}
       aria-current={isCurrentMove ? 'true' : undefined}
-      title={`Move ${index + 1}: ${formatMove(move, notationOptions)}`}
+      title={`Move ${index + 1}: ${description}`}
     >
       {/* Move number */}
       <span className="text-slate-500 w-5 text-right">{index + 1}.</span>
