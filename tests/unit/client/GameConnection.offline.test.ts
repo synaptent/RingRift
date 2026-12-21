@@ -67,6 +67,24 @@ describe('offline actions', () => {
 
   it.each([
     {
+      label: 'rematch request',
+      send: () => connection.requestRematch(),
+      event: 'rematch_request',
+      expected: { gameId: 'room' },
+    },
+    {
+      label: 'rematch acceptance',
+      send: () => connection.respondToRematch('r1', true),
+      event: 'rematch_respond',
+      expected: { requestId: 'r1', accept: true },
+    },
+    {
+      label: 'rematch decline',
+      send: () => connection.respondToRematch('r1', false),
+      event: 'rematch_respond',
+      expected: { requestId: 'r1', accept: false },
+    },
+    {
       label: 'move',
       send: () => connection.submitMove(move),
       event: 'player_move',

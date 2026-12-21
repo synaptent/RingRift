@@ -307,7 +307,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   requestRematch(): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('requestRematch called without active socket/game');
       return;
     }
@@ -320,7 +320,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   respondToRematch(requestId: string, accept: boolean): void {
-    if (!this.socket) {
+    if (!this.socket?.connected) {
       console.warn('respondToRematch called without active socket');
       return;
     }
