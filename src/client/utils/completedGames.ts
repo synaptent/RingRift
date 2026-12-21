@@ -41,6 +41,13 @@ export function isCompletedPage(data: UserGamesResponse, limit: number, offset =
   );
 }
 
+// Hosted games store game_completed in the draw category, even when a
+// tiebreak selected a winner. Keep the detailed reason for display.
+export function recordedReason(game: GameSummary) {
+  if (game.outcome === 'draw' && game.resultReason === 'game_completed') return game.resultReason;
+  return game.outcome || game.resultReason || null;
+}
+
 export function historyResult(game: GameSummary, userId: string) {
   if (game.winnerId === userId) return 'Win';
   return game.winnerId || game.winnerSeat != null ? 'Loss' : 'Draw';

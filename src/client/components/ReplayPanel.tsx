@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { recordedReason } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
@@ -83,13 +84,6 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
     source: summary.source ?? null,
     // v2 fields (time control, detailed players) are omitted for backend summaries
   };
-}
-
-// Hosted games store game_completed in the draw category, even when a
-// tiebreak selected a winner. Preserve the detailed reason for the list.
-function recordedReason(game: GameSummary) {
-  if (game.outcome === 'draw' && game.resultReason === 'game_completed') return game.resultReason;
-  return game.outcome ?? game.resultReason ?? null;
 }
 
 function replayResultLabel(record: GameRecord, result: GameHistoryResponse['result']): string {

@@ -259,6 +259,59 @@ describe('GameHistoryPage', () => {
       expect(screen.queryByText('No completed games yet')).not.toBeInTheDocument();
     });
 
+    describe('recorded history ending', () => {
+      it.each([
+        ['Victory', 'Win', 'user-1', 1],
+        ['Defeat', 'Loss', null, 2],
+        ['Draw', 'Draw', null, null],
+      ] as const)(
+        'shows a stalemate alongside %s and preserves the stored category',
+        async (label, result, winnerId, winnerSeat) => {
+          getUserGames.mockResolvedValueOnce(
+            reply([
+              makeGame('finished', {
+                winnerId,
+                winnerSeat,
+                outcome: 'draw',
+                resultReason: 'game_completed',
+              }),
+            ])
+          );
+          renderPage();
+          await screen.findByText('42 moves');
+          expect(screen.getByText('Structural Stalemate')).toBeVisible();
+          expect(screen.getByText(label)).toBeVisible();
+          if (winnerSeat) expect(screen.queryByText('Draw')).toBeNull();
+          const [json, csv] = await downloadBoth();
+          expect(JSON.parse(json)).toEqual([
+            expect.objectContaining({ gameId: 'finished', result, outcome: 'draw' }),
+          ]);
+          expect(csv).toContain(`"${result}","draw"`);
+          fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
+          expect(!!screen.queryByText('Structural Stalemate')).toBe(winnerSeat == null);
+        }
+      );
+
+      it('shows a plain draw once and never invents a stalemate', async () => {
+        getUserGames.mockResolvedValueOnce(
+          reply([
+            makeGame('plain', { winnerId: null, outcome: 'draw', resultReason: 'draw' }),
+            makeGame('legacy', { winnerSeat: 1, outcome: 'draw' }),
+          ])
+        );
+        renderPage();
+        await screen.findByText('Victory');
+        expect(screen.getByText('Draw')).toBeVisible();
+        expect(screen.queryByText('Structural Stalemate')).toBeNull();
+        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
+        const [json, csv] = await downloadBoth();
+        expect(JSON.parse(json)).toEqual([
+          expect.objectContaining({ gameId: 'plain', result: 'Draw', outcome: 'draw' }),
+        ]);
+        expect(csv).toContain('"Draw","draw"');
+      });
+    });
+
     it('keeps a loss to an AI separate from a draw in rows, filters and downloads', async () => {
       getUserGames.mockResolvedValueOnce(
         reply([

@@ -1,4 +1,9 @@
-import { historyDate, historyResult, isCompletedPage } from '../utils/completedGames';
+import {
+  historyDate,
+  historyResult,
+  isCompletedPage,
+  recordedReason,
+} from '../utils/completedGames';
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { readWithDeadline } from '../utils/replayRead';
@@ -280,12 +285,14 @@ function AccountHistory({ userId }: { userId: string }) {
               const result = historyResult(game, userId);
               const isWin = result === 'Win';
               const isDraw = result === 'Draw';
-              const reason = game.outcome || game.resultReason;
-              const reasonLabel = reason
-                ? isVictoryReason(reason)
-                  ? formatVictoryReason(reason)
-                  : reason
-                : null;
+              const reason = recordedReason(game);
+              // Draw is already a result, never an explanation for a win or loss.
+              const reasonLabel =
+                reason && reason !== 'draw'
+                  ? isVictoryReason(reason)
+                    ? formatVictoryReason(reason)
+                    : reason
+                  : null;
 
               return (
                 <div
