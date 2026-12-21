@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import '@testing-library/jest-dom';
+import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom';
 import { WaitingRoom } from '../../src/client/components/backend/WaitingRoom';
 import { gameApi } from '../../src/client/services/api';
 import type { Game, Player } from '../../src/shared/types/game';
@@ -73,4 +74,109 @@ it('a failed waiting-room departure never retries as an active resignation', asy
   await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
   expect(leave.mock.calls).toEqual([['room', 'waiting']]);
   expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+});
+
+describe('waiting room departure', () => {
+  function Location() {
+    return (
+      <p data-testid="location">
+        {useNavigationType()} {useLocation().pathname}
+      </p>
+    );
+  }
+
+  function session(gameId: string | null = 'room', userId = 'A', keyed = true) {
+    return (
+      <MemoryRouter initialEntries={['/game/room']}>
+        <Location />
+        {gameId && (
+          <WaitingRoom
+            key={keyed ? gameId : undefined}
+            gameId={gameId}
+            boardLabel="Small Hex"
+            players={[host, guest]}
+            userId={userId}
+          />
+        )}
+      </MemoryRouter>
+    );
+  }
+
+  async function begin(keyed = true) {
+    get.mockImplementation(async (id) => ({ ...details, id }));
+    let finish!: () => void;
+    let fail!: () => void;
+    leave.mockReturnValueOnce(
+      new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        fail = () => reject(new Error('Earlier departure failed'));
+      })
+    );
+    const { rerender } = render(session('room', 'A', keyed));
+    await screen.findByText(/2 of 3 seats filled/);
+    fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+    expect(screen.getByRole('button', { name: 'Leaving…' })).toBeDisabled();
+    expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+    return { rerender, finish, fail };
+  }
+
+  it.each(['finish', 'fail'] as const)(
+    'ignores a late %s after leaving the screen',
+    async (result) => {
+      const pending = await begin();
+      pending.rerender(session(null));
+      await act(async () => pending[result]());
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+      expect(screen.queryByRole('alert')).toBeNull();
+    }
+  );
+
+  it.each([true, false])(
+    'does not redirect another room after success (keyed %j)',
+    async (keyed) => {
+      const pending = await begin(keyed);
+      pending.rerender(session('next', 'A', keyed));
+      await act(async () => pending.finish());
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+      expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+    }
+  );
+
+  it('keeps an earlier room failure out of a replacement room', async () => {
+    const pending = await begin(false);
+    pending.rerender(session('next', 'A', false));
+    await act(async () => pending.fail());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+
+  it('lets a new viewer leave independently while the previous request is pending', async () => {
+    const pending = await begin();
+    pending.rerender(session('room', 'B'));
+    await screen.findByText(/2 of 3 seats filled/);
+    leave.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby'));
+    await act(async () => pending.fail());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(leave.mock.calls).toEqual([
+      ['room', 'waiting'],
+      ['room', 'waiting'],
+    ]);
+  });
+
+  it('ignores a stale success across a return to the original account', async () => {
+    const pending = await begin();
+    pending.rerender(session('room', 'B'));
+    pending.rerender(session());
+    await act(async () => pending.finish());
+    expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+
+  it('still replaces the current history entry after a successful departure', async () => {
+    const pending = await begin();
+    await act(async () => pending.finish());
+    expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
+  });
 });

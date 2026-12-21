@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
 import { gameApi } from '../../services/api';
@@ -13,8 +13,22 @@ type WaitingRoomProps = {
   boardLabel: string;
 };
 
-export function WaitingRoom({ gameId, players, userId, boardLabel }: WaitingRoomProps) {
+export function WaitingRoom(props: WaitingRoomProps) {
+  return <RoomSession key={JSON.stringify([props.gameId, props.userId])} {...props} />;
+}
+
+function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) {
   const navigate = useNavigate();
+  const active = useRef(false);
+
+  // A successful departure may arrive after the player has opened a different room.
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
   const [details, setDetails] = useState<Game>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -65,8 +79,9 @@ export function WaitingRoom({ gameId, players, userId, boardLabel }: WaitingRoom
     setError('');
     try {
       await gameApi.leaveGame(gameId, 'waiting');
-      navigate('/lobby', { replace: true });
+      if (active.current) navigate('/lobby', { replace: true });
     } catch (reason) {
+      if (!active.current) return;
       setError(
         extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
       );
