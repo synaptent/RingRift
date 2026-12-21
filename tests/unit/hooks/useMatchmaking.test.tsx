@@ -168,6 +168,59 @@ describe('useMatchmaking', () => {
     });
   });
 
+  describe('startup failure', () => {
+    it.each(['storage', 'connection', 'subscription', 'send'])(
+      'recovers from a failed %s and waits for an explicit retry',
+      (step) => {
+        const io = jest.requireMock<{ io: jest.Mock }>('socket.io-client').io;
+        const { result } = renderHook(() => useMatchmaking());
+        const fail = () => {
+          throw new Error('private error details');
+        };
+        const storage = jest.spyOn(Storage.prototype, 'getItem');
+        try {
+          if (step === 'storage') storage.mockImplementationOnce(fail);
+          if (step === 'connection') io.mockImplementationOnce(fail);
+          if (step === 'subscription') mockSocket.on.mockImplementationOnce(fail);
+          if (step === 'send') mockSocket.emit.mockImplementationOnce(fail);
+          act(() => {
+            expect(() => result.current.joinQueue(createPreferences())).not.toThrow();
+          });
+        } finally {
+          storage.mockRestore();
+        }
+        expect(result.current).toMatchObject({
+          isConnecting: false,
+          inQueue: false,
+          matchFound: false,
+          matchedGameId: null,
+          searchCriteria: null,
+          queuePosition: null,
+          estimatedWaitTime: null,
+        });
+        expect(result.current.error).toMatch(/try again/i);
+        expect(result.current.error).not.toMatch(/private error details/);
+        expect(io).toHaveBeenCalledTimes(step === 'storage' ? 0 : 1);
+        expect(mockSocket.disconnect).toHaveBeenCalledTimes(
+          step === 'send' || step === 'subscription' ? 1 : 0
+        );
+        if (step === 'send') {
+          act(() => eventHandlers['match-found']({ gameId: 'late' }));
+          expect(mockNavigate).not.toHaveBeenCalled();
+        }
+        mockSocket.emit.mockClear();
+        const retry = createPreferences({ boardType: 'hex8' });
+        act(() => result.current.joinQueue(retry));
+        expect(result.current.isConnecting).toBe(true);
+        expect(result.current.error).toBeNull();
+        expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+        expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:join', { preferences: retry });
+        act(() => eventHandlers['match-found']({ gameId: 'new' }));
+        expect(mockNavigate).toHaveBeenCalledWith('/game/new');
+      }
+    );
+  });
+
   describe('viewer changes', () => {
     it.each(['second', null])('retires an active search before showing it to %s', (viewer) => {
       localStorage.setItem('token', 'first-session');
