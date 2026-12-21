@@ -810,16 +810,27 @@ function TrainingSubmissionSection({
   );
 }
 
-/**
- * Share button that copies a challenge link to clipboard
- */
 function ShareChallengeButton() {
-  const [copied, setCopied] = useState(false);
+  const latest = useRef(0);
+  const [feedback, setFeedback] = useState<{ copied: boolean; url: string } | null>(null);
 
-  const handleShare = useCallback(async () => {
+  useEffect(
+    () => () => {
+      latest.current++;
+    },
+    []
+  );
+  useEffect(() => {
+    if (!feedback?.copied) return;
+    const timer = window.setTimeout(() => setFeedback(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function handleShare() {
     const url = `${window.location.origin}/sandbox?preset=sq8-1h-1ai`;
+    const request = ++latest.current;
+    setFeedback(null);
 
-    // Try Web Share API first (mobile)
     if (navigator.share) {
       try {
         await navigator.share({
@@ -828,25 +839,41 @@ function ShareChallengeButton() {
           url,
         });
         return;
-      } catch {
-        // User cancelled or not supported, fall through to clipboard
+      } catch (error) {
+        // Respect dismissal even when the browser reports it across realms.
+        if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError')
+          return;
+        if (request !== latest.current) return;
       }
     }
 
-    // Clipboard fallback
     try {
       await navigator.clipboard.writeText(url);
+      if (request === latest.current) setFeedback({ copied: true, url });
     } catch {
-      // clipboard API not available (e.g. non-HTTPS context)
+      if (request === latest.current) setFeedback({ copied: false, url });
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }, []);
+  }
 
   return (
-    <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
-      {copied ? 'Link Copied!' : 'Challenge a Friend'}
-    </Button>
+    <>
+      <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
+        {feedback?.copied ? 'Link Copied!' : 'Challenge a Friend'}
+      </Button>
+      {feedback?.copied === false && (
+        <div role="status" className="order-last w-full text-sm text-slate-200">
+          <label>
+            Select and copy this link
+            <input
+              className="w-full min-w-0 rounded bg-slate-900 p-2"
+              value={feedback.url}
+              readOnly
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </label>
+        </div>
+      )}
+    </>
   );
 }
 

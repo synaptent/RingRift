@@ -631,6 +631,146 @@ describe('VictoryModal – weird state teaching link', () => {
   });
 });
 
+describe('postgame challenge sharing', () => {
+  const url = window.location.origin + '/sandbox?preset=sq8-1h-1ai';
+  const share = jest.fn<Promise<void>, [ShareData]>();
+  const write = jest.fn<Promise<void>, [string]>();
+  const originalShare = Object.getOwnPropertyDescriptor(navigator, 'share');
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  function modal() {
+    const players = createPlayers();
+    return render(
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={createGameState(players)}
+        gameResult={createGameResult(undefined, 'draw')}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+      />
+    );
+  }
+  const button = () => screen.getByRole('button', { name: /challenge a friend|link copied/i });
+  async function click() {
+    await act(async () => {
+      fireEvent.click(button());
+    });
+  }
+  function pendingShare() {
+    let fail!: (error: Error) => void;
+    share.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        fail = reject;
+      })
+    );
+    return () => fail(new Error('late'));
+  }
+  beforeEach(() => {
+    jest.useFakeTimers();
+    share.mockReset().mockResolvedValue(undefined);
+    write.mockReset().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: write },
+    });
+  });
+  afterEach(() => {
+    if (originalShare) Object.defineProperty(navigator, 'share', originalShare);
+    else Reflect.deleteProperty(navigator, 'share');
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    jest.useRealTimers();
+  });
+
+  it('prefers native sharing and leaves the clipboard alone on success and cancellation', async () => {
+    modal();
+    await click();
+    expect(share).toHaveBeenCalledWith(expect.objectContaining({ url }));
+    expect(write).not.toHaveBeenCalled();
+    share.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
+    await click();
+    expect(write).not.toHaveBeenCalled();
+    expect(button()).toHaveTextContent('Challenge a Friend');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('shows a new two-second confirmation for each successful fallback', async () => {
+    modal();
+    share.mockRejectedValueOnce(new Error('not supported'));
+    await click();
+    expect(write).toHaveBeenCalledWith(url);
+    expect(button()).toHaveTextContent('Link Copied!');
+    Reflect.deleteProperty(navigator, 'share');
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
+    await click();
+    expect(write).toHaveBeenCalledTimes(2);
+    act(() => {
+      jest.advanceTimersByTime(1999);
+    });
+    expect(button()).toHaveTextContent('Link Copied!');
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(button()).toHaveTextContent('Challenge a Friend');
+  });
+
+  it.each(['unavailable', 'denied'])(
+    'offers manual selection when clipboard access is %s',
+    async (reason) => {
+      modal();
+      Reflect.deleteProperty(navigator, 'share');
+      if (reason === 'unavailable') Reflect.deleteProperty(navigator, 'clipboard');
+      else write.mockRejectedValueOnce(new Error('denied'));
+      await click();
+      expect(button()).toHaveTextContent('Challenge a Friend');
+      const link = screen.getByRole('textbox', { name: /copy this link/i });
+      expect(link).toHaveValue(url);
+      expect(link).toHaveAttribute('readonly');
+      fireEvent.focus(link);
+      expect(link).toHaveProperty('selectionEnd', url.length);
+    }
+  );
+
+  it('never falls back after closing the dialog', async () => {
+    const fail = pendingShare();
+    const view = modal();
+    await click();
+    view.unmount();
+    await act(async () => fail());
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('never falls back after a newer share was cancelled', async () => {
+    const fail = pendingShare();
+    modal();
+    await click();
+    share.mockRejectedValueOnce({ name: 'AbortError' });
+    await click();
+    await act(async () => fail());
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('ignores older clipboard success after a newer manual fallback', async () => {
+    Reflect.deleteProperty(navigator, 'share');
+    let accept!: () => void;
+    write.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      })
+    );
+    modal();
+    await click();
+    write.mockRejectedValueOnce(new Error('denied'));
+    await click();
+    await act(async () => accept());
+    expect(button()).toHaveTextContent('Challenge a Friend');
+    expect(screen.getByRole('textbox')).toHaveValue(url);
+  });
+});
+
 describe('VictoryModal – action buttons', () => {
   it('calls onClose when Close button is clicked', async () => {
     const onClose = jest.fn();
