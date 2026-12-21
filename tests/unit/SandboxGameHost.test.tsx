@@ -6,6 +6,9 @@ import * as announcements from '../../src/client/components/ScreenReaderAnnounce
 import * as persistence from '../../src/client/hooks/useSandboxPersistence';
 import * as sounds from '../../src/client/hooks/useGameSoundEffects';
 import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
+import * as sidebar from '../../src/client/components/sandbox/SandboxGameSidebar';
+import * as picker from '../../src/client/components/ScenarioPickerModal';
+import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
 import { toast } from 'react-hot-toast';
 import { getReplayService } from '../../src/client/services/ReplayService';
@@ -224,6 +227,159 @@ describe('SandboxGameHost', () => {
         remount: () => render(host()),
       };
     }
+
+    describe('pending replay fork', () => {
+      function checkedSignal() {
+        const signal = jest.mocked(checkOpponents).mock.calls.at(-1)?.[4];
+        if (!signal) throw new Error('No opponent check signal');
+        return signal;
+      }
+
+      function delayReadiness() {
+        let resolve!: () => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service'>((done) => {
+            resolve = () => done('service');
+          })
+        );
+        return resolve;
+      }
+
+      function start() {
+        const panel = jest.spyOn(sidebar, 'SandboxGameSidebar').mockReturnValue(null);
+        const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+        const success = jest.spyOn(toast, 'success').mockReturnValue('fork');
+        const position = createTestGameState({ id: 'recording', currentPlayer: 1 });
+        const board = createTestGameState({ id: 'live', currentPlayer: 1 });
+        sandboxValue.isConfigured = true;
+        sandboxValue.sandboxEngine = {
+          getGameState: () => board,
+          getGameEndExplanation: () => null,
+          getVictoryResult: () => null,
+          getValidMoves: () => [],
+          getLpsTrackingState: () => undefined,
+        };
+        const init = sandboxValue.initLocalSandboxEngine;
+        init.mockReturnValue({
+          getGameState: () => board,
+          initFromSerializedState: jest.fn(),
+          configureOpponents: jest.fn(),
+        });
+        const props = () => {
+          const latest = panel.mock.calls.at(-1)?.[0];
+          if (!latest) throw new Error('Missing sandbox sidebar');
+          return latest;
+        };
+        render(
+          <MemoryRouter initialEntries={['/sandbox']}>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        act(() => {
+          props().onReplayStateChange(position);
+          props().onReplayModeChange(true);
+        });
+        const resolve = delayReadiness();
+        act(() => {
+          props().onForkFromReplay(position);
+        });
+        const signal = checkedSignal();
+        expect(signal.aborted).toBe(false);
+        return { props, position, modal, resolve, init, success, signal };
+      }
+
+      it.each(['exit', 'seek', 'replacement'])('ignores late readiness after %s', async (event) => {
+        const { props, position, resolve, init, success, signal } = start();
+        act(() => {
+          if (event === 'exit') {
+            props().onReplayStateChange(null);
+            props().onReplayModeChange(false);
+          } else {
+            props().onReplayStateChange(
+              event === 'seek' ? { ...position, currentPlayer: 2 } : { ...position, id: 'another' }
+            );
+          }
+        });
+        // Even a transport that ignores its abort must not replace the board.
+        await act(async () => {
+          resolve();
+        });
+        expect(init).not.toHaveBeenCalled();
+        expect(success).not.toHaveBeenCalled();
+        expect(signal.aborted).toBe(true);
+        expect(props().isInReplayMode).toBe(event !== 'exit');
+      });
+
+      it('keeps the same position eligible until the check finishes', async () => {
+        const { props, position, resolve, init, success, signal } = start();
+        act(() => {
+          props().onReplayStateChange(position);
+        });
+        await act(async () => {
+          resolve();
+        });
+        expect(signal.aborted).toBe(false);
+        expect(init).toHaveBeenCalledTimes(1);
+        expect(success).toHaveBeenCalledWith('Forked from move 0');
+        expect(props().isInReplayMode).toBe(false);
+      });
+
+      it('keeps the replacement fork cancellable when the first reply arrives late', async () => {
+        const { props, position, resolve, init } = start();
+        const next = { ...position, currentPlayer: 2 };
+        act(() => {
+          props().onReplayStateChange(next);
+        });
+        const finish = delayReadiness();
+        act(() => {
+          props().onForkFromReplay(next);
+        });
+        expect(checkOpponents).toHaveBeenCalledTimes(2);
+        const signal = checkedSignal();
+        await act(async () => {
+          resolve();
+        });
+        expect(signal.aborted).toBe(false);
+        act(() => {
+          props().onReplayModeChange(false);
+        });
+        expect(signal.aborted).toBe(true);
+        await act(async () => {
+          finish();
+        });
+        expect(init).not.toHaveBeenCalled();
+      });
+
+      it('releases the launch for a scenario even while the old check is stuck', async () => {
+        const { props, position, resolve, init, modal } = start();
+        act(() => {
+          props().onReplayStateChange(null);
+          props().onReplayModeChange(false);
+        });
+        await act(async () => {
+          const pickerProps = modal.mock.calls.at(-1)?.[0];
+          if (!pickerProps) throw new Error('Missing scenario picker');
+          pickerProps.onSelectScenario({
+            id: 'scenario',
+            name: 'Practice',
+            description: 'Synthetic',
+            category: 'custom',
+            tags: [],
+            boardType: position.boardType,
+            playerCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            source: 'custom',
+            state: serializeGameState(position),
+          });
+        });
+        expect(checkOpponents).toHaveBeenCalledTimes(2);
+        expect(init).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          resolve();
+        });
+        expect(init).toHaveBeenCalledTimes(1);
+      });
+    });
 
     describe('match timing', () => {
       const original = window.__RINGRIFT_SANDBOX_AI_META__;

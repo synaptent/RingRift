@@ -576,13 +576,25 @@ export const SandboxGameHost: React.FC = () => {
 
   const [launchStage, setLaunchStage] = useState<LaunchStage>(null);
   const launch = useGameLaunch(setLaunchStage);
+  const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
-    (board: GameState['boardType'], count: number, playback = false) =>
+    (
+      board: GameState['boardType'],
+      count: number,
+      { playback = false, fork }: { playback?: boolean; fork?: GameState }
+    ) =>
       launch.run(async (signal) => {
         const levels = scenarioSeats(count, playback).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        return checkOpponents(board, count, levels, false, signal);
+        // Only an admitted fork owns cancellation. An older reply must not
+        // release a new check started after the player moved on.
+        if (fork) pendingFork.current = { position: fork, signal };
+        try {
+          return await checkOpponents(board, count, levels, false, signal);
+        } finally {
+          if (pendingFork.current?.signal === signal) pendingFork.current = null;
+        }
       }),
     [launch, scenarioSeats, config.aiDifficulties]
   );
@@ -690,6 +702,14 @@ export const SandboxGameHost: React.FC = () => {
     onUIStateReset: resetGameUIState,
   });
 
+  // A fork is tied to one snapshot, even when another move has the same game id.
+  useEffect(() => {
+    const fork = pendingFork.current;
+    if (fork && !fork.signal.aborted && (!isInReplayMode || replayState !== fork.position)) {
+      launch.cancel();
+    }
+  }, [launch, isInReplayMode, replayState]);
+
   // AI evaluation state - using extracted evaluation hook
   const {
     evaluationHistory: sandboxEvaluationHistory,
@@ -715,11 +735,9 @@ export const SandboxGameHost: React.FC = () => {
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
-        const mode = await checkScenario(
-          scenario.boardType,
-          scenario.playerCount,
-          Boolean(scenario.selfPlayMeta)
-        );
+        const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
+          playback: Boolean(scenario.selfPlayMeta),
+        });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
         if (!engine) return;
@@ -746,7 +764,7 @@ export const SandboxGameHost: React.FC = () => {
   const handleForkFromReplay = useCallback(
     async (state: GameState) => {
       if (state.gameStatus !== 'active' || state.currentPhase === 'game_over') return;
-      const mode = await checkScenario(state.boardType, state.players.length);
+      const mode = await checkScenario(state.boardType, state.players.length, { fork: state });
       if (!mode) return;
       const engine = hookHandleForkFromReplay(state, state.moveHistory?.length ?? 0);
       if (!engine) return;
