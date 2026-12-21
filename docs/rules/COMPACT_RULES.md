@@ -536,7 +536,7 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
    1. **Most collapsed spaces** controlled.
    2. If tied, **most eliminated rings** (including rings converted from hand in step 1).
    3. If still tied, **most markers** on the board.
-   4. If still tied, the **last player to complete a valid turn action**.
+   4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
 
 ---
@@ -623,7 +623,7 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 1. **Ring-elimination victory (Section 7.1):** The player who reached `eliminatedRingsTotal ≥ victoryThreshold` is 1st.
 2. **Territory-control victory (Section 7.2):** The player who satisfied both territory conditions (minimum threshold AND dominance) is 1st.
 3. **Last-player-standing victory (Section 7.3):** The sole player with real actions for 3 consecutive rounds is 1st.
-4. **Stalemate (Section 7.4):** The player ranked highest by the tiebreaker cascade (§8.3) is 1st.
+4. **Stalemate (Section 7.4):** The winner under the Section 7.4 tie-breakers is 1st.
 
 ### 8.3 Ranking remaining players (2nd through Nth)
 
@@ -743,8 +743,8 @@ function computeFinalRanks(winner: PlayerId, players: PlayerRankingData[]): Map<
 
 - Game reaches stalemate (no player has any legal action).
 - All rings in hand are converted to eliminated rings.
-- Apply tiebreaker cascade to all players; highest-ranked player is the winner (1st).
-- Remaining players ranked by the same cascade.
+- The winner (1st) is decided by Section 7.4: territory, then eliminated rings, then markers, then the tied player who most recently completed a turn action. There is no shared first place and no seat-number tie-break.
+- Remaining players are ranked by the cascade in Section 8.3.
 
 ---
 

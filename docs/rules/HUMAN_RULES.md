@@ -483,7 +483,9 @@ When this happens:
    2. If tied: most eliminated rings (including hand‑to‑eliminated
       conversion).
    3. If still tied: most markers on the board.
-   4. If still tied: last player to complete a valid turn action.
+   4. If still tied: the tied player who most recently completed a turn action
+      (placement, movement, capture, recovery slide, line or territory
+      processing, or ring elimination; no-action moves and skips do not count).
 
 This ensures that even in a stalemate, there is a **single, well‑defined
 winner**.

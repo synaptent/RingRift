@@ -1544,7 +1544,7 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 1.  Most Collapsed spaces (indicating the most territorial control)
 2.  Most Eliminated rings (including rings eliminated during gameplay AND any rings remaining in hand at the point of stalemate), if still tied after comparing collapsed spaces.
 3.  Most Remaining markers (the greatest board presence), if still tied after comparing Eliminated rings.
-4.  Last person to complete a valid turn action, if still tied after comparing the above.
+4.  The tied player who most recently completed a turn action (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count), if still tied after comparing the above.
 
 This victory system ensures every game reaches a definitive conclusion with a definitive winner, while rewarding both tactical play (ring control) and strategic positioning (territorial control), and it formalises the idea that **structural terminality only happens once both ordinary actions and forced eliminations have been exhausted**.
 
@@ -1621,7 +1621,7 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 1. **Ring-elimination victory (Section 13.1):** The player who reached the elimination threshold is 1st.
 2. **Territory-control victory (Section 13.2):** The player who reached the territory threshold is 1st.
 3. **Last-player-standing victory (Section 13.3):** The sole player with real actions for 3 consecutive rounds is 1st.
-4. **Stalemate (Section 13.4):** The player ranked highest by the tiebreaker cascade is 1st.
+4. **Stalemate (Section 13.4):** The winner under the Section 13.4 tie-breakers is 1st.
 
 #### 13.6.3 Ranking Remaining Players (2nd through Nth)
 
@@ -2112,7 +2112,7 @@ A21: The victory threshold varies by player count using the formula: `round((2/3
 
 Additionally, a player can win by satisfying the territory victory dual-condition rule (Section 13.2): territory >= floor(totalSpaces/numPlayers)+1 AND more territory than all opponents combined.
 
-If no player reaches these thresholds, victory can be achieved by being the last player able to make legal moves. In case of a stalemate, the tiebreaker sequence remains: most collapsed spaces, most eliminated rings, most remaining markers.
+If no player reaches these thresholds, victory can be achieved by being the last player able to make legal moves. In case of a stalemate, the tiebreaker sequence remains: most collapsed spaces, most eliminated rings, most remaining markers, then the tied player who most recently completed a turn action.
 
 #### Q22: What strategic considerations should guide my choice with the Graduated Line Rewards rule?
 
@@ -2258,7 +2258,7 @@ Turn Flow Summary:
 
 1.  Ring Elimination Victory: Once a player's eliminated rings reach the victory threshold (per RR-CANON-R061, this scales with player count: 18/24/30 for 2/3/4 players on 8×8), they instantly win.
 2.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (three consecutive full rounds in which only you ever have any legal real action and you take at least one in each round), then you win by Last Player Standing.
-3.  Stalemate: If no moves are possible, compare collapsed spaces (then ring Elimination totals, then markers if needed) to pick a winner.
+3.  Stalemate: If no moves are possible, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.
 
 ### 16.7 Quick Start Example (8×8)
 
@@ -2443,7 +2443,7 @@ _Note: The general rules for line formation and collapse, including the graduate
    - Most collapsed spaces (indicating territorial control) first
    - Most Eliminated rings (including rings eliminated during gameplay **and** any rings remaining in hand at the point of stalemate) if still tied
    - Most remaining markers (board presence) if still tied
-   - Last person to complete a valid turn action, if still tied
+   - The tied player who most recently completed a turn action (not a no-action move or skip), if still tied
 
 • Important Notes: - Victory conditions are checked only after all post-movement processing - Ring Elimination victory takes precedence over other conditions - Rings in hand that cannot be placed count as Eliminated rings in stalemate situations - A player with rings in hand but no board presence is still active if legal placements exist
 

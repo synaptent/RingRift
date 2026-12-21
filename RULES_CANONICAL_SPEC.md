@@ -1010,7 +1010,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       1. Most collapsed spaces (Territory).
       2. If tied, most eliminated rings (including converted rings in hand).
       3. If still tied, most markers on the board.
-      4. If still tied, last player to have completed a valid turn action.
+      4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
 
@@ -1098,7 +1098,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - No stacks remain; rings in hand converted to eliminated rings.
     - P1: territory=12, elimRings=15, markers=6.
     - P2: territory=12, elimRings=15, markers=6.
-    - Tied on all criteria → P1 and P2 share rank 1 (co-winners).
+    - Tied on territory, eliminated rings and markers → the winner is the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count) (RR-CANON-R173). If that is P2, P2 ranks 1 and P1 ranks 2: no shared first place and no seat-number tie-break.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.5.
 
 ---

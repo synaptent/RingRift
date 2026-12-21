@@ -336,11 +336,16 @@ function computeSInvariant(state: GameState): number {
  * INV-ACTIVE-NO-MOVES / INV-ANM-TURN-MATERIAL-SKIP: no externally visible
  * ACTIVE state may satisfy isANMState(state).
  */
-function resolveANMForCurrentPlayer(state: GameState): {
+function resolveANMForCurrentPlayer(
+  state: GameState,
+  move: Move
+): {
   nextState: GameState;
   victoryResult?: VictoryState;
 } {
   let workingState = state;
+  // Actions not yet in moveHistory, counted when judging victory.
+  const unrecorded: Move[] = [move];
 
   // Conservative safety bound: one step per ring currently recorded in play
   // plus a small constant. Forced elimination is monotone in E (and S), so
@@ -369,7 +374,7 @@ function resolveANMForCurrentPlayer(state: GameState): {
     if (!forced) {
       // No forced-elimination action available; fall back to a victory /
       // stalemate evaluation (R170–R173, R203).
-      const victory = toVictoryState(workingState);
+      const victory = toVictoryState(workingState, ...unrecorded);
       if (victory.isGameOver) {
         const terminalState: GameState = {
           ...workingState,
@@ -386,8 +391,10 @@ function resolveANMForCurrentPlayer(state: GameState): {
     }
 
     workingState = forced.nextState;
+    // The elimination just applied is a turn action by this player (R074).
+    unrecorded.push({ type: 'forced_elimination', player } as Move);
 
-    const victoryAfter = toVictoryState(workingState);
+    const victoryAfter = toVictoryState(workingState, ...unrecorded);
     if (victoryAfter.isGameOver) {
       const terminalState: GameState = {
         ...workingState,
@@ -413,9 +420,16 @@ function resolveANMForCurrentPlayer(state: GameState): {
  *
  * Note: Exported primarily for internal/testing use; hosts should continue to
  * prefer processTurn / processTurnAsync as the main entrypoints.
+ *
+ * Hosts append a move to moveHistory only after processTurn returns, so callers
+ * inside it pass the move being processed as `unrecorded`: the RR-CANON-R173
+ * tie-break must count it. Only the evaluation sees it.
  */
-export function toVictoryState(state: GameState): VictoryState {
-  return describeVictory(state, evaluateVictory(state));
+export function toVictoryState(state: GameState, ...unrecorded: Move[]): VictoryState {
+  const judged = unrecorded.length
+    ? { ...state, moveHistory: [...state.moveHistory, ...unrecorded] }
+    : state;
+  return describeVictory(state, evaluateVictory(judged));
 }
 
 function describeVictory(state: GameState, result: AggregateVictoryResult): VictoryState {
@@ -1894,7 +1908,7 @@ export function processTurn(
   // decision, resolve it immediately via forced elimination and/or victory
   // evaluation (RR-CANON R200–R205).
   if (finalStatus === 'complete' && finalState.gameStatus === 'active' && isANMState(finalState)) {
-    const resolved = resolveANMForCurrentPlayer(finalState);
+    const resolved = resolveANMForCurrentPlayer(finalState, move);
     finalState = resolved.nextState;
     if (resolved.victoryResult) {
       finalVictory = resolved.victoryResult;
@@ -2601,7 +2615,7 @@ function applyMoveWithChainInfo(
       // RR-PARITY-FIX-2025-12-21: Check victory BEFORE rotating to next player.
       // Since processPostMovePhases is not called for turn-ending territory moves,
       // we must check victory inline to ensure territory victories are detected.
-      const victoryResult = toVictoryState(state);
+      const victoryResult = toVictoryState(state, move);
       if (victoryResult.isGameOver) {
         return {
           nextState: {
@@ -2680,7 +2694,7 @@ function applyMoveWithChainInfo(
       }
 
       // No forced elimination needed (or already was in FE) - check victory then rotate.
-      const skipTerritoryVictory = toVictoryState(state);
+      const skipTerritoryVictory = toVictoryState(state, move);
       if (skipTerritoryVictory.isGameOver) {
         return {
           nextState: {
@@ -2922,7 +2936,8 @@ function processPostMovePhases(
   victoryResult?: VictoryState;
 } {
   const state = stateMachine.gameState;
-  const originalMoveType = stateMachine.processingState.originalMove.type as string;
+  const { originalMove } = stateMachine.processingState;
+  const originalMoveType = originalMove.type as string;
   // Handle forced_elimination phase completion - skip straight to victory check
   // and turn rotation since the elimination is the final action in the player's turn.
   // Per RR-CANON-R070, forced_elimination is the 7th and final phase.
@@ -2932,7 +2947,7 @@ function processPostMovePhases(
   // depending on hadAnyActionThisTurn and the player's remaining material.
   if (originalMoveType === 'forced_elimination') {
     // Check victory first
-    const victoryResult = toVictoryState(stateMachine.gameState);
+    const victoryResult = toVictoryState(stateMachine.gameState, originalMove);
     if (victoryResult.isGameOver) {
       stateMachine.updateGameState({
         ...stateMachine.gameState,
@@ -3463,7 +3478,7 @@ function processPostMovePhases(
     // Before rotating to the next player, check for victory conditions.
     // This is critical for LPS (last_player_standing) detection after
     // eliminate_rings_from_stack removes the last stack for a player.
-    const territoryVictoryResult = toVictoryState(stateMachine.gameState);
+    const territoryVictoryResult = toVictoryState(stateMachine.gameState, originalMove);
     if (territoryVictoryResult.isGameOver) {
       stateMachine.updateGameState({
         ...stateMachine.gameState,
@@ -3502,7 +3517,7 @@ function processPostMovePhases(
   }
 
   // Check victory
-  const victoryResult = toVictoryState(stateMachine.gameState);
+  const victoryResult = toVictoryState(stateMachine.gameState, originalMove);
   if (victoryResult.isGameOver) {
     stateMachine.updateGameState({
       ...stateMachine.gameState,

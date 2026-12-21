@@ -274,8 +274,7 @@ describe('GameEngine victory scenarios (Section 13.1–13.2; FAQ 11, 18, 21)', (
     // Scenario:
     // - No stacks and no rings in hand for any player.
     // - Territory, eliminated rings, and markers are all tied at 0.
-    // - With players [1,2] and currentPlayer = 1, the previous player in
-    //   turn order (Player 2) is treated as the last actor.
+    // - Player 2 made the latest turn action.
 
     const engine = new GameEngine(
       'victory-stalemate-last-actor',
@@ -296,8 +295,8 @@ describe('GameEngine victory scenarios (Section 13.1–13.2; FAQ 11, 18, 21)', (
       p.eliminatedRings = 0;
     });
 
-    // Ensure canonical ordering and currentPlayer for the fallback.
     gameState.currentPlayer = 1;
+    gameState.moveHistory = [{ type: 'place_ring', player: 2 } as any];
 
     const endCheck = engineAny.ruleEngine.checkGameEnd(gameState);
 

@@ -153,7 +153,7 @@ The scenarios below capture concrete shapes that have historically exercised the
     - Most collapsed spaces (Territory).
     - Then most eliminated rings (including converted rings in hand).
     - Then most markers.
-    - Then last player to have taken a real action.
+    - Then the tied player who most recently completed a turn action (no-action bookkeeping moves and skips do not count).
   - This is the **only** situation in which a true “no actions for anyone” ANM shape is permitted; it is immediately followed by game termination.
 - **Implementations / tests:**
   - Victory logic in [`TypeScript.VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts).

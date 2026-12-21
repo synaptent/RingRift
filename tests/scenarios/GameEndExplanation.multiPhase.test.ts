@@ -424,6 +424,8 @@ describe('GameEndExplanation for multi-phase turn scenarios', () => {
 
       addForcedEliminationHistory(state, 1);
 
+      state.moveHistory = [state.history[0].action];
+
       const victory = toVictoryState(state);
 
       expect(victory.isGameOver).toBe(true);

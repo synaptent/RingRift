@@ -1525,15 +1525,14 @@ class GameEngine:
                     hand_counts_as_eliminated = True
 
         if should_apply_stalemate:
-            game_state.game_status = GameStatus.COMPLETED
-
             # Tie-breaker logic:
             # 1. Most collapsed spaces (territorySpaces)
             # 2. Most eliminated rings (including rings in hand when
             #    hand_counts_as_eliminated is True, mirroring TS
             #    evaluateVictory semantics)
             # 3. Most markers
-            # 4. Last player to complete a valid turn action
+            # 4. Tied player who most recently completed a turn action
+            #    (RR-CANON-R173; no seat-number fallback)
 
             # Calculate scores for each player
             scores = {}
@@ -1566,20 +1565,29 @@ class GameEngine:
                 }
 
             # Determine winner by applying the same ladder as TS:
-            # territorySpaces -> eliminatedRings -> markers -> last actor.
-            sorted_players = sorted(
-                eligible,
-                key=lambda p: (
-                    scores[p.player_number]["collapsed"],
-                    scores[p.player_number]["eliminated"],
-                    scores[p.player_number]["markers"],
-                    1 if (game_state.move_history and game_state.move_history[-1].player == p.player_number) else 0,
-                ),
-                reverse=True,
-            )
+            # territorySpaces -> eliminatedRings -> markers -> last turn actor.
+            def ladder(p):
+                s = scores[p.player_number]
+                return (s["collapsed"], s["eliminated"], s["markers"])
 
-            game_state.winner = sorted_players[0].player_number
-            game_state.current_player = sorted_players[0].player_number  # TS parity: winner stays current
+            best = max(map(ladder, eligible))
+            tied = [p.player_number for p in eligible if ladder(p) == best]
+            if len(tied) == 1:
+                winner = tied[0]
+            else:
+                from app.utils.victory_type import get_last_turn_actor
+
+                winner = get_last_turn_actor(game_state.move_history, tied)
+                if winner is None:
+                    names = ", ".join(str(pid) for pid in tied)
+                    raise ValueError(
+                        f"Unresolved stalemate tie between players {names}: "
+                        "no turn action by any tied player (RR-CANON-R173)"
+                    )
+
+            game_state.game_status = GameStatus.COMPLETED
+            game_state.winner = winner
+            game_state.current_player = winner  # TS parity: winner stays current
             game_state.current_phase = GamePhase.GAME_OVER
             return
 
