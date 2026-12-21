@@ -9,6 +9,7 @@ import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
 import { toast } from 'react-hot-toast';
 import { getReplayService } from '../../src/client/services/ReplayService';
+import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDiagnostics';
 import type { StoreGameResponse } from '../../src/client/types/replay';
 import { createTestGameState, createTestMove, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
@@ -223,6 +224,142 @@ describe('SandboxGameHost', () => {
         remount: () => render(host()),
       };
     }
+
+    describe('AI timing totals', () => {
+      const original = window.__RINGRIFT_SANDBOX_AI_META__;
+      beforeEach(() => {
+        jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
+        jest.spyOn(announcements, 'useGameStateAnnouncements').mockImplementation(() => {});
+        window.__RINGRIFT_SANDBOX_AI_META__ = {};
+      });
+      afterEach(() => {
+        if (original) window.__RINGRIFT_SANDBOX_AI_META__ = original;
+        else delete window.__RINGRIFT_SANDBOX_AI_META__;
+      });
+
+      function timedBoard(strict = false) {
+        const players = [
+          createTestPlayer(1, { type: 'human' }),
+          createTestPlayer(2, { type: 'ai' }),
+        ];
+        let state = createTestGameState({ players, currentPlayer: 1 });
+        let done = false;
+        const result = {
+          winner: 2,
+          reason: 'ring_elimination',
+          finalScore: { territorySpaces: {}, ringsEliminated: { 2: 18 }, ringsRemaining: {} },
+        };
+        const engine = {
+          getGameState: () => state,
+          getGameEndExplanation: () => null,
+          getVictoryResult: () => (done ? result : null),
+          getValidMoves: () => [],
+          getLpsTrackingState: () => undefined,
+        };
+        sandboxValue.sandboxEngine = engine;
+        sandboxValue.isConfigured = true;
+        const Wrapper = strict ? React.StrictMode : React.Fragment;
+        const host = () => (
+          <Wrapper>
+            <MemoryRouter>
+              <SandboxGameHost />
+            </MemoryRouter>
+          </Wrapper>
+        );
+        let view = render(host());
+        const refresh = () => {
+          sandboxValue.sandboxStateVersion++;
+          view.rerender(host());
+        };
+        return {
+          reply(ms: number, timestamp: number, gameId = state.id) {
+            recordSandboxAiDiagnostics({
+              gameId,
+              timestamp,
+              thinkingTimeMs: ms,
+              playerNumber: 2,
+              numPlayers: 2,
+              requestedDifficulty: 5,
+              boardType: 'square8',
+              source: 'service',
+            });
+            const moveNumber = state.history.length + 1;
+            const action = { ...createTestMove(2, { moveNumber }), type: 'place_ring' as const };
+            const progress = { markers: 0, collapsed: 0, eliminated: 0, S: 0 };
+            state = {
+              ...state,
+              history: [
+                ...state.history,
+                {
+                  moveNumber,
+                  action,
+                  actor: 2,
+                  phaseBefore: 'ring_placement',
+                  phaseAfter: 'movement',
+                  statusBefore: 'active',
+                  statusAfter: 'active',
+                  progressBefore: progress,
+                  progressAfter: progress,
+                },
+              ],
+              moveHistory: [...state.moveHistory, action],
+            };
+            refresh();
+          },
+          returnToBoard() {
+            view.unmount();
+            view = render(host());
+          },
+          replace(id: string) {
+            state = createTestGameState({ players, id, currentPlayer: 1 });
+            sandboxValue.sandboxEngine = { ...engine };
+            refresh();
+          },
+          finish() {
+            done = true;
+            state = { ...state, gameStatus: 'completed' };
+            refresh();
+          },
+        };
+      }
+
+      const displayedAverage = () =>
+        screen.queryByText('AI avg think time:')?.nextElementSibling?.textContent;
+      it.each(['plain', 'strict', 'reopen midgame', 'reopen after victory'])(
+        'averages all three replies (%s)',
+        (mode) => {
+          const board = timedBoard(mode === 'strict');
+          board.reply(100, 1);
+          board.reply(200, 2);
+          if (mode === 'reopen midgame') board.returnToBoard();
+          board.reply(600, 3);
+          board.finish();
+          if (mode === 'reopen after victory') board.returnToBoard();
+          expect(displayedAverage()).toBe('300ms');
+        }
+      );
+      it.each(['new-game', 'test-game-123'])(
+        'starts fresh on a replacement engine with id %s',
+        (id) => {
+          const board = timedBoard();
+          board.reply(100, 1);
+          board.replace(id);
+          board.reply(600, 2);
+          board.finish();
+          expect(displayedAverage()).toBe('600ms');
+        }
+      );
+      it('ignores invalid samples, other games and repeated observations', () => {
+        const board = timedBoard();
+        board.reply(100, 1);
+        board.reply(100, 1);
+        board.reply(NaN, 2);
+        board.reply(700, 3, 'another-game');
+        board.reply(500, 4);
+        board.finish();
+        expect(displayedAverage()).toBe('300ms');
+      });
+    });
 
     describe('replay sharing', () => {
       const share = () => screen.queryByRole('button', { name: 'Share this win for review' });

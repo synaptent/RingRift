@@ -132,6 +132,19 @@ let resetAfterReload = false;
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
 const untimedGames = new WeakSet<ClientSandboxEngine>();
 
+// The diagnostics store retains only the latest sample per seat. Accumulate
+// observations alongside the board, outside React's replayable state updaters.
+const aiTimings = new WeakMap<
+  ClientSandboxEngine,
+  {
+    gameId: string;
+    processed: Set<string>;
+    totals: Record<number, SandboxAiTimingTotals>;
+  }
+>();
+// A fresh engine can reuse an ID while the prior diagnostic is still visible.
+const consumedDiagnostics = new WeakSet<object>();
+
 // Explicit review requests are separate from automatic recording. Retain only
 // their status with this board, including while its host is off screen.
 type ReviewRequest = {
@@ -308,7 +321,6 @@ export const SandboxGameHost: React.FC = () => {
     useState<SandboxSessionRecord>(loadSandboxSessionRecord);
   const sandboxActiveGameIdRef = useRef<string | null>(null);
   const sandboxGameStartedAtRef = useRef<number | null>(null);
-  const processedSandboxAiTimingKeysRef = useRef<Set<string>>(new Set());
 
   // getGameState clones the board. A clock tick or a change in selection
   // must not re-trigger effects that react to changes in the actual game.
@@ -1067,9 +1079,7 @@ export const SandboxGameHost: React.FC = () => {
     if (!isConfigured || !sandboxEngine) {
       sandboxActiveGameIdRef.current = null;
       sandboxGameStartedAtRef.current = null;
-      processedSandboxAiTimingKeysRef.current.clear();
       setSandboxGameDurationMs(null);
-      setSandboxAiTimingTotalsByPlayer({});
     }
   }, [isConfigured, sandboxEngine]);
 
@@ -1084,50 +1094,46 @@ export const SandboxGameHost: React.FC = () => {
 
     sandboxActiveGameIdRef.current = sandboxGameState.id;
     sandboxGameStartedAtRef.current = Date.now();
-    processedSandboxAiTimingKeysRef.current.clear();
     setSandboxGameDurationMs(null);
-    setSandboxAiTimingTotalsByPlayer({});
   }, [sandboxGameState?.gameStatus, sandboxGameState?.id]);
 
   useEffect(() => {
-    if (!sandboxGameState) {
+    if (!sandboxEngine || !sandboxGameState) {
+      setSandboxAiTimingTotalsByPlayer({});
       return;
     }
+    const gameId = sandboxGameState.id;
+    let timing = aiTimings.get(sandboxEngine);
+    if (!timing || timing.gameId !== gameId) {
+      timing = { gameId, processed: new Set(), totals: {} };
+      aiTimings.set(sandboxEngine, timing);
+    }
 
-    const currentGameId = sandboxGameState.id;
-    const diagnostics = Object.values(getSandboxAiDiagnostics());
-    const processedKeys = processedSandboxAiTimingKeysRef.current;
-
-    setSandboxAiTimingTotalsByPlayer((previousTotals) => {
-      let nextTotals = previousTotals;
-
-      for (const entry of diagnostics) {
-        if (entry.gameId !== currentGameId) {
-          continue;
-        }
-        if (typeof entry.thinkingTimeMs !== 'number' || !Number.isFinite(entry.thinkingTimeMs)) {
-          continue;
-        }
-
-        const timingKey = `${entry.playerNumber}:${entry.timestamp}`;
-        if (processedKeys.has(timingKey)) {
-          continue;
-        }
-        processedKeys.add(timingKey);
-
-        const priorPlayerTotals = nextTotals[entry.playerNumber] ?? { totalMs: 0, moveCount: 0 };
-        if (nextTotals === previousTotals) {
-          nextTotals = { ...previousTotals };
-        }
-        nextTotals[entry.playerNumber] = {
-          totalMs: priorPlayerTotals.totalMs + Math.max(0, entry.thinkingTimeMs),
-          moveCount: priorPlayerTotals.moveCount + 1,
-        };
+    for (const entry of Object.values(getSandboxAiDiagnostics())) {
+      if (
+        entry.gameId !== gameId ||
+        consumedDiagnostics.has(entry) ||
+        typeof entry.thinkingTimeMs !== 'number' ||
+        !Number.isFinite(entry.thinkingTimeMs)
+      ) {
+        continue;
       }
+      consumedDiagnostics.add(entry);
+      const key = `${entry.playerNumber}:${entry.timestamp}`;
+      if (timing.processed.has(key)) continue;
+      timing.processed.add(key);
 
-      return nextTotals;
-    });
-  }, [sandboxGameState?.history.length, sandboxGameState?.id]);
+      const prior = timing.totals[entry.playerNumber] ?? { totalMs: 0, moveCount: 0 };
+      timing.totals = {
+        ...timing.totals,
+        [entry.playerNumber]: {
+          totalMs: prior.totalMs + Math.max(0, entry.thinkingTimeMs),
+          moveCount: prior.moveCount + 1,
+        },
+      };
+    }
+    setSandboxAiTimingTotalsByPlayer(timing.totals);
+  }, [sandboxEngine, sandboxGameState]);
 
   // Track victory for onboarding and telemetry (separate from announcements)
   useEffect(() => {
