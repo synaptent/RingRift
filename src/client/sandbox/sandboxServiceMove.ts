@@ -44,7 +44,12 @@ export async function tryRequestSandboxAIMove(
   const timer = setTimeout(cancel, sandboxMoveTimeoutMs(payload.difficulty));
   parent?.addEventListener('abort', cancel, { once: true });
   try {
-    const response = await fetch(apiPath('/games/sandbox/ai/move'), {
+    // A board exit or deadline must also end a wait on a reader that
+    // ignores AbortSignal. Use the same budget for headers and body.
+    const aborted = new Promise<null>((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const request = fetch(apiPath('/games/sandbox/ai/move'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -53,11 +58,12 @@ export async function tryRequestSandboxAIMove(
       signal: controller.signal,
     });
 
-    if (!response.ok) {
+    const response = await Promise.race([request, aborted]);
+    if (controller.signal.aborted || !response?.ok) {
       return null;
     }
 
-    const raw = (await response.json()) as unknown;
+    const raw: unknown = await Promise.race([response.json(), aborted]);
     if (controller.signal.aborted || !raw || typeof raw !== 'object') {
       return null;
     }

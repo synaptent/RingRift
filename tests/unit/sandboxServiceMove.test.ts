@@ -829,6 +829,44 @@ describe('timeout', () => {
   });
 });
 
+describe('noncooperative transport', () => {
+  it.each([
+    ['fetch', 'timeout'],
+    ['body', 'timeout'],
+    ['fetch', 'exit'],
+    ['body', 'exit'],
+  ])('releases a stalled %s on %s before the reader finishes', async (stage, reason) => {
+    const parent = new AbortController();
+    const watched = watchParent(parent);
+    let finish!: (value: unknown) => void;
+    const stalled = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const json = jest.fn(() => stalled);
+    installFetch(() => (stage === 'fetch' ? stalled : Promise.resolve({ ok: true, json })));
+    const settled = jest.fn();
+    void tryRequestSandboxAIMove(PAYLOAD, watched.signal).then(settled);
+    await jest.advanceTimersByTimeAsync(51_999);
+    expect(settled).not.toHaveBeenCalled();
+    expect(json).toHaveBeenCalledTimes(stage === 'body' ? 1 : 0);
+    if (reason === 'exit') parent.abort();
+    await jest.advanceTimersByTimeAsync(reason === 'exit' ? 0 : 1);
+    expect(fetchArgs(0)[1].signal.aborted).toBe(true);
+    expect(settled).toHaveBeenCalledWith(null);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(watched.removed).toHaveLength(1);
+    expect(watched.removed[0].listener).toBe(watched.added[0].listener);
+
+    // A late move must not be parsed or reach the replacement board.
+    const late = okResponse({ move: MOVE });
+    finish(stage === 'fetch' ? late : { move: MOVE });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(late.json).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('parent abort', () => {
   it('aborting the parent while pending aborts the request signal and gives null', async () => {
     const parent = new AbortController();
