@@ -490,6 +490,61 @@ describe('GameContext', () => {
       expect(result.current.gameState?.id).toBe('b');
     });
 
+    describe('conflicting board identities', () => {
+      const conflictingSnapshot = () =>
+        capturedHandlers?.onGameState({
+          type: 'game_update',
+          timestamp,
+          data: { gameId: 'b', gameState: createMockGameState({ id: 'a' }), validMoves: [] },
+        });
+      const finish = (id: string) =>
+        capturedHandlers?.onGameOver({
+          type: 'game_over',
+          timestamp,
+          data: {
+            gameId: 'b',
+            gameState: createMockGameState({ id, gameStatus: 'completed' }),
+            gameResult: {
+              winner: 2,
+              reason: 'resignation',
+              finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+            },
+          },
+        });
+
+      it('requires a matching board before completing a join', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('b'));
+        act(conflictingSnapshot);
+        expect(result.current.gameState).toBeNull();
+        expect(result.current.validMoves).toBeNull();
+        expect(result.current.isConnecting).toBe(true);
+        act(() => snapshot('b'));
+        expect(result.current.gameState?.id).toBe('b');
+      });
+
+      it.each(['update', 'game over'])(
+        'keeps the current board and legal moves on an unrelated %s',
+        async (event) => {
+          const { result } = renderHook(useGame, { wrapper: GameProvider });
+          await act(async () => result.current.connectToGame('b'));
+          act(() => snapshot('b'));
+          const current = result.current;
+          act(() => {
+            if (event === 'update') conflictingSnapshot();
+            else finish('a');
+          });
+          expect(result.current.gameId).toBe('b');
+          expect(result.current.gameState).toBe(current.gameState);
+          expect(result.current.validMoves).toBe(current.validMoves);
+          expect(result.current.victoryState).toBeNull();
+          act(() => finish('b'));
+          expect(result.current.victoryState?.winner).toBe(2);
+          expect(result.current.gameState?.gameStatus).toBe('completed');
+        }
+      );
+    });
+
     it('keeps an old result off the current board', async () => {
       const { result } = renderHook(useGame, { wrapper: GameProvider });
       await act(async () => result.current.connectToGame('a'));

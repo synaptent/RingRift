@@ -291,11 +291,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
     const isCurrentGame = (id: string | undefined) => !!id && id === requestedGame.current?.gameId;
 
+    // Older result messages can omit the board ID. If the server supplies
+    // both identities, they must agree before we touch the current room.
+    const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
+      isCurrentGame(data?.gameId) &&
+      (data.gameState?.id === undefined || data.gameState.id === data.gameId);
+
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
-        if (!data?.gameId || data.gameId !== requestedGame.current?.gameId || !data.gameState)
-          return;
+        if (!data?.gameState || !matchesRoom(data)) return;
 
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
@@ -328,7 +333,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onGameOver: (payload: GameOverMessage) => {
         const { data } = payload || ({} as GameOverMessage);
-        if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
+        if (!matchesRoom(data)) return;
 
         retireLiveBoard();
         setGameId(data.gameId);
