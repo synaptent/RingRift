@@ -70,14 +70,23 @@ export function useAutoAdvancePhases(
 
     const onlyMove = validMoves[0];
 
-    // Guard: Must be a no-action move type
-    if (!NO_ACTION_MOVE_TYPES.includes(onlyMove.type as (typeof NO_ACTION_MOVE_TYPES)[number])) {
+    // A stale move list must never advance a different player's turn.
+    if (
+      onlyMove.player !== gameState.currentPlayer ||
+      !NO_ACTION_MOVE_TYPES.includes(onlyMove.type as (typeof NO_ACTION_MOVE_TYPES)[number])
+    ) {
       submittedRef.current = null;
       return;
     }
 
-    // Create a unique key for this phase to prevent double-submission
-    const phaseKey = `${gameState.currentPhase}-${gameState.moveHistory.length}-${onlyMove.type}`;
+    // Equivalent refreshes can replace the move ID. Deduplicate per game and turn.
+    const phaseKey = JSON.stringify([
+      gameState.id,
+      gameState.currentPlayer,
+      gameState.currentPhase,
+      gameState.moveHistory.length,
+      onlyMove.type,
+    ]);
     if (submittedRef.current === phaseKey) {
       return; // Already submitted for this phase
     }
