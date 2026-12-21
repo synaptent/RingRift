@@ -745,8 +745,19 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    connection.requestRematch();
+    if (requestedGame.current?.gameId === gameId) connection.requestRematch();
   }, [gameId]);
+
+  // Receiving a terminal event can be valid without an offer. Answering
+  // requires the displayed offer to still be active in this room.
+  const canAnswerRematch = useCallback(
+    (id: string) =>
+      pendingRematchRequest !== null &&
+      pendingRematchRequest.gameId === requestedGame.current?.gameId &&
+      pendingRematchRequest.id === id &&
+      activeRematch.current === id,
+    [pendingRematchRequest]
+  );
 
   const acceptRematch = useCallback(
     (requestId: string) => {
@@ -756,10 +767,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (requestedGame.current && matchesRematch(requestId))
-        connection.respondToRematch(requestId, true);
+      if (canAnswerRematch(requestId)) connection.respondToRematch(requestId, true);
     },
-    [matchesRematch]
+    [canAnswerRematch]
   );
 
   const declineRematch = useCallback(
@@ -770,10 +780,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (requestedGame.current && matchesRematch(requestId))
-        connection.respondToRematch(requestId, false);
+      if (canAnswerRematch(requestId)) connection.respondToRematch(requestId, false);
     },
-    [matchesRematch]
+    [canAnswerRematch]
   );
 
   const value: GameContextType = {

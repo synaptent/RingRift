@@ -842,6 +842,62 @@ describe('GameContext', () => {
       });
     });
 
+    describe('rematch across rooms', () => {
+      it('ignores Play Again from a previous game during and after the switch', async () => {
+        const result = await changeRoom();
+        const showBoard = (gameId: string) =>
+          capturedHandlers?.onGameState({
+            type: 'game_update',
+            data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+            timestamp,
+          });
+        act(() => showBoard('b'));
+        const previous = result.current.requestRematch;
+        await act(async () => {
+          const pending = result.current.connectToGame('c');
+          previous();
+          await pending;
+        });
+        act(() => showBoard('c'));
+        act(() => previous());
+        expect(mockRequestRematch).not.toHaveBeenCalled();
+        act(() => result.current.requestRematch());
+        expect(mockRequestRematch).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['acceptRematch', 'declineRematch'] as const)(
+        'ignores %s without a pending offer, including an ID from the previous room',
+        async (reply) => {
+          const result = await changeRoom();
+          act(() => capturedHandlers?.onRematchRequested?.(request));
+          const previous = result.current[reply];
+          await act(async () => result.current.connectToGame('c'));
+          act(() => {
+            previous(request.id);
+            result.current[reply](request.id);
+            result.current[reply]('unknown');
+          });
+          expect(mockRespondToRematch).not.toHaveBeenCalled();
+        }
+      );
+
+      it.each(['acceptRematch', 'declineRematch'] as const)(
+        'binds %s to the right room even when the offer ID matches',
+        async (reply) => {
+          const result = await changeRoom();
+          act(() => capturedHandlers?.onRematchRequested?.(request));
+          const previous = result.current[reply];
+          await act(async () => result.current.connectToGame('c'));
+          act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'c' }));
+          act(() => previous(request.id));
+          expect(mockRespondToRematch).not.toHaveBeenCalled();
+          act(() => result.current[reply](request.id));
+          expect(mockRespondToRematch).toHaveBeenCalledTimes(1);
+          expect(mockRespondToRematch).toHaveBeenCalledWith(request.id, reply === 'acceptRematch');
+        }
+      );
+    });
+
     describe('rematch request identity', () => {
       const newer = { ...request, id: 'next-offer', expiresAt: '2026-01-01T00:01:00Z' };
       const accepted = {
@@ -1870,6 +1926,15 @@ describe('GameContext', () => {
   });
 
   describe('Additional coverage - Rematch functionality', () => {
+    const receiveOffer = () =>
+      capturedHandlers?.onRematchRequested?.({
+        id: 'request-123',
+        gameId: 'game-123',
+        requesterId: 'user-1',
+        requesterUsername: 'Player1',
+        expiresAt: '2026-01-01T00:01:00Z',
+      });
+
     it('should request rematch', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <GameProvider>{children}</GameProvider>
@@ -1912,6 +1977,7 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
+      act(receiveOffer);
       act(() => {
         result.current.acceptRematch('request-123');
       });
@@ -1930,6 +1996,7 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
+      act(receiveOffer);
       act(() => {
         result.current.declineRematch('request-123');
       });
