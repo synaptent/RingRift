@@ -7,7 +7,10 @@ import * as persistence from '../../src/client/hooks/useSandboxPersistence';
 import * as sounds from '../../src/client/hooks/useGameSoundEffects';
 import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
-import { createTestGameState, createTestPlayer } from '../utils/fixtures';
+import { toast } from 'react-hot-toast';
+import { getReplayService } from '../../src/client/services/ReplayService';
+import type { StoreGameResponse } from '../../src/client/types/replay';
+import { createTestGameState, createTestMove, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
@@ -147,27 +150,35 @@ describe('SandboxGameHost', () => {
       sessionStorage.removeItem('ringrift_sandbox_session_record');
     });
 
-    function finishGame(
-      kinds: readonly ('ai' | 'human')[],
-      currentPlayer: number,
-      winner?: number
-    ) {
+    const opening = { current: null as ReturnType<typeof createTestGameState> | null };
+    beforeEach(() => {
+      opening.current = null;
       jest.spyOn(persistence, 'useSandboxPersistence').mockReturnValue({
         autoSaveGames: false,
         setAutoSaveGames: jest.fn(),
         gameSaveStatus: 'idle',
         pendingLocalGames: 0,
         syncState: null,
-        initialGameStateRef: { current: null },
+        initialGameStateRef: opening,
         gameSavedRef: { current: false },
         cloneInitialGameState: (state) => state,
       });
+    });
+
+    function finishGame(
+      kinds: readonly ('ai' | 'human')[],
+      currentPlayer: number,
+      winner?: number,
+      reason = winner === undefined ? 'draw' : 'ring_elimination',
+      history?: 'retained' | 'missing'
+    ) {
       const sound = jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
       const announce = jest
         .spyOn(announcements, 'useGameStateAnnouncements')
         .mockImplementation(() => {});
       const players = kinds.map((type, index) => createTestPlayer(index + 1, { type }));
       const active = createTestGameState({ players, currentPlayer, maxPlayers: players.length });
+      if (history === 'retained') opening.current = active;
       const result = {
         reason: winner === undefined ? 'draw' : 'ring_elimination',
         winner,
@@ -194,12 +205,139 @@ describe('SandboxGameHost', () => {
       const { rerender, unmount } = render(host());
       const turnSeat = sound.mock.calls.at(-1)?.[0].myPlayerNumber;
       const isYourTurn = announce.mock.calls.at(-1)?.[0].isYourTurn;
-      engine.getGameState.mockReturnValue({ ...active, gameStatus: 'completed' });
+      engine.getGameState.mockReturnValue({
+        ...active,
+        gameStatus: 'completed',
+        moveHistory: history ? [{ ...createTestMove(), type: 'place_ring' }] : [],
+      });
       engine.getVictoryResult.mockReturnValue(result);
       sandboxValue.sandboxStateVersion++;
       rerender(host());
-      return { sound, announce, turnSeat, isYourTurn, unmount, remount: () => render(host()) };
+      return {
+        sound,
+        announce,
+        turnSeat,
+        isYourTurn,
+        unmount,
+        refresh: () => rerender(host()),
+        remount: () => render(host()),
+      };
     }
+
+    describe('replay sharing', () => {
+      const share = () => screen.queryByRole('button', { name: 'Share this win for review' });
+      const submit = () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Share this win for review' }));
+      function win(history: 'retained' | 'missing' = 'retained') {
+        return finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
+      }
+      function pendingShare() {
+        let resolve!: (response: StoreGameResponse) => void;
+        const pending = new Promise<StoreGameResponse>((done) => {
+          resolve = done;
+        });
+        const service = getReplayService();
+        jest.spyOn(service, 'isConfigured').mockReturnValue(true);
+        const store = jest.spyOn(service, 'storeGame').mockReturnValue(pending);
+        const success = jest.spyOn(toast, 'success').mockReturnValue('saved');
+        return {
+          store,
+          success,
+          complete: (response: StoreGameResponse) =>
+            act(async () => {
+              resolve(response);
+              await pending;
+            }),
+        };
+      }
+      it('explains a missing opening instead of offering an impossible share', () => {
+        const { store } = pendingShare();
+        win('missing');
+        expect(share()).toBeNull();
+        expect(screen.getByText(/starting position/i)).toBeInTheDocument();
+        expect(store).not.toHaveBeenCalled();
+      });
+      it('does not share a different board’s opening', () => {
+        const { store } = pendingShare();
+        opening.current = createTestGameState({ id: 'other-board' });
+        win('missing');
+        expect(share()).toBeNull();
+        expect(screen.getByText(/starting position/i)).toBeInTheDocument();
+        expect(store).not.toHaveBeenCalled();
+      });
+      it('keeps sharing unavailable when the service is disabled', () => {
+        const { store } = pendingShare();
+        jest.mocked(getReplayService().isConfigured).mockReturnValue(false);
+        win();
+        expect(share()).toBeNull();
+        expect(screen.getByText(/replay service is unavailable/i)).toBeInTheDocument();
+        expect(store).not.toHaveBeenCalled();
+      });
+      it('offers no share for a loss even when an opening is available', () => {
+        const { store } = pendingShare();
+        finishGame(['human', 'ai'], 1, 2, 'ring_elimination', 'retained');
+        expect(share()).toBeNull();
+        expect(screen.queryByText('Replay sharing unavailable')).toBeNull();
+        expect(store).not.toHaveBeenCalled();
+      });
+      it('retains the saved receipt after a version update', async () => {
+        const { store, complete } = pendingShare();
+        const view = win();
+        expect(store).not.toHaveBeenCalled();
+        submit();
+        await complete({ success: true });
+        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        sandboxValue.sandboxStateVersion++;
+        view.refresh();
+        expect(share()).toBeNull();
+        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(store).toHaveBeenCalledTimes(1);
+      });
+      it('follows a pending share across navigation and keeps its receipt on return', async () => {
+        const { store, complete } = pendingShare();
+        const view = win();
+        submit();
+        view.unmount();
+        const back = view.remount();
+        expect(share()).toBeNull();
+        expect(screen.getByText(/Submitting/)).toBeInTheDocument();
+        await complete({ success: true });
+        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        back.unmount();
+        view.remount();
+        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(store).toHaveBeenCalledTimes(1);
+      });
+      it.each([true, false])(
+        'isolates a late response (success=%s) from a new game with the same ID',
+        async (ok) => {
+          const { success, complete } = pendingShare();
+          const view = win();
+          submit();
+          sandboxValue.sandboxEngine = { ...sandboxValue.sandboxEngine };
+          sandboxValue.sandboxStateVersion++;
+          view.refresh();
+          expect(share()).toBeEnabled();
+          await complete({ success: ok, message: 'Previous game error' });
+          expect(screen.queryByText('Replay saved')).toBeNull();
+          expect(screen.queryByText('Previous game error')).toBeNull();
+          expect(success).not.toHaveBeenCalled();
+          expect(share()).toBeEnabled();
+        }
+      );
+      it('allows an explicit retry for the same game after failure', async () => {
+        const { store, complete } = pendingShare();
+        win();
+        submit();
+        await complete({ success: false, message: 'Please retry' });
+        store.mockResolvedValue({ success: true });
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        });
+        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(store).toHaveBeenCalledTimes(2);
+      });
+    });
 
     describe('recording disclosure', () => {
       it('warns about possible recording sync before quick start and untimed launch', () => {

@@ -132,6 +132,22 @@ let resetAfterReload = false;
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
 const untimedGames = new WeakSet<ClientSandboxEngine>();
 
+// Explicit review requests are separate from automatic recording. Retain only
+// their status with this board, including while its host is off screen.
+type ReviewRequest = {
+  gameId: string;
+  pending: boolean;
+  receipt: string | null;
+  error: string | null;
+  listeners: Set<() => void>;
+};
+const reviewRequests = new WeakMap<ClientSandboxEngine, ReviewRequest>();
+const noReview: TrainingSubmissionState = {
+  isAvailable: false,
+  isSubmitting: false,
+  wasSubmitted: false,
+};
+
 function loadSandboxSessionRecord(): SandboxSessionRecord {
   if (typeof window === 'undefined') {
     return { wins: 0, losses: 0 };
@@ -282,13 +298,8 @@ export const SandboxGameHost: React.FC = () => {
   const [isSandboxVictoryModalDismissed, setIsSandboxVictoryModalDismissed] = useState(false);
 
   // Optional replay review status
-  const [trainingSubmissionState, setTrainingSubmissionState] = useState<TrainingSubmissionState>({
-    isAvailable: false,
-    isSubmitting: false,
-    wasSubmitted: false,
-    error: null,
-    availabilityNote: null,
-  });
+  const [trainingSubmissionState, setTrainingSubmissionState] =
+    useState<TrainingSubmissionState>(noReview);
   const [sandboxGameDurationMs, setSandboxGameDurationMs] = useState<number | null>(null);
   const [sandboxAiTimingTotalsByPlayer, setSandboxAiTimingTotalsByPlayer] = useState<
     Record<number, SandboxAiTimingTotals>
@@ -1156,79 +1167,90 @@ export const SandboxGameHost: React.FC = () => {
     }
   }, [sandboxEngine, sandboxVictoryResult, humanSeat, markGameCompleted, lastLoadedScenario]);
 
-  // Update replay sharing availability when victory occurs
+  // Follow the retained board's request without letting a late completion
+  // mark a rematch as shared. Persistence captures the opening before this effect.
   useEffect(() => {
-    // getGameState() returns an immutable clone for callers. Reading that clone
-    // inside this effect lets the dependency list follow actual engine/version
-    // transitions instead of a new object identity on every host render.
-    const currentGameState = sandboxEngine?.getGameState() ?? null;
-
-    if (!sandboxVictoryResult || !currentGameState) {
-      setTrainingSubmissionState((prev) => ({
-        ...prev,
-        isAvailable: false,
-        wasSubmitted: false,
-        error: null,
-        availabilityNote: null,
-      }));
+    const human = sandboxGameState?.players.find((p) => p.type === 'human');
+    if (
+      !sandboxEngine ||
+      !sandboxGameState ||
+      !sandboxVictoryResult ||
+      !human ||
+      sandboxVictoryResult.winner !== human.playerNumber ||
+      !sandboxGameState.players.some((p) => p.type === 'ai') ||
+      !sandboxGameState.moveHistory.length
+    ) {
+      setTrainingSubmissionState(noReview);
       return;
     }
+    const gameId = sandboxGameState.id;
+    const previous = reviewRequests.get(sandboxEngine);
+    const request: ReviewRequest =
+      previous?.gameId === gameId
+        ? previous
+        : {
+            gameId,
+            pending: false,
+            receipt: null,
+            error: null,
+            listeners: new Set(),
+          };
+    reviewRequests.set(sandboxEngine, request);
 
-    // Check if this was a human vs AI game where human won
-    const players = currentGameState.players;
-    const humanPlayers = players.filter((p) => p.type === 'human');
-    const aiPlayers = players.filter((p) => p.type === 'ai');
-    const isHumanVsAI = humanPlayers.length > 0 && aiPlayers.length > 0;
-
-    if (!isHumanVsAI) {
-      setTrainingSubmissionState((prev) => ({
-        ...prev,
-        isAvailable: false,
-        availabilityNote: null,
-      }));
-      return;
-    }
-
-    // Check if human won (player 1 is typically human in sandbox)
-    const humanPlayer = humanPlayers[0];
-    const humanWon = sandboxVictoryResult.winner === humanPlayer?.playerNumber;
-
-    // Training only accepts human wins and needs move history
-    const hasMoveHistory = currentGameState.moveHistory.length > 0;
-    const replayServiceConfigured = getReplayService().isConfigured();
-    const canSubmitForTraining = humanWon && hasMoveHistory && replayServiceConfigured;
-
-    const availabilityNote =
-      humanWon && hasMoveHistory && !replayServiceConfigured
-        ? 'The replay service is unavailable. You can still review your game here.'
-        : null;
-
-    setTrainingSubmissionState((prev) => ({
-      ...prev,
-      isAvailable: canSubmitForTraining,
-      wasSubmitted: false,
-      error: null,
-      availabilityNote,
-    }));
-  }, [sandboxVictoryResult, sandboxEngine, _sandboxStateVersion]);
+    const reflect = () => {
+      let unavailable: string | null = null;
+      if (!getReplayService().isConfigured()) {
+        unavailable = 'The replay service is unavailable. You can still review your game here.';
+      } else if (initialGameStateRef.current?.id !== gameId) {
+        unavailable = 'The starting position is missing, so this game cannot be shared for review.';
+      }
+      setTrainingSubmissionState({
+        isAvailable: request.pending || !unavailable,
+        isSubmitting: request.pending,
+        wasSubmitted: !!request.receipt,
+        error: unavailable ? null : request.error,
+        availabilityNote: request.receipt ?? unavailable,
+      });
+    };
+    reflect();
+    request.listeners.add(reflect);
+    return () => {
+      request.listeners.delete(reflect);
+    };
+  }, [sandboxVictoryResult, sandboxEngine, sandboxGameState, initialGameStateRef]);
 
   // Share the completed game for replay review
   const handleSubmitForTraining = useCallback(async () => {
-    if (!sandboxGameState || !sandboxVictoryResult) return;
+    if (!sandboxEngine || !sandboxGameState || !sandboxVictoryResult) return;
+    const request = reviewRequests.get(sandboxEngine);
+    const initialState = initialGameStateRef.current;
+    if (
+      !request ||
+      request.gameId !== sandboxGameState.id ||
+      !request.listeners.size ||
+      request.pending ||
+      request.receipt ||
+      !initialState ||
+      initialState.id !== request.gameId ||
+      !getReplayService().isConfigured()
+    )
+      return;
 
     const players = sandboxGameState.players;
-    const humanPlayers = players.filter((p) => p.type === 'human');
-    const aiPlayers = players.filter((p) => p.type === 'ai');
-    const humanPlayer = humanPlayers[0];
-    const aiPlayer = aiPlayers[0];
+    const humanPlayer = players.find((p) => p.type === 'human');
+    const aiPlayer = players.find((p) => p.type === 'ai');
 
-    if (!humanPlayer || !aiPlayer) return;
+    if (
+      !humanPlayer ||
+      !aiPlayer ||
+      sandboxVictoryResult.winner !== humanPlayer.playerNumber ||
+      !sandboxGameState.moveHistory.length
+    )
+      return;
 
-    setTrainingSubmissionState((prev) => ({
-      ...prev,
-      isSubmitting: true,
-      error: null,
-    }));
+    request.pending = true;
+    request.error = null;
+    request.listeners.forEach((reflect) => reflect());
 
     try {
       const replayService = getReplayService();
@@ -1242,10 +1264,6 @@ export const SandboxGameHost: React.FC = () => {
       const opponentType = local
         ? 'local_heuristic'
         : (aiDiagnostics?.aiType ?? aiPlayer.aiProfile?.aiType);
-      const initialState = initialGameStateRef.current;
-      if (!initialState) {
-        throw new Error('Cannot submit game: initial state snapshot is unavailable');
-      }
 
       const result = await replayService.storeGame({
         gameId: sandboxGameState.id,
@@ -1276,32 +1294,18 @@ export const SandboxGameHost: React.FC = () => {
             : result.deduplicated
               ? 'The replay service already had this game. No new copy was submitted.'
               : 'Game saved for replay review. It stays out of AI training.';
-        setTrainingSubmissionState((prev) => ({
-          ...prev,
-          isSubmitting: false,
-          wasSubmitted: true,
-          error: null,
-          availabilityNote: note,
-        }));
-        toast.success(note);
+        request.receipt = note;
+        if (request.listeners.size) toast.success(note);
       } else {
-        setTrainingSubmissionState((prev) => ({
-          ...prev,
-          isSubmitting: false,
-          error: result.message || 'Submission failed',
-          availabilityNote: null,
-        }));
+        request.error = result.message || 'Submission failed';
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      setTrainingSubmissionState((prev) => ({
-        ...prev,
-        isSubmitting: false,
-        error: message,
-        availabilityNote: null,
-      }));
+      request.error = error instanceof Error ? error.message : 'Unknown error';
+    } finally {
+      request.pending = false;
+      request.listeners.forEach((reflect) => reflect());
     }
-  }, [initialGameStateRef, sandboxGameState, sandboxVictoryResult]);
+  }, [initialGameStateRef, sandboxEngine, sandboxGameState, sandboxVictoryResult]);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
