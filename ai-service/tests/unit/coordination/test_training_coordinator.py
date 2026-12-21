@@ -9,16 +9,38 @@ import sqlite3
 import tempfile
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
 
-def _no_sleep_time():
-    """Module-local stand-in for ``time``: real clock, sleep is a no-op."""
-    return SimpleNamespace(time=time.time, sleep=lambda _s: None)
+class _FakeClock:
+    """Module-local fake ``time``: ``sleep`` advances ``time`` and is recorded.
+
+    A loop that never ends on this clock fails fast instead of hanging.
+    """
+
+    MAX_SLEEPS = 50
+
+    def __init__(self, start: float = 1_000_000.0):
+        self.now = start
+        self.start = start
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if len(self.sleeps) > self.MAX_SLEEPS:
+            raise AssertionError(f"fake clock: more than {self.MAX_SLEEPS} sleeps; the loop does not end")
+        self.now += seconds
+
+    @property
+    def elapsed(self) -> float:
+        return self.now - self.start
+
 
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.training_coordinator import (
@@ -779,27 +801,44 @@ class TestTrainingSlotContextManager:
             job1 = request_training_slot("square8", 2)
             assert job1 is not None
 
-            # Try to get same slot with short timeout (skip the 5 s poll sleep)
-            with patch("app.coordination.training_coordinator.time", _no_sleep_time()), \
-                    training_slot("square8", 2, timeout=1) as job_id:
+            # Same slot, 12 s timeout on a fake clock. The lock is free but the
+            # slot is held, so start_training returns None at once and
+            # training_slot polls: attempts at t=0, 5, 10, then t=15 ends it.
+            clock = _FakeClock()
+            with patch("app.coordination.training_coordinator.time", clock), \
+                    patch("app.coordination.training_protocol.time", clock), \
+                    training_slot("square8", 2, timeout=12) as job_id:
                 assert job_id is None  # Should timeout
 
-    def test_training_slot_no_lock_available(self, reset_singleton):
-        """Context manager should handle lock acquisition failure."""
-        from app.coordination.training_coordinator import training_slot
+            assert clock.sleeps == [5, 5, 5]
+            assert clock.elapsed == 15
 
-        # Skip the real retry/poll sleeps (5 s each) so the refusal path is fast.
+    def test_training_slot_no_lock_available(self, reset_singleton):
+        """A lock that is never acquired is refused after one retry schedule."""
+        from app.coordination.training_coordinator import (
+            get_training_coordinator,
+            training_slot,
+        )
+
+        clock = _FakeClock()
         with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock, \
-                patch("app.coordination.training_protocol.time", _no_sleep_time()), \
-                patch("app.coordination.training_coordinator.time", _no_sleep_time()):
+                patch("app.coordination.training_protocol.time", clock), \
+                patch("app.coordination.training_coordinator.time", clock):
             mock_lock_instance = MagicMock()
             mock_lock_instance.acquire.return_value = False  # Lock not acquired
             mock_lock.return_value = mock_lock_instance
 
             with training_slot("square8", 2, timeout=1) as job_id:
-                # Should still work since we use SQLite for coordination
-                # Lock failure is handled gracefully
-                pass  # May or may not get job_id depending on implementation
+                assert job_id is None
+
+            # start_training tries the lock with timeouts 30/60/90 s, sleeping
+            # 5 s between tries (not after the last); training_slot then sleeps
+            # 5 s and, with timeout=1 already passed, does not poll again.
+            attempts = [c.kwargs["timeout"] for c in mock_lock_instance.acquire.call_args_list]
+            assert attempts == [30, 60, 90]
+            assert clock.sleeps == [5, 5, 5]
+            assert clock.elapsed == 15
+            assert get_training_coordinator()._lock_failure_counts == {"square8_2p": 1}
 
 
 # =============================================================================

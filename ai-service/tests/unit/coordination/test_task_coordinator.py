@@ -1518,8 +1518,17 @@ class TestTaskHeartbeatMonitor:
             timeout_seconds=300,
             check_interval_seconds=60,
         )
+        # Signal when the loop enters its wait, so no timing guess is needed.
+        in_wait = threading.Event()
+        real_wait = monitor._stop_event.wait
+
+        def _signalling_wait(timeout=None):
+            in_wait.set()
+            return real_wait(timeout)
+
+        monitor._stop_event.wait = _signalling_wait
         monitor.start()
-        time.sleep(0.2)  # Let the loop reach its wait
+        assert in_wait.wait(timeout=5.0), "loop never reached its wait"
 
         t0 = time.monotonic()
         monitor.stop()
