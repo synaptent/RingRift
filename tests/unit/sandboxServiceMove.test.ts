@@ -19,9 +19,8 @@
  * Mock-count assertions are made inside each test: tests/setup-core.ts:100-102 runs
  * `jest.clearAllMocks()` in a global `afterEach` before this file's own `afterEach`.
  *
- * NOTE(owner): `move` is only checked for truthiness. A response `{ move: 'x' }` or
- * `{ move: 5 }` is returned as a result whose `move` is that string or number (run; see the
- * "move is not validated" test; src/client/sandbox/sandboxServiceMove.ts:66-69).
+ * Invalid move containers and malformed action lists must stop at the transport boundary.
+ * The local rules engine still determines which candidate matches the service response.
  *
  * NOTE(owner): an array body that has a `move` property is accepted and mapped like an
  * object, and an array body without one gives null (run; src/client/sandbox/
@@ -41,6 +40,7 @@
  * aiServiceAvailability.ts:12-14), as asserted by the first control test below.
  */
 
+import { moveMatchKey } from '../../src/shared/engine/serviceMove';
 import { tryRequestSandboxAIMove } from '../../src/client/sandbox/sandboxServiceMove';
 import * as availabilityModule from '../../src/client/utils/aiServiceAvailability';
 
@@ -386,11 +386,47 @@ describe('response handling', () => {
     { label: 'a string', move: 'x' },
     { label: 'a number', move: 5 },
     { label: 'true', move: true },
-  ])('move is not validated beyond being truthy: $label is returned as is', async ({ move }) => {
+    { label: 'an array', move: [] },
+    { label: 'missing actor', move: { type: 'skip_placement' } },
+    { label: 'missing type', move: { player: 2 } },
+  ])('malformed move container: $label', async ({ move }) => {
     installOk({ move });
-    const result = await call();
-    expect(result).not.toBeNull();
-    expect(result?.move).toBe(move);
+    expect(await call()).toBeNull();
+  });
+
+  const point = { x: 0, y: 1, z: null };
+  const formedLines = [{ player: 2, positions: [point] }];
+  it.each([
+    { type: 'process_line', formedLines: [null] },
+    { type: 'choose_line_option', formedLines: 'x' },
+    { type: 'process_line', formedLines: [{ positions: 3 }] },
+    { type: 'choose_line_option', formedLines, collapsedMarkers: 'ab' },
+    { type: 'process_line', formedLines, collapsedMarkers: {} },
+    { type: 'choose_territory_option', disconnectedRegions: [null] },
+    { type: 'choose_territory_option', disconnectedRegions: 'x' },
+    { type: 'choose_territory_option', disconnectedRegions: [{ spaces: {} }] },
+    { type: 'recovery_slide', collapsePositions: 5 },
+    { type: 'recovery_slide', collapsePositions: [null] },
+    { type: 'recovery_slide', extractionStacks: 5 },
+    { type: 'recovery_slide', extractionStacks: ['1,2', {}] },
+  ])('malformed move list in $type (case $#)', async (fields) => {
+    installOk({ move: { ...MOVE, ...fields } });
+    expect(await call()).toBeNull();
+  });
+
+  it.each([
+    { type: 'choose_territory_option', disconnectedRegions: [{ spaces: [{ x: -1, y: 0, z: 1 }] }] },
+    { type: 'process_line', formedLines, collapsedMarkers: null },
+    { type: 'choose_line_option', formedLines, collapsedMarkers: [point] },
+    { type: 'choose_territory_option', disconnectedRegions: [{ spaces: [point] }] },
+    { type: 'recovery_slide', collapsePositions: [point], extractionStacks: ['1,2'] },
+    { type: 'skip_placement', formedLines: null, disconnectedRegions: null },
+  ])('preserves matching keys next to malformed move cases for $type', async (fields) => {
+    const move = { ...MOVE, ...fields };
+    const key = moveMatchKey(move as unknown as Found['move']);
+    const result = await callWith({ move });
+    expect(result.move).toBe(move);
+    expect(moveMatchKey(result.move)).toBe(key);
   });
 });
 
@@ -970,7 +1006,7 @@ describe('concurrent calls', () => {
     const parentB = new AbortController();
     const { mock, pending } = installPendingFetch();
     const first = tryRequestSandboxAIMove(PAYLOAD, parentA.signal);
-    const secondMove = { id: 'move-second' };
+    const secondMove = { ...MOVE, id: 'move-second', player: 1 };
     const second = tryRequestSandboxAIMove({ ...PAYLOAD, playerNumber: 1 }, parentB.signal);
     expect(mock).toHaveBeenCalledTimes(2);
     expect(pending[0].init.signal).not.toBe(pending[1].init.signal);

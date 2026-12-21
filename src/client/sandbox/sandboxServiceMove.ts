@@ -1,8 +1,25 @@
+import { z } from 'zod';
 import { apiPath } from '../utils/apiBase';
 import type { Move } from '../../shared/types/game';
 import type { serializeGameState } from '../../shared/engine/contracts/serialization';
 import { sandboxMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { getSandboxAIServiceAvailable } from '../utils/aiServiceAvailability';
+
+// Validate the collections read by moveMatchKey before offering a reply to
+// either decision path. Service coordinates include negative hex axes and
+// nullable z on squares. The host still matches and applies its own move.
+const points = z.array(
+  z.object({ x: z.number().int(), y: z.number().int(), z: z.number().int().nullish() })
+);
+const serviceChoice = z.object({
+  type: z.string().min(1),
+  player: z.number().int(),
+  formedLines: z.array(z.object({ player: z.number().int(), positions: points })).nullish(),
+  collapsedMarkers: points.nullish(),
+  disconnectedRegions: z.array(z.object({ spaces: points })).nullish(),
+  collapsePositions: points.nullish(),
+  extractionStacks: z.array(z.string()).nullish(),
+});
 
 /** One transport for primary turns and follow-up choices. */
 export async function tryRequestSandboxAIMove(
@@ -70,7 +87,7 @@ export async function tryRequestSandboxAIMove(
 
     const data = raw as Record<string, unknown>;
     const move = data.move as Move | null | undefined;
-    if (!move) {
+    if (!move || !serviceChoice.safeParse(move).success) {
       return null;
     }
 

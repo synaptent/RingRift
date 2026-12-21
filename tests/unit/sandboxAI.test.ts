@@ -467,6 +467,47 @@ describe('sandboxAI', () => {
       expect(getSandboxAiDiagnostics()[1]).toBeUndefined();
     });
 
+    it('offers a retry for a malformed move and applies only the matched host choice', async () => {
+      const { hooks, move, policy } = fixture('ring_placement', 'place_ring');
+      const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+      globalThis.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ move: { player: 1, type: 'process_line', formedLines: [null] } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ move: { ...move, id: 'remote', buildAmount: 9 } }),
+        });
+      try {
+        const done = maybeRunAITurnSandbox(hooks, createMockRng());
+        await Promise.all([done, jest.advanceTimersByTimeAsync(0)]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+        expect(policy.localAfterMove(hooks.getGameState().players[0].id)).toBeUndefined();
+        expect(hooks.applyCanonicalMove).toHaveBeenCalledTimes(1);
+        expect(hooks.applyCanonicalMove).toHaveBeenCalledWith(
+          expect.not.objectContaining({ buildAmount: 9 })
+        );
+        expect(getSandboxAiDiagnostics()[1]?.source).toBe('service');
+      } finally {
+        confirm.mockRestore();
+      }
+    });
+
+    it('handles a malformed move without throwing in the noninteractive path', async () => {
+      const { hooks } = fixture('ring_placement', 'place_ring');
+      delete hooks.opponents;
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ move: { player: 1, type: 'recovery_slide', extractionStacks: 5 } }),
+      });
+      const done = maybeRunAITurnSandbox(hooks, createMockRng());
+      await Promise.all([done, jest.advanceTimersByTimeAsync(0)]);
+      expect(getSandboxAiDiagnostics()[1]?.source).toBe('unavailable');
+    });
+
     it('still reports a completed service decision', async () => {
       const { run, hooks, move } = fixture('ring_placement', 'place_ring');
       globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ move }) });
