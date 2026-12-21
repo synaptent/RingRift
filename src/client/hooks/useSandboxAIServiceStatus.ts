@@ -131,6 +131,23 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
   const gameStartedAt = useRef(0);
   const lastDiagnostics = useRef<ReturnType<typeof getSandboxAiDiagnostics>>({});
 
+  // Connectivity is shared, but a successful response says nothing about
+  // whether a different seat has recovered its full engine.
+  const weakerSeats = useRef(new Map<number, { warning: string; dismissed: boolean }>());
+  const serviceResponded = useCallback((timestamp: number) => {
+    const active = weakerSeats.current;
+    const warnings: string[] = [];
+    for (const [player, seat] of active) {
+      if (!seat.dismissed) warnings.push(`Player ${player}: ${seat.warning}`);
+    }
+    const nextStatus = active.size ? 'degraded' : 'connected';
+    setStatus(nextStatus);
+    setMessage(warnings.join(' ') || null);
+    setFailureCount(0);
+    setLastSuccessAt(timestamp);
+    return nextStatus;
+  }, []);
+
   // Poll sandbox AI diagnostics to detect service failures
   // This picks up on failures reported by sandboxAI.ts
   useEffect(() => {
@@ -139,10 +156,13 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     }
 
     const pollInterval = window.setInterval(() => {
-      const diagnostics = getSandboxAiDiagnostics();
-
-      for (const [playerNumStr, entry] of Object.entries(diagnostics)) {
-        const playerNum = parseInt(playerNumStr, 10);
+      // The store is keyed by seat number, not by the order of responses.
+      const updates = Object.values(getSandboxAiDiagnostics()).sort(
+        (a, b) => a.timestamp - b.timestamp
+      );
+      let currentStatus = status;
+      for (const entry of updates) {
+        const playerNum = entry.playerNumber;
         const previous = lastDiagnostics.current[playerNum];
 
         // New entries may share a millisecond, including across game resets.
@@ -154,32 +174,23 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
           lastDiagnostics.current[playerNum] = entry;
           statusVersion.current += 1;
 
-          // Update status based on decision source
-          const downgrade = describeSandboxAiFallback(entry);
-          if (entry.source === 'service' && downgrade) {
-            // Service answered, but with a weaker engine than the level
-            // promises (e.g. its network failed to load). Tell the player.
-            setFailureCount(0);
-            setLastSuccessAt(entry.timestamp);
-            // Announce once per downgrade so Dismiss sticks for the game.
-            if (status !== 'degraded') {
-              setStatus('degraded');
-              setMessage(downgrade);
+          if (entry.source === 'service') {
+            const warning = describeSandboxAiFallback(entry);
+            const active = weakerSeats.current;
+            if (!warning) {
+              active.delete(playerNum);
+            } else if (warning !== active.get(playerNum)?.warning) {
+              active.set(playerNum, { warning, dismissed: false });
             }
-          } else if (entry.source === 'service') {
-            // Service call succeeded - update status
-            setStatus('connected');
-            setFailureCount(0);
-            setLastSuccessAt(entry.timestamp);
-            if (message !== null) {
-              setMessage(null);
-            }
+            currentStatus = serviceResponded(entry.timestamp);
           } else if (entry.source === 'unavailable' || entry.source === 'local') {
+            weakerSeats.current.delete(playerNum);
             // Service was unavailable - record failure
             setFailureCount((prev) => prev + 1);
             setLastFailureAt(entry.timestamp);
 
-            if (status === 'connected' || status === 'unknown' || status === 'degraded') {
+            if (currentStatus !== 'fallback') {
+              currentStatus = 'fallback';
               setStatus('fallback');
               const errorDetail = entry.error ? ` (${entry.error})` : '';
               setMessage(
@@ -194,19 +205,12 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     return () => {
       window.clearInterval(pollInterval);
     };
-  }, [isServiceConfigured, status, message]);
+  }, [isServiceConfigured, status, serviceResponded]);
 
   const recordSuccess = useCallback(() => {
     statusVersion.current += 1;
-    setStatus('connected');
-    setFailureCount(0);
-    setLastSuccessAt(Date.now());
-
-    // Clear failure message after recovery
-    if (message !== null) {
-      setMessage(null);
-    }
-  }, [message]);
+    serviceResponded(Date.now());
+  }, [serviceResponded]);
 
   const recordFailure = useCallback(
     (reason?: string) => {
@@ -251,12 +255,16 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
   }, [isServiceConfigured, recordSuccess, recordFailure]);
 
   const dismissMessage = useCallback(() => {
+    if (status === 'degraded') {
+      for (const seat of weakerSeats.current.values()) seat.dismissed = true;
+    }
     setMessage(null);
-  }, []);
+  }, [status]);
 
   const resetForNewGame = useCallback(() => {
     statusVersion.current += 1;
     gameStartedAt.current = Date.now();
+    weakerSeats.current.clear();
     // The diagnostics store survives engine replacement. Mark its current
     // entries seen without removing them from other consumers.
     lastDiagnostics.current = { ...getSandboxAiDiagnostics() };

@@ -92,6 +92,109 @@ describe('AI engine downgrade warning', () => {
     expect(result.current.state.status).not.toBe('fallback');
   });
 
+  describe('mixed AI seat diagnostics', () => {
+    const weak = 'requested_neural_net_unavailable';
+    function move(playerNumber: number, fallbackReason?: string) {
+      return entry({
+        numPlayers: 3,
+        playerNumber,
+        requestedDifficulty: playerNumber + 5,
+        fallbackReason: fallbackReason ?? null,
+      });
+    }
+    function poll(...entries: SandboxAiDiagnosticEntry[]) {
+      act(() => {
+        entries.forEach(recordSandboxAiDiagnostics);
+        jest.advanceTimersByTime(500);
+      });
+    }
+
+    it.each([
+      [2, 3],
+      [3, 2],
+    ])('keeps P%i visible despite a healthy P%i in the same poll', (weakSeat, other) => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll(move(other), move(weakSeat, weak));
+      expect(result.current.state.status).toBe('degraded');
+      expect(result.current.state.message).toContain('neural network');
+      poll(move(other));
+      expect(result.current.state.status).toBe('degraded');
+      expect(result.current.state.message).toContain('neural network');
+      poll(move(weakSeat));
+      expect(result.current.state).toMatchObject({ status: 'connected', message: null });
+    });
+
+    it('reports both weaker seats, then clears only the one that recovers', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll(move(2, weak));
+      poll(move(3, 'configured_model_not_active'));
+      expect(result.current.state.message).toMatch(/Player 2.*level 7.*neural network/);
+      expect(result.current.state.message).toMatch(/Player 3.*level 8.*configured model/);
+      poll(move(2));
+      expect(result.current.state.message).toContain('configured model');
+      expect(result.current.state.message).not.toContain('neural network');
+      poll(move(3));
+      expect(result.current.state.status).toBe('connected');
+      expect(result.current.state.message).toBeNull();
+    });
+
+    it('keeps dismissals per seat and reason until recovery', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll(move(2, weak));
+      act(() => result.current.actions.dismissMessage());
+      poll(move(3));
+      poll(move(2, weak));
+      expect(result.current.state).toMatchObject({ status: 'degraded', message: null });
+      poll(move(3, weak));
+      expect(result.current.state.message).toContain('level 8');
+      expect(result.current.state.message).not.toContain('level 7');
+      act(() => result.current.actions.dismissMessage());
+      poll(move(2, 'timeout'));
+      expect(result.current.state.message).toContain('too long');
+      expect(result.current.state.message).not.toContain('level 8');
+      act(() => result.current.actions.dismissMessage());
+      poll(move(2));
+      poll(move(2, 'timeout'));
+      expect(result.current.state.message).toContain('too long');
+    });
+
+    it('distinguishes a successful health check from the affected seat recovering', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll(move(2, weak));
+      poll(entry({ numPlayers: 3, playerNumber: 3, source: 'unavailable' }));
+      expect(result.current.state.status).toBe('fallback');
+      act(() => result.current.actions.recordSuccess());
+      expect(result.current.state.status).toBe('degraded');
+      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.failureCount).toBe(0);
+    });
+
+    it('resets active and dismissed downgrades between games', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll(move(2, weak));
+      act(() => result.current.actions.dismissMessage());
+      poll(move(3, 'timeout'));
+      act(() => result.current.actions.resetForNewGame());
+      poll(move(3));
+      expect(result.current.state).toMatchObject({ status: 'connected', message: null });
+      poll(move(2, weak));
+      expect(result.current.state.message).toContain('neural network');
+    });
+
+    it('uses the latest service result when local and service moves are reported together', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll({ ...move(3), source: 'local' }, { ...move(2, weak), timestamp: Date.now() + 1 });
+      expect(result.current.state).toMatchObject({ status: 'degraded', failureCount: 0 });
+      expect(result.current.state.message).toContain('neural network');
+      poll({ ...move(2), source: 'unavailable' }, { ...move(3), timestamp: Date.now() + 1 });
+      expect(result.current.state).toMatchObject({
+        status: 'connected',
+        failureCount: 0,
+        message: null,
+      });
+    });
+  });
+
   describe('sandbox status lifetime', () => {
     const originalFetch = global.fetch;
     const originalTimeout = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
