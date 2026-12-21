@@ -872,20 +872,56 @@ class TestConcurrentAccess:
             mock_lock_instance.acquire.return_value = True
             mock_lock.return_value = mock_lock_instance
 
+            # Threads stay alive until released, like pooled worker threads, so a
+            # loser's connection is not closed by thread exit.
+            release = threading.Event()
+            # Make every thread pass the can_start check before any INSERT, so
+            # four of them lose at the unique index (the race being tested).
+            barrier = threading.Barrier(5, timeout=5)
+
+            def check_after_barrier(*args, **kwargs):
+                barrier.wait()
+                return True
+
+            patch.object(coordinator, "can_start_training", side_effect=check_after_barrier).start()
+
             def request_training():
                 job_id = coordinator.start_training("square8", 2)
                 results.append(job_id)
+                release.wait(timeout=10)
 
             # Start multiple threads requesting same config
             threads = [threading.Thread(target=request_training) for _ in range(5)]
+            start = time.monotonic()
             for t in threads:
                 t.start()
+            # A loser must not keep the write lock until SQLite's 30 s busy
+            # timeout: all five calls return quickly.
+            while len(results) < 5 and time.monotonic() - start < 3:
+                time.sleep(0.01)
+            elapsed = time.monotonic() - start
+            release.set()
             for t in threads:
-                t.join()
+                t.join(timeout=10)
+
+            patch.stopall()
+            assert len(results) == 5
+            assert elapsed < 3
+            assert not any(t.is_alive() for t in threads)
 
             # Only one should succeed
             successful = [r for r in results if r is not None]
             assert len(successful) == 1
+
+    def test_lost_race_leaves_no_open_transaction(self, coordinator):
+        """After a losing IntegrityError the connection holds no write lock."""
+        with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock:
+            mock_lock.return_value.acquire.return_value = True
+            assert coordinator.start_training("square8", 2) is not None
+            # Bypass the can_start check so the INSERT itself hits the unique index.
+            with patch.object(coordinator, "can_start_training", return_value=True):
+                assert coordinator.start_training("square8", 2) is None
+            assert coordinator._get_connection().in_transaction is False
 
     def test_concurrent_different_configs_allowed(self, coordinator):
         """Multiple requests for different configs should all succeed."""
