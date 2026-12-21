@@ -1702,6 +1702,56 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(stackPulse).toBeInTheDocument();
   });
 
+  it.each([
+    ['a retired choice', { choiceId: 'retired' }],
+    ['another phase', { phase: 'territory_processing' }],
+    ['another game', { gameId: 'other' }],
+  ] as const)('ignores a late decision warning for %s', (_, overrides) => {
+    setBackendHostState({ phase: 'line_processing', validMoves: [] });
+    mockPendingChoice = {
+      id: 'current',
+      gameId: 'game-123',
+      playerNumber: 1,
+      type: 'line_reward_option',
+      prompt: 'Choose a reward',
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+    };
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    mockDecisionPhaseTimeoutWarning = {
+      type: 'decision_phase_timeout_warning',
+      data: {
+        gameId: 'game-123',
+        playerNumber: 1,
+        phase: 'line_processing',
+        remainingMs: 5000,
+        ...overrides,
+      },
+      timestamp: new Date().toISOString(),
+    };
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByText(/This decision will be auto-resolved/i)).not.toBeInTheDocument();
+    expect(screen.getByText('You formed a line! Choose how to score it.')).toBeInTheDocument();
+  });
+
+  it('shows a phase-only decision warning but ignores an expired prompt ID', () => {
+    setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+    const data = { gameId: 'game-123', playerNumber: 1, phase: 'chain_capture', remainingMs: 5000 };
+    mockDecisionPhaseTimeoutWarning = {
+      type: 'decision_phase_timeout_warning',
+      data,
+      timestamp: new Date().toISOString(),
+    };
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText(/This decision will be auto-resolved/i)).toBeInTheDocument();
+
+    mockDecisionPhaseTimeoutWarning = {
+      ...mockDecisionPhaseTimeoutWarning,
+      data: { ...data, choiceId: 'expired' },
+    };
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText('Keep jumping! Select your next capture target.')).toBeInTheDocument();
+  });
+
   it('surfaces decision-phase timeout warnings when metadata is present', () => {
     // Initial state: line processing with a pending choice for P1
     setBackendHostState({ phase: 'line_processing', validMoves: [] });

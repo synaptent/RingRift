@@ -523,13 +523,19 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       return `Waiting for ${currentPlayer.username || `Player ${currentPlayer.playerNumber}`}...`;
     }
 
-    // Surface an explicit warning when the server has indicated that the
-    // current player's decision is approaching auto-resolution.
+    // Phase warnings can arrive without a choice dialog. A warning that
+    // names a prompt, however, must never replace the next prompt's instructions.
+    const warning = decisionPhaseTimeoutWarning?.data;
     if (
-      decisionPhaseTimeoutWarning &&
-      decisionPhaseTimeoutWarning.data.playerNumber === currentPlayer.playerNumber
+      warning &&
+      warning.gameId === gameId &&
+      warning.phase === gameState.currentPhase &&
+      warning.playerNumber === currentPlayer.playerNumber &&
+      (warning.choiceId === undefined ||
+        (warning.choiceId === pendingChoice?.id &&
+          warning.playerNumber === pendingChoice.playerNumber))
     ) {
-      const seconds = Math.max(1, Math.round(decisionPhaseTimeoutWarning.data.remainingMs / 1000));
+      const seconds = Math.max(1, Math.round(warning.remainingMs / 1000));
       return `This decision will be auto-resolved in about ${seconds} second${
         seconds === 1 ? '' : 's'
       } if you do not respond.`;
