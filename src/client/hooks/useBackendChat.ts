@@ -12,7 +12,7 @@
  * @see docs/architecture/BACKEND_GAME_HOST_DECOMPOSITION_PLAN.md
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { FormEvent } from 'react';
 
 /**
@@ -51,34 +51,55 @@ export interface UseBackendChatReturn {
  *
  * @param backendChatMessages - Messages from the backend (via useChatMessages)
  * @param sendChatMessage - Function to send messages (via useChatMessages)
+ * @param scope - Route and viewer that own the draft, independent of reconnects.
  * @returns Object with chat state and actions
  */
 export function useBackendChat(
   backendChatMessages: ChatMessage[],
-  sendChatMessage: (text: string) => void
+  sendChatMessage: (text: string) => void,
+  scope?: { gameId: string; viewerId: string | undefined }
 ): UseBackendChatReturn {
-  // Chat input state
-  const [chatInput, setChatInput] = useState('');
+  const gameId = scope?.gameId;
+  const viewerId = scope?.viewerId;
+  const owner = useMemo(() => ({ gameId, viewerId }), [gameId, viewerId]);
+  const active = useRef<typeof owner | null>(null);
+  const [draft, setDraft] = useState({ owner, text: '' });
+  // Never show the old text, even on the render before the host changes rooms.
+  const chatInput = draft.owner === owner ? draft.text : '';
+  useLayoutEffect(() => {
+    active.current = owner;
+    setDraft((previous) => (previous.owner === owner ? previous : { owner, text: '' }));
+    return () => {
+      active.current = null;
+    };
+  }, [owner]);
+
+  const setChatInput = useCallback(
+    (text: string) => {
+      if (active.current === owner) setDraft({ owner, text });
+    },
+    [owner]
+  );
 
   // Handle form submission
   const handleSubmit = useCallback(
     (e: FormEvent) => {
       e.preventDefault();
-      if (!chatInput.trim()) return;
+      if (active.current !== owner || !chatInput.trim()) return;
 
       sendChatMessage(chatInput);
       setChatInput('');
     },
-    [chatInput, sendChatMessage]
+    [chatInput, sendChatMessage, owner, setChatInput]
   );
 
   // Send message wrapper (for direct calls without form)
   const sendMessage = useCallback(
     (text: string) => {
-      if (!text.trim()) return;
+      if (active.current !== owner || !text.trim()) return;
       sendChatMessage(text);
     },
-    [sendChatMessage]
+    [sendChatMessage, owner]
   );
 
   return {

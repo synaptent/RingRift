@@ -221,7 +221,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   } = gameStatus;
 
   // ================== Extracted Hook: Chat ==================
-  const chat = useBackendChat(backendChatMessages, sendChatMessage);
+  const chat = useBackendChat(backendChatMessages, sendChatMessage, {
+    gameId: routeGameId,
+    viewerId: user?.id,
+  });
   const { chatInput, setChatInput, messages: chatMessages, handleSubmit: handleChatSubmit } = chat;
 
   // Help / controls overlay

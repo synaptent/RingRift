@@ -226,6 +226,68 @@ describe('useBackendChat', () => {
     });
   });
 
+  describe('draft ownership', () => {
+    const original = { gameId: 'one', viewerId: 'first' as string | undefined };
+    const event = () => ({ preventDefault: jest.fn() }) as unknown as React.FormEvent;
+    it.each([
+      ['another game', { ...original, gameId: 'two' }],
+      ['another viewer', { ...original, viewerId: 'second' }],
+      ['a guest', { ...original, viewerId: undefined }],
+    ] as const)('retires unsent text and stale actions for %s', (_name, replacement) => {
+      const send = jest.fn();
+      const rendered: string[] = [];
+      const { result, rerender } = renderHook(
+        (scope: typeof original) => {
+          const chat = useBackendChat([], send, scope);
+          rendered.push(chat.chatInput);
+          return chat;
+        },
+        { initialProps: original }
+      );
+      act(() => result.current.setChatInput('unsent'));
+      const first = result.current;
+      rendered.length = 0;
+      rerender(replacement);
+      expect(rendered).not.toContain('unsent');
+      expect(result.current.chatInput).toBe('');
+      act(() => result.current.handleSubmit(event()));
+      expect(send).not.toHaveBeenCalled();
+      act(() => result.current.setChatInput('new draft'));
+      act(() => {
+        first.handleSubmit(event());
+        first.sendMessage('late');
+        first.setChatInput('late edit');
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(result.current.chatInput).toBe('new draft');
+      rerender(original);
+      act(() => first.handleSubmit(event()));
+      expect(result.current.chatInput).toBe('');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('preserves a draft through new messages and uses the current sender until unmount', () => {
+      const old = jest.fn();
+      const current = jest.fn();
+      const { result, rerender, unmount } = renderHook(
+        (send) => useBackendChat(createMessages(2), send, { ...original }),
+        { initialProps: old }
+      );
+      act(() => result.current.setChatInput('ready'));
+      rerender(current);
+      expect(result.current.chatInput).toBe('ready');
+      const last = result.current;
+      act(() => result.current.handleSubmit(event()));
+      expect(result.current.chatInput).toBe('');
+      unmount();
+      last.handleSubmit(event());
+      last.sendMessage('after exit');
+      expect(old).not.toHaveBeenCalled();
+      expect(current).toHaveBeenCalledTimes(1);
+      expect(current).toHaveBeenCalledWith('ready');
+    });
+  });
+
   describe('Multiple submissions', () => {
     it('should handle multiple form submissions', () => {
       const sendChatMessage = jest.fn();
