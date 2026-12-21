@@ -207,7 +207,9 @@ export function GameHistoryPanel({
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
-  const [history, setHistory] = useState<GameHistoryResponse | null>(null);
+  const [loadedHistory, setHistory] = useState<GameHistoryResponse | null>(null);
+  // A room change renders before the reset effect runs.
+  const history = loadedHistory?.gameId === gameId ? loadedHistory : null;
   const [error, setError] = useState<string | null>(null);
   const [reloadVersion, setReloadVersion] = useState(0);
 
@@ -253,9 +255,11 @@ export function GameHistoryPanel({
 
       try {
         const data = await gameApi.getGameHistory(gameId);
-        if (!cancelled) {
-          setHistory(data);
+        if (cancelled) return;
+        if (data?.gameId !== gameId) {
+          throw new Error('The move history does not match this game.');
         }
+        setHistory(data);
       } catch (err) {
         if (!cancelled) {
           const errorMessage = err instanceof Error ? err.message : 'Failed to load history';

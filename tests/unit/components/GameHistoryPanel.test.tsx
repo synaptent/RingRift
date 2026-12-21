@@ -293,6 +293,86 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  describe('history response identity', () => {
+    const foreign: GameHistoryResponse = {
+      gameId: 'other-game',
+      moves: [createMove({ playerName: 'Other room' })],
+      totalMoves: 1,
+      result: { reason: 'timeout', winner: 2 },
+    };
+    const own: GameHistoryResponse = { gameId: 'mine', moves: [createMove()], totalMoves: 1 };
+
+    beforeEach(() => {
+      mockGetGameHistory.mockReset();
+    });
+
+    it.each(['different', 'missing'])(
+      'rejects a %s game id before showing any details',
+      async (problem) => {
+        const onError = jest.fn();
+        const wrong = { ...foreign };
+        if (problem === 'missing') Reflect.deleteProperty(wrong, 'gameId');
+        mockGetGameHistory.mockResolvedValueOnce(wrong).mockResolvedValueOnce(own);
+        await act(async () => {
+          render(<GameHistoryPanel gameId="mine" onError={onError} />);
+        });
+        expect(screen.queryByText('Other room')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Winner: P2/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Result: Timeout/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/\(1 moves\)/)).not.toBeInTheDocument();
+        expect(screen.queryByTestId('open-replay-button')).not.toBeInTheDocument();
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(expect.any(Error));
+        expect(screen.getByText(/does not match this game/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+        await screen.findByText('Player One');
+        expect(mockGetGameHistory.mock.calls).toEqual([['mine'], ['mine']]);
+        expect(onError).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('never commits old rows under a new game id, even before passive effects reset', async () => {
+      mockGetGameHistory.mockResolvedValueOnce(foreign).mockResolvedValueOnce(own);
+      const frames: string[] = [];
+      function panel(id: string) {
+        return (
+          <React.Profiler
+            id={id}
+            onRender={(game) => {
+              if (game === 'mine') frames.push(document.body.textContent ?? '');
+            }}
+          >
+            <GameHistoryPanel gameId={id} />
+          </React.Profiler>
+        );
+      }
+      const view = render(panel('other-game'));
+      await screen.findByText('Other room');
+      view.rerender(panel('mine'));
+      await screen.findByText('Player One');
+      expect(frames.join(' ')).toContain('Player One');
+      expect(frames.join(' ')).not.toContain('Other room');
+    });
+
+    it('ignores an expired request without reporting a mismatch to the current room', async () => {
+      let finish!: (response: GameHistoryResponse) => void;
+      mockGetGameHistory
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+        )
+        .mockResolvedValueOnce(own);
+      const onError = jest.fn();
+      const view = render(<GameHistoryPanel gameId="old" onError={onError} />);
+      view.rerender(<GameHistoryPanel gameId="mine" onError={onError} />);
+      await screen.findByText('Player One');
+      await act(async () => finish(foreign));
+      expect(screen.getByText('Player One')).toBeInTheDocument();
+      expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
   describe('history request lifetime', () => {
     beforeEach(() => {
       mockGetGameHistory.mockReset();
