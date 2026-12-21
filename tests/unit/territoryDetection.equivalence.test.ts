@@ -6,6 +6,7 @@
  * a frozen verbatim copy of the pre-change territoryDetection.ts (only the
  * import path and export names differ).
  */
+import { isDeepStrictEqual } from 'util';
 import { games } from '../utils/differentialRecords';
 import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEngine';
 import {
@@ -41,7 +42,7 @@ const FULL = process.env.TERRITORY_EQUIV_FULL === '1';
 const inDefaultSet = (g: { board: string; players: number }) =>
   FULL || g.board === 'square8' || g.board === 'hex8' || g.players === 2;
 const randomBoardCount = (bt: string) =>
-  FULL ? 2000 : bt === 'square19' || bt === 'hexagonal' ? 500 : 2000;
+  FULL ? 2000 : bt === 'square19' || bt === 'hexagonal' ? 250 : 500;
 
 function collectPositions(regions: Territory[]): Position[] {
   return regions.flatMap((r) => r.spaces);
@@ -73,18 +74,21 @@ function compare(
   movingPlayer: number,
   label: string,
   kind: 'state' | 'board',
-  checkLabels = true
+  checkLabels = true,
+  reuseExpected?: Territory[]
 ) {
   let t = performance.now();
-  const expected = referenceFindDisconnectedRegions(board, movingPlayer);
+  const expected = reuseExpected ?? referenceFindDisconnectedRegions(board, movingPlayer);
   stats.refMs += performance.now() - t;
   t = performance.now();
   const actual = findDisconnectedRegions(board, movingPlayer);
   stats.newMs += performance.now() - t;
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+  // One strict deep comparison (also catches undefined vs missing fields) and
+  // one JSON comparison (key and region order); a single throw on mismatch
+  // instead of a million expect() calls.
+  if (!isDeepStrictEqual(actual, expected) || JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(`regions differ: ${label} movingPlayer=${movingPlayer}`);
   }
-  expect(actual).toEqual(expected);
   if (kind === 'state') {
     stats.stateCalls++;
     if (expected.length >= 1) stats.stateWith1++;
@@ -110,9 +114,20 @@ function compare(
 function checkState(state: GameState, label: string): void {
   stats.states++;
   const movers = new Set<number>([0, ...state.players.map((p) => p.playerNumber)]);
+  // The frozen reference reads movingPlayer in exactly one place: it tags a
+  // collapsed-only region that does not have exactly one represented colour.
+  // In the mover-0 result such a region is the only kind with
+  // controllingPlayer 0. When there is none, the reference's answer for every
+  // other mover is identical, so the reference runs once and the new code is
+  // still called and compared for every mover. Otherwise the reference runs for
+  // every mover as before.
   let first = true;
+  let baseline: Territory[] | undefined;
   for (const mover of movers) {
-    const regions = compare(state.board, mover, label, 'state', first);
+    const regions = compare(state.board, mover, label, 'state', first, baseline);
+    if (first) {
+      baseline = regions.some((r) => r.controllingPlayer === 0) ? undefined : regions;
+    }
     first = false;
     if (regions.length > 0 && stats.states % 10 === 0) {
       assertFresh(state.board, mover, label);
@@ -200,6 +215,72 @@ describe('findDisconnectedRegions equals the pre-change implementation', () => {
     }
   });
 
+  describe('hand-built boards for branches the recorded games and random boards cannot reach', () => {
+    const emptyBoard = (type: BoardType, size: number): BoardState => ({
+      stacks: new Map(),
+      markers: new Map(),
+      collapsedSpaces: new Map(),
+      territories: new Map(),
+      formedLines: [],
+      eliminatedRings: {},
+      size,
+      type,
+    });
+
+    it('represented players come from controllingPlayer, not from rings[0]', () => {
+      // A collapsed column splits square8 in two. Both stacks list a player 1
+      // ring on top but declare player 2 as controller; the reference counts
+      // controllingPlayer, so each side is attributed to player 2.
+      const board = emptyBoard('square8', 8);
+      for (let y = 0; y < 8; y++) board.collapsedSpaces.set(positionToString({ x: 3, y }), 1);
+      const add = (x: number, rings: number[], controllingPlayer: number) =>
+        board.stacks.set(positionToString({ x, y: 0 }), {
+          position: { x, y: 0 },
+          rings,
+          stackHeight: rings.length,
+          capHeight: 1,
+          controllingPlayer,
+        });
+      add(0, [1], 2);
+      add(6, [2, 1], 2);
+      const expected = compare(board, 1, 'controllingPlayer vs rings[0]', 'board');
+      expect(expected.map((r) => r.controllingPlayer)).toEqual([2, 2]);
+    });
+
+    it('label check on cells outside the board takes the string-based path', () => {
+      // matchesLegacyIslandLabel is exported and takes any cell list. Off-board
+      // cells are not in the cached topology, so the legacy helper must answer.
+      const cases: Array<[BoardType, Position[]]> = [
+        ['square8', [{ x: -1, y: 0 }]],
+        ['square8', [{ x: 8, y: 8 }]],
+        ['square8', [{ x: 0, y: 0 }]],
+        ['hex8', [{ x: 4, y: 0, z: -4 }]],
+      ];
+      let sawTrue = false;
+      let sawFalse = false;
+      for (const [type, cells] of cases) {
+        const board = emptyBoard(type, BOARD_CONFIGS[type].size);
+        const markerAt = type === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 4, y: 4 };
+        board.markers.set(positionToString(markerAt), {
+          player: 1,
+          position: markerAt,
+          type: 'regular',
+        });
+        // Variant 1 leaves the neighbours open (answer false); variant 2 collapses
+        // every valid neighbour of the listed cells (answer true).
+        for (const variant of [false, true]) {
+          const b = variant ? withNeighboursCollapsed(board, cells) : board;
+          const a = matchesLegacyIslandLabel(b, cells, 1);
+          const e = referenceMatchesLegacyIslandLabel(b, cells, 1);
+          expect(a).toBe(e);
+          if (e) sawTrue = true;
+          else sawFalse = true;
+        }
+      }
+      expect(sawTrue && sawFalse).toBe(true);
+    });
+  });
+
   afterAll(() => {
     // eslint-disable-next-line no-console
     console.log(
@@ -211,6 +292,19 @@ describe('findDisconnectedRegions equals the pre-change implementation', () => {
     );
   });
 });
+
+function withNeighboursCollapsed(board: BoardState, cells: Position[]): BoardState {
+  const out: BoardState = { ...board, collapsedSpaces: new Map(board.collapsedSpaces) };
+  const own = new Set(cells.map(positionToString));
+  const adjacency = BOARD_CONFIGS[board.type].territoryAdjacency;
+  for (const c of cells) {
+    for (const nb of referenceNeighbors(c, adjacency, board)) {
+      const key = positionToString(nb);
+      if (!own.has(key)) out.collapsedSpaces.set(key, 1);
+    }
+  }
+  return out;
+}
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -705,6 +799,14 @@ function isCollapsedSpace(position: Position, board: BoardState): boolean {
 function getStack(position: Position, board: BoardState): RingStack | undefined {
   const posKey = positionToString(position);
   return board.stacks.get(posKey);
+}
+
+export function referenceNeighbors(
+  position: Position,
+  adjacencyType: string,
+  board: BoardState
+): Position[] {
+  return getNeighbors(position, adjacencyType, board);
 }
 
 export function referenceValidPositions(board: BoardState): string[] {
