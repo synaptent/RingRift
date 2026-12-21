@@ -42,7 +42,7 @@ export interface MatchmakingState {
   matchedGameId: string | null;
   /** Error message from matchmaking attempt */
   error: string | null;
-  /** Whether the socket is currently connecting */
+  /** Waiting for the server to confirm the search, including socket setup. */
   isConnecting: boolean;
 }
 
@@ -63,6 +63,13 @@ export interface MatchmakingActions {
  */
 export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
 
+const JOIN_TIMEOUT_MS = 30_000;
+
+interface Search {
+  socket: Socket<ServerToClientEvents, ClientToServerEvents>;
+  deadline?: ReturnType<typeof setTimeout>;
+}
+
 const IDLE: MatchmakingState = {
   inQueue: false,
   estimatedWaitTime: null,
@@ -81,7 +88,7 @@ const IDLE: MatchmakingState = {
  */
 export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
   const navigate = useNavigate();
-  const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
+  const searchRef = useRef<Search | null>(null);
 
   // Refreshing a token keeps the search. Returning to an earlier account
   // starts a new session, even if the same socket instance is reused.
@@ -93,9 +100,11 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
   // A socket owns one search. Keep it across status updates and invalidate
   // callbacks before disconnect, including during an unfinished handshake.
   const closeSearch = useCallback((leave: boolean) => {
-    const socket = socketRef.current;
-    socketRef.current = null;
-    if (!socket) return;
+    const search = searchRef.current;
+    searchRef.current = null;
+    if (!search) return;
+    const { socket, deadline } = search;
+    clearTimeout(deadline);
     if (leave && socket.connected) socket.emit('matchmaking:leave');
     socket.disconnect();
   }, []);
@@ -110,7 +119,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
 
   const joinQueue = useCallback(
     (preferences: MatchmakingPreferences) => {
-      if (!userId || activeOwner.current !== owner || socketRef.current) return;
+      if (!userId || activeOwner.current !== owner || searchRef.current) return;
       setState((prev) => ({
         ...prev,
         isConnecting: true,
@@ -128,11 +137,12 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           // requires a new explicit request.
           reconnection: false,
         }) as Socket<ServerToClientEvents, ClientToServerEvents>;
-        socketRef.current = socket;
-        const active = () => activeOwner.current === owner && socketRef.current === socket;
-        const ended = (error: string | null) => {
+        const search: Search = { socket };
+        searchRef.current = search;
+        const active = () => activeOwner.current === owner && searchRef.current === search;
+        const ended = (error: string | null, leave = false) => {
           if (!active()) return;
-          closeSearch(false);
+          closeSearch(leave);
           setState((prev) => ({
             ...prev,
             inQueue: false,
@@ -143,15 +153,20 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
             error,
           }));
         };
-        socket.on('connect', () => {
-          if (active()) setState((prev) => ({ ...prev, isConnecting: false, error: null }));
-        });
+        // Transport connection precedes server-side queue admission. Keep
+        // other launches disabled until confirmation, then wait without a cap.
+        search.deadline = setTimeout(
+          () =>
+            ended('Could not confirm matchmaking. Check your games before searching again.', true),
+          JOIN_TIMEOUT_MS
+        );
         socket.on('connect_error', (err) => ended(`Connection error: ${err.message}`));
         socket.on('disconnect', () =>
           ended('Disconnected. Start a new search to rejoin the queue.')
         );
         socket.on('matchmaking-status', (status: MatchmakingStatus) => {
           if (!active()) return;
+          clearTimeout(search.deadline);
           if (!status.inQueue) return ended('Search ended. You can start a new search.');
           setState((prev) => ({
             ...prev,

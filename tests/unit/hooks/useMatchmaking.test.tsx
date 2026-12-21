@@ -437,22 +437,89 @@ describe('useMatchmaking', () => {
       expect(mockNavigate).not.toHaveBeenCalled();
     });
 
-    it('should clear isConnecting on connect event', () => {
+    it('stays busy between transport connection and the first queue status', () => {
       const { result } = renderHook(() => useMatchmaking());
-
-      // Join to set isConnecting
-      act(() => {
-        result.current.joinQueue(createPreferences());
-      });
-
+      act(() => result.current.joinQueue(createPreferences()));
       expect(result.current.isConnecting).toBe(true);
+      act(() => eventHandlers.connect?.());
+      expect(result.current).toMatchObject({
+        isConnecting: true,
+        inQueue: false,
+        matchFound: false,
+      });
+      act(() => result.current.joinQueue(createPreferences()));
+      expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+      act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 2 }));
+      expect(result.current).toMatchObject({ isConnecting: false, inQueue: true });
+    });
 
-      // Simulate connect
-      act(() => {
-        eventHandlers['connect']?.();
+    describe('search confirmation deadline', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+      afterEach(() => {
+        jest.useRealTimers();
       });
 
-      expect(result.current.isConnecting).toBe(false);
+      it.each([true, false])(
+        'releases a stalled request without rejoining (connected=%s)',
+        (connected) => {
+          mockSocket.connected = connected;
+          const { result } = renderHook(() => useMatchmaking());
+          act(() => result.current.joinQueue(createPreferences()));
+          if (connected) act(() => eventHandlers.connect?.());
+          const late = { ...eventHandlers };
+          act(() => jest.advanceTimersByTime(29_999));
+          expect(mockSocket.disconnect).not.toHaveBeenCalled();
+          act(() => jest.advanceTimersByTime(1));
+          expect(result.current).toMatchObject({
+            isConnecting: false,
+            inQueue: false,
+            matchFound: false,
+          });
+          expect(result.current.error).toMatch(/confirm/i);
+          expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+          expect(mockSocket.emit).toHaveBeenCalledTimes(connected ? 2 : 1);
+          expect(mockSocket.emit).toHaveBeenNthCalledWith(1, 'matchmaking:join', {
+            preferences: createPreferences(),
+          });
+          if (connected) expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+          act(() => result.current.joinQueue(createPreferences()));
+          act(() => {
+            late['matchmaking-status']({ inQueue: true });
+            late['match-found']({ gameId: 'retired' });
+          });
+          expect(result.current.isConnecting).toBe(true);
+          expect(mockNavigate).not.toHaveBeenCalled();
+          act(() => eventHandlers['match-found']({ gameId: 'current' }));
+          expect(mockNavigate).toHaveBeenCalledWith('/game/current');
+          expect(jest.getTimerCount()).toBe(0);
+        }
+      );
+
+      it('ignores a retired search after cancellation and an immediate fresh request', () => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => eventHandlers.connect?.());
+        const late = { ...eventHandlers };
+        act(() => result.current.leaveQueue());
+        expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:leave');
+        expect(jest.getTimerCount()).toBe(0);
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => late['match-found']({ gameId: 'cancelled' }));
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(result.current.isConnecting).toBe(true);
+      });
+
+      it('never times out a confirmed ticket awaiting an opponent', () => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 1 }));
+        expect(jest.getTimerCount()).toBe(0);
+        act(() => jest.advanceTimersByTime(60_000));
+        expect(result.current.inQueue).toBe(true);
+        expect(mockSocket.disconnect).not.toHaveBeenCalled();
+      });
     });
 
     it('should set error on connect_error event', () => {
