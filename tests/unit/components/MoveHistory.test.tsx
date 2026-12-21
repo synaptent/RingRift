@@ -93,6 +93,54 @@ describe('MoveHistory', () => {
     });
   });
 
+  describe('following the current row', () => {
+    const first = createTestMove(0, 'place_ring', 1);
+    const second = createTestMove(1, 'place_ring', 2);
+
+    function setup(currentMoveIndex?: number) {
+      const view = (moves: Move[]) => (
+        <MoveHistory moves={moves} boardType={boardType} currentMoveIndex={currentMoveIndex} />
+      );
+      const { rerender } = render(view([first]));
+      const list = screen.getByRole('list');
+      const scroll = jest.fn();
+      list.scrollTo = scroll;
+      // The newly selected row is outside the list viewport. Leave the
+      // rows themselves untouched so replacements get fresh DOM nodes.
+      list.getBoundingClientRect = jest.fn().mockReturnValue({ top: -100, bottom: -10 } as DOMRect);
+      return { scroll, update: (moves: Move[]) => rerender(view(moves)) };
+    }
+
+    it('reveals the new last move when following the live list', () => {
+      const { scroll, update } = setup();
+      update([first, second]);
+      expect(screen.getAllByRole('button')[1]).toHaveAttribute('aria-current', 'true');
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it('reveals a replacement move at the same index', () => {
+      const { scroll, update } = setup(0);
+      update([{ ...first, id: 'replacement' }]);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it('respects manual scrolling when the selected move is unchanged', () => {
+      const { scroll, update } = setup(0);
+      update([{ ...first }]);
+      update([first, second]);
+      expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('leaves an already visible replacement alone', () => {
+      const { scroll, update } = setup(0);
+      jest
+        .mocked(screen.getByRole('list').getBoundingClientRect)
+        .mockReturnValue({ top: -10, bottom: 10 } as DOMRect);
+      update([{ ...first, id: 'replacement' }]);
+      expect(scroll).not.toHaveBeenCalled();
+    });
+  });
+
   describe('move types', () => {
     it('should display ring placement notation', () => {
       const moves = [createTestMove(0, 'place_ring', 1, { to: { x: 0, y: 0 } })];

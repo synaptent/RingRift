@@ -258,7 +258,11 @@ export function MoveHistory({
   const scrollRef = useRef<HTMLDivElement>(null);
   const currentMoveRef = useRef<HTMLDivElement>(null);
 
-  // Auto-scroll to current move when it changes (within container only)
+  // Follow the latest move by default. A replacement game can change the
+  // highlighted row without changing its index. Cloned lists should not scroll.
+  const effectiveCurrentIndex = currentMoveIndex ?? (moves?.length ?? 0) - 1;
+  const currentMoveId = moves?.[effectiveCurrentIndex]?.id;
+
   useEffect(() => {
     if (currentMoveRef.current && scrollRef.current) {
       const container = scrollRef.current;
@@ -280,7 +284,7 @@ export function MoveHistory({
         });
       }
     }
-  }, [currentMoveIndex]);
+  }, [effectiveCurrentIndex, currentMoveId]);
 
   if (!moves || moves.length === 0) {
     return (
@@ -293,8 +297,6 @@ export function MoveHistory({
       </div>
     );
   }
-
-  const effectiveCurrentIndex = currentMoveIndex ?? moves.length - 1;
 
   return (
     <div
