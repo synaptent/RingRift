@@ -40,7 +40,7 @@ export interface OnboardingState {
   tutorialHintsEnabled: boolean;
 }
 
-const DEFAULT_STATE: OnboardingState = {
+const initialState = (): OnboardingState => ({
   hasSeenWelcome: false,
   hasCompletedFirstGame: false,
   hasSeenControlsHelp: false,
@@ -54,21 +54,51 @@ const DEFAULT_STATE: OnboardingState = {
   lastGameTimestamp: null,
   seenTutorialPhases: [],
   tutorialHintsEnabled: true,
-};
+});
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
 
 function loadState(): OnboardingState {
-  if (typeof window === 'undefined') return DEFAULT_STATE;
+  const state = initialState();
+  if (typeof window === 'undefined') return state;
 
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      return { ...DEFAULT_STATE, ...JSON.parse(stored) };
+    if (!stored) return state;
+    const saved: unknown = JSON.parse(stored);
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return state;
+
+    // Recover individual fields so a damaged hint history cannot erase game progress.
+    const data = saved as Partial<OnboardingState>;
+    for (const key of [
+      'hasSeenWelcome',
+      'hasCompletedFirstGame',
+      'hasSeenControlsHelp',
+      'hasSeenVictoryModal',
+      'hasWonAGame',
+      'tutorialHintsEnabled',
+    ] as const) {
+      if (typeof data[key] === 'boolean') state[key] = data[key];
+    }
+    for (const key of ['gamesPlayed', 'gamesWon', 'firstVisit', 'lastGameTimestamp'] as const) {
+      if (isNonNegativeInteger(data[key])) state[key] = data[key];
+    }
+    if (typeof data.lastGameBoardType === 'string')
+      state.lastGameBoardType = data.lastGameBoardType;
+    if (isNonNegativeInteger(data.lastGameNumPlayers))
+      state.lastGameNumPlayers = data.lastGameNumPlayers;
+    if (Array.isArray(data.seenTutorialPhases)) {
+      state.seenTutorialPhases = [
+        ...new Set(data.seenTutorialPhases.filter((phase) => typeof phase === 'string')),
+      ];
     }
   } catch {
     // Invalid JSON or storage error - use defaults
   }
 
-  return { ...DEFAULT_STATE, firstVisit: Date.now() };
+  return state;
 }
 
 function saveState(state: OnboardingState): void {
@@ -165,8 +195,7 @@ export function useFirstTimePlayer(): UseFirstTimePlayerResult {
   }, []);
 
   const resetOnboarding = useCallback(() => {
-    const newState = { ...DEFAULT_STATE, firstVisit: Date.now() };
-    setState(newState);
+    setState(initialState());
     if (typeof window !== 'undefined') {
       localStorage.removeItem(STORAGE_KEY);
     }

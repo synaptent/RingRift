@@ -95,6 +95,85 @@ describe('useFirstTimePlayer', () => {
     });
   });
 
+  describe('onboarding state recovery', () => {
+    const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
+
+    it.each([null, 42, 'chain_capture', { capture: true }])(
+      'recovers a malformed tutorial history (%j) before checking or recording hints',
+      (seenTutorialPhases) => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ seenTutorialPhases, gamesPlayed: 8 }));
+        const { result } = renderHook(useFirstTimePlayer);
+        expect(result.current.isPhaseHintSeen('capture')).toBe(false);
+        act(() => {
+          result.current.markPhaseHintSeen('capture');
+          result.current.markPhaseHintSeen('capture');
+        });
+        expect(result.current.isPhaseHintSeen('capture')).toBe(true);
+        expect(saved()).toMatchObject({ seenTutorialPhases: ['capture'], gamesPlayed: 8 });
+      }
+    );
+
+    it('retains distinct phase names and valid progress while repairing bad fields', () => {
+      const progress = {
+        hasSeenWelcome: true,
+        tutorialHintsEnabled: false,
+        lastGameBoardType: 'hex8',
+        firstVisit: 123,
+      };
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...progress,
+          seenTutorialPhases: ['movement', null, 'movement', 3, 'chain_capture'],
+          hasCompletedFirstGame: 'false',
+          lastGameNumPlayers: '2',
+          lastGameTimestamp: {},
+        })
+      );
+      const { result } = renderHook(useFirstTimePlayer);
+      expect(result.current.isFirstTimePlayer).toBe(true);
+      expect(result.current.isPhaseHintSeen('capture')).toBe(false);
+      expect(result.current.isPhaseHintSeen('chain_capture')).toBe(true);
+      expect(saved()).toMatchObject({
+        ...progress,
+        seenTutorialPhases: ['movement', 'chain_capture'],
+        hasCompletedFirstGame: false,
+        lastGameNumPlayers: null,
+        lastGameTimestamp: null,
+      });
+      act(() => result.current.resetTutorialProgress());
+      expect(saved()).toMatchObject({
+        ...progress,
+        tutorialHintsEnabled: true,
+        seenTutorialPhases: [],
+      });
+      act(() => result.current.setTutorialHintsEnabled(false));
+      expect(saved().tutorialHintsEnabled).toBe(false);
+    });
+
+    it.each(['"3"', 'null', '-2', '2.7', '1e400'])(
+      'counts the next win numerically after %s',
+      (value) => {
+        localStorage.setItem(STORAGE_KEY, `{"gamesPlayed":${value},"gamesWon":${value}}`);
+        const { result } = renderHook(useFirstTimePlayer);
+        expect(result.current.state).toMatchObject({ gamesPlayed: 0, gamesWon: 0 });
+        act(() =>
+          result.current.markGameCompleted({ won: true, boardType: 'square8', numPlayers: 2 })
+        );
+        expect(saved()).toMatchObject({ gamesPlayed: 1, gamesWon: 1 });
+        expect(result.current.isNewPlayer).toBe(true);
+      }
+    );
+
+    it.each(['null', '[42]', '5', '"x"'])('discards a non-record root %s', (raw) => {
+      localStorage.setItem(STORAGE_KEY, raw);
+      const { result } = renderHook(useFirstTimePlayer);
+      expect(result.current.shouldShowWelcome).toBe(true);
+      expect(saved()).not.toHaveProperty('0');
+      expect(saved()).toMatchObject({ seenTutorialPhases: [], tutorialHintsEnabled: true });
+    });
+  });
+
   describe('markWelcomeSeen', () => {
     it('sets hasSeenWelcome to true', () => {
       const { result } = renderHook(() => useFirstTimePlayer());
