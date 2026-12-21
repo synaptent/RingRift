@@ -28,6 +28,75 @@ describe('replay reads', () => {
     jest.useRealTimers();
   });
 
+  describe('archive availability', () => {
+    const timeout = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+    afterEach(() => {
+      if (timeout) Object.defineProperty(AbortSignal, 'timeout', timeout);
+      else Reflect.deleteProperty(AbortSignal, 'timeout');
+    });
+
+    it('finds a healthy archive when AbortSignal.timeout is missing', async () => {
+      Object.defineProperty(AbortSignal, 'timeout', { configurable: true, value: undefined });
+      const send = jest.fn().mockResolvedValue({ ok: true });
+      globalThis.fetch = send;
+      await expect(service.isAvailable()).resolves.toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0]).toBe(root + '/stats');
+      expect(send.mock.calls[0][1].method).toBe('GET');
+      expect(send.mock.calls[0][1].signal.aborted).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('settles at three seconds despite a transport that ignores abort, then recovers', async () => {
+      Object.defineProperty(AbortSignal, 'timeout', {
+        configurable: true,
+        value: (ms: number) => {
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(), ms);
+          return controller.signal;
+        },
+      });
+      let resolve!: (response: Response) => void;
+      const send = jest
+        .fn()
+        .mockReturnValueOnce(
+          new Promise<Response>((done) => {
+            resolve = done;
+          })
+        )
+        .mockResolvedValueOnce({ ok: true });
+      globalThis.fetch = send;
+      const finished = jest.fn();
+      const check = service.isAvailable().then(finished);
+      await jest.advanceTimersByTimeAsync(2_999);
+      expect(finished).not.toHaveBeenCalled();
+      expect(send.mock.calls[0][1].signal.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(finished).toHaveBeenCalledWith(false);
+      expect(send.mock.calls[0][1].signal.aborted).toBe(true);
+      await check;
+      await expect(service.isAvailable()).resolves.toBe(true);
+      resolve({ ok: true } as Response);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(finished).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('keeps unconfigured, HTTP and network failures unavailable without retries', async () => {
+      const send = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false })
+        .mockRejectedValueOnce(new Error('offline'));
+      globalThis.fetch = send;
+      await expect(new ReplayService('').isAvailable()).resolves.toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      await expect(service.isAvailable()).resolves.toBe(false);
+      await expect(service.isAvailable()).resolves.toBe(false);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   it.each(calls)('aborts a stalled GET $path', async ({ path, read }) => {
     const fetchStub = jest.fn().mockReturnValue(new Promise<never>(() => {}));
     globalThis.fetch = fetchStub;

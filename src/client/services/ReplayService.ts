@@ -44,15 +44,19 @@ import {
 
 // Allow a full recording to transfer without blocking the sync queue indefinitely.
 const REPLAY_TIMEOUT_MS = 30_000;
+const AVAILABILITY_TIMEOUT_MS = 3_000;
 
-async function withReplayDeadline<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withReplayDeadline<T>(
+  send: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = REPLAY_TIMEOUT_MS
+): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(new Error('Replay request timed out.'));
       controller.abort();
-    }, REPLAY_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     // Include the body read. Some transports do not settle promptly on abort.
@@ -358,10 +362,10 @@ export class ReplayService {
       return false;
     }
     try {
-      const response = await fetch(`${this.baseUrl}/stats`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(3000),
-      });
+      const response = await withReplayDeadline(
+        (signal) => fetch(`${this.baseUrl}/stats`, { method: 'GET', signal }),
+        AVAILABILITY_TIMEOUT_MS
+      );
       return response.ok;
     } catch {
       return false;
