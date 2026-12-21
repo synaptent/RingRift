@@ -618,6 +618,78 @@ describe('ScenarioPickerModal', () => {
       expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
     });
 
+    it('allows retrying an export on the same card without touching other saves', async () => {
+      const extra = createMockScenario('other', 'Other position');
+      mockLoadCustomScenarios.mockReturnValueOnce([...mockCustomScenarios, extra]);
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('private file details');
+      });
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const [first, second] = screen.getAllByRole('button', { name: 'Export' });
+      await user.click(first);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not export/i);
+      expect(screen.queryByText(/private file details/)).toBeNull();
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+      await user.click(second);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not export/i);
+      await user.click(first);
+      expect(screen.queryByText(/could not export/i)).toBeNull();
+      expect(mockExportScenarioToFile.mock.calls).toEqual([
+        [mockCustomScenarios[0]],
+        [extra],
+        [mockCustomScenarios[0]],
+      ]);
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      expect(mockOnSelectScenario).not.toHaveBeenCalled();
+    });
+
+    it('keeps import and export failures independently visible and dismissible', async () => {
+      const { user, fail } = await startImport();
+      await act(async () => fail());
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('download blocked');
+      });
+      await user.click(screen.getByRole('button', { name: 'Export' }));
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      expect(screen.getByText(/could not export/i)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Dismiss export error' }));
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      expect(screen.queryByText(/could not export/i)).toBeNull();
+    });
+
+    it('preserves a failed deletion when an export succeeds', async () => {
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      await user.click(screen.getByRole('button', { name: 'Export' }));
+      expect(screen.getByText(/could not delete/i)).toBeVisible();
+    });
+
+    it('keeps a temporary preview usable after its export fails', async () => {
+      mockLoadCustomScenarios.mockReturnValueOnce([createMockScenario('previous', 'Device save')]);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('download blocked');
+      });
+      await user.click(screen.getAllByRole('button', { name: 'Export' })[0]);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not export/i);
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText(/not saved/i)).toBeVisible();
+      await user.click(screen.getAllByRole('button', { name: 'Export' })[0]);
+      const preview = mockExportScenarioToFile.mock.calls[0][0];
+      expect(preview.name).toBe('Earlier file');
+      expect(mockExportScenarioToFile.mock.calls[1][0]).toBe(preview);
+      expect(screen.getByText('Device save')).toBeVisible();
+      await user.click(screen.getAllByRole('button', { name: 'Load' })[0]);
+      expect(mockOnSelectScenario).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'previous' })
+      );
+    });
+
     it('should call exportScenarioToFile when Export is clicked', async () => {
       const { user } = await renderOpenModal({ developerToolsEnabled: true });
 

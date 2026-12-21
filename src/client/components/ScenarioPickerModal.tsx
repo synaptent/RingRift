@@ -371,6 +371,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
   showRulesSnippet = false,
   temporary = false,
 }) => {
+  const [failedExport, setFailedExport] = useState<LoadableScenario | null>(null);
   const rulesTags = developerToolsEnabled
     ? scenario.tags.filter((tag) => tag.startsWith('Rules_'))
     : [];
@@ -388,6 +389,24 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           </p>
         )}
         <p className="text-sm text-slate-400 line-clamp-2 mt-1">{scenario.description}</p>
+        {failedExport === scenario && (
+          <StatusBanner
+            variant="error"
+            actions={
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-label="Dismiss export error"
+                onClick={() => setFailedExport(null)}
+              >
+                Dismiss
+              </Button>
+            }
+          >
+            Could not export this scenario. Try Export again.
+          </StatusBanner>
+        )}
         {showRulesSnippet && scenario.rulesSnippet && (
           <div className="mt-2 px-3 py-2 rounded-lg bg-emerald-900/40 border border-emerald-700/60 text-[11px] text-emerald-100">
             <span className="font-semibold">Rules context:</span>{' '}
@@ -436,7 +455,12 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onExport();
+              try {
+                onExport();
+                setFailedExport(null);
+              } catch {
+                setFailedExport(scenario);
+              }
             }}
             className="px-2 py-1 text-xs rounded border border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-white transition-colors"
             title="Export as JSON"
