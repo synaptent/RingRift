@@ -180,6 +180,12 @@ class _FakeAdapter:
 
 def test_gumbel_built_with_real_constructor_and_adapter(monkeypatch):
     """GumbelMCTSAI(neural_net=..., simulation_budget=...) raised TypeError."""
+    import app.ai.gumbel_mcts_ai as gumbel_mod
+
+    def fail_if_cnn_loaded(*args, **kwargs):
+        raise AssertionError("NNUEGumbelAI should inject adapter without eager CNN load")
+
+    monkeypatch.setattr(gumbel_mod, "NeuralNetAI", fail_if_cnn_loaded)
     adapter = _FakeAdapter()
     monkeypatch.setattr(nsa, "get_nnue_adapter", lambda board_type, num_players, model_path=None: adapter)
     state = _state(BoardType.HEX8, 2)

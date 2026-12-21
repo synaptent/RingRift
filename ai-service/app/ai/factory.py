@@ -1089,6 +1089,7 @@ class AIFactory:
                 nn_model_id=nn_model_id,
                 gumbel_simulation_budget=budget,
                 allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
             from app.ai.gumbel_mcts_ai import GumbelMCTSAI
             return GumbelMCTSAI(player_number, config, bt)
