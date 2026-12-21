@@ -703,7 +703,6 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // Jan 10, 2026: Default to max difficulty (10) for optimal play
     const aiDifficulty = hooks.getAIDifficulty?.(current.playerNumber);
     const effectiveDifficulty = clampDifficulty(aiDifficulty, 10);
-    debugAiDifficultyRequested = effectiveDifficulty;
 
     // RR-CANON-R075. The sandbox adapter supplies mandatory bookkeeping
     // when there is no interactive action. Record it before asking an engine
@@ -720,6 +719,10 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         return;
       }
     }
+
+    // Required phase records are not opponent decisions. Leave the last
+    // service diagnostic intact until an engine is actually consulted.
+    debugAiDifficultyRequested = effectiveDifficulty;
 
     // Service-backed sandbox AI: when available, request a canonical move from
     // the backend which proxies to the Python AI service. This enables the
@@ -2397,7 +2400,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       debugIsAiTurn &&
       debugPlayerNumber !== null &&
       debugBoardType !== null &&
-      debugAiDifficultyRequested !== null
+      debugAiDifficultyRequested !== null &&
+      !signal?.aborted
     ) {
       recordSandboxAiDiagnostics({
         timestamp: Date.now(),

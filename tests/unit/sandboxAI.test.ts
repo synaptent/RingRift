@@ -6,11 +6,19 @@
  */
 
 import {
+  resetSandboxAIStallCounters,
   buildSandboxMovementCandidates,
   selectSandboxMovementMove,
   maybeRunAITurnSandbox,
   SandboxAIHooks,
 } from '../../src/client/sandbox/sandboxAI';
+import { act, renderHook } from '@testing-library/react';
+import { useSandboxAIServiceStatus } from '../../src/client/hooks/useSandboxAIServiceStatus';
+import {
+  getSandboxAiDiagnostics,
+  recordSandboxAiDiagnostics,
+} from '../../src/client/sandbox/sandboxAiDiagnostics';
+import { SandboxOpponents } from '../../src/client/utils/aiOpponent';
 import {
   createTestGameState,
   createTestPlayer,
@@ -318,6 +326,120 @@ describe('sandboxAI', () => {
 
       expect(result).not.toBeNull();
       expect(result?.type).toBe('overtaking_capture');
+    });
+  });
+
+  describe('mandatory bookkeeping and opponent diagnostics', () => {
+    const originalFetch = globalThis.fetch;
+    beforeEach(() => {
+      jest.useFakeTimers();
+      resetSandboxAIStallCounters();
+      delete window.__RINGRIFT_SANDBOX_AI_META__;
+      globalThis.fetch = jest.fn();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      resetSandboxAIStallCounters();
+      delete window.__RINGRIFT_SANDBOX_AI_META__;
+      globalThis.fetch = originalFetch;
+    });
+
+    function fixture(phase: 'ring_placement' | 'movement', type: Move['type']) {
+      const state = createTestGameState({
+        players: [createAIPlayer(1), createHumanPlayer(2)],
+        currentPlayer: 1,
+        currentPhase: phase,
+        gameStatus: 'active',
+      });
+      const move: Move = {
+        id: 'm1',
+        type,
+        to: pos(0, 0),
+        player: 1,
+        moveNumber: 1,
+        timestamp: new Date(),
+        thinkTime: 0,
+      };
+      const policy = new SandboxOpponents();
+      const hooks = createMockHooks({
+        getGameState: () => state,
+        opponents: () => policy,
+        getValidMovesForCurrentPlayer: () => [move],
+      });
+      const run = async () => {
+        const turn = maybeRunAITurnSandbox(hooks, createMockRng());
+        await jest.advanceTimersByTimeAsync(0);
+        await turn;
+      };
+      return { run, hooks, policy, move, state };
+    }
+
+    it.each([
+      ['ring_placement', 'no_placement_action'],
+      ['movement', 'no_movement_action'],
+    ] as const)(
+      'records the required %s step without announcing a weaker opponent',
+      async (phase, type) => {
+        const { run, hooks, move } = fixture(phase, type);
+        const { result } = renderHook(useSandboxAIServiceStatus);
+        await act(async () => {
+          await run();
+          await jest.advanceTimersByTimeAsync(500);
+        });
+        expect(hooks.applyCanonicalMove).toHaveBeenCalledTimes(1);
+        expect(hooks.applyCanonicalMove).toHaveBeenCalledWith(move);
+        expect(hooks.setLastAIMove).toHaveBeenLastCalledWith(move);
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expect(result.current.state).toMatchObject({
+          status: 'unknown',
+          message: null,
+          failureCount: 0,
+        });
+        expect(getSandboxAiDiagnostics()[1]).toBeUndefined();
+      }
+    );
+
+    it('preserves genuine network warnings across a mandatory step before the next poll', async () => {
+      const { run, state } = fixture('movement', 'no_movement_action');
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      recordSandboxAiDiagnostics({
+        timestamp: Date.now(),
+        gameId: state.id,
+        boardType: state.boardType,
+        numPlayers: 2,
+        playerNumber: 1,
+        requestedDifficulty: 8,
+        source: 'service',
+        fallbackReason: 'requested_neural_net_unavailable',
+      });
+      const prior = getSandboxAiDiagnostics()[1];
+      await act(async () => {
+        await run();
+        await jest.advanceTimersByTimeAsync(500);
+      });
+      expect(result.current.state.status).toBe('degraded');
+      expect(result.current.state.message).toContain('neural network');
+      expect(getSandboxAiDiagnostics()[1]).toBe(prior);
+    });
+
+    it('does not report a cancelled service request as a local move', async () => {
+      const { run, hooks, policy } = fixture('ring_placement', 'place_ring');
+      globalThis.fetch = jest.fn().mockImplementation(() => {
+        policy.cancelPending();
+        return Promise.resolve({ ok: false });
+      });
+      await run();
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      expect(hooks.applyCanonicalMove).not.toHaveBeenCalled();
+      expect(getSandboxAiDiagnostics()[1]).toBeUndefined();
+    });
+
+    it('still reports a completed service decision', async () => {
+      const { run, hooks, move } = fixture('ring_placement', 'place_ring');
+      globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ move }) });
+      await run();
+      expect(hooks.applyCanonicalMove).toHaveBeenCalledTimes(1);
+      expect(getSandboxAiDiagnostics()[1]?.source).toBe('service');
     });
   });
 
