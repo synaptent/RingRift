@@ -179,15 +179,96 @@ afterEach(() => {
   }
 });
 
+describe('useLobbyGames list deadline', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it.each(['public', 'own', 'active'])('releases other lists when %s stalls', async (stalled) => {
+    const late = deferred<never>();
+    mockAvailable.mockResolvedValue(listOf([makeGame('P'), makeGame('gone')]));
+    mockOwn.mockResolvedValue(pageOf([makeGame('W')]));
+    mockActive.mockResolvedValue(summariesOf([makeSummary('A', 'active')]));
+    if (stalled === 'public') mockAvailable.mockReturnValueOnce(late.promise);
+    if (stalled === 'own') mockOwn.mockReturnValueOnce(late.promise);
+    if (stalled === 'active') mockActive.mockReturnValueOnce(late.promise);
+    const { result } = renderHook(() => useLobbyGames('u1'));
+    await act(async () => {});
+    act(() => {
+      socket().fire('lobby:game_cancelled', { gameId: 'gone' });
+      socket().fire('lobby:game_created', makeGame('live'));
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(15_000);
+    });
+    const expectedErrors = [...errorCalls];
+    errorCalls.length = 0;
+    expect(result.current.isLoadingGames).toBe(false);
+    const rooms = [
+      'live',
+      ...(stalled === 'public' ? [] : ['P']),
+      ...(stalled === 'own' ? [] : ['W']),
+    ];
+    expect(ids(result.current.availableGames)).toEqual(rooms);
+    expect(ids(result.current.activeGames)).toEqual(stalled === 'active' ? [] : ['A']);
+    expect(expectedErrors).toEqual([
+      [
+        stalled === 'active' ? 'Failed to fetch active games:' : 'Failed to fetch games:',
+        expect.any(Error),
+      ],
+    ]);
+    expect(mockAvailable.mock.calls[0]?.[0]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      late.reject(new Error('too late'));
+    });
+    expect(ids(result.current.availableGames)).toEqual(rooms);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('retires stale refreshes and cancels on account change and unmount', async () => {
+    const late = deferred<{ games: Game[] }>();
+    mockAvailable.mockReturnValue(late.promise);
+    const { result, rerender, unmount } = renderHook(useLobbyGames, { initialProps: 'u1' });
+    const first = mockAvailable.mock.calls[0]?.[0]?.signal;
+    const finished = jest.fn();
+    const second = result.current.fetchAvailableGames();
+    second?.then(finished);
+    expect(first?.aborted).toBe(true);
+    const current = mockAvailable.mock.calls[1]?.[0]?.signal;
+    rerender('u2');
+    await act(async () => {});
+    expect(current?.aborted).toBe(true);
+    expect(finished).toHaveBeenCalledTimes(1);
+    const last = mockAvailable.mock.calls[2]?.[0]?.signal;
+    expect(last?.aborted).toBe(false);
+    unmount();
+    expect(last?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    await act(async () => {
+      late.resolve(listOf([makeGame('retired')]));
+    });
+  });
+});
+
 describe('useLobbyGames initial load', () => {
   it('requests the three lists with literal arguments and ends loading', async () => {
     const view = renderHook(() => useLobbyGames('u1'));
     expect(view.result.current.isLoadingGames).toBe(true);
     await flush();
 
-    expect(mockAvailable.mock.calls).toEqual([[]]);
-    expect(mockOwn.mock.calls).toEqual([[{ status: 'waiting' }]]);
-    expect(mockActive.mock.calls).toEqual([['u1', { status: 'active', limit: 20 }]]);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+    const signal = mockAvailable.mock.calls[0]?.[0]?.signal;
+    expect(signal instanceof AbortSignal).toBe(true);
+    expect(Object.keys(mockAvailable.mock.calls[0]?.[0] ?? {})).toEqual(['signal']);
+    expect(mockOwn.mock.calls.map(([p]) => ({ ...p, signal: p?.signal === signal }))).toEqual([
+      { status: 'waiting', signal: true },
+    ]);
+    expect(
+      mockActive.mock.calls.map(([id, p]) => [id, { ...p, signal: p?.signal === signal }])
+    ).toEqual([['u1', { status: 'active', limit: 20, signal: true }]]);
     expect(view.result.current.isLoadingGames).toBe(false);
   });
 
@@ -217,7 +298,10 @@ describe('useLobbyGames initial load', () => {
     mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
     const { result } = await mount('');
 
-    expect(mockAvailable.mock.calls).toEqual([[]]);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+    const signal = mockAvailable.mock.calls[0]?.[0]?.signal;
+    expect(signal instanceof AbortSignal).toBe(true);
+    expect(Object.keys(mockAvailable.mock.calls[0]?.[0] ?? {})).toEqual(['signal']);
     expect(mockOwn.mock.calls).toEqual([]);
     expect(mockActive.mock.calls).toEqual([]);
     expect(ids(result.current.availableGames)).toEqual(['A']);
@@ -730,7 +814,10 @@ describe('useLobbyGames unmount', () => {
     await flush();
 
     expect(ids(result.current.availableGames)).toEqual(['A']);
-    expect(mockAvailable).toHaveBeenCalledTimes(2);
+    // A late event must not start another batch that can outlive cleanup.
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+    expect(mockOwn).toHaveBeenCalledTimes(1);
+    expect(mockActive).toHaveBeenCalledTimes(1);
     expect(errorCalls).toEqual([]);
   });
 
@@ -847,11 +934,16 @@ describe('useLobbyGames user change', () => {
     expect(result.current.availableGames).toEqual([]);
     expect(result.current.activeGames).toEqual([]);
     expect(result.current.isLoadingGames).toBe(true);
-    expect(mockActive.mock.calls).toEqual([
-      ['u1', { status: 'active', limit: 20 }],
-      ['u2', { status: 'active', limit: 20 }],
+    expect(
+      mockActive.mock.calls.map(([id, p]) => [id, { ...p, signal: p?.signal?.aborted }])
+    ).toEqual([
+      ['u1', { status: 'active', limit: 20, signal: false }],
+      ['u2', { status: 'active', limit: 20, signal: false }],
     ]);
-    expect(mockOwn.mock.calls).toEqual([[{ status: 'waiting' }], [{ status: 'waiting' }]]);
+    expect(mockOwn.mock.calls.map(([p]) => ({ ...p, signal: p?.signal?.aborted }))).toEqual([
+      { status: 'waiting', signal: false },
+      { status: 'waiting', signal: false },
+    ]);
     expect(sockets).toHaveLength(2);
     expect(socket(0).emit.mock.calls).toEqual([['lobby:unsubscribe']]);
     expect(socket(0).disconnect).toHaveBeenCalledTimes(1);

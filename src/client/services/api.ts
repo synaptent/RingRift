@@ -360,16 +360,18 @@ export const gameApi = {
   },
 
   async getGames(params?: {
+    signal?: AbortSignal;
     status?: string;
     boardType?: string;
     page?: number;
     limit?: number;
   }): Promise<{ games: Game[]; total: number; page: number; totalPages: number }> {
+    const { signal, ...filters } = params ?? {};
     const query =
-      params?.page && params.page > 1
-        ? { ...params, offset: (params.page - 1) * (params.limit ?? 20) }
-        : params;
-    const response = await api.get('/games', { params: query });
+      filters.page && filters.page > 1
+        ? { ...filters, offset: (filters.page - 1) * (filters.limit ?? 20) }
+        : params && filters;
+    const response = await api.get('/games', { params: query, ...(signal && { signal }) });
     const list = response.data.data;
     if (!list?.pagination) return response.data;
     const { offset, total, limit } = list.pagination;
@@ -382,10 +384,15 @@ export const gameApi = {
   },
 
   async getAvailableGames(params?: {
+    signal?: AbortSignal;
     boardType?: string;
     maxPlayers?: number;
   }): Promise<{ games: Game[] }> {
-    const response = await api.get('/games/lobby/available', { params });
+    const { signal, ...filters } = params ?? {};
+    const response = await api.get('/games/lobby/available', {
+      params: params && filters,
+      ...(signal && { signal }),
+    });
     const { data } = response.data;
     return {
       games: (data?.games || []) as Game[],
@@ -483,6 +490,7 @@ export const gameApi = {
       limit?: number;
       offset?: number;
       status?: string;
+      signal?: AbortSignal;
     }
   ): Promise<UserGamesResponse> {
     const params = new URLSearchParams();
@@ -491,7 +499,9 @@ export const gameApi = {
     if (options?.status) params.set('status', options.status);
 
     const url = `/games/user/${userId}${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = await api.get(url);
+    const response = options?.signal
+      ? await api.get(url, { signal: options.signal })
+      : await api.get(url);
     return response.data.data as UserGamesResponse;
   },
 };

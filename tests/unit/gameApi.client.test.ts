@@ -108,6 +108,21 @@ describe('Client Game API Service', () => {
     });
   });
 
+  it('sends the lobby list deadline signal to Axios without serializing it as a filter', async () => {
+    const { signal } = new AbortController();
+    mockedAxios.get.mockResolvedValue({ data: { data: { games: [] } } });
+    await gameApi.getAvailableGames({ signal, boardType: 'hex8' });
+    await gameApi.getGames({ signal, status: 'waiting' });
+    await gameApi.getUserGames('u1', { signal, status: 'active', limit: 20 });
+    const calls = mockedAxios.get.mock.calls;
+    expect(calls.map(([, config]) => config?.signal === signal)).toEqual([true, true, true]);
+    expect(calls.map(([url, config]) => [url, config?.params])).toEqual([
+      ['/games/lobby/available', { boardType: 'hex8' }],
+      ['/games', { status: 'waiting' }],
+      ['/games/user/u1?limit=20&status=active', undefined],
+    ]);
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {

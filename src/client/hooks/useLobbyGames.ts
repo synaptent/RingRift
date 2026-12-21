@@ -6,6 +6,8 @@ import { gameApi, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
+const LOBBY_LIST_TIMEOUT_MS = 15_000;
+
 type LobbyActions = { refresh: () => Promise<void>; remove: (id: string) => void };
 
 export function useLobbyGames(userId: string) {
@@ -21,6 +23,7 @@ export function useLobbyGames(userId: string) {
     setListOwner(session);
     let closed = false;
     let loading: Set<string> | undefined;
+    let lists: AbortController | undefined;
     const pending = new Map<string, symbol>();
     setAvailableGames([]);
     setActiveGames([]);
@@ -39,19 +42,43 @@ export function useLobbyGames(userId: string) {
     }
 
     async function refresh() {
+      if (closed) return;
+      lists?.abort();
+      const controller = new AbortController();
+      lists = controller;
+      const { signal } = controller;
       const changed = new Set<string>();
       loading = changed;
       pending.clear();
+
+      // One deadline for the batch. Keep the completed lists even if a
+      // transport ignores cancellation or a request is still refreshing auth.
+      const deadline = setTimeout(() => controller.abort(), LOBBY_LIST_TIMEOUT_MS);
+      const stopped = new Promise<never>((_, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(deadline);
+            reject(new Error('Lobby list request timed out'));
+          },
+          { once: true }
+        );
+      });
+      const bounded = <T>(request: Promise<T>) => Promise.race([request, stopped]);
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
       const [available, own, active] = await Promise.allSettled([
-        gameApi.getAvailableGames(),
-        userId ? gameApi.getGames({ status: 'waiting' }) : Promise.resolve(undefined),
+        bounded(gameApi.getAvailableGames({ signal })),
         userId
-          ? gameApi.getUserGames(userId, { status: 'active', limit: 20 })
+          ? bounded(gameApi.getGames({ status: 'waiting', signal }))
+          : Promise.resolve(undefined),
+        userId
+          ? bounded(gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }))
           : Promise.resolve(undefined),
       ]);
+      clearTimeout(deadline);
       if (closed || changed !== loading) return;
+      lists = undefined;
       loading = undefined;
       if (active.status === 'fulfilled')
         setActiveGames((active.value?.games ?? []).filter((game) => game.status === 'active'));
@@ -109,6 +136,7 @@ export function useLobbyGames(userId: string) {
     }
     return () => {
       closed = true;
+      lists?.abort();
       actions.current = null;
       pending.clear();
       stopSession?.();
