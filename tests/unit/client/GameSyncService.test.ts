@@ -243,6 +243,116 @@ describe('GameSyncService', () => {
         online.mockRestore();
       });
 
+      describe('missed reconnect', () => {
+        let warn: jest.SpyInstance;
+
+        beforeEach(() => {
+          warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+          pendingUpload();
+        });
+
+        afterEach(() => {
+          warn.mockRestore();
+          mockIsConfigured.mockReturnValue(true);
+        });
+
+        async function startWithFailure() {
+          mockStoreGame.mockResolvedValueOnce({ success: false });
+          GameSyncService.start();
+          await jest.advanceTimersByTimeAsync(0);
+          expect(GameSyncService.getState().nextRetryAt).toBe(Date.now() + 30_000);
+        }
+
+        function reconnectWhileStopped() {
+          connect(false);
+          GameSyncService.stop();
+          online.mockReturnValue(true);
+          GameSyncService.start();
+        }
+
+        it('recovers immediately when the network returned while stopped', async () => {
+          await startWithFailure();
+          localGameStorage.getPendingCount.mockResolvedValue(0);
+          reconnectWhileStopped();
+          await jest.advanceTimersByTimeAsync(0);
+          expect(GameSyncService.getState()).toMatchObject({
+            status: 'idle',
+            consecutiveFailures: 0,
+            nextRetryAt: null,
+            pendingCount: 0,
+          });
+          expect(mockStoreGame).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([true, false])(
+          'waits for the prior receipt (success %s) before a single fresh queue read',
+          async (success) => {
+            await startWithFailure();
+            const retry = deferred<{ success: boolean }>();
+            mockStoreGame.mockReturnValueOnce(retry.promise);
+            await jest.advanceTimersByTimeAsync(30_000);
+            expect(mockStoreGame).toHaveBeenCalledTimes(2);
+            if (success) localGameStorage.getUnsyncedGames.mockResolvedValueOnce([]);
+            localGameStorage.getPendingCount.mockResolvedValue(0);
+            reconnectWhileStopped();
+            const during = GameSyncService.getState();
+            const reads = localGameStorage.getUnsyncedGames.mock.calls.length;
+            retry.resolve({ success });
+            await jest.advanceTimersByTimeAsync(0);
+
+            expect(during).toMatchObject({ status: 'syncing', nextRetryAt: null });
+            expect(reads).toBe(2);
+            expect(localGameStorage.getUnsyncedGames).toHaveBeenCalledTimes(3);
+            expect(mockStoreGame).toHaveBeenCalledTimes(success ? 2 : 3);
+            expect(localGameStorage.markGameSynced).toHaveBeenCalledTimes(1);
+            expect(GameSyncService.getState()).toMatchObject({
+              status: 'idle',
+              nextRetryAt: null,
+              pendingCount: 0,
+            });
+          }
+        );
+
+        it('clears stale offline status even when the replay service is unavailable', async () => {
+          mockIsConfigured.mockReturnValue(false);
+          GameSyncService.start();
+          reconnectWhileStopped();
+          await jest.advanceTimersByTimeAsync(0);
+          expect(GameSyncService.getState()).toMatchObject({ status: 'idle', pendingCount: 1 });
+          expect(mockStoreGame).not.toHaveBeenCalled();
+        });
+
+        it('remains offline across a restart without a network', async () => {
+          GameSyncService.start();
+          connect(false);
+          GameSyncService.stop();
+          GameSyncService.start();
+          await jest.advanceTimersByTimeAsync(0);
+          expect(GameSyncService.getState().status).toBe('offline');
+          expect(mockStoreGame).not.toHaveBeenCalled();
+        });
+
+        it.each([true, false])(
+          'keeps backoff without a network change (remount %s)',
+          async (remount) => {
+            await startWithFailure();
+            mockStoreGame.mockResolvedValueOnce({ success: false });
+            await jest.advanceTimersByTimeAsync(30_000);
+            const nextRetryAt = Date.now() + 60_000;
+            if (remount) {
+              GameSyncService.stop();
+              GameSyncService.start();
+            }
+            await jest.advanceTimersByTimeAsync(59_999);
+            await GameSyncService.triggerSync();
+            expect(GameSyncService.getState()).toMatchObject({ status: 'error', nextRetryAt });
+            expect(mockStoreGame).toHaveBeenCalledTimes(2);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(mockStoreGame).toHaveBeenCalledTimes(3);
+          }
+        );
+      });
+
       it('keeps a failed upload queued without sending the next game or applying backoff', async () => {
         pendingUpload('second');
         const first = deferred<{ success: boolean }>();

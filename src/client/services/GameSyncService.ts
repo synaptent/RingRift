@@ -74,11 +74,6 @@ class GameSyncServiceImpl {
     window.addEventListener('online', this.handleOnline);
     window.addEventListener('offline', this.handleOffline);
 
-    // Set initial online status
-    if (!navigator.onLine) {
-      this.updateState({ status: 'offline' });
-    }
-
     // Start periodic sync
     this.syncIntervalId = setInterval(() => {
       this.attemptSync();
@@ -89,8 +84,15 @@ class GameSyncServiceImpl {
       this.cleanupOldGames();
     }, CLEANUP_INTERVAL_MS);
 
-    // Try initial sync
-    this.attemptSync();
+    // A reconnect while stopped had no listener. Reset backoff only if
+    // we saw the outage, never just because the sandbox remounted.
+    if (!navigator.onLine) {
+      this.handleOffline();
+    } else if (this.state.status === 'offline') {
+      this.handleOnline();
+    } else {
+      this.attemptSync();
+    }
   }
 
   /**
