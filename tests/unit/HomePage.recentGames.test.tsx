@@ -57,6 +57,60 @@ describe('HomePage recent games and welcome banner', () => {
     localStorage.clear();
   });
 
+  describe('welcome storage', () => {
+    const key = 'ringrift:welcome-dismissed';
+    beforeEach(() => {
+      getUserGames.mockResolvedValue(reply([]));
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('keeps home navigation when a preference read is blocked', async () => {
+      const read = Storage.prototype.getItem;
+      jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name) {
+        if (name === key) throw new DOMException('Blocked', 'SecurityError');
+        return read.call(this, name);
+      });
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.getByLabelText(BANNER)).toBeVisible();
+      expect(screen.getByRole('link', { name: /Play Now/ })).toHaveAttribute(
+        'href',
+        '/sandbox?preset=learn-basics'
+      );
+    });
+
+    it.each(['QuotaExceededError', 'SecurityError'])(
+      'still dismisses for this visit on %s',
+      async (name) => {
+        renderPage();
+        const button = await screen.findByLabelText(BANNER);
+        const write = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('Cannot write', name);
+        });
+        fireEvent.click(button);
+        expect(write).toHaveBeenCalledWith(key, '1');
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Play Now/ })).toBeVisible();
+      }
+    );
+
+    it('remembers dismissal on later visits when the preference was saved', async () => {
+      const view = renderPage();
+      fireEvent.click(await screen.findByLabelText(BANNER));
+      expect(localStorage.getItem(key)).toBe('1');
+      view.unmount();
+      await act(async () => {
+        renderPage();
+      });
+      expect(getUserGames).toHaveBeenCalledTimes(2);
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+    });
+  });
+
   describe('recent games recovery', () => {
     const game = makeGame('valid');
 
