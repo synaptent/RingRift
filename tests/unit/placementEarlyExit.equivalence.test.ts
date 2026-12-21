@@ -16,42 +16,85 @@ import { isValidPosition } from '../../src/shared/engine/validators/utils';
 import { BOARD_CONFIGS } from '../../src/shared/types/game';
 import type { BoardType, GameState, Position } from '../../src/shared/types/game';
 
-let statesChecked = 0;
-let placementTrue = 0;
-let placementFalse = 0;
+const FULL = process.env.PLACEMENT_EQUIV_FULL === '1';
+// Every state of every game is visited and, for every player, the early exit
+// hasAnyPlacementOption is compared with hasGlobalPlacementAction (cheap when
+// the answer is true). The full enumerators (the expensive part) are compared
+// with it in these (state, player) pairs:
+//   - everything in the square8 and hex8 games, and everything when
+//     PLACEMENT_EQUIV_FULL=1;
+//   - on square19 and hexagonal games: the first and last state, every pair
+//     where the early exit answers false (including a player holding rings
+//     that cannot be placed, the paths the early exit short-cuts), every pair
+//     of the player to move in the ring_placement phase, and every
+//     SAMPLE_EVERY-th state.
+// A wrong early exit that answers false is therefore caught in every state;
+// one that answers true is caught wherever the full enumerator also runs.
+const SAMPLE_EVERY = 25;
+const isSmallBoard = (board: string) => board === 'square8' || board === 'hex8';
 
-function checkState(state: GameState, label: string): void {
+interface Tally {
+  states: number;
+  pairs: number;
+  fullPairs: number;
+  placementTrue: number;
+  placementFalse: number;
+}
+
+function checkState(
+  state: GameState,
+  label: string,
+  tally: Tally,
+  everyPair: boolean,
+  moveIndex: number,
+  lastIndex: number
+): void {
+  tally.states++;
+  const sampled = moveIndex === 0 || moveIndex === lastIndex || moveIndex % SAMPLE_EVERY === 0;
   for (const p of state.players) {
-    const full = enumeratePlacementOptions(state, p.playerNumber).length > 0;
     const fast = hasAnyPlacementOption(state, p.playerNumber);
-    if (fast !== full || hasGlobalPlacementAction(state, p.playerNumber) !== full) {
+    if (hasGlobalPlacementAction(state, p.playerNumber) !== fast) {
+      throw new Error(`global placement mismatch ${label} player ${p.playerNumber}: fast=${fast}`);
+    }
+    tally.pairs++;
+    if (fast) tally.placementTrue++;
+    else tally.placementFalse++;
+    const placing =
+      state.currentPhase === 'ring_placement' && p.playerNumber === state.currentPlayer;
+    if (!(everyPair || sampled || !fast || placing)) continue;
+    const full = enumeratePlacementOptions(state, p.playerNumber).length > 0;
+    if (fast !== full) {
       throw new Error(`placement mismatch ${label} player ${p.playerNumber}: full=${full}`);
     }
     if (enumeratePlacementPositions(state, p.playerNumber).length > 0 !== full) {
       throw new Error(`enumerator inconsistent ${label}`);
     }
-    statesChecked++;
-    if (full) placementTrue++;
-    else placementFalse++;
+    tally.fullPairs++;
   }
 }
 
 describe('hasAnyPlacementOption equals enumerate...().length > 0', () => {
-  it('checked more than 10,000 (state, player) pairs, covering both outcomes', async () => {
-    // Counters are local to this test, so the thresholds below cannot pass
-    // or fail because of test order or test selection.
-    statesChecked = 0;
-    placementTrue = 0;
-    placementFalse = 0;
-    for (const game of games) {
+  it.each(games.map((g) => [`${g.board} ${g.players}p seed ${g.seed}`, g] as const))(
+    '%s: early exit agrees with the full enumerator, both outcomes covered',
+    async (name, game) => {
+      // The tally is local to this game, so the thresholds below cannot pass
+      // or fail because of test order or test selection.
+      const tally: Tally = {
+        states: 0,
+        pairs: 0,
+        fullPairs: 0,
+        placementTrue: 0,
+        placementFalse: 0,
+      };
+      const everyPair = FULL || isSmallBoard(game.board);
+      const last = game.moves.length;
       const engine = new CanonicalReplayEngine({
         strictReplay: true,
         gameId: `early-exit-${game.seed}`,
         boardType: game.board as BoardType,
         numPlayers: game.players,
       });
-      const name = `${game.board} ${game.players}p seed ${game.seed}`;
-      checkState(engine.getState(), `${name} initial`);
+      checkState(engine.getState(), `${name} initial`, tally, everyPair, 0, last);
       for (let i = 0; i < game.moves.length; i++) {
         const move: any = {
           ...game.moves[i],
@@ -62,21 +105,32 @@ describe('hasAnyPlacementOption equals enumerate...().length > 0', () => {
         if (!move.to) move.to = { x: 0, y: 0 };
         const result: any = await engine.applyMove(move);
         expect({ game: name, i, ok: result.success }).toEqual({ game: name, i, ok: true });
-        checkState(engine.getState(), `${game.board}-${game.seed} move ${i + 1}`);
+        checkState(engine.getState(), `${name} move ${i + 1}`, tally, everyPair, i + 1, last);
       }
-    }
-    expect(statesChecked).toBeGreaterThan(10_000);
-    expect(placementTrue).toBeGreaterThan(0);
-    expect(placementFalse).toBeGreaterThan(0);
-  }, 1_800_000);
-
-  afterAll(() => {
-    // eslint-disable-next-line no-console
-    console.log(
-      `placementEarlyExit: ${statesChecked} (state, player) pairs checked; ` +
-        `${placementTrue} with a placement, ${placementFalse} without`
-    );
-  });
+      // Every state was visited, and the full enumerators ran on at least
+      // the first, the last and every SAMPLE_EVERY-th state (all of them in
+      // full mode and on the small boards), times the number of players.
+      expect(tally.states).toBe(game.moves.length + 1);
+      expect(tally.pairs).toBe(tally.states * game.players);
+      const minFull = everyPair
+        ? tally.pairs
+        : (2 + Math.floor(game.moves.length / SAMPLE_EVERY)) * game.players;
+      expect(tally.fullPairs).toBeGreaterThanOrEqual(minFull);
+      expect(tally.placementTrue).toBeGreaterThan(0);
+      // Placement is never blocked in the square8 4-player game, so it has no
+      // "without" pairs; every other game must show both outcomes.
+      if (!(game.board === 'square8' && game.players === 4)) {
+        expect(tally.placementFalse).toBeGreaterThan(0);
+      }
+      // eslint-disable-next-line no-console
+      console.log(
+        `placementEarlyExit ${name}: ${tally.states} states, ${tally.pairs} pairs, ` +
+          `${tally.fullPairs} with the full enumerators; ${tally.placementTrue} with a ` +
+          `placement, ${tally.placementFalse} without`
+      );
+    },
+    1_800_000
+  );
 });
 
 /** Pre-change implementation, verbatim apart from the logging. */
@@ -105,6 +159,9 @@ describe('isValidPosition with RINGRIFT_DEBUG_VALIDATION on and off', () => {
     const size = BOARD_CONFIGS[bt].size;
     const odd = [0.3, -0.3, 0.5, 1e-9];
     let compared = 0;
+    // Collect disagreements and assert once: one jest expect per candidate
+    // (about 1.1M for hexagonal) dominated the run time.
+    const mismatches: string[] = [];
     for (const flag of [undefined, '1', 'true', '0']) {
       if (flag === undefined) delete process.env.RINGRIFT_DEBUG_VALIDATION;
       else process.env.RINGRIFT_DEBUG_VALIDATION = flag;
@@ -120,7 +177,13 @@ describe('isValidPosition with RINGRIFT_DEBUG_VALIDATION on and off', () => {
               for (const o of odd) cands.push({ x, y, z: o }, { x, y, z: -o });
             if (x === 1) for (const o of odd) cands.push({ x, y, z: -x - y + o });
             for (const pos of cands) {
-              expect(isValidPosition(pos, bt, size)).toBe(referenceIsValidPosition(pos, bt, size));
+              const actual = isValidPosition(pos, bt, size);
+              const expected = referenceIsValidPosition(pos, bt, size);
+              if (actual !== expected && mismatches.length < 10) {
+                mismatches.push(
+                  `flag=${flag} pos=${JSON.stringify(pos)} actual=${actual} expected=${expected}`
+                );
+              }
               compared++;
             }
           }
@@ -131,6 +194,7 @@ describe('isValidPosition with RINGRIFT_DEBUG_VALIDATION on and off', () => {
         dbg.mockRestore();
       }
     }
+    expect(mismatches).toEqual([]);
     expect(compared).toBeGreaterThan(1000);
   });
 
