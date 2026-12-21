@@ -170,6 +170,8 @@ function AnimatedTrophy({
         return '🚪';
       case 'draw':
         return '🤝';
+      case 'game_completed':
+        return '🧱';
       default:
         return '🏆';
     }
@@ -416,6 +418,7 @@ function VictoryBreakdown({
         );
 
       case 'abandonment':
+        if (!winnerNum) return null;
         return (
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-red-400">
@@ -1164,8 +1167,10 @@ export function VictoryModal({
     });
   };
 
+  const { ending } = effectiveViewModel;
+  const displayResult = effectiveGameResult ?? ending?.result ?? null;
   const showConfetti =
-    !effectiveReducedMotion && !isDraw && effectiveGameResult?.reason !== 'abandonment';
+    !effectiveReducedMotion && !isDraw && displayResult?.reason !== 'abandonment';
 
   return (
     <>
@@ -1201,7 +1206,7 @@ export function VictoryModal({
           <div className="text-center space-y-2 relative z-10">
             {/* Animated Trophy */}
             <AnimatedTrophy
-              victoryCondition={effectiveGameResult?.reason ?? 'ring_elimination'}
+              victoryCondition={displayResult?.reason ?? 'ring_elimination'}
               animate={!effectiveReducedMotion}
             />
 
@@ -1240,13 +1245,16 @@ export function VictoryModal({
           {/* Victory Breakdown - explains why the winner won */}
           <div className={`${!effectiveReducedMotion ? 'stats-animate' : ''} relative z-10`.trim()}>
             <VictoryBreakdown
-              gameResult={effectiveGameResult}
+              gameResult={displayResult}
               winner={finalStats.find((s) => s.isWinner)}
               playerCount={gameSummary.playerCount}
-              ringThreshold={gameState?.victoryThreshold}
-              territoryMinimum={gameState?.territoryVictoryMinimum}
+              ringThreshold={gameState?.victoryThreshold ?? ending?.ringThreshold}
+              territoryMinimum={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
               lpsRoundsRequired={
-                gameState?.lpsRoundsRequired ?? gameState?.rulesOptions?.lpsRoundsRequired ?? 3
+                gameState?.lpsRoundsRequired ??
+                gameState?.rulesOptions?.lpsRoundsRequired ??
+                ending?.lpsRoundsRequired ??
+                3
               }
             />
           </div>

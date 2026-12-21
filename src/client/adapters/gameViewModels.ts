@@ -445,6 +445,13 @@ export interface PlayerFinalStatsViewModel {
  * Victory modal view model
  */
 export interface VictoryViewModel {
+  /** Available on host-built models. Keep older standalone display models usable. */
+  ending?: {
+    result: Pick<GameResult, 'reason' | 'finalScore'>;
+    ringThreshold: number | undefined;
+    territoryMinimum: number | undefined;
+    lpsRoundsRequired: number;
+  };
   isVisible: boolean;
   title: string;
   description: string;
@@ -1966,6 +1973,12 @@ export function toVictoryViewModel(
 
   return {
     isVisible: true,
+    ending: {
+      result: { reason: gameResult.reason, finalScore: gameResult.finalScore },
+      ringThreshold: gameState?.victoryThreshold,
+      territoryMinimum: gameState?.territoryVictoryMinimum,
+      lpsRoundsRequired: getLpsRoundsRequired(gameState),
+    },
     title,
     description,
     titleColorClass,
