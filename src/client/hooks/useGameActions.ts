@@ -429,9 +429,8 @@ export function useChatMessages() {
 
   const sendMessage = useCallback(
     (text: string) => {
-      if (text.trim()) {
-        sendChatMessage(text.trim());
-      }
+      const message = text.trim();
+      return message.length > 0 && sendChatMessage(message);
     },
     [sendChatMessage]
   );

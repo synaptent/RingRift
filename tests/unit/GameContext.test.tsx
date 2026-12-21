@@ -16,6 +16,8 @@
 import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useAutoAdvancePhases } from '../../src/client/hooks/useAutoAdvancePhases';
+import { useChatMessages } from '../../src/client/hooks/useGameActions';
+import { useBackendChat } from '../../src/client/hooks/useBackendChat';
 import { GameProvider, useGame } from '../../src/client/contexts/GameContext';
 import type { GameEventHandlers, ConnectionStatus } from '../../src/client/domain/GameAPI';
 import type { GameStateUpdateMessage, GameOverMessage } from '../../src/shared/types/websocket';
@@ -35,6 +37,8 @@ const mockRespondToRematch = jest.fn();
 
 let capturedHandlers: GameEventHandlers | null = null;
 let mockConnectionStatus: ConnectionStatus = 'disconnected';
+
+jest.mock('../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
 
 // Mock SocketGameConnection
 jest.mock('../../src/client/services/GameConnection', () => ({
@@ -445,6 +449,53 @@ describe('GameContext', () => {
         data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
         timestamp,
       });
+    describe('offline chat', () => {
+      it('retains the exact draft on refusal and clears only after a manual retry succeeds', async () => {
+        const { result } = renderHook(
+          () => {
+            const game = useGame();
+            const { messages, sendMessage } = useChatMessages();
+            return { game, chat: useBackendChat(messages, sendMessage) };
+          },
+          { wrapper: GameProvider }
+        );
+        await act(async () => result.current.game.connectToGame('a'));
+        act(() => snapshot('a'));
+        const event = { preventDefault: jest.fn() } as unknown as React.FormEvent;
+        const draft = '  hello again  ';
+        act(() => result.current.chat.setChatInput(draft));
+        mockSendChatMessage.mockReturnValueOnce(false);
+        act(() => result.current.chat.handleSubmit(event));
+        expect(result.current.chat.chatInput).toBe(draft);
+        expect(mockToast.error).toHaveBeenCalledWith(
+          expect.stringContaining('Reconnect'),
+          expect.anything()
+        );
+        act(() => snapshot('a'));
+        expect(mockSendChatMessage).toHaveBeenCalledTimes(1);
+        expect(result.current.chat.chatInput).toBe(draft);
+        mockSendChatMessage.mockReturnValueOnce(true);
+        act(() => result.current.chat.handleSubmit(event));
+        expect(mockSendChatMessage).toHaveBeenCalledTimes(2);
+        expect(mockSendChatMessage).toHaveBeenLastCalledWith('hello again');
+        expect(result.current.chat.chatInput).toBe('');
+      });
+
+      it('refuses the old room sender during a switch and after disconnect', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => snapshot('a'));
+        const old = result.current.sendChatMessage;
+        await act(async () => result.current.connectToGame('b'));
+        expect(old('old draft')).toBe(false);
+        act(() => snapshot('b'));
+        expect(old('old draft')).toBe(false);
+        act(() => result.current.disconnect());
+        expect(result.current.sendChatMessage('leaving')).toBe(false);
+        expect(mockSendChatMessage).not.toHaveBeenCalled();
+      });
+    });
+
     const evaluation = (gameId: string) =>
       capturedHandlers?.onPositionEvaluation?.({
         type: 'position_evaluation',

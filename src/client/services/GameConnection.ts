@@ -292,10 +292,10 @@ export class SocketGameConnection implements GameConnection {
     }
   }
 
-  sendChatMessage(text: string): void {
-    if (!this.socket || !this._gameId) {
+  sendChatMessage(text: string): boolean {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('sendChatMessage called without active socket/game');
-      return;
+      return false;
     }
 
     const payload = {
@@ -304,6 +304,7 @@ export class SocketGameConnection implements GameConnection {
     } as ChatMessagePayload;
 
     this.socket.emit('chat_message', payload);
+    return true;
   }
 
   requestRematch(): void {

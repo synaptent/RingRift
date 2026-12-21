@@ -65,6 +65,20 @@ describe('offline actions', () => {
     mockSocket.connected = false;
   });
 
+  it('leaves offline chat for explicit resubmission instead of enqueuing it', () => {
+    mockSocket.connected = false;
+    const submitted = connection.sendChatMessage('hello');
+    expect(mockSocket.emit).not.toHaveBeenCalled();
+    expect(submitted).toBe(false);
+    events.get('disconnect')?.('transport close');
+    expect(connection.sendChatMessage('hello')).toBe(false);
+    expect(mockSocket.emit).not.toHaveBeenCalled();
+    join();
+    expect(connection.sendChatMessage('hello')).toBe(true);
+    expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+    expect(mockSocket.emit).toHaveBeenCalledWith('chat_message', { gameId: 'room', text: 'hello' });
+  });
+
   it.each([
     {
       label: 'rematch request',

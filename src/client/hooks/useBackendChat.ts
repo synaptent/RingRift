@@ -56,7 +56,7 @@ export interface UseBackendChatReturn {
  */
 export function useBackendChat(
   backendChatMessages: ChatMessage[],
-  sendChatMessage: (text: string) => void,
+  sendChatMessage: (text: string) => boolean | void,
   scope?: { gameId: string; viewerId: string | undefined }
 ): UseBackendChatReturn {
   const gameId = scope?.gameId;
@@ -87,8 +87,9 @@ export function useBackendChat(
       e.preventDefault();
       if (active.current !== owner || !chatInput.trim()) return;
 
-      sendChatMessage(chatInput);
-      setChatInput('');
+      // A disconnected transport refuses the message. Keep it editable for
+      // explicit retry. Legacy callbacks return void on submission.
+      if (sendChatMessage(chatInput) !== false) setChatInput('');
     },
     [chatInput, sendChatMessage, owner, setChatInput]
   );

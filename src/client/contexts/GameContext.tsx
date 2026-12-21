@@ -86,7 +86,7 @@ interface GameContextType {
   submitMoveById: (moveId: string) => void;
 
   // Chat
-  sendChatMessage: (text: string) => void;
+  sendChatMessage: (text: string) => boolean;
   chatMessages: { sender: string; text: string }[];
   connectionStatus: ConnectionStatus;
   /** Timestamp of the most recent game_state heartbeat (ms since epoch). */
@@ -728,12 +728,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const sendChatMessage = useCallback(
     (text: string) => {
       const connection = connectionRef.current;
-      if (!connection || !gameId) {
+      if (!connection || !gameId || requestedGame.current?.gameId !== gameId) {
         console.warn('sendChatMessage called without active connection/game');
-        return;
+        return false;
       }
 
-      connection.sendChatMessage(text);
+      const sent = connection.sendChatMessage(text);
+      if (sent === false) {
+        toast.error('Message not sent. Reconnect and try again.', { id: 'chat-offline' });
+      }
+      return sent;
     },
     [gameId]
   );
