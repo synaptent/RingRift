@@ -118,9 +118,9 @@ describe('useSiteStats', () => {
   });
 
   describe('field handling', () => {
-    it('turns an empty object into three zeros', async () => {
+    it('waits for usable stats on an empty object', async () => {
       const { result } = await mountWith({});
-      expect(result.current).toEqual({ playersOnline: 0, activeGames: 0, gamesPlayed: 0 });
+      expect(result.current).toBeNull();
     });
 
     it('turns a missing playersOnline into 0', async () => {
@@ -138,13 +138,13 @@ describe('useSiteStats', () => {
       expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 0 });
     });
 
-    it('turns null fields into 0', async () => {
+    it('waits for usable stats on all-null fields', async () => {
       const { result } = await mountWith({
         playersOnline: null,
         activeGames: null,
         gamesPlayed: null,
       });
-      expect(result.current).toEqual({ playersOnline: 0, activeGames: 0, gamesPlayed: 0 });
+      expect(result.current).toBeNull();
     });
 
     it('keeps a playersOnline of 0 next to non-zero fields', async () => {
@@ -157,32 +157,32 @@ describe('useSiteStats', () => {
       expect(result.current).toEqual({ playersOnline: 7, activeGames: 0, gamesPlayed: 0 });
     });
 
-    it('passes string fields through as given (no type check)', async () => {
+    it('rejects numeric strings as counts', async () => {
       const { result } = await mountWith({
         playersOnline: '7',
         activeGames: '3',
         gamesPlayed: '1234',
       });
-      expect(result.current).toEqual({ playersOnline: '7', activeGames: '3', gamesPlayed: '1234' });
+      expect(result.current).toBeNull();
     });
 
-    it('passes an empty-string playersOnline through (not coerced to 0)', async () => {
+    it('defaults an empty-string playersOnline to 0 on a valid partial response', async () => {
       const { result } = await mountWith({ playersOnline: '', activeGames: 3, gamesPlayed: 1234 });
-      expect(result.current).toEqual({ playersOnline: '', activeGames: 3, gamesPlayed: 1234 });
+      expect(result.current).toEqual({ playersOnline: 0, activeGames: 3, gamesPlayed: 1234 });
     });
 
-    it('passes a false activeGames through (not coerced to 0)', async () => {
+    it('defaults a boolean activeGames to 0 on a valid partial response', async () => {
       const { result } = await mountWith({
         playersOnline: 7,
         activeGames: false,
         gamesPlayed: 1234,
       });
-      expect(result.current).toEqual({ playersOnline: 7, activeGames: false, gamesPlayed: 1234 });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 0, gamesPlayed: 1234 });
     });
 
-    it('passes a NaN gamesPlayed through (not coerced to 0)', async () => {
+    it('defaults a NaN gamesPlayed to 0 on a valid partial response', async () => {
       const { result } = await mountWith({ playersOnline: 7, activeGames: 3, gamesPlayed: NaN });
-      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: NaN });
+      expect(result.current).toEqual({ playersOnline: 7, activeGames: 3, gamesPlayed: 0 });
     });
 
     it('drops extra fields', async () => {
@@ -198,6 +198,66 @@ describe('useSiteStats', () => {
       const { result } = await mountWith(null);
       expect(result.current).toBeNull();
       expect(consoleCalls).toEqual([]);
+    });
+  });
+
+  describe('malformed stats', () => {
+    const invalid = [
+      '7',
+      '',
+      true,
+      false,
+      NaN,
+      Infinity,
+      -1,
+      1.5,
+      [5],
+      {},
+      Number.MAX_SAFE_INTEGER + 1,
+    ];
+
+    it.each(['playersOnline', 'activeGames', 'gamesPlayed'] as const)(
+      'accepts other counts but keeps the last valid %s',
+      async (field) => {
+        const { result } = await mountWith(FULL);
+        for (const [index, value] of invalid.entries()) {
+          const next = { playersOnline: index, activeGames: index + 1, gamesPlayed: index + 2000 };
+          fetchMock.mockResolvedValueOnce(okResponse({ ...next, [field]: value }));
+          await advance(POLL_MS);
+          expect(result.current).toEqual({ ...next, [field]: FULL[field] });
+        }
+      }
+    );
+
+    it.each(
+      [{}, [], null, 'x', 42, { playersOnline: -1, activeGames: null, gamesPlayed: '100' }].map(
+        (body) => ({ body })
+      )
+    )('ignores a poll with no usable counts ($body)', async ({ body }) => {
+      const { result } = await mountWith(FULL);
+      fetchMock.mockResolvedValueOnce(okResponse(body));
+      await advance(POLL_MS);
+      expect(result.current).toEqual(FULL);
+    });
+
+    it('keeps an earlier valid response eligible after a newer invalid one', async () => {
+      const first = deferred<FakeResponse>();
+      fetchMock
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(okResponse({ playersOnline: 'oops' }));
+      const { result } = renderHook(() => useSiteStats());
+      await advance(POLL_MS);
+      expect(result.current).toBeNull();
+      first.resolve(okResponse(FULL));
+      await flush();
+      expect(result.current).toEqual(FULL);
+    });
+
+    it('updates only the supplied count including a valid zero', async () => {
+      const { result } = await mountWith(FULL);
+      fetchMock.mockResolvedValueOnce(okResponse({ playersOnline: 0 }));
+      await advance(POLL_MS);
+      expect(result.current).toEqual({ ...FULL, playersOnline: 0 });
     });
   });
 
