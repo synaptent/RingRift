@@ -789,7 +789,12 @@ function AccountReplayPanel({
               ) : (
                 <>
                   {/* Filters */}
-                  <GameFilters filters={filters} onFilterChange={setFilters} className="mt-1" />
+                  <GameFilters
+                    filters={filters}
+                    sources={userGames.map((game) => game.source)}
+                    onFilterChange={setFilters}
+                    className="mt-1"
+                  />
 
                   {/* Game list */}
                   <GameList

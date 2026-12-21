@@ -4,11 +4,14 @@
  * Provides board type, player count, outcome, and source filters.
  */
 
+import type { RecordSource } from '../../../shared/types/gameRecord';
 import type { ReplayGameQueryParams } from '../../types/replay';
 
 export interface GameFiltersProps {
   filters: ReplayGameQueryParams;
   onFilterChange: (filters: ReplayGameQueryParams) => void;
+  /** Additional sources seen in the account's unfiltered history. */
+  sources?: readonly (string | undefined)[];
   className?: string;
 }
 
@@ -39,14 +42,32 @@ const TERMINATION_OPTIONS = [
   { value: 'stalemate', label: 'Stalemate' },
 ];
 
-const SOURCE_OPTIONS = [
-  { value: '', label: 'Any Source' },
-  { value: 'self_play', label: 'Self-play' },
-  { value: 'sandbox', label: 'Sandbox' },
-  { value: 'tournament', label: 'Tournament' },
-];
+const SOURCE_LABELS = new Map<string, string>(
+  Object.entries({
+    online_game: 'Online game',
+    human_vs_ai: 'Human vs AI',
+    self_play: 'Self-play',
+    sandbox: 'Sandbox',
+    tournament: 'Tournament',
+    manual_import: 'Manual import',
+    soak_test: 'Soak test',
+    cmaes_optimization: 'CMA-ES optimization',
+  } satisfies Record<RecordSource | 'sandbox', string>)
+);
 
-export function GameFilters({ filters, onFilterChange, className = '' }: GameFiltersProps) {
+export function GameFilters({
+  filters,
+  onFilterChange,
+  sources = [],
+  className = '',
+}: GameFiltersProps) {
+  const sourceLabels = new Map(SOURCE_LABELS);
+  for (const source of sources) {
+    if (typeof source === 'string' && source.trim() && !sourceLabels.has(source)) {
+      sourceLabels.set(source, `Other (${source})`);
+    }
+  }
+
   const handleChange = (key: keyof ReplayGameQueryParams, value: string) => {
     const newFilters = { ...filters };
     if (value === '') {
@@ -112,9 +133,10 @@ export function GameFilters({ filters, onFilterChange, className = '' }: GameFil
         className={selectClass}
         aria-label="Filter by source"
       >
-        {SOURCE_OPTIONS.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
+        <option value="">Any Source</option>
+        {Array.from(sourceLabels, ([value, label]) => (
+          <option key={value} value={value}>
+            {label}
           </option>
         ))}
       </select>

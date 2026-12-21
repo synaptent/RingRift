@@ -183,6 +183,68 @@ describe('completed game browser', () => {
     );
   });
 
+  describe('recorded source filters', () => {
+    const select = () => screen.getByLabelText('Filter by source');
+    const filter = (value: string) => fireEvent.change(select(), { target: { value } });
+
+    it('matches the recorded source without guessing or hiding other records on reset', async () => {
+      const sources = [
+        'online_game',
+        'human_vs_ai',
+        'self_play',
+        'sandbox',
+        'tournament',
+        'manual_import',
+        'cmaes_optimization',
+        'soak_test',
+        'mystery_import',
+      ];
+      const result = rows(...sources.map((_, i) => 'game' + i), 'missing');
+      sources.forEach((source, i) => {
+        result.games[i].source = source;
+      });
+      list.mockResolvedValueOnce(result);
+      await act(async () => {
+        render(panel());
+      });
+      expect(screen.getByRole('option', { name: 'Online game' })).toHaveValue('online_game');
+      expect(screen.getByRole('option', { name: 'Human vs AI' })).toHaveValue('human_vs_ai');
+      expect(screen.getByRole('option', { name: /mystery_import/ })).toHaveValue('mystery_import');
+      sources.forEach((source, i) => {
+        filter(source);
+        expect(select()).toHaveValue(source);
+        expect(screen.getByText('game' + i)).toBeVisible();
+        expect(screen.getAllByText(/^game\d$/)).toHaveLength(1);
+        expect(screen.queryByText('missing')).toBeNull();
+      });
+      filter('');
+      expect(screen.getByText('missing')).toBeVisible();
+      expect(screen.getAllByText(/^game\d$/)).toHaveLength(sources.length);
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('resets pagination and offers a custom source only once for the current viewer', async () => {
+      const result = rows(...Array.from({ length: 12 }, (_, i) => 'item' + i));
+      result.games[0].source = 'human_vs_ai';
+      result.games[1].source = result.games[11].source = 'external_test';
+      list.mockResolvedValueOnce(result);
+      const view = render(panel());
+      await screen.findByText('item0');
+      fireEvent.click(screen.getByLabelText('Next page'));
+      expect(screen.getByText('item11')).toBeVisible();
+      filter('human_vs_ai');
+      expect(screen.getByText('item0')).toBeVisible();
+      expect(screen.queryByText('item11')).toBeNull();
+      expect(screen.getAllByRole('option', { name: /external_test/ })).toHaveLength(1);
+      mockUserId = 'other';
+      await act(async () => {
+        view.rerender(panel());
+      });
+      expect(select()).toHaveValue('');
+      expect(screen.queryByRole('option', { name: /external_test/ })).toBeNull();
+    });
+  });
+
   describe('completed game filters', () => {
     it('keeps hex8 separate from the large hex and both square boards', async () => {
       const response = rows('small', 'large', 'square', 'big');
