@@ -120,11 +120,49 @@ function normalizeRecordedMove(rawMove: Move): Move {
   } as Move;
 }
 
+const ARCHIVE_TIMEOUT_MS = 30_000;
+type ArchiveResult<T> = ({ success: true } & T) | { success: false; error?: string };
+type ArchiveError = { message: string; retry: 'databases' | 'games' | SelfPlayGameSummary };
+
 async function readArchive<T>(
   path: `/${string}`,
   label: string,
+  owner: AbortSignal
+): Promise<ArchiveResult<T>> {
+  // Leave the owner's signal intact on timeout so the current request can
+  // report the failure. A superseded owner ignores the result as usual.
+  const transport = new AbortController();
+  const cancel = () => {
+    clearTimeout(timer);
+    transport.abort();
+  };
+  owner.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, ARCHIVE_TIMEOUT_MS);
+  const interrupted = new Promise<ArchiveResult<T>>((resolve) => {
+    transport.signal.addEventListener(
+      'abort',
+      () =>
+        resolve({
+          success: false,
+          error: `Loading ${label} timed out.`,
+        }),
+      { once: true }
+    );
+  });
+  try {
+    // Include JSON decoding even if the transport ignores abort.
+    return await Promise.race([downloadArchive<T>(path, label, transport.signal), interrupted]);
+  } finally {
+    clearTimeout(timer);
+    owner.removeEventListener('abort', cancel);
+  }
+}
+
+async function downloadArchive<T>(
+  path: `/${string}`,
+  label: string,
   signal: AbortSignal
-): Promise<({ success: true } & T) | { success: false; error?: string }> {
+): Promise<ArchiveResult<T>> {
   const response = await fetch(apiPath(path), { signal });
   if (response.ok) return response.json();
   let error = `Failed to load ${label} (HTTP ${response.status})`;
@@ -149,7 +187,9 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   const [games, setGames] = useState<SelfPlayGameSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingGame, setLoadingGame] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ArchiveError | null>(null);
+  const [databaseAttempt, retryDatabases] = React.useReducer((n) => n + 1, 0);
+  const [gamesAttempt, retryGames] = React.useReducer((n) => n + 1, 0);
 
   // Filters
   const [boardTypeFilter, setBoardTypeFilter] = useState<BoardType | 'all'>('all');
@@ -182,11 +222,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         if (data.success) {
           setDatabases(data.databases);
         } else {
-          setError(data.error || 'Failed to load databases');
+          setError({ message: data.error || 'Failed to load databases', retry: 'databases' });
         }
       } catch (err) {
         if (signal.aborted) return;
-        setError('Failed to connect to server');
+        setError({ message: 'Failed to connect to server', retry: 'databases' });
         console.error('Failed to load databases:', err);
       } finally {
         if (!signal.aborted) setLoading(false);
@@ -195,7 +235,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
     loadDatabases();
     return () => controller.abort();
-  }, [isOpen]);
+  }, [isOpen, databaseAttempt]);
 
   // Load games when database selection or filters change
   useEffect(() => {
@@ -223,11 +263,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         if (data.success) {
           setGames(data.games);
         } else {
-          setError(data.error || 'Failed to load games');
+          setError({ message: data.error || 'Failed to load games', retry: 'games' });
         }
       } catch (err) {
         if (signal.aborted) return;
-        setError('Failed to load games');
+        setError({ message: 'Failed to load games', retry: 'games' });
         console.error('Failed to load games:', err);
       } finally {
         if (!signal.aborted) setLoading(false);
@@ -236,7 +276,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
     loadGames();
     return () => controller.abort();
-  }, [isOpen, selectedDb, boardTypeFilter, playerCountFilter, sourceFilter, hasWinnerFilter]);
+  }, [
+    isOpen,
+    gamesAttempt,
+    selectedDb,
+    boardTypeFilter,
+    playerCountFilter,
+    sourceFilter,
+    hasWinnerFilter,
+  ]);
 
   // A recording belongs only to the open browser and the result set it came from.
   useLayoutEffect(() => {
@@ -267,7 +315,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         if (signal.aborted) return;
 
         if (!data.success) {
-          setError(data.error || 'Failed to load game');
+          setError({ message: data.error || 'Failed to load game', retry: game });
           return;
         }
 
@@ -336,7 +384,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         onClose();
       } catch (err) {
         if (signal.aborted) return;
-        setError('Failed to load game details');
+        setError({ message: 'Failed to load game details', retry: game });
         console.error('Failed to load game:', err);
       } finally {
         if (!signal.aborted) {
@@ -347,6 +395,13 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     },
     [selectedDb, onSelectGame, onClose]
   );
+
+  function retryFailedRequest() {
+    if (!error) return;
+    if (error.retry === 'databases') retryDatabases();
+    else if (error.retry === 'games') retryGames();
+    else void handleLoadGame(error.retry);
+  }
 
   if (!isOpen) return null;
 
@@ -478,12 +533,17 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             variant="error"
             title="Error"
             actions={
-              <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
-                Dismiss
-              </Button>
+              <>
+                <Button type="button" variant="secondary" size="sm" onClick={retryFailedRequest}>
+                  Retry
+                </Button>
+                <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
+                  Dismiss
+                </Button>
+              </>
             }
           >
-            {error}
+            {error.message}
           </StatusBanner>
         </div>
       )}
@@ -492,7 +552,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       <div className="flex-1 overflow-y-auto p-4">
         {loading ? (
           <div className="text-center text-slate-400 py-8">Loading games...</div>
-        ) : games.length === 0 ? (
+        ) : games.length === 0 && error ? null : games.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
             {selectedDb ? 'No games match your filters.' : 'Select a database to browse games.'}
           </div>

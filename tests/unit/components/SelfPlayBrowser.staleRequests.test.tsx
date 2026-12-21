@@ -168,4 +168,116 @@ describe('SelfPlayBrowser request ownership', () => {
       expect(first.signal?.aborted).toBe(true);
     }
   );
+
+  describe('archive deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    async function advance(ms = 30_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+    }
+
+    function retry() {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    }
+
+    it('expires stalled discovery once and retries manually', async () => {
+      const { requests, latest } = browser();
+      const first = latest();
+      await advance(29_999);
+      expect(screen.getByText('Loading games...')).toBeInTheDocument();
+      await advance(1);
+      expect(screen.queryByText('Loading games...')).not.toBeInTheDocument();
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+      expect(first.signal?.aborted).toBe(true);
+      expect(requests).toHaveLength(1);
+      retry();
+      expect(latest().url).toBe(first.url);
+      await latest().reply(archives);
+      await latest().reply(games);
+      await first.reply({ error: 'expired' }, 503);
+      expect(screen.queryByText('expired')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+    });
+
+    it('bounds the full body read and retries only the filtered list', async () => {
+      const { latest, requests } = await withList();
+      fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '3' } });
+      const stalled = latest();
+      await advance(20_000);
+      let finish!: (value: unknown) => void;
+      const body = new Promise((resolve) => {
+        finish = resolve;
+      });
+      await stalled.reply(body);
+      await advance(10_000);
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+      expect(stalled.signal?.aborted).toBe(true);
+      const count = requests.length;
+      retry();
+      expect(requests).toHaveLength(count + 1);
+      expect(latest().url).toBe(stalled.url);
+      expect(latest().url).toContain('numPlayers=3');
+      await latest().reply(games);
+      await act(async () => finish({ success: true, games: [] }));
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+    });
+
+    it('reenables Load and retries only the selected recording', async () => {
+      const { latest, select, close } = await withList();
+      await latest().reply(games);
+      choose(1);
+      const old = latest();
+      await advance();
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+      expect(old.signal?.aborted).toBe(true);
+      retry();
+      expect(latest().url).toBe(old.url);
+      await old.reply({ success: true, game: game('second') });
+      expect(select).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Loading...' })).toBeDisabled();
+      await latest().reply({ success: true, game: game('second') });
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers retry after a list error and clears it on success', async () => {
+      const { latest } = await withList();
+      await latest().reply({ error: 'archive busy' }, 503);
+      expect(screen.getByText('archive busy')).toBeInTheDocument();
+      retry();
+      await latest().reply(games);
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+    });
+
+    it('clears the deadline on replacement, close, success and unmount', async () => {
+      const { latest, select, toggle, unmount } = await withList();
+      await latest().reply(games);
+      await advance(100);
+      const timers = jest.getTimerCount();
+      choose(0);
+      choose(1);
+      expect(jest.getTimerCount()).toBe(timers + 1);
+      toggle(false);
+      expect(jest.getTimerCount()).toBeLessThanOrEqual(timers);
+      await advance();
+      toggle(true);
+      await latest().reply(archives);
+      await latest().reply(games);
+      await advance();
+      expect(screen.queryByText(/timed out/i)).not.toBeInTheDocument();
+      expect(select).not.toHaveBeenCalled();
+      choose(1);
+      unmount();
+      expect(jest.getTimerCount()).toBeLessThanOrEqual(timers);
+    });
+  });
 });
