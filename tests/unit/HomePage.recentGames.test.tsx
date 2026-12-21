@@ -57,6 +57,63 @@ describe('HomePage recent games and welcome banner', () => {
     localStorage.clear();
   });
 
+  describe('recent games recovery', () => {
+    const game = makeGame('valid');
+
+    it.each([
+      ['null response', null],
+      ['missing list', {}],
+      ['empty-looking object', { ...reply([]), games: { length: 0 } }],
+      ['plain object', { ...reply([]), games: {} }],
+      ['mixed response', reply([null, game])],
+      ['missing id', reply([{ ...game, id: undefined }])],
+      ['non-string id', reply([{ ...game, id: 88 }])],
+      ['ambiguous game link', reply([game, game])],
+      ['unfinished game', reply([{ ...game, status: 'active' }])],
+      ['unreadable board', reply([{ ...game, boardType: {} }])],
+      ['contradictory total', { games: [], pagination: reply([game]).pagination }],
+      ['wrong offset', { games: [], pagination: { ...reply([]).pagination, offset: 5 } }],
+    ])('preserves navigation without games or onboarding on %s', async (_, data) => {
+      getUserGames.mockResolvedValueOnce(data);
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.getByRole('link', { name: /Play Now/ })).toHaveAttribute(
+        'href',
+        '/sandbox?preset=learn-basics'
+      );
+      expect(screen.getByText('Practice Mode')).toBeInTheDocument();
+      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+      expect(document.querySelector('a[href^="/game/"]')).toBeNull();
+    });
+
+    it('hides invalid end dates without losing the game result', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([
+          { ...game, winnerId: null, winnerSeat: 2, endedAt: 'not-a-date' },
+          { ...makeGame('draw'), winnerId: null, endedAt: { toString: null } },
+        ])
+      );
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.getByText('L').closest('a')).toHaveAttribute('href', '/game/valid');
+      expect(screen.getByText('D').closest('a')).toHaveAttribute('href', '/game/draw');
+      expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
+    });
+
+    it('lets players start a game while the optional history is still pending', () => {
+      getUserGames.mockReturnValueOnce(new Promise(() => {}));
+      renderPage();
+      expect(screen.getByRole('link', { name: /Play Now/ })).toHaveAttribute(
+        'href',
+        '/sandbox?preset=learn-basics'
+      );
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+    });
+  });
+
   describe('home history ownership', () => {
     const second = { id: 'user-2', username: 'Second' };
     function pending() {

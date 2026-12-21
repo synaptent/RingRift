@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useSiteStats } from '../hooks/useSiteStats';
 import { gameApi, GameSummary } from '../services/api';
+import { historyDate, historyResult, isCompletedPage } from '../utils/completedGames';
 import { WelcomeBanner } from '../components/WelcomeBanner';
 
 function copyWithSelection(url: string) {
@@ -304,6 +305,8 @@ export default function HomePage() {
   );
 }
 
+const RECENT_GAME_LIMIT = 5;
+
 function RecentGames({ userId }: { userId: string }) {
   // Only a successful empty response identifies a new player.
   const [recentGames, setRecentGames] = useState<GameSummary[] | null>(null);
@@ -311,9 +314,9 @@ function RecentGames({ userId }: { userId: string }) {
   useEffect(() => {
     let cancelled = false;
     gameApi
-      .getUserGames(userId, { limit: 5, status: 'completed' })
+      .getUserGames(userId, { limit: RECENT_GAME_LIMIT, status: 'completed' })
       .then((res) => {
-        if (!cancelled) setRecentGames(res.games);
+        if (!cancelled && isCompletedPage(res, RECENT_GAME_LIMIT)) setRecentGames(res.games);
       })
       .catch(() => {
         // History is optional on the home page. Leave it hidden on failure.
@@ -336,8 +339,9 @@ function RecentGames({ userId }: { userId: string }) {
       </div>
       <div className="bg-slate-800 rounded-xl border border-slate-700 divide-y divide-slate-700 overflow-hidden">
         {recentGames.map((game) => {
-          const won = game.winnerId === userId;
-          const drew = !game.winnerId && game.winnerSeat == null;
+          const result = historyResult(game, userId);
+          const won = result === 'Win';
+          const drew = result === 'Draw';
           return (
             <Link
               key={game.id}
@@ -362,7 +366,7 @@ function RecentGames({ userId }: { userId: string }) {
                 <span className="text-xs text-slate-500">{game.moveCount} moves</span>
               </div>
               <span className="text-xs text-slate-500">
-                {game.endedAt ? new Date(game.endedAt).toLocaleDateString() : ''}
+                {historyDate(game.endedAt)?.toLocaleDateString()}
               </span>
             </Link>
           );
