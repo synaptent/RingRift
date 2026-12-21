@@ -46,8 +46,8 @@ const CATEGORY_CONFIG: Record<AnnouncementCategory, CategoryConfig> = {
   victory: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   game_over: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   defeat: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
-  your_turn: { priority: 'high', politeness: 'polite', debounceMs: 500 },
-  turn_change: { priority: 'medium', politeness: 'polite', debounceMs: 500 },
+  your_turn: { priority: 'high', politeness: 'polite', debounceMs: 0 },
+  turn_change: { priority: 'medium', politeness: 'polite', debounceMs: 0 },
   phase_transition: { priority: 'medium', politeness: 'polite', debounceMs: 300 },
   move: { priority: 'low', politeness: 'polite', debounceMs: 200 },
   capture: { priority: 'medium', politeness: 'polite', debounceMs: 200 },
@@ -504,7 +504,20 @@ export function useGameAnnouncements() {
       timestamp: now,
     };
 
-    setQueue((prev) => [...prev, announcement]);
+    // A turn describes the current owner. A fast handover must replace a
+    // pending prompt even when both turns belong to opponents.
+    const replacesTurn =
+      category === 'turn_change' ||
+      category === 'your_turn' ||
+      category === 'game_over' ||
+      category === 'victory' ||
+      category === 'defeat';
+    setQueue((prev) => {
+      const pending = replacesTurn
+        ? prev.filter((item) => item.category !== 'turn_change' && item.category !== 'your_turn')
+        : prev;
+      return [...pending, announcement];
+    });
   }, []);
 
   const removeAnnouncement = useCallback((id: string) => {
@@ -585,23 +598,22 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
     announce,
   } = options;
 
-  const prevTurnRef = useRef<boolean | undefined>(undefined);
+  const prevTurnRef = useRef<string | undefined>(undefined);
   const prevPhaseRef = useRef<string | undefined>(undefined);
   const prevTimeWarningRef = useRef<number | null>(null);
   const prevGameOverRef = useRef<boolean | undefined>(undefined);
 
   // Announce turn changes
   useEffect(() => {
-    if (isYourTurn !== prevTurnRef.current && isYourTurn !== undefined) {
-      if (currentPlayerName) {
-        announce(
-          GameAnnouncements.turnChange(currentPlayerName, isYourTurn),
-          isYourTurn ? 'your_turn' : 'turn_change'
-        );
-      }
+    const prompt =
+      !isGameOver && currentPlayerName && isYourTurn !== undefined
+        ? GameAnnouncements.turnChange(currentPlayerName, isYourTurn)
+        : undefined;
+    if (prompt && prompt !== prevTurnRef.current) {
+      announce(prompt, isYourTurn ? 'your_turn' : 'turn_change');
     }
-    prevTurnRef.current = isYourTurn;
-  }, [isYourTurn, currentPlayerName, announce]);
+    prevTurnRef.current = prompt;
+  }, [isGameOver, isYourTurn, currentPlayerName, announce]);
 
   // Announce phase transitions
   useEffect(() => {

@@ -589,6 +589,60 @@ describe('useGameStateAnnouncements', () => {
     expect(mockAnnounce).toHaveBeenCalledWith("It's your turn!", 'your_turn');
   });
 
+  describe('turn ownership', () => {
+    it('follows consecutive opponents and repeated local renders without duplicates', () => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(
+        ({ name, yours }) =>
+          useGameStateAnnouncements({ currentPlayerName: name, isYourTurn: yours, announce }),
+        { initialProps: { name: 'Bob', yours: false } }
+      );
+      rerender({ name: 'Carol', yours: false });
+      rerender({ name: 'Carol', yours: false });
+      rerender({ name: 'Alice', yours: true });
+      rerender({ name: 'Alice', yours: true });
+      expect(announce.mock.calls).toEqual([
+        ["It's Bob's turn.", 'turn_change'],
+        ["It's Carol's turn.", 'turn_change'],
+        ["It's your turn!", 'your_turn'],
+      ]);
+    });
+
+    it('waits for a name, ignores terminal turns and resets for a new game', () => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(
+        ({ currentPlayerName, isGameOver }) =>
+          useGameStateAnnouncements({ currentPlayerName, isGameOver, isYourTurn: false, announce }),
+        { initialProps: { currentPlayerName: '', isGameOver: false } }
+      );
+      rerender({ currentPlayerName: 'Bob', isGameOver: false });
+      rerender({ currentPlayerName: 'Carol', isGameOver: true });
+      rerender({ currentPlayerName: 'Bob', isGameOver: false });
+      expect(announce.mock.calls).toEqual([
+        ["It's Bob's turn.", 'turn_change'],
+        ["It's Bob's turn.", 'turn_change'],
+      ]);
+    });
+
+    it('keeps only the latest turn through fast handovers and clears it on a result', () => {
+      const { result } = renderHook(() => useGameAnnouncements());
+      act(() => {
+        result.current.announce('Capture', 'capture');
+        result.current.announce('Bob', 'turn_change');
+        result.current.announce('Carol', 'turn_change');
+      });
+      const messages = () => result.current.queue.map(({ message }) => message);
+      expect(messages()).toEqual(['Capture', 'Carol']);
+      act(() => {
+        result.current.announce('You', 'your_turn');
+        result.current.announce('Bob', 'turn_change');
+      });
+      expect(messages()).toEqual(['Capture', 'Bob']);
+      act(() => result.current.announce('Draw', 'game_over'));
+      expect(messages()).toEqual(['Capture', 'Draw']);
+    });
+  });
+
   it('announces phase transitions', () => {
     const mockAnnounce = jest.fn();
 
