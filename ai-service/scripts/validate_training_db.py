@@ -103,7 +103,7 @@ def _validate_game_prefix(
 
     try:
         for move in moves:
-            state = GameEngine.apply_move(state, move, trace_mode=True)
+            state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
     except Exception as exc:
         return False, f"prefix_replay_failed: {type(exc).__name__}: {exc}"
 

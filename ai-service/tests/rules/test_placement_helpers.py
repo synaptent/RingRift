@@ -539,3 +539,107 @@ def test_recorded_replay_refuses_cannot_move_blocked_skip() -> None:
         GameEngine.apply_move(
             state, _b050_move(MoveType.SKIP_PLACEMENT), trace_mode=True, recorded_replay=True
         )
+
+
+# ---------------------------------------------------------------------------
+# R075 follow-up: the two DB parity validators replay recorded games, so they
+# must accept an old blocked skip_placement exactly where the engine's
+# recorded_replay does, and refuse it everywhere else.
+# ---------------------------------------------------------------------------
+
+
+class _B050FakeReplayDB:
+    """The three GameReplayDB reads the parity validators make."""
+
+    def __init__(self, initial_state, moves):
+        self._initial_state = initial_state
+        self._moves = moves
+
+    def get_game_metadata(self, game_id):
+        return {"board_type": "square8", "num_players": 2}
+
+    def get_moves(self, game_id, start=0, end=None):
+        return list(self._moves[start:end])
+
+    def get_initial_state(self, game_id):
+        return self._initial_state
+
+
+def _b050_summary(k, state):
+    from app.db.game_replay import _compute_state_hash
+    from app.db.parity_validator import StateSummary
+
+    return StateSummary(
+        move_index=k,
+        current_player=state.current_player,
+        current_phase=state.current_phase.value,
+        game_status=state.game_status.value,
+        state_hash=_compute_state_hash(state),
+    )
+
+
+_B050_ELIGIBLE = {"can_move": _b050_blocked_can_move, "recovery": _b050_blocked_recovery}
+
+
+def _b050_parametrize_eligible():
+    import pytest
+
+    return pytest.mark.parametrize("make_state", list(_B050_ELIGIBLE.values()), ids=list(_B050_ELIGIBLE))
+
+
+@_b050_parametrize_eligible()
+def test_python_only_parity_replays_old_blocked_skip(make_state) -> None:
+    from app.db.parity_validator import validate_game_python_only
+    from app.models import MoveType
+
+    db = _B050FakeReplayDB(make_state(), [_b050_move(MoveType.SKIP_PLACEMENT)])
+    result = validate_game_python_only(db, "b050")
+
+    assert result.passed is True, result.error_message
+    assert result.moves_replayed == 1
+
+
+@_b050_parametrize_eligible()
+def test_ts_hash_parity_old_blocked_skip_matches_canonical_hashes(make_state, monkeypatch) -> None:
+    """TS hashes for the canonical record must match Python's replay of the old record."""
+    import pytest
+
+    import app.db.parity_validator as pv
+    from app.models import MoveType
+
+    state = make_state()
+    skip = _b050_move(MoveType.SKIP_PLACEMENT)
+    canonical = GameEngine.apply_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION))
+    hashes = {0: _b050_summary(0, state), 1: _b050_summary(1, canonical)}
+    monkeypatch.setattr(pv, "get_ts_hashes", lambda db, game_id: hashes)
+
+    result = pv.validate_game_against_ts_hashes(_B050FakeReplayDB(state, [skip]), "b050")
+
+    assert result.passed is True, (result.mismatch_kind, result.error_message)
+    assert result.moves_checked == 2
+    # The validators opt in; live play and trace-only replay still refuse the skip.
+    with pytest.raises(ValueError):
+        GameEngine.apply_move(state, skip)
+    with pytest.raises(ValueError):
+        GameEngine.apply_move(state, skip, trace_mode=True)
+
+
+def test_parity_validators_refuse_ineligible_blocked_skip(monkeypatch) -> None:
+    """A skip the old rules never allowed still fails both recorded-replay validators."""
+    import app.db.parity_validator as pv
+    from app.models import MoveType
+
+    state = _b050_blocked_cannot_move()
+    skip = _b050_move(MoveType.SKIP_PLACEMENT)
+    canonical = GameEngine.apply_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION))
+    hashes = {0: _b050_summary(0, state), 1: _b050_summary(1, canonical)}
+    monkeypatch.setattr(pv, "get_ts_hashes", lambda db, game_id: hashes)
+
+    py_only = pv.validate_game_python_only(_B050FakeReplayDB(state, [skip]), "b050")
+    ts_hash = pv.validate_game_against_ts_hashes(_B050FakeReplayDB(state, [skip]), "b050")
+
+    assert py_only.passed is False
+    assert py_only.error_at_move == 0
+    assert ts_hash.passed is False
+    assert ts_hash.mismatch_kind == "python_replay_error"
+    assert ts_hash.diverged_at == 1
