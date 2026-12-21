@@ -20,7 +20,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import { gameApi } from '../services/api';
 import type { GameState, GameResult } from '../../shared/types/game';
@@ -47,6 +47,8 @@ export interface UseBackendGameStatusDeps {
   victoryState: GameResult | null;
   /** Route game ID (from URL params) */
   routeGameId: string;
+  /** Account that can confirm resignation on this screen. */
+  viewerId?: string | undefined;
   /** Current weird state type (for telemetry) */
   weirdStateType: RulesUxWeirdStateType | 'none';
   /** Timestamp when weird state was first seen (for telemetry) */
@@ -98,6 +100,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     gameState,
     victoryState,
     routeGameId,
+    viewerId,
     weirdStateType,
     weirdStateFirstSeenAt,
     weirdStateResignReported,
@@ -110,9 +113,30 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
   // Victory modal dismissal state
   const [isVictoryModalDismissed, setIsVictoryModalDismissed] = useState(false);
 
-  // Resignation state
-  const [isResigning, setIsResigning] = useState(false);
-  const [isResignConfirmOpen, setIsResignConfirmOpen] = useState(false);
+  // Route changes can precede the socket's new board. Only a matching active
+  // game may own a confirmation, including when returning to the same room.
+  const eligible = gameId === routeGameId && gameState?.gameStatus === 'active' && !victoryState;
+  const session = useMemo(
+    () => ({ routeGameId, viewerId, eligible }),
+    [routeGameId, viewerId, eligible]
+  );
+  const active = useRef<typeof session | null>(null);
+  const submitted = useRef<typeof session | null>(null);
+  const [resigning, setResigning] = useState<typeof session | null>(null);
+  const [confirming, setConfirming] = useState<typeof session | null>(null);
+  useLayoutEffect(() => {
+    active.current = session;
+    return () => {
+      active.current = null;
+    };
+  }, [session]);
+  const setIsResignConfirmOpen = useCallback(
+    (open: boolean) => {
+      if (active.current !== session || !session.eligible || submitted.current === session) return;
+      setConfirming(open ? session : null);
+    },
+    [session]
+  );
 
   // Reset victory modal dismissal whenever the active game or victory state changes
   useEffect(() => {
@@ -126,9 +150,13 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
 
   // Handle resignation with telemetry
   const handleResign = useCallback(async () => {
-    if (!gameId || isResigning) return;
+    if (!gameId || !session.eligible || active.current !== session || submitted.current === session)
+      return;
 
-    setIsResigning(true);
+    // Lock before the next render so two clicks cannot submit twice.
+    submitted.current = session;
+    setConfirming(null);
+    setResigning(session);
     try {
       // Derive coarse board / difficulty context from the current GameState.
       let boardTypeForTelemetry: GameState['boardType'] | undefined;
@@ -178,16 +206,18 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
       }
 
       await gameApi.leaveGame(gameId, 'active');
-      toast.success('You have resigned from the game.');
+      if (active.current === session) toast.success('You have resigned from the game.');
       // The server will broadcast victory/game over state via WebSocket
     } catch (err) {
+      if (active.current !== session) return;
+      submitted.current = null;
       const message = err instanceof Error ? err.message : 'Failed to resign';
       toast.error(message);
-      setIsResigning(false);
+      setResigning(null);
     }
   }, [
     gameId,
-    isResigning,
+    session,
     gameState,
     weirdStateType,
     weirdStateFirstSeenAt,
@@ -200,8 +230,8 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     setFatalGameError,
     isVictoryModalDismissed,
     dismissVictoryModal,
-    isResigning,
-    isResignConfirmOpen,
+    isResigning: resigning === session,
+    isResignConfirmOpen: confirming === session,
     setIsResignConfirmOpen,
     handleResign,
   };

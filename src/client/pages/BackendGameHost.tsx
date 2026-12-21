@@ -201,6 +201,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // ================== Extracted Hook: Game Status ==================
   const gameStatus = useBackendGameStatus({
     gameId,
+    viewerId: user?.id,
     gameState,
     victoryState,
     routeGameId,
