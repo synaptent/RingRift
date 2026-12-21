@@ -536,14 +536,16 @@ class NNUEGumbelAI(_NNUESearchBase):
             update={
                 "gumbel_simulation_budget": budget,
                 "gumbel_num_sampled_actions": max(2, min(16, budget // 10)),
-                # The constructor loads the CNN for the board; the NNUE adapter
-                # replaces it below, so a missing CNN must not abort us.
-                "allow_fresh_weights": True,
+                "num_players": max(2, min(4, num_players)),
                 "use_gpu_tree": False,
             }
         )
-        gumbel = GumbelMCTSAI(self.player_number, inner_config, board_type)
-        gumbel.neural_net = adapter
+        gumbel = GumbelMCTSAI(
+            self.player_number,
+            inner_config,
+            board_type,
+            neural_net=adapter,
+        )
 
         logger.info(
             f"NNUEGumbelAI initialized: {board_type.value} {num_players}p, "
