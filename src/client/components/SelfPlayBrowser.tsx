@@ -127,6 +127,8 @@ const BOARD_FILTER_LABELS: Record<BoardType, string> = {
   hexagonal: 'Hexagonal',
 };
 
+const PAGE_SIZE = 100;
+const MAX_OFFSET = 100_000; // Matches GET /selfplay/games.
 const ARCHIVE_TIMEOUT_MS = 30_000;
 type ArchiveResult<T> = ({ success: true } & T) | { success: false; error?: string };
 type ArchiveError = { message: string; retry: 'databases' | 'games' | SelfPlayGameSummary };
@@ -191,7 +193,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   const [preferredDb, setPreferredDb] = useState<string | null>(null);
   const selectedDb = databases.find((db) => db.path === preferredDb)?.path ?? databases[0]?.path;
   const detailRequest = useRef<AbortController | null>(null);
-  const [games, setGames] = useState<SelfPlayGameSummary[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [rows, setRows] = useState<SelfPlayGameSummary[]>([]);
+  const games = rows.slice(0, PAGE_SIZE);
+  const hasMore = rows.length > PAGE_SIZE;
+  const atOffsetLimit = offset + PAGE_SIZE > MAX_OFFSET;
   const [loading, setLoading] = useState(false);
   const [loadingGame, setLoadingGame] = useState<string | null>(null);
   const [error, setError] = useState<ArchiveError | null>(null);
@@ -210,6 +216,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   useEffect(() => {
     if (!isOpen) {
       setDatabases([]);
+      setOffset(0);
       setLoading(false);
       return;
     }
@@ -246,7 +253,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   // Load games when database selection or filters change
   useEffect(() => {
-    setGames([]);
+    setRows([]);
     if (!isOpen || !selectedDb) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -255,7 +262,13 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       setLoading(true);
       setError(null);
       try {
-        const params = new URLSearchParams({ db: selectedDb, limit: '100' });
+        // The endpoint returns no total. Look ahead one row so an exact
+        // multiple of the page size does not lead to a phantom next page.
+        const params = new URLSearchParams({
+          db: selectedDb,
+          limit: String(PAGE_SIZE + 1),
+          offset: String(offset),
+        });
         if (boardTypeFilter !== 'all') params.set('boardType', boardTypeFilter);
         if (playerCountFilter !== 'all') params.set('numPlayers', String(playerCountFilter));
         if (sourceFilter !== 'all') params.set('source', sourceFilter);
@@ -268,7 +281,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         );
         if (signal.aborted) return;
         if (data.success) {
-          setGames(data.games);
+          setRows(data.games);
         } else {
           setError({ message: data.error || 'Failed to load games', retry: 'games' });
         }
@@ -286,6 +299,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   }, [
     isOpen,
     gamesAttempt,
+    offset,
     selectedDb,
     boardTypeFilter,
     playerCountFilter,
@@ -300,7 +314,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
       detailRequest.current?.abort();
       detailRequest.current = null;
     };
-  }, [isOpen, selectedDb, boardTypeFilter, playerCountFilter, sourceFilter, hasWinnerFilter]);
+  }, [
+    isOpen,
+    offset,
+    selectedDb,
+    boardTypeFilter,
+    playerCountFilter,
+    sourceFilter,
+    hasWinnerFilter,
+  ]);
 
   const handleLoadGame = useCallback(
     async (game: SelfPlayGameSummary) => {
@@ -468,7 +490,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         <select
           ref={databaseSelectRef}
           value={selectedDb || ''}
-          onChange={(e) => setPreferredDb(e.target.value || null)}
+          onChange={(e) => {
+            setOffset(0);
+            setPreferredDb(e.target.value || null);
+          }}
           className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           disabled={databases.length === 0}
         >
@@ -490,7 +515,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Board Type</label>
           <select
             value={boardTypeFilter}
-            onChange={(e) => setBoardTypeFilter(e.target.value as BoardType | 'all')}
+            onChange={(e) => {
+              setOffset(0);
+              setBoardTypeFilter(e.target.value as BoardType | 'all');
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
@@ -505,9 +533,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Players</label>
           <select
             value={playerCountFilter}
-            onChange={(e) =>
-              setPlayerCountFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
-            }
+            onChange={(e) => {
+              setOffset(0);
+              setPlayerCountFilter(e.target.value === 'all' ? 'all' : Number(e.target.value));
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
@@ -520,7 +549,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Source</label>
           <select
             value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value)}
+            onChange={(e) => {
+              setOffset(0);
+              setSourceFilter(e.target.value);
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
@@ -535,9 +567,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Outcome</label>
           <select
             value={String(hasWinnerFilter)}
-            onChange={(e) =>
-              setHasWinnerFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true')
-            }
+            onChange={(e) => {
+              setOffset(0);
+              setHasWinnerFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true');
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
@@ -569,19 +602,59 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         </div>
       )}
 
+      {(offset > 0 || games.length === PAGE_SIZE) && (
+        <nav
+          aria-label="Recording pages"
+          className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading || offset === 0}
+            onClick={() => setOffset(offset - PAGE_SIZE)}
+          >
+            Previous
+          </Button>
+          {games.length > 0 && (
+            <span>
+              {games.length === 1
+                ? `Showing game ${offset + 1}`
+                : `Showing ${offset + 1}–${offset + games.length}`}
+            </span>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading || !hasMore || atOffsetLimit}
+            onClick={() => setOffset(offset + PAGE_SIZE)}
+          >
+            Next
+          </Button>
+          {hasMore && atOffsetLimit && <span>Use filters to find older games.</span>}
+        </nav>
+      )}
+
       {/* Game List */}
       <div className="flex-1 overflow-y-auto p-4">
         {loading ? (
           <div className="text-center text-slate-400 py-8">Loading games...</div>
         ) : games.length === 0 && error ? null : games.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
-            {selectedDb ? 'No games match your filters.' : 'Select a database to browse games.'}
+            {offset > 0
+              ? 'No more games on this page.'
+              : selectedDb
+                ? 'No games match your filters.'
+                : 'Select a database to browse games.'}
           </div>
         ) : (
           <div className="space-y-2">
-            <div className="text-sm text-slate-400 mb-3">
-              Showing {games.length} game{games.length !== 1 ? 's' : ''}
-            </div>
+            {offset === 0 && games.length < PAGE_SIZE && (
+              <div className="text-sm text-slate-400 mb-3">
+                Showing {games.length} game{games.length !== 1 ? 's' : ''}
+              </div>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-slate-400 border-b border-slate-700">

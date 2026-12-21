@@ -169,6 +169,105 @@ describe('SelfPlayBrowser request ownership', () => {
     }
   );
 
+  describe('archive pagination', () => {
+    const page = Array.from({ length: 101 }, (_, index) => ({
+      ...game('game-' + index),
+      source: 'selfplay',
+      totalMoves: index + 1,
+    }));
+    const query = (req: { url: string }) =>
+      new URL(req.url, 'https://example.invalid').searchParams;
+    const next = () => fireEvent.click(screen.getByText('Next'));
+    const filter = (i: number, value: string) =>
+      fireEvent.change(screen.getAllByRole('combobox')[i], { target: { value } });
+
+    it('pages past the first 100 rows with all filters and loads a later recording', async () => {
+      const { latest, select } = await withList();
+      await latest().reply({ success: true, games: [page[0]] });
+      filter(3, 'selfplay');
+      filter(1, 'square8');
+      filter(2, '2');
+      filter(4, 'false');
+      await latest().reply({ success: true, games: page });
+      expect(screen.getByText('Previous')).toBeDisabled();
+      expect(screen.getByText('Showing 1–100')).toBeInTheDocument();
+      expect(screen.queryByText('101')).not.toBeInTheDocument();
+      next();
+      expect(Object.fromEntries(query(latest()))).toEqual({
+        db: 'one',
+        limit: '101',
+        offset: '100',
+        boardType: 'square8',
+        numPlayers: '2',
+        source: 'selfplay',
+        hasWinner: 'false',
+      });
+      await latest().reply({ success: true, games: [page[100]] });
+      expect(screen.getByText('Showing game 101')).toBeInTheDocument();
+      expect(screen.getByText('Next')).toBeDisabled();
+      choose(0);
+      expect(latest().url).toContain('/selfplay/games/game-100?db=one');
+      await latest().reply({ success: true, game: page[100] });
+      expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-game-100' }));
+    });
+
+    it('retries the failed page and returns from an empty page after archive changes', async () => {
+      const { latest } = await withList();
+      await latest().reply({ success: true, games: page });
+      next();
+      const failed = latest();
+      await failed.reply({ error: 'temporarily unavailable' }, 503);
+      fireEvent.click(screen.getByText('Retry'));
+      expect(latest().url).toBe(failed.url);
+      expect(query(latest()).get('offset')).toBe('100');
+      await latest().reply({ success: true, games: [] });
+      expect(screen.getByText('Next')).toBeDisabled();
+      fireEvent.click(screen.getByText('Previous'));
+      expect(query(latest()).get('offset')).toBe('0');
+      await latest().reply({ success: true, games: page.slice(0, 100) });
+      expect(screen.getByText('Next')).toBeDisabled();
+      expect(screen.getByText('Previous')).toBeDisabled();
+    });
+
+    it.each([
+      [0, 'two'],
+      [1, 'hex8'],
+      [2, '3'],
+      [3, 'selfplay'],
+      [4, 'true'],
+    ] as const)(
+      'resets to the first page on change to selector %i and ignores the abandoned page',
+      async (index, value) => {
+        const { latest } = await withList();
+        await latest().reply({ success: true, games: page });
+        next();
+        const old = latest();
+        // Only current-page sources are offered. Supply the new page before choosing one.
+        if (index === 3) await old.reply({ success: true, games: [page[100]] });
+        filter(index, value);
+        expect(query(latest()).get('offset')).toBe('0');
+        await latest().reply(games);
+        if (index !== 3) await old.reply({ success: true, games: [page[100]] });
+        expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+        expect(screen.queryByText('101')).not.toBeInTheDocument();
+      }
+    );
+
+    it('retires a pending recording on page change and resets on reopen', async () => {
+      const { latest, select, toggle } = await withList();
+      await latest().reply({ success: true, games: page });
+      fireEvent.click(screen.getAllByText('Load')[0]);
+      const detail = latest();
+      next();
+      await detail.reply({ success: true, game: page[0] });
+      expect(select).not.toHaveBeenCalled();
+      toggle(false);
+      toggle(true);
+      await latest().reply(archives);
+      expect(query(latest()).get('offset')).toBe('0');
+    });
+  });
+
   describe('recording integrity', () => {
     it.each([
       ['missing state', { initialState: null }, /starting position/i],
