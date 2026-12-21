@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PlayerChoice } from '../../shared/types/game';
 import type { DecisionPhaseTimeoutWarningPayload } from '../../shared/types/websocket';
 
@@ -63,46 +63,54 @@ function normalizeMs(value: number | null | undefined): number | null {
   return value >= 0 ? value : 0;
 }
 
+type DecisionCap = Pick<PlayerChoice, 'gameId' | 'playerNumber' | 'id'> & { remainingMs: number };
+
+function belongsTo(cap: DecisionCap, choice: PlayerChoice | null): boolean {
+  return (
+    choice !== null &&
+    cap.gameId === choice.gameId &&
+    cap.playerNumber === choice.playerNumber &&
+    cap.id === choice.id
+  );
+}
+
 export function useDecisionCountdown({
   pendingChoice,
   baseTimeRemainingMs,
   timeoutWarning,
 }: UseDecisionCountdownArgs): DecisionCountdownState {
-  const [overrideRemainingMs, setOverrideRemainingMs] = useState<number | null>(null);
+  const [cap, setCap] = useState<DecisionCap | null>(null);
+  const lastAppliedWarning = useRef<DecisionPhaseTimeoutWarningPayload | null>(null);
 
-  // Track server-provided remainingMs overrides when a matching
-  // timeout warning is received for the current pending choice.
+  // A replacement choice renders before effects run. Do not briefly display
+  // the previous choice's cap or emit a warning based on it.
+  const overrideRemainingMs = cap && belongsTo(cap, pendingChoice) ? cap.remainingMs : null;
+
   useEffect(() => {
-    // Clear any override when the pending choice is cleared.
-    if (!pendingChoice) {
-      setOverrideRemainingMs(null);
+    // The server can omit choiceId. GameContext retains the event object,
+    // so a warning already applied to one prompt must not transfer to another.
+    const data = timeoutWarning?.data;
+    const remainingMs = normalizeMs(data?.remainingMs);
+    if (
+      !pendingChoice ||
+      !data ||
+      timeoutWarning === lastAppliedWarning.current ||
+      remainingMs === null ||
+      data.playerNumber !== pendingChoice.playerNumber ||
+      (data.gameId && pendingChoice.gameId && data.gameId !== pendingChoice.gameId) ||
+      (data.choiceId && data.choiceId !== pendingChoice.id)
+    ) {
+      setCap((current) => (current && belongsTo(current, pendingChoice) ? current : null));
       return;
     }
 
-    if (!timeoutWarning) {
-      return;
-    }
-
-    const { playerNumber, remainingMs, choiceId } = timeoutWarning.data;
-
-    // Only consider warnings for the same player.
-    if (playerNumber !== pendingChoice.playerNumber) {
-      return;
-    }
-
-    // When the warning is tied to a specific choiceId, require it
-    // to match the current pending choice to avoid reusing stale
-    // warnings for new decisions.
-    if (choiceId && choiceId !== pendingChoice.id) {
-      return;
-    }
-
-    const normalized = normalizeMs(remainingMs);
-    if (normalized === null) {
-      return;
-    }
-
-    setOverrideRemainingMs(normalized);
+    lastAppliedWarning.current = timeoutWarning;
+    const { gameId, playerNumber, id } = pendingChoice;
+    setCap((current) =>
+      current && belongsTo(current, pendingChoice) && current.remainingMs === remainingMs
+        ? current
+        : { gameId, playerNumber, id, remainingMs }
+    );
   }, [pendingChoice, timeoutWarning]);
 
   const { effectiveTimeRemainingMs, isServerOverrideActive, isServerCapped } = useMemo(() => {
