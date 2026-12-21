@@ -16,6 +16,7 @@ const BOARD_TYPE_OPTIONS = [
   { value: '', label: 'All Boards' },
   { value: 'square8', label: '8×8' },
   { value: 'square19', label: '19×19' },
+  { value: 'hex8', label: 'Hex 8' },
   { value: 'hexagonal', label: 'Hex' },
 ];
 
@@ -31,6 +32,10 @@ const TERMINATION_OPTIONS = [
   { value: 'ring_elimination', label: 'Ring Elim.' },
   { value: 'territory', label: 'Territory' },
   { value: 'last_player_standing', label: 'Last Standing' },
+  { value: 'timeout', label: 'Timeout' },
+  { value: 'resignation', label: 'Resignation' },
+  { value: 'draw', label: 'Draw' },
+  { value: 'abandonment', label: 'Abandonment' },
   { value: 'stalemate', label: 'Stalemate' },
 ];
 

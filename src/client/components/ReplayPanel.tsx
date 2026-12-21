@@ -83,6 +83,13 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   };
 }
 
+// Normalize only for matching. The saved outcome stays intact for replay.
+function outcomeFilter(reason: string | null) {
+  if (reason === 'territory_control') return 'territory';
+  if (reason === 'lps') return 'last_player_standing';
+  return reason;
+}
+
 /**
  * Apply simple client-side filters over the user's games. This keeps the backend
  * route cheap (status + pagination only) while giving a useful browsing UX.
@@ -98,10 +105,11 @@ function applyFilters(games: GameSummary[], filters: ReplayGameQueryParams): Gam
       return false;
     }
 
-    const outcome: string | null =
-      (game.outcome as string | undefined) ?? (game.resultReason as string | undefined) ?? null;
-
-    if (filters.termination_reason && outcome !== filters.termination_reason) {
+    const outcome = game.outcome ?? game.resultReason ?? null;
+    if (
+      filters.termination_reason &&
+      outcomeFilter(outcome) !== outcomeFilter(filters.termination_reason)
+    ) {
       return false;
     }
 

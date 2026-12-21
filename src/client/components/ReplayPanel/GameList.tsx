@@ -37,6 +37,7 @@ function formatBoardType(boardType: string): string {
   const map: Record<string, string> = {
     square8: '8×8',
     square19: '19×19',
+    hex8: 'Hex 8',
     hexagonal: 'Hex',
   };
   return map[boardType] ?? boardType;
@@ -47,7 +48,13 @@ function formatTermination(reason: string | null): string {
   const map: Record<string, string> = {
     ring_elimination: 'Ring Elim.',
     territory: 'Territory',
+    territory_control: 'Territory',
+    lps: 'LPS',
     last_player_standing: 'LPS',
+    timeout: 'Timeout',
+    resignation: 'Resignation',
+    draw: 'Draw',
+    abandonment: 'Abandonment',
     stalemate: 'Stalemate',
   };
   return map[reason] ?? reason;

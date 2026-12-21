@@ -50,6 +50,72 @@ describe('completed game browser', () => {
     list.mockReset().mockResolvedValue(rows('first', 'second'));
   });
 
+  describe('completed game filters', () => {
+    it('keeps hex8 separate from the large hex and both square boards', async () => {
+      const response = rows('small', 'large', 'square', 'big');
+      response.games[1].boardType = 'hexagonal';
+      response.games[2].boardType = 'square8';
+      response.games[3].boardType = 'square19';
+      list.mockResolvedValueOnce(response);
+      await act(async () => {
+        render(panel());
+      });
+      const filter = screen.getByLabelText('Filter by board type');
+      expect(screen.getByRole('option', { name: 'Hex 8' })).toHaveValue('hex8');
+      for (const game of response.games) {
+        fireEvent.change(filter, { target: { value: game.boardType } });
+        expect(screen.getByText(game.id)).toBeVisible();
+        for (const other of response.games.filter((g) => g.id !== game.id)) {
+          expect(screen.queryByText(other.id)).toBeNull();
+        }
+      }
+      fireEvent.change(filter, { target: { value: '' } });
+      expect(screen.getByRole('button', { name: /small.*Hex 8/ })).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['territory', 'territory_control', 'territory', 'Territory'],
+      ['last_player_standing', 'last_player_standing', 'lps', 'LPS'],
+    ])(
+      'matches both spellings of %s without rewriting the result',
+      async (value, standard, legacy, label) => {
+        const response = rows('saved', 'old', 'other');
+        response.games[0].outcome = standard;
+        response.games[1].resultReason = legacy;
+        response.games[2].outcome = 'ring_elimination';
+        list.mockResolvedValueOnce(response);
+        await act(async () => {
+          render(panel());
+        });
+        fireEvent.change(screen.getByLabelText('Filter by outcome'), { target: { value } });
+        for (const id of ['saved', 'old']) {
+          expect(screen.getByRole('button', { name: new RegExp(id + '.*' + label) })).toBeVisible();
+        }
+        expect(screen.queryByText('other')).toBeNull();
+        expect(response.games[0].outcome).toBe(standard);
+        expect(response.games[1].resultReason).toBe(legacy);
+      }
+    );
+
+    it.each(['timeout', 'resignation', 'draw', 'abandonment'])(
+      'can isolate the recorded %s outcome',
+      async (outcome) => {
+        const response = rows('selected', 'other');
+        response.games[0].outcome = outcome;
+        list.mockResolvedValueOnce(response);
+        await act(async () => {
+          render(panel());
+        });
+        fireEvent.change(screen.getByLabelText('Filter by outcome'), {
+          target: { value: outcome },
+        });
+        expect(screen.getByText('selected')).toBeVisible();
+        expect(screen.queryByText('other')).toBeNull();
+      }
+    );
+  });
+
   it('resolves the sandbox sidebar import to the file component', () => {
     expect(require.resolve('../../../src/client/components/ReplayPanel')).toMatch(
       /\/ReplayPanel\.tsx$/
