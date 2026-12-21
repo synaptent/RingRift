@@ -258,22 +258,32 @@ function readCustomScenarios(): unknown[] {
   }
 }
 
+// A picker action names exactly one position. Count even unreadable cards
+// before dropping the old row so a shared ID cannot destroy both saves.
+function readWithoutScenario(id: string): unknown[] {
+  const existing = readCustomScenarios();
+  const retained = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
+  if (existing.length - retained.length > 1) {
+    throw new Error('More than one saved position has this scenario ID.');
+  }
+  return retained;
+}
+
 /**
  * Save a custom scenario to localStorage.
- * If a scenario with the same ID exists, it will be replaced.
+ * Replaces a unique matching ID. Ambiguous updates leave storage untouched.
  * Limits total stored scenarios to MAX_CUSTOM_SCENARIOS.
  *
  * @param scenario - The scenario to save
  */
 export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
-    const existing = readCustomScenarios();
+    const existing = readWithoutScenario(scenario.id);
 
     // Count only visible cards toward the limit, keeping unrecognized rows
     // in their original order so they cannot displace a usable position.
     let visible = 1;
     const retained = existing.filter((row) => {
-      if (hasScenarioId(row) && row.id === scenario.id) return false;
       if (!hasScenarioCard(row)) return true;
       visible += 1;
       return visible <= MAX_CUSTOM_SCENARIOS;
@@ -294,8 +304,7 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
  */
 export function deleteCustomScenario(id: string): boolean {
   try {
-    const existing = readCustomScenarios();
-    const filtered = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
+    const filtered = readWithoutScenario(id);
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
     return true;
   } catch (err) {

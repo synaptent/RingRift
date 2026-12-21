@@ -129,6 +129,52 @@ describe('scenarioLoader', () => {
       expect(scenarios).toEqual([]);
     });
 
+    describe('ambiguous scenario IDs', () => {
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const target = createMockScenario('target');
+      const second = { ...target, name: 'Another position', state: { currentPlayer: 2 } };
+
+      beforeEach(() => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+      });
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      describe.each([
+        ['visible', second],
+        ['unreadable', { ...second, tags: null }],
+      ])('with a second %s row', (_label, duplicate) => {
+        const stored = JSON.stringify([target, createMockScenario('other'), duplicate], null, 2);
+
+        beforeEach(() => {
+          localStorageMock.setItem(key, stored);
+          localStorageMock.setItem.mockClear();
+        });
+
+        it('refuses to delete multiple positions via one ID', () => {
+          expect(deleteCustomScenario('target')).toBe(false);
+          expect(localStorageMock.setItem).not.toHaveBeenCalled();
+          expect(localStorageMock.getItem(key)).toBe(stored);
+        });
+
+        it('refuses to overwrite multiple positions via one ID', () => {
+          expect(() => saveCustomScenario({ ...target, name: 'Replacement' })).toThrow();
+          expect(localStorageMock.setItem).not.toHaveBeenCalled();
+          expect(localStorageMock.getItem(key)).toBe(stored);
+        });
+
+        it('still lets the player edit a different position', () => {
+          const updated = { ...createMockScenario('other'), name: 'Updated' };
+          saveCustomScenario(updated);
+          expect(localStorageMock.getItem(key)).toBe(JSON.stringify([updated, target, duplicate]));
+          expect(deleteCustomScenario('other')).toBe(true);
+          expect(localStorageMock.getItem(key)).toBe(JSON.stringify([target, duplicate]));
+        });
+      });
+    });
+
     describe('scenario storage failure', () => {
       const key = CUSTOM_SCENARIOS_STORAGE_KEY;
       const original = JSON.stringify([createMockScenario('one'), createMockScenario('two')]);
