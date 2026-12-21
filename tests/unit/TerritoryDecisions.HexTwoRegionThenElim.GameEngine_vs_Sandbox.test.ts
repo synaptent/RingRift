@@ -123,10 +123,13 @@ describe('Hex two-region territory + elimination parity (GameEngine vs ClientSan
     // --- Backend setup: records each self-elimination choice, pays first from
     // the first outside stack, then from the second ---
     const eliminationChoices: RingEliminationChoice[] = [];
+    // Every choice the backend raises, in order (R145: payment is asked before the next region).
+    const choiceOrder: string[] = [];
     const regionChoices: RegionOrderChoice[] = [];
     const payOrder = [firstPay, secondPay];
     const interaction = new PlayerInteractionManager({
       async requestChoice(choice: any) {
+        choiceOrder.push(choice.type);
         if (choice.type === 'region_order') {
           regionChoices.push(choice as RegionOrderChoice);
           const selectedOption = (choice.options as RegionOrderChoice['options']).find(
@@ -257,6 +260,7 @@ describe('Hex two-region territory + elimination parity (GameEngine vs ClientSan
     }
 
     expect(regionChoices.length).toBe(1);
+    expect(choiceOrder).toEqual(['ring_elimination', 'region_order', 'ring_elimination']);
     expect(
       regionChoices[0].options
         .filter((o) => o.spaces)
@@ -282,9 +286,12 @@ describe('Hex two-region territory + elimination parity (GameEngine vs ClientSan
 
       expect(sandboxEngine.getGameState().currentPhase).toBe('territory_processing');
       expect(sandboxEngine.getGameState().currentPlayer).toBe(movingPlayer);
-      const elimMoves: Move[] = sandboxEngine
-        .getValidMoves(movingPlayer)
-        .filter((m) => m.type === 'eliminate_rings_from_stack');
+      // While payment is owed the only legal moves are eliminations: no skip, no region offer.
+      const legalMoves: Move[] = sandboxEngine.getValidMoves(movingPlayer);
+      expect(Array.from(new Set(legalMoves.map((m) => m.type)))).toEqual([
+        'eliminate_rings_from_stack',
+      ]);
+      const elimMoves: Move[] = legalMoves.filter((m) => m.type === 'eliminate_rings_from_stack');
       const targets = elimMoves
         .map((m) => (m.to ? key(m.to) : ''))
         .filter((k) => k.length > 0)

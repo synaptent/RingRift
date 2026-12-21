@@ -183,8 +183,11 @@ describe('Territory pending self-elimination flag & phase parity (backend vs san
 
     // --- Backend, with an interaction manager that records the elimination choice ---
     const eliminationChoices: RingEliminationChoice[] = [];
+    // Every choice the backend raises, in order (R145: payment is asked before the next region).
+    const choiceOrder: string[] = [];
     const interaction = new PlayerInteractionManager({
       async requestChoice(choice: any) {
+        choiceOrder.push(choice.type);
         eliminationChoices.push(choice as RingEliminationChoice);
         const selectedOption = (choice.options as RingEliminationChoice['options']).find(
           (o) => key(o.stackPosition) === outsideKey
@@ -249,13 +252,19 @@ describe('Territory pending self-elimination flag & phase parity (backend vs san
 
     // The backend's pending self-elimination shows up as the choice it raised.
     expect(eliminationChoices.length).toBe(1);
+    expect(choiceOrder).toEqual(['ring_elimination']);
     expect(eliminationChoices[0].eliminationContext).toBe('territory');
     expect(eliminationChoices[0].playerNumber).toBe(movingPlayer);
 
     // --- Elimination step: the outside stack at outsidePos ---
-    const sandboxElimMoves: Move[] = sandboxEngine
-      .getValidMoves(movingPlayer)
-      .filter((m) => m.type === 'eliminate_rings_from_stack');
+    // While payment is owed the only legal moves are eliminations: no skip, no region offer.
+    const legalMoves: Move[] = sandboxEngine.getValidMoves(movingPlayer);
+    expect(Array.from(new Set(legalMoves.map((m) => m.type)))).toEqual([
+      'eliminate_rings_from_stack',
+    ]);
+    const sandboxElimMoves: Move[] = legalMoves.filter(
+      (m) => m.type === 'eliminate_rings_from_stack'
+    );
     expect(sandboxElimMoves.length).toBeGreaterThan(0);
     expect(sandboxElimMoves.map((m) => (m.to ? key(m.to) : '')).sort()).toEqual(
       eliminationChoices[0].options.map((o) => key(o.stackPosition)).sort()
