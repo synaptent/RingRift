@@ -1,16 +1,17 @@
 #\!/bin/bash
 # P2P Stability Tuning Script
 # Monitors and adjusts P2P parameters for optimal stability
+set -eu
 
 LOG_FILE="/home/ubuntu/ringrift/logs/p2p_tuning.log"
 
 log() {
-    echo "[$(date "+%Y-%m-%d %H:%M:%S")] $1" | tee -a "$LOG_FILE"
+    echo "[$(date "+%Y-%m-%d %H:%M:%S")] $1" | tee -a "$LOG_FILE" || true
 }
 
 # Get current P2P status
 get_status() {
-    curl -s http://localhost:8770/health 2>/dev/null
+    curl -s http://localhost:8770/health 2>/dev/null || true
 }
 
 # Restart P2P with optimized settings
@@ -30,8 +31,8 @@ tune_network() {
         return 1
     fi
     
-    ACTIVE=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"active_peers\", 0))")
-    TOTAL=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"total_peers\", 0))")
+    ACTIVE=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"active_peers\", 0))" 2>/dev/null || echo 0)
+    TOTAL=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"total_peers\", 0))" 2>/dev/null || echo 0)
     
     RATIO=0
     if [ "$TOTAL" -gt 0 ]; then
@@ -43,7 +44,7 @@ tune_network() {
     # Trigger gossip anti-entropy if peer ratio is low
     if [ "$RATIO" -lt 50 ]; then
         log "Low peer ratio - triggering anti-entropy sync"
-        curl -s -X POST http://localhost:8770/gossip/trigger-anti-entropy 2>/dev/null
+        curl -s -X POST http://localhost:8770/gossip/trigger-anti-entropy 2>/dev/null || true
     fi
     
     # Check for stale peers and attempt recovery
@@ -58,7 +59,7 @@ for name, peer in d.get(peers, {}).items():
         relay = peer.get(relay_via, none)
         print(f {name}: NAT-blocked, relay={relay})
 print(fTotal NAT-blocked: {nat_blocked})
-" 2>/dev/null
+" 2>/dev/null || true
     
     log "Tuning complete"
 }
