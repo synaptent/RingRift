@@ -42,7 +42,12 @@ const BOARD_LABELS: Record<string, string> = {
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
-  const { user: currentUser } = useAuth();
+  const { user } = useAuth();
+  // Keep loaded data, edit drafts and pending saves within one account.
+  return user ? <AccountProfile key={user.id} userId={user.id} /> : <ProfileSkeleton />;
+}
+
+function AccountProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<User | null>(null);
 
   const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[]>([]);
@@ -57,73 +62,75 @@ export default function ProfilePage() {
   const [gamesLoadFailed, setGamesLoadFailed] = useState(false);
 
   useEffect(() => {
-    fetchProfileData();
-  }, []);
+    let current = true;
+    async function fetchProfileData() {
+      try {
+        let gamesFailed = false;
+        const [userData, statsData, userGamesData] = await Promise.all([
+          authApi.getProfile(),
+          userApi.getStats().catch(() => null),
+          gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => {
+            gamesFailed = true;
+            return { games: [] };
+          }),
+        ]);
+        if (!current) return;
+        if (userData.id !== userId) {
+          setError('Failed to load profile data');
+          return;
+        }
+        setProfile(userData);
+        setGamesLoadFailed(gamesFailed);
 
-  const fetchProfileData = async () => {
-    try {
-      setIsLoading(true);
-      const userId = currentUser?.id;
-      let gamesFailed = false;
-      const [userData, statsData, userGamesData] = await Promise.all([
-        authApi.getProfile(),
+        // The server sends `{ stats: { ratingHistory } }`; a failed or malformed reply means no history.
+        const history = statsData?.stats?.ratingHistory;
+        setRatingHistory(Array.isArray(history) ? history : []);
 
-        userApi.getStats().catch(() => null),
-        userId
-          ? gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => {
-              gamesFailed = true;
-              return {
-                games: [],
-                pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
-              };
-            })
-          : Promise.resolve({
-              games: [] as GameSummary[],
-              pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
-            }),
-      ]);
-      setProfile(userData);
-      setGamesLoadFailed(gamesFailed);
+        const completedGames = userGamesData.games ?? [];
+        setAllGames(completedGames);
 
-      // The server sends `{ stats: { ratingHistory } }`; a failed or malformed reply means no history.
-      const history = statsData?.stats?.ratingHistory;
-      setRatingHistory(Array.isArray(history) ? history : []);
+        // Compute per-board stats
+        const statsMap = new Map<string, { played: number; won: number }>();
+        for (const g of completedGames) {
+          const bt = g.boardType;
+          const entry = statsMap.get(bt) || { played: 0, won: 0 };
+          entry.played++;
+          if (g.winnerId === userData.id) entry.won++;
+          statsMap.set(bt, entry);
+        }
+        const computed: BoardStats[] = [];
+        for (const [bt, s] of statsMap) {
+          computed.push({ boardType: bt, label: BOARD_LABELS[bt] ?? bt, ...s });
+        }
+        computed.sort((a, b) => b.played - a.played);
+        setBoardStats(computed);
 
-      const completedGames = userGamesData.games ?? [];
-      setAllGames(completedGames);
+        // Compute achievements
+        setAchievements(computeAchievements(userData, completedGames));
 
-      // Compute per-board stats
-      const statsMap = new Map<string, { played: number; won: number }>();
-      for (const g of completedGames) {
-        const bt = g.boardType;
-        const entry = statsMap.get(bt) || { played: 0, won: 0 };
-        entry.played++;
-        if (g.winnerId === userData.id) entry.won++;
-        statsMap.set(bt, entry);
+        setEditForm({ username: userData.username ?? '' });
+      } catch (err) {
+        if (!current) return;
+        console.error('Failed to fetch profile:', err);
+        setError('Failed to load profile data');
+      } finally {
+        if (current) setIsLoading(false);
       }
-      const computed: BoardStats[] = [];
-      for (const [bt, s] of statsMap) {
-        computed.push({ boardType: bt, label: BOARD_LABELS[bt] ?? bt, ...s });
-      }
-      computed.sort((a, b) => b.played - a.played);
-      setBoardStats(computed);
-
-      // Compute achievements
-      setAchievements(computeAchievements(userData, completedGames));
-
-      setEditForm({ username: userData.username ?? '' });
-    } catch (err) {
-      console.error('Failed to fetch profile:', err);
-      setError('Failed to load profile data');
-    } finally {
-      setIsLoading(false);
     }
-  };
+    void fetchProfileData();
+    return () => {
+      current = false;
+    };
+  }, [userId]);
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const updatedUser = await authApi.updateProfile({ username: editForm.username });
+      if (updatedUser.id !== userId) {
+        setError('Failed to update profile');
+        return;
+      }
       setProfile(updatedUser);
       setIsEditing(false);
       setError(null);
@@ -160,7 +167,7 @@ export default function ProfilePage() {
                 Member since {new Date(profile.createdAt).toLocaleDateString()}
               </p>
             </div>
-            {!isEditing && currentUser?.id === profile.id && (
+            {!isEditing && userId === profile.id && (
               <Button type="button" variant="secondary" onClick={() => setIsEditing(true)}>
                 Edit Profile
               </Button>

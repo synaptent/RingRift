@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
 import ProfilePage from '../../src/client/pages/ProfilePage';
@@ -48,6 +48,134 @@ function createMockGame(overrides: Partial<any> = {}, resultReason?: ResultReaso
     ...overrides,
   };
 }
+
+describe('profile account lifetime', () => {
+  const first = createMockUser();
+  const second = createMockUser({ id: 'user-2', username: 'SecondUser', rating: 1580 });
+  const page = () => (
+    <BrowserRouter>
+      <ProfilePage />
+    </BrowserRouter>
+  );
+  function setAccount(user: User | null) {
+    mockUseAuth.mockReturnValue({ user });
+    (authApi.getProfile as jest.Mock).mockResolvedValue(user);
+  }
+
+  function delay(method: jest.Mock) {
+    let resolve!: (user: User) => void;
+    let reject!: (reason: Error) => void;
+    method.mockReturnValueOnce(
+      new Promise<User>((yes, no) => {
+        resolve = yes;
+        reject = no;
+      })
+    );
+    return { resolve, reject };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    setAccount(first);
+    (gameApi.getUserGames as jest.Mock).mockImplementation(async (userId: string) => ({
+      games: [createMockGame({ id: 'game-' + userId, winnerId: userId })],
+    }));
+    (userApi.getStats as jest.Mock).mockResolvedValue({ stats: { ratingHistory: [] } });
+  });
+
+  it.each(['success', 'failure'])(
+    'ignores late profile %s after switching accounts',
+    async (outcome) => {
+      const old = delay(authApi.getProfile as jest.Mock);
+      const view = render(page());
+      setAccount(second);
+      await act(async () => view.rerender(page()));
+      await act(async () => {
+        if (outcome === 'success') old.resolve(first);
+        else old.reject(new Error('expired'));
+      });
+      expect(screen.getByRole('heading', { name: 'SecondUser' })).toBeInTheDocument();
+      expect(screen.getByTestId('profile-rating')).toHaveTextContent('1580');
+      expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-user-2');
+      expect(screen.queryByText('Failed to load profile data')).not.toBeInTheDocument();
+    }
+  );
+
+  it('does not carry a draft or edit failure to another account', async () => {
+    (authApi.updateProfile as jest.Mock).mockRejectedValueOnce(new Error('name is taken'));
+    const view = render(page());
+    fireEvent.click(await screen.findByText('Edit Profile'));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'NewDraft' } });
+    fireEvent.click(screen.getByText('Save Changes'));
+    await screen.findByText('name is taken');
+    setAccount(second);
+    view.rerender(page());
+    expect(screen.queryByDisplayValue('NewDraft')).not.toBeInTheDocument();
+    expect(screen.queryByText('name is taken')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByText('Edit Profile'));
+    expect(screen.getByLabelText('Username')).toHaveValue('SecondUser');
+  });
+
+  it('loads once when the account first becomes available and clears it on sign-out', async () => {
+    mockUseAuth.mockReturnValue({ user: null });
+    const view = render(page());
+    expect(authApi.getProfile).not.toHaveBeenCalled();
+    expect(userApi.getStats).not.toHaveBeenCalled();
+    setAccount(first);
+    view.rerender(page());
+    expect(await screen.findByText('View Game')).toHaveAttribute('href', '/game/game-user-1');
+    setAccount({ ...first });
+    view.rerender(page());
+    expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+    setAccount(null);
+    view.rerender(page());
+    expect(screen.queryByText('View Game')).not.toBeInTheDocument();
+    expect(screen.queryByText('TestUser')).not.toBeInTheDocument();
+  });
+
+  it('isolates a pending save from the next account', async () => {
+    const save = delay(authApi.updateProfile as jest.Mock);
+    const view = render(page());
+    fireEvent.click(await screen.findByText('Edit Profile'));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'OldEdit' } });
+    fireEvent.click(screen.getByText('Save Changes'));
+    expect(authApi.updateProfile).toHaveBeenCalledWith({ username: 'OldEdit' });
+    setAccount(second);
+    view.rerender(page());
+    await act(async () => save.resolve({ ...first, username: 'OldEdit' }));
+    expect(screen.queryByText('OldEdit')).not.toBeInTheDocument();
+    expect(screen.getByText('SecondUser')).toBeInTheDocument();
+  });
+
+  it('never presents a mismatched profile as the active account', async () => {
+    (authApi.getProfile as jest.Mock).mockResolvedValueOnce(second);
+    await act(async () => {
+      render(page());
+    });
+    expect(screen.queryByText('SecondUser')).not.toBeInTheDocument();
+    expect(screen.getByText('Failed to load profile data')).toBeInTheDocument();
+  });
+
+  it('rejects an update reply with a different account id', async () => {
+    (authApi.updateProfile as jest.Mock).mockResolvedValueOnce(second);
+    render(page());
+    fireEvent.click(await screen.findByText('Edit Profile'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save Changes'));
+    });
+    expect(screen.queryByText('SecondUser')).not.toBeInTheDocument();
+    expect(screen.getByText('Failed to update profile')).toBeInTheDocument();
+  });
+
+  it('applies a successful edit to the same account', async () => {
+    (authApi.updateProfile as jest.Mock).mockResolvedValueOnce({ ...first, username: 'Renamed' });
+    render(page());
+    fireEvent.click(await screen.findByText('Edit Profile'));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByText('Save Changes'));
+    expect(await screen.findByRole('heading', { name: 'Renamed' })).toBeInTheDocument();
+  });
+});
 
 describe('ProfilePage recent games reason labels', () => {
   beforeEach(() => {
