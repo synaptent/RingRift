@@ -15,6 +15,7 @@
 
 import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react';
+import { useAutoAdvancePhases } from '../../src/client/hooks/useAutoAdvancePhases';
 import { GameProvider, useGame } from '../../src/client/contexts/GameContext';
 import type { GameEventHandlers, ConnectionStatus } from '../../src/client/domain/GameAPI';
 import type { GameStateUpdateMessage, GameOverMessage } from '../../src/shared/types/websocket';
@@ -1952,6 +1953,88 @@ describe('GameContext - Submit moves', () => {
     jest.clearAllMocks();
     capturedHandlers = null;
     mockConnect.mockResolvedValue(undefined);
+  });
+
+  describe('move recovery', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockConnectionStatus = 'disconnected';
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function snapshot() {
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp: '2026-01-01T00:00:00Z',
+        data: {
+          gameId: 'a',
+          gameState: createMockGameState({ id: 'a', currentPhase: 'movement' }),
+          validMoves: [
+            {
+              id: 'pass',
+              type: 'no_movement_action',
+              player: 1,
+              to: { x: 0, y: 0 },
+              moveNumber: 1,
+              timestamp: new Date(0),
+              thinkTime: 0,
+            },
+          ],
+        },
+      });
+    }
+
+    it.each(['disconnect', 'reconnecting', 'manual retry'])(
+      'keeps the board and delivers a pass on the same turn after %s',
+      async (cause) => {
+        const { result } = renderHook(
+          () => {
+            const game = useGame();
+            useAutoAdvancePhases(game.gameState, game.validMoves, true, game.submitMove);
+            return game;
+          },
+          { wrapper: GameProvider }
+        );
+        await act(async () => result.current.connectToGame('a'));
+        act(snapshot);
+        const previous = result.current.gameState;
+        expect(previous?.id).toBe('a');
+        act(() => {
+          jest.advanceTimersByTime(100);
+        });
+        if (cause === 'manual retry') await act(async () => result.current.connectToGame('a'));
+        else
+          act(() => {
+            if (cause === 'disconnect') capturedHandlers?.onDisconnect('io client disconnect');
+            else capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+          });
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        act(() => capturedHandlers?.onConnectionStatusChange?.('connected'));
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        expect(result.current.gameState).toBe(previous);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        const staleMoves = result.current.validMoves;
+        act(snapshot);
+        act(() => {
+          jest.advanceTimersByTime(150);
+        });
+        expect(mockSubmitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'no_movement_action', player: 1 })
+        );
+        expect(staleMoves).toBeNull();
+        act(snapshot);
+        act(() => {
+          jest.advanceTimersByTime(300);
+        });
+        expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+      }
+    );
   });
 
   describe('move ownership', () => {

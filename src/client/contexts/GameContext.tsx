@@ -206,6 +206,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
+  // Leave the board visible on reconnect, but cancel automatic passes and
+  // manual actions until the server sends the next authoritative snapshot.
+  const retireMoves = useCallback(() => {
+    activeBoard.current = null;
+    setValidMoves(null);
+  }, []);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
@@ -314,7 +320,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         const { data } = payload || ({} as GameOverMessage);
         if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
 
-        activeBoard.current = null;
+        retireMoves();
         setGameId(data.gameId);
         if (data.gameState) {
           setGameState(hydrateGameState(data.gameState));
@@ -322,7 +328,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (data.gameResult) {
           setVictoryState(data.gameResult as GameResult);
         }
-        setValidMoves(null);
         setIsConnecting(false);
         setError(null);
         updateChoice(null);
@@ -395,7 +400,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onDisconnect: (reason: string) => {
         console.warn('Socket disconnected:', reason);
-        activeBoard.current = null;
+        retireMoves();
         if (liveFallback.current) updateFallback(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
@@ -409,7 +414,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       onConnectionStatusChange: (status: ConnectionStatus) => {
         const previous = lastStatusRef.current;
         lastStatusRef.current = status;
-        if (status !== 'connected') activeBoard.current = null;
+        if (status !== 'connected') retireMoves();
 
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
@@ -538,17 +543,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice, updateFallback, matchesRematch]);
+  }, [updateChoice, updateFallback, matchesRematch, retireMoves]);
 
   const disconnect = useCallback(() => {
-    activeBoard.current = null;
+    retireMoves();
     requestedGame.current = null;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
     }
     setGameId(null);
     setGameState(null);
-    setValidMoves(null);
     setIsConnecting(false);
     setError(null);
     updateChoice(null);
@@ -568,7 +572,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setRematchLastStatus(null);
     setEvaluationHistory([]);
     setDisconnectedOpponents([]);
-  }, [updateChoice, updateFallback]);
+  }, [updateChoice, updateFallback, retireMoves]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
@@ -580,8 +584,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
       // A retry for this game preserves chat, the board and evaluation history.
       if (!sameGame) disconnect();
+      else retireMoves();
       const request = { gameId: targetGameId, failed: false };
-      activeBoard.current = null;
       requestedGame.current = request;
 
       setIsConnecting(true);
@@ -603,7 +607,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setConnectionStatus('disconnected');
       }
     },
-    [disconnect, getConnection]
+    [disconnect, getConnection, retireMoves]
   );
   // Clean up on unmount
   useEffect(() => {
