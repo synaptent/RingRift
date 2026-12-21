@@ -535,10 +535,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         (warning.choiceId === pendingChoice?.id &&
           warning.playerNumber === pendingChoice.playerNumber))
     ) {
-      const seconds = Math.max(1, Math.round(warning.remainingMs / 1000));
-      return `This decision will be auto-resolved in about ${seconds} second${
-        seconds === 1 ? '' : 's'
-      } if you do not respond.`;
+      // The event records a single time sample. Only the countdown ticks.
+      return 'Respond now or this decision will be auto-resolved.';
     }
 
     switch (gameState.currentPhase) {

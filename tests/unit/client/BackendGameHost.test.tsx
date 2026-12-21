@@ -1752,6 +1752,29 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByText('Keep jumping! Select your next capture target.')).toBeInTheDocument();
   });
 
+  it.each([5000, 1201, 0, Number.NaN])(
+    'keeps the decision warning urgent without promising stale time from a %s ms sample',
+    (remainingMs) => {
+      jest.useFakeTimers();
+      try {
+        setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+        mockDecisionPhaseTimeoutWarning = {
+          type: 'decision_phase_timeout_warning',
+          data: { gameId: 'game-123', playerNumber: 1, phase: 'chain_capture', remainingMs },
+          timestamp: new Date().toISOString(),
+        };
+        const { rerender } = render(<BackendGameHost gameId="game-123" />);
+        jest.setSystemTime(Date.now() + 4000);
+        rerender(<BackendGameHost gameId="game-123" />);
+        const alert = screen.getByText(/This decision will be auto-resolved/i);
+        expect(alert).not.toHaveTextContent(/seconds?|NaN|Infinity/i);
+        expect(alert).toHaveTextContent(/respond now/i);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   it('surfaces decision-phase timeout warnings when metadata is present', () => {
     // Initial state: line processing with a pending choice for P1
     setBackendHostState({ phase: 'line_processing', validMoves: [] });
@@ -1782,12 +1805,14 @@ describe('BackendGameHost (React host behaviour)', () => {
     // HUD instruction should prioritise the impending timeout warning for the
     // current player whose decision is at risk of auto-resolution.
     expect(
-      screen.getByText(/This decision will be auto-resolved in about 5 seconds/i)
+      screen.getByText(/Respond now or this decision will be auto-resolved/i)
     ).toBeInTheDocument();
 
     // System event log should include a structured timeout warning entry.
     const log = screen.getByTestId('game-event-log');
-    expect(log).toHaveTextContent(/Decision timeout warning: P1 in line_processing/i);
+    expect(log).toHaveTextContent(
+      'Decision timeout warning: P1 in line_processing (~5s remaining)'
+    );
   });
 
   it('caps client-side decision countdown using server timeout warning metadata', () => {
