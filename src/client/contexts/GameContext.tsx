@@ -227,6 +227,18 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
     null
   );
+  // Room events can arrive in one render batch. Correlate them synchronously
+  // and remember superseded offers until leaving this game.
+  const activeRematch = useRef<string | null>(null);
+  const retiredRematches = useRef(new Set<string>());
+  const matchesRematch = useCallback((id: string) => {
+    // A reconnected client may see the response without seeing the offer.
+    return (
+      !!id &&
+      !retiredRematches.current.has(id) &&
+      (activeRematch.current === null || activeRematch.current === id)
+    );
+  }, []);
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
     'accepted' | 'declined' | 'expired' | null
@@ -413,13 +425,21 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (fresh.length) setChatMessages((prev) => [...fresh, ...prev]);
       },
       onRematchRequested: (payload: RematchRequestPayload) => {
-        if (!isCurrentGame(payload?.gameId)) return;
+        if (
+          !isCurrentGame(payload?.gameId) ||
+          !payload.id ||
+          retiredRematches.current.has(payload.id)
+        )
+          return;
+        const prior = activeRematch.current;
+        if (prior && prior !== payload.id) retiredRematches.current.add(prior);
+        activeRematch.current = payload.id;
         setPendingRematchRequest(payload);
         setRematchGameId(null); // Clear any previous rematch game ID
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
-        if (!isCurrentGame(payload?.gameId)) return;
+        if (!isCurrentGame(payload?.gameId) || !matchesRematch(payload.requestId)) return;
         if (payload.status === 'accepted' && payload.newGameId) {
           setRematchGameId(payload.newGameId);
           setRematchLastStatus('accepted');
@@ -430,7 +450,11 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         } else if (payload.status === 'expired') {
           setRematchLastStatus('expired');
           toast('Rematch request expired', { icon: '⏰' });
+        } else {
+          return;
         }
+        retiredRematches.current.add(payload.requestId);
+        activeRematch.current = null;
         setPendingRematchRequest(null);
       },
       onPositionEvaluation: (payload: PositionEvaluationPayload) => {
@@ -477,7 +501,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice]);
+  }, [updateChoice, matchesRematch]);
 
   const disconnect = useCallback(() => {
     requestedGame.current = null;
@@ -499,6 +523,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setDecisionAutoResolved(null);
     setAiFallback(null);
     setDecisionPhaseTimeoutWarning(null);
+    activeRematch.current = null;
+    retiredRematches.current.clear();
     setPendingRematchRequest(null);
     setRematchGameId(null);
     setRematchLastStatus(null);
@@ -661,25 +687,33 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     connection.requestRematch();
   }, [gameId]);
 
-  const acceptRematch = useCallback((requestId: string) => {
-    const connection = connectionRef.current;
-    if (!connection) {
-      console.warn('acceptRematch called without active connection');
-      return;
-    }
+  const acceptRematch = useCallback(
+    (requestId: string) => {
+      const connection = connectionRef.current;
+      if (!connection) {
+        console.warn('acceptRematch called without active connection');
+        return;
+      }
 
-    connection.respondToRematch(requestId, true);
-  }, []);
+      if (requestedGame.current && matchesRematch(requestId))
+        connection.respondToRematch(requestId, true);
+    },
+    [matchesRematch]
+  );
 
-  const declineRematch = useCallback((requestId: string) => {
-    const connection = connectionRef.current;
-    if (!connection) {
-      console.warn('declineRematch called without active connection');
-      return;
-    }
+  const declineRematch = useCallback(
+    (requestId: string) => {
+      const connection = connectionRef.current;
+      if (!connection) {
+        console.warn('declineRematch called without active connection');
+        return;
+      }
 
-    connection.respondToRematch(requestId, false);
-  }, []);
+      if (requestedGame.current && matchesRematch(requestId))
+        connection.respondToRematch(requestId, false);
+    },
+    [matchesRematch]
+  );
 
   const value: GameContextType = {
     gameId,

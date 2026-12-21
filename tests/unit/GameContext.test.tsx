@@ -691,6 +691,79 @@ describe('GameContext', () => {
       });
     });
 
+    describe('rematch request identity', () => {
+      const newer = { ...request, id: 'next-offer', expiresAt: '2026-01-01T00:01:00Z' };
+      const accepted = {
+        gameId: 'b',
+        requestId: request.id,
+        status: 'accepted' as const,
+        newGameId: 'next',
+      };
+      it.each(['accepted', 'declined', 'expired'] as const)(
+        'keeps the replacement offer on an older %s event',
+        async (status) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(request);
+            capturedHandlers?.onRematchRequested?.(newer);
+            capturedHandlers?.onRematchResponse?.({ ...accepted, status });
+          });
+          expect(result.current.pendingRematchRequest).toEqual(newer);
+          expect(result.current.rematchGameId).toBeNull();
+          expect(result.current.rematchLastStatus).toBeNull();
+          expect(mockToast).not.toHaveBeenCalled();
+          expect(mockToast.success).not.toHaveBeenCalled();
+          act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: newer.id }));
+          expect(result.current.rematchGameId).toBe('next');
+          expect(mockToast.success).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('ignores retired offers and old answer buttons while a new offer is displayed', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onRematchRequested?.(request));
+        const previous = result.current;
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(newer);
+          capturedHandlers?.onRematchRequested?.(request);
+          previous.acceptRematch(request.id);
+          previous.declineRematch(request.id);
+        });
+        expect(result.current.pendingRematchRequest).toEqual(newer);
+        expect(mockRespondToRematch).not.toHaveBeenCalled();
+        act(() => result.current.acceptRematch(newer.id));
+        expect(mockRespondToRematch).toHaveBeenCalledWith(newer.id, true);
+      });
+
+      it('handles a first terminal event after missing the offer, once per room session', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onRematchResponse?.(accepted);
+          capturedHandlers?.onRematchResponse?.(accepted);
+          capturedHandlers?.onRematchRequested?.(request);
+        });
+        expect(mockToast.success).toHaveBeenCalledTimes(1);
+        expect(result.current.rematchGameId).toBe('next');
+        expect(result.current.pendingRematchRequest).toBeNull();
+        await act(async () => result.current.connectToGame('c'));
+        await act(async () => result.current.connectToGame('b'));
+        act(() => capturedHandlers?.onRematchRequested?.(request));
+        expect(result.current.pendingRematchRequest).toEqual(request);
+      });
+
+      it('does not consume the offer on a malformed acceptance or unknown response', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(request);
+          capturedHandlers?.onRematchResponse?.({ ...accepted, newGameId: '' });
+          capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: 'unobserved' });
+        });
+        expect(result.current.pendingRematchRequest).toEqual(request);
+        expect(result.current.rematchGameId).toBeNull();
+        expect(mockToast.success).not.toHaveBeenCalled();
+      });
+    });
+
     it('offers only rematches from the requested game', async () => {
       const result = await changeRoom();
       act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'a' }));
