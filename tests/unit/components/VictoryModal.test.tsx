@@ -5,7 +5,10 @@ import '@testing-library/jest-dom';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
 import type { GameResult, Player, GameState } from '../../../src/shared/types/game';
 import type { GameEndExplanation } from '../../../src/shared/engine/gameEndExplanation';
-import type { VictoryViewModel } from '../../../src/client/adapters/gameViewModels';
+import {
+  toVictoryViewModel,
+  type VictoryViewModel,
+} from '../../../src/client/adapters/gameViewModels';
 
 // Silence jsdom XHR noise from confetti/assets in VictoryModal during tests.
 let consoleErrorSpy: jest.SpyInstance;
@@ -180,6 +183,53 @@ describe('VictoryModal – basic rendering', () => {
     expect(screen.getByText('1.2s')).toBeInTheDocument();
     expect(screen.getByText('Session:')).toBeInTheDocument();
     expect(screen.getByText('2W-1L')).toBeInTheDocument();
+  });
+
+  it('keeps host timing names attached to their seats after the score sort', () => {
+    const players = createPlayers([
+      { type: 'ai', username: 'Oracle', aiProfile: { difficulty: 4, aiType: 'minimax' } },
+      { type: 'ai', username: 'Sentinel', aiProfile: { difficulty: 7, aiType: 'mcts' } },
+    ]);
+    players.push({
+      ...players[0],
+      id: 'p3',
+      username: 'Scout',
+      playerNumber: 3,
+      aiProfile: { difficulty: 1, aiType: 'random' },
+    });
+    const state = createGameState(players);
+    state.victoryThreshold = 24;
+    const result = createGameResult(2, 'ring_elimination');
+    result.finalScore = {
+      ringsEliminated: { 1: 10, 2: 24, 3: 10 },
+      ringsRemaining: { 1: 3, 2: 4, 3: 3 },
+      territorySpaces: { 1: 9, 2: 8, 3: 7 },
+    };
+    const model = toVictoryViewModel(result, players, state);
+    expect(
+      model?.finalStats.map((s) => [
+        s.player.playerNumber,
+        s.player.aiInfo.difficulty,
+        s.ringsEliminated,
+      ])
+    ).toEqual([
+      [2, 7, 24],
+      [1, 4, 10],
+      [3, 1, 10],
+    ]);
+    render(
+      <VictoryModal
+        isOpen
+        isSandbox
+        viewModel={model}
+        aiAverageThinkTimeMsByPlayer={{ 3: 450, 2: 1200, 1: 800 }}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+      />
+    );
+    expect(screen.getByText('800ms').parentElement).toHaveTextContent('Oracle');
+    expect(screen.getByText('1.2s').parentElement).toHaveTextContent('Sentinel');
+    expect(screen.getByText('450ms').parentElement).toHaveTextContent('Scout');
   });
 
   it('shows per-player AI average think times when multiple AI seats are timed', () => {

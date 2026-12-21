@@ -510,9 +510,9 @@ function SandboxMatchSummary({
   players,
 }: {
   gameDurationMs?: number | null;
-  aiAverageThinkTimeMsByPlayer?: VictoryModalAiAverageThinkTimeByPlayer;
+  aiAverageThinkTimeMsByPlayer: VictoryModalProps['aiAverageThinkTimeMsByPlayer'];
   sessionRecord?: VictoryModalSessionRecord | null;
-  players: Player[];
+  players: Pick<Player, 'playerNumber' | 'username'>[];
 }) {
   const aiTimingEntries = Object.entries(aiAverageThinkTimeMsByPlayer ?? {})
     .map(([playerNumber, averageMs]) => ({
@@ -1266,7 +1266,7 @@ export function VictoryModal({
               gameDurationMs={gameDurationMs}
               aiAverageThinkTimeMsByPlayer={aiAverageThinkTimeMsByPlayer}
               sessionRecord={sessionRecord}
-              players={effectivePlayers}
+              players={players ?? finalStats.map(({ player }) => player)}
             />
           </div>
 
