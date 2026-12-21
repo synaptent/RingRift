@@ -394,6 +394,90 @@ describe('useLobbyGames initial load', () => {
   });
 });
 
+describe('room card metadata', () => {
+  const host = { id: 'user', username: 'Drew' };
+  function malformed(overrides: Record<string, unknown>) {
+    return { ...makeGame('bad'), ...overrides } as Game;
+  }
+
+  it.each(['public', 'own'])(
+    'filters invalid %s rooms without disturbing their neighbors',
+    async (source) => {
+      const first = makeGame('first');
+      const last = makeGame('last', { maxPlayers: 4, player1: host });
+      const bad = [
+        ...[undefined, null, {}, '3', 0, 2.5, 99, NaN].map((maxPlayers) => ({ maxPlayers })),
+        ...[
+          'invalid',
+          {},
+          { initialTime: {}, increment: 0 },
+          { initialTime: NaN, increment: 5 },
+          { initialTime: -5, increment: 0 },
+          { initialTime: 300, increment: {} },
+          { initialTime: 300, increment: NaN },
+          { initialTime: 300, increment: -1 },
+        ].map((timeControl) => ({ timeControl })),
+        { player1: 3 },
+        { player1: { ...host, username: {} } },
+        { createdAt: { toString: null } },
+      ].map((fields, index) => ({ ...malformed(fields), id: 'bad-' + index }));
+      const rows = [first, ...bad, last];
+      if (source === 'public') mockAvailable.mockResolvedValueOnce(listOf(rows));
+      else mockOwn.mockResolvedValueOnce(pageOf(rows));
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      expect(ids(result.current.availableGames)).toEqual(['first', 'last']);
+      expect(result.current.availableGames[0]).toBe(first);
+      expect(result.current.availableGames[1]).toBe(last);
+      expect(errorCalls.splice(0)).toEqual([['Invalid rows in ' + source + ' lobby list']]);
+    }
+  );
+
+  it.each([{}, 'high', NaN])(
+    'omits unreadable host rating %j on all three paths without mutating the input',
+    async (rating) => {
+      const room = malformed({ player1: { ...host, rating }, createdAt: '2026-11-30T11:00:00Z' });
+      mockAvailable.mockResolvedValueOnce(listOf([room]));
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      const displayed = () => result.current.availableGames[0]?.player1;
+      expect(displayed()).toStrictEqual(host);
+      act(() => socket().fire('lobby:game_created', { ...room, id: 'live' }));
+      expect(ids(result.current.availableGames)).toEqual(['live', 'bad']);
+      expect(displayed()).toStrictEqual(host);
+      mockGetGame.mockResolvedValueOnce(room);
+      await act(async () => socket().fire('lobby:game_joined', { gameId: room.id }));
+      expect(ids(result.current.availableGames)).toEqual(['bad', 'live']);
+      expect(displayed()).toStrictEqual(host);
+      expect(room.player1?.rating).toBe(rating);
+    }
+  );
+
+  it('ignores a bad creation and removes only an invalid seat lookup', async () => {
+    mockAvailable.mockResolvedValueOnce(listOf([makeGame('A'), makeGame('B')]));
+    const { result } = renderHook(() => useLobbyGames('u1'));
+    await act(async () => {});
+    act(() =>
+      socket().fire(
+        'lobby:game_created',
+        malformed({ timeControl: { initialTime: 60, increment: {} } })
+      )
+    );
+    expect(ids(result.current.availableGames)).toEqual(['A', 'B']);
+    mockGetGame.mockResolvedValueOnce(malformed({ id: 'A', maxPlayers: '2' }));
+    await act(async () => socket().fire('lobby:game_joined', { gameId: 'A' }));
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+  });
+  it('preserves valid zero rating and legacy rooms lacking clock or host details', async () => {
+    const legacy = malformed({ timeControl: null, player1: null });
+    const rated = makeGame('rated', { player1: { ...host, rating: 0 } });
+    mockAvailable.mockResolvedValueOnce(listOf([legacy, rated]));
+    const { result } = renderHook(() => useLobbyGames('u1'));
+    await act(async () => {});
+    expect(result.current.availableGames).toEqual([legacy, rated]);
+  });
+});
+
 describe('useLobbyGames malformed lists', () => {
   function expectListError(source: string) {
     const errors = errorCalls.splice(0);

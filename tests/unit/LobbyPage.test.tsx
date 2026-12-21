@@ -1,4 +1,5 @@
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
 import LobbyPage from '../../src/client/pages/LobbyPage';
 import { gameApi } from '../../src/client/services/api';
@@ -68,6 +69,34 @@ describe('LobbyPage', () => {
 
   afterEach(() => {
     localStorage.clear();
+  });
+
+  it('keeps adjacent games playable when room card metadata contains an unreadable rating', async () => {
+    const games = [
+      createMockGame({ id: 'first' }),
+      createMockGame({
+        id: 'middle',
+        player1: { id: 'guest', username: 'NewHost', rating: { value: 1500 } },
+      }),
+      createMockGame({ id: 'last' }),
+    ];
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const card = (id: string) => within(screen.getByTestId('lobby-game-' + id));
+    expect(card('middle').getByText('?')).toBeVisible();
+    for (const id of ['first', 'middle', 'last']) {
+      expect(card(id).getByRole('button', { name: 'Join Game' })).toBeEnabled();
+    }
+    fireEvent.change(screen.getByPlaceholderText(/creator name or game ID/i), {
+      target: { value: 'newhost' },
+    });
+    expect(card('middle').getByText(/NewHost/)).toBeVisible();
   });
 
   it('rechecks personal seats without a public broadcast and resumes an active game without joining', async () => {

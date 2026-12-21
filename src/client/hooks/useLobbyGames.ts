@@ -41,18 +41,61 @@ function usableRoom(game: Game | GameSummary) {
   );
 }
 
+// HTTP rows, socket announcements and refreshed seats all reach the same
+// card. Do not offer a seat with unreadable terms. A rating is display-only.
+function readRoomCard(game: Game): Game | undefined {
+  if (
+    !usableRoom(game) ||
+    !Number.isInteger(game.maxPlayers) ||
+    game.maxPlayers < 2 ||
+    game.maxPlayers > 4
+  )
+    return;
+  const { timeControl: clock, player1: host, createdAt } = game;
+  if (
+    clock != null &&
+    (!Number.isFinite(clock.initialTime) ||
+      clock.initialTime < 0 ||
+      !Number.isFinite(clock.increment) ||
+      clock.increment < 0)
+  )
+    return;
+  if (
+    createdAt != null &&
+    !(createdAt instanceof Date) &&
+    typeof createdAt !== 'string' &&
+    typeof createdAt !== 'number'
+  )
+    return;
+  if (host != null) {
+    if (
+      typeof host !== 'object' ||
+      Array.isArray(host) ||
+      (host.username != null && typeof host.username !== 'string')
+    )
+      return;
+    if (host.rating != null && !Number.isFinite(host.rating)) {
+      const player1 = { ...host };
+      delete player1.rating;
+      return { ...game, player1 };
+    }
+  }
+  return game;
+}
+
 // A malformed list should not block its siblings. Distinguish an unreadable
 // active list from a real empty one so it cannot erase a player's resume links.
 function lobbyRows<T extends Game | GameSummary>(
   list: { games: T[] } | undefined,
-  source: 'public' | 'own' | 'active'
+  source: 'public' | 'own' | 'active',
+  read: (game: T) => T | undefined = (game) => (usableRoom(game) ? game : undefined)
 ): T[] | undefined {
   const rows = list?.games;
   if (!Array.isArray(rows)) {
     console.error(`Invalid ${source} lobby list`);
     return;
   }
-  const valid = rows.filter(usableRoom);
+  const valid = rows.map(read).filter((game): game is T => game !== undefined);
   if (valid.length !== rows.length) {
     console.error(`Invalid rows in ${source} lobby list`);
     if (!valid.length) return;
@@ -141,7 +184,7 @@ export function useLobbyGames(userId: string) {
           console.error('Failed to fetch games:', result.reason);
           continue;
         }
-        for (const game of lobbyRows(result.value, source) ?? []) {
+        for (const game of lobbyRows(result.value, source, readRoomCard) ?? []) {
           if (!changed.has(game.id)) byId.set(game.id, game);
         }
       }
@@ -170,7 +213,7 @@ export function useLobbyGames(userId: string) {
       }
       if (pending.get(gameId) !== request) return;
       pending.delete(gameId);
-      replace(gameId, game?.id === gameId && usableRoom(game) ? game : undefined);
+      replace(gameId, game?.id === gameId ? readRoomCard(game) : undefined);
     }
 
     actions.current = { refresh, remove: replace };
@@ -205,7 +248,9 @@ export function useLobbyGames(userId: string) {
       const changed = () => (retired ? undefined : refresh());
       const joined = (event: { gameId: string }) => (retired ? undefined : refreshSeats(event));
       const created = (game: Game) => {
-        if (!retired && usableRoom(game)) replace(game.id, game);
+        if (retired) return;
+        const room = readRoomCard(game);
+        if (room) replace(room.id, room);
       };
       const removed = (event: { gameId: string }) => {
         if (!retired && usableRoomId(event?.gameId)) replace(event.gameId);
