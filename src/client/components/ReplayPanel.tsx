@@ -67,8 +67,7 @@ const MIN_DELAY_MS = 200;
  */
 function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   const numPlayers = summary.numPlayers ?? summary.playerCount;
-  const terminationReason =
-    (summary.outcome as string | undefined) ?? (summary.resultReason as string | undefined) ?? null;
+  const terminationReason = recordedReason(summary);
 
   return {
     gameId: summary.id,
@@ -86,9 +85,17 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   };
 }
 
+// Hosted games store game_completed in the draw category, even when a
+// tiebreak selected a winner. Preserve the detailed reason for the list.
+function recordedReason(game: GameSummary) {
+  if (game.outcome === 'draw' && game.resultReason === 'game_completed') return game.resultReason;
+  return game.outcome ?? game.resultReason ?? null;
+}
+
 // Normalize only for matching. The saved outcome stays intact for replay.
 function outcomeFilter(reason: string | null) {
   if (reason === 'territory_control') return 'territory';
+  if (reason === 'game_completed') return 'stalemate';
   if (reason === 'lps') return 'last_player_standing';
   return reason;
 }
@@ -108,12 +115,17 @@ function applyFilters(games: GameSummary[], filters: ReplayGameQueryParams): Gam
       return false;
     }
 
-    const outcome = game.outcome ?? game.resultReason ?? null;
-    if (
-      filters.termination_reason &&
-      outcomeFilter(outcome) !== outcomeFilter(filters.termination_reason)
-    ) {
-      return false;
+    if (filters.termination_reason) {
+      const filter = outcomeFilter(filters.termination_reason);
+      const reason = outcomeFilter(recordedReason(game));
+      if (filter === 'draw') {
+        if (
+          (game.outcome ?? game.resultReason) !== 'draw' ||
+          game.winnerId ||
+          game.winnerSeat != null
+        )
+          return false;
+      } else if (reason !== filter) return false;
     }
 
     if (filters.source && game.source !== filters.source) {

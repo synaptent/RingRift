@@ -354,6 +354,7 @@ describe('completed game browser', () => {
 
     it.each([
       ['territory', 'territory_control', 'territory', 'Territory'],
+      ['stalemate', 'game_completed', 'stalemate', 'Stalemate'],
       ['last_player_standing', 'last_player_standing', 'lps', 'LPS'],
     ])(
       'matches both spellings of %s without rewriting the result',
@@ -375,6 +376,44 @@ describe('completed game browser', () => {
         expect(response.games[1].resultReason).toBe(legacy);
       }
     );
+
+    it('uses the recorded stalemate reason without confusing plain draws or losing the winner', async () => {
+      const data = rows('human', 'bot', 'neutral', 'ordinary', 'details');
+      Object.assign(data.games[0], {
+        outcome: 'draw',
+        resultReason: 'game_completed',
+        winnerId: 'player',
+        winnerSeat: 1,
+      });
+      Object.assign(data.games[1], {
+        outcome: 'draw',
+        resultReason: 'game_completed',
+        winnerId: null,
+        winnerSeat: 2,
+      });
+      Object.assign(data.games[2], { outcome: 'draw', resultReason: 'game_completed' });
+      data.games[3].outcome = 'draw';
+      data.games[4].resultReason = 'game_completed';
+      const before = JSON.stringify(data);
+      list.mockResolvedValueOnce(data);
+      await act(async () => {
+        render(panel());
+      });
+      const filter = screen.getByLabelText('Filter by outcome');
+      fireEvent.change(filter, { target: { value: 'stalemate' } });
+      expect(screen.getByRole('button', { name: /human.*P1 won.*Stalemate/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /bot.*P2 won.*Stalemate/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /neutral.*Stalemate/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /details.*Stalemate/ })).toBeVisible();
+      expect(screen.queryByText('ordinary')).not.toBeInTheDocument();
+      fireEvent.change(filter, { target: { value: 'draw' } });
+      expect(screen.getByText('ordinary')).toBeVisible();
+      expect(screen.getByText('neutral')).toBeVisible();
+      expect(screen.queryByText('human')).not.toBeInTheDocument();
+      expect(screen.queryByText('bot')).not.toBeInTheDocument();
+      expect(JSON.stringify(data)).toBe(before);
+      expect(list).toHaveBeenCalledTimes(1);
+    });
 
     it.each(['timeout', 'resignation', 'draw', 'abandonment'])(
       'can isolate the recorded %s outcome',

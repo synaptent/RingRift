@@ -138,6 +138,14 @@ describe('GameList', () => {
       expect(screen.getByText('LPS')).toBeInTheDocument();
     });
 
+    it('formats the canonical stalemate reason without dropping the recorded winner', () => {
+      const game = { ...mockGame, terminationReason: 'game_completed', winner: 2 };
+      render(<GameList {...defaultProps} games={[game]} />);
+      expect(screen.getByText('Stalemate')).toBeInTheDocument();
+      expect(screen.getByText('P2 won')).toBeInTheDocument();
+      expect(game.terminationReason).toBe('game_completed');
+    });
+
     it('formats stalemate', () => {
       render(
         <GameList {...defaultProps} games={[{ ...mockGame, terminationReason: 'stalemate' }]} />

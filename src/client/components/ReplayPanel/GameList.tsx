@@ -56,6 +56,7 @@ function formatTermination(reason: string | null): string {
     draw: 'Draw',
     abandonment: 'Abandonment',
     stalemate: 'Stalemate',
+    game_completed: 'Stalemate',
   };
   return map[reason] ?? reason;
 }
