@@ -333,7 +333,7 @@ describe('LobbyPage', () => {
       expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
       act(() => {
         status({ inQueue: true });
-        found({ gameId: 'late-game' });
+        found({ gameId: 'cm12345678901234567890123' });
       });
       expect(screen.queryByText(/Finding Opponent/)).toBeNull();
       expect(mockNavigate).not.toHaveBeenCalled();
@@ -345,6 +345,24 @@ describe('LobbyPage', () => {
       expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
     }
   );
+
+  it('offers recovery when a match arrives without a game ID before queue confirmation', async () => {
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+    render(
+      <BrowserRouter>
+        <LobbyPage />
+      </BrowserRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Find Match' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+    act(() => {
+      mockSocket.on.mock.calls.find(([name]) => name === 'match-found')?.[1]({});
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getByText(/check your games/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
+    expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
+  });
 
   describe('Game Display', () => {
     it('should display available games', async () => {

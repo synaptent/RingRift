@@ -17,6 +17,9 @@ jest.mock('@/client/contexts/AuthContext', () => ({
 }));
 
 // Mock react-router-dom
+const currentGame = 'cm12345678901234567890123';
+const previousGame = 'c987654321098765432109876';
+const legacyGame = 'ee4e15f1-8209-47ec-8484-5ccc33db7150';
 const mockNavigate = jest.fn();
 jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
@@ -205,7 +208,7 @@ describe('useMatchmaking', () => {
           step === 'send' || step === 'subscription' ? 1 : 0
         );
         if (step === 'send') {
-          act(() => eventHandlers['match-found']({ gameId: 'late' }));
+          act(() => eventHandlers['match-found']({ gameId: previousGame }));
           expect(mockNavigate).not.toHaveBeenCalled();
         }
         mockSocket.emit.mockClear();
@@ -215,8 +218,8 @@ describe('useMatchmaking', () => {
         expect(result.current.error).toBeNull();
         expect(mockSocket.emit).toHaveBeenCalledTimes(1);
         expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:join', { preferences: retry });
-        act(() => eventHandlers['match-found']({ gameId: 'new' }));
-        expect(mockNavigate).toHaveBeenCalledWith('/game/new');
+        act(() => eventHandlers['match-found']({ gameId: currentGame }));
+        expect(mockNavigate).toHaveBeenCalledWith(`/game/${currentGame}`);
       }
     );
   });
@@ -247,7 +250,7 @@ describe('useMatchmaking', () => {
       rerender();
       act(() => {
         eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 1 });
-        eventHandlers['match-found']({ gameId: 'old' });
+        eventHandlers['match-found']({ gameId: previousGame });
       });
       expect(mockNavigate).not.toHaveBeenCalled();
       expect(renders).not.toContain(true);
@@ -282,7 +285,7 @@ describe('useMatchmaking', () => {
       act(() => result.current.joinQueue(createPreferences()));
       act(() => {
         old.leaveQueue();
-        late['match-found']({ gameId: 'stale' });
+        late['match-found']({ gameId: previousGame });
         late.connect_error(new Error('stale'));
       });
       expect(result.current.isConnecting).toBe(true);
@@ -299,8 +302,8 @@ describe('useMatchmaking', () => {
       localStorage.setItem('token', 'refreshed');
       rerender();
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
-      act(() => eventHandlers['match-found']({ gameId: 'current' }));
-      expect(mockNavigate).toHaveBeenCalledWith('/game/current');
+      act(() => eventHandlers['match-found']({ gameId: currentGame }));
+      expect(mockNavigate).toHaveBeenCalledWith(`/game/${currentGame}`);
       mockViewer = 'second';
       rerender();
       expect(result.current.matchFound).toBe(false);
@@ -341,7 +344,7 @@ describe('useMatchmaking', () => {
       act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 2 }));
       act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 1 }));
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
-      act(() => eventHandlers['match-found']({ gameId: 'paired' }));
+      act(() => eventHandlers['match-found']({ gameId: currentGame }));
       unmount();
       expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
       expect(mockSocket.emit).not.toHaveBeenCalledWith('matchmaking:leave');
@@ -355,7 +358,7 @@ describe('useMatchmaking', () => {
       act(() => result.current.leaveQueue());
       act(() => {
         staleStatus({ inQueue: true });
-        staleFound({ gameId: 'late' });
+        staleFound({ gameId: previousGame });
       });
       expect(result.current.isConnecting).toBe(false);
       expect(result.current.inQueue).toBe(false);
@@ -371,8 +374,8 @@ describe('useMatchmaking', () => {
       });
       expect(mockSocket.emit).toHaveBeenCalledTimes(1);
       act(() => {
-        eventHandlers['match-found']({ gameId: 'win' });
-        eventHandlers['match-found']({ gameId: 'win' });
+        eventHandlers['match-found']({ gameId: currentGame });
+        eventHandlers['match-found']({ gameId: currentGame });
       });
       expect(mockNavigate).toHaveBeenCalledTimes(1);
     });
@@ -400,6 +403,47 @@ describe('useMatchmaking', () => {
       expect(result.current.queuePosition).toBe(5);
     });
 
+    it.each([
+      undefined,
+      null,
+      {},
+      { gameId: 42 },
+      { gameId: '' },
+      { gameId: 'not-a-game' },
+      { gameId: '../profile' },
+    ])('recovers from a match with an unusable destination %j', (payload) => {
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() =>
+        eventHandlers['matchmaking-status']({
+          inQueue: true,
+          estimatedWaitTime: 500,
+          queuePosition: 2,
+          searchCriteria: createPreferences(),
+        })
+      );
+      const found = eventHandlers['match-found'];
+      act(() => found(payload));
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+      expect(result.current).toMatchObject({
+        error: expect.stringMatching(/check your games/i),
+        inQueue: false,
+        isConnecting: false,
+        matchFound: false,
+        queuePosition: null,
+        estimatedWaitTime: null,
+        searchCriteria: null,
+        matchedGameId: null,
+      });
+
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() => found({ gameId: previousGame }));
+      expect(mockNavigate).not.toHaveBeenCalled();
+      act(() => eventHandlers['match-found']({ gameId: currentGame }));
+      expect(mockNavigate).toHaveBeenCalledWith(`/game/${currentGame}`);
+    });
+
     it('should set matchFound and navigate on match-found event', () => {
       const { result } = renderHook(() => useMatchmaking(true));
 
@@ -410,13 +454,13 @@ describe('useMatchmaking', () => {
 
       // Simulate match found
       act(() => {
-        eventHandlers['match-found']?.({ gameId: 'new-game-123' });
+        eventHandlers['match-found']?.({ gameId: legacyGame });
       });
 
       expect(result.current.matchFound).toBe(true);
-      expect(result.current.matchedGameId).toBe('new-game-123');
+      expect(result.current.matchedGameId).toBe(legacyGame);
       expect(result.current.inQueue).toBe(false);
-      expect(mockNavigate).toHaveBeenCalledWith('/game/new-game-123');
+      expect(mockNavigate).toHaveBeenCalledWith(`/game/${legacyGame}`);
     });
 
     it('should not navigate when autoNavigate is false', () => {
@@ -429,11 +473,11 @@ describe('useMatchmaking', () => {
 
       // Simulate match found
       act(() => {
-        eventHandlers['match-found']?.({ gameId: 'new-game-123' });
+        eventHandlers['match-found']?.({ gameId: legacyGame });
       });
 
       expect(result.current.matchFound).toBe(true);
-      expect(result.current.matchedGameId).toBe('new-game-123');
+      expect(result.current.matchedGameId).toBe(legacyGame);
       expect(mockNavigate).not.toHaveBeenCalled();
     });
 
@@ -487,12 +531,12 @@ describe('useMatchmaking', () => {
           act(() => result.current.joinQueue(createPreferences()));
           act(() => {
             late['matchmaking-status']({ inQueue: true });
-            late['match-found']({ gameId: 'retired' });
+            late['match-found']({ gameId: previousGame });
           });
           expect(result.current.isConnecting).toBe(true);
           expect(mockNavigate).not.toHaveBeenCalled();
-          act(() => eventHandlers['match-found']({ gameId: 'current' }));
-          expect(mockNavigate).toHaveBeenCalledWith('/game/current');
+          act(() => eventHandlers['match-found']({ gameId: currentGame }));
+          expect(mockNavigate).toHaveBeenCalledWith(`/game/${currentGame}`);
           expect(jest.getTimerCount()).toBe(0);
         }
       );
@@ -506,7 +550,7 @@ describe('useMatchmaking', () => {
         expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:leave');
         expect(jest.getTimerCount()).toBe(0);
         act(() => result.current.joinQueue(createPreferences()));
-        act(() => late['match-found']({ gameId: 'cancelled' }));
+        act(() => late['match-found']({ gameId: previousGame }));
         expect(mockNavigate).not.toHaveBeenCalled();
         expect(result.current.isConnecting).toBe(true);
       });

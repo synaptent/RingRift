@@ -21,6 +21,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '../../shared/types/websocket';
+import { GameIdParamSchema } from '../../shared/validation/schemas';
 import { useAuth } from '../contexts/AuthContext';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
@@ -180,11 +181,17 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         });
         socket.on('match-found', (payload: MatchFoundPayload) => {
           if (!active()) return;
+          const match = GameIdParamSchema.safeParse(payload);
+          if (!match.success) {
+            // A rated game may already exist. Never join another queue automatically.
+            return ended('Could not open the match. Check your games before searching again.');
+          }
+          const { gameId } = match.data;
           closeSearch(false);
           setState((prev) => ({
             ...prev,
             matchFound: true,
-            matchedGameId: payload.gameId,
+            matchedGameId: gameId,
             inQueue: false,
             isConnecting: false,
             estimatedWaitTime: null,
@@ -192,7 +199,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
             searchCriteria: null,
             error: null,
           }));
-          if (autoNavigate) navigate(`/game/${payload.gameId}`);
+          if (autoNavigate) navigate(`/game/${gameId}`);
         });
         socket.on('error', (payload) => {
           if (payload.event === 'matchmaking:join' || payload.event === 'matchmaking:leave')
