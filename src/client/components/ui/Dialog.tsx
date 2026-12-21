@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useEffectEvent, useRef } from 'react';
 
 const FOCUSABLE_SELECTORS =
   'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
@@ -86,6 +86,15 @@ export function Dialog({
     };
   }, [isOpen]);
 
+  // Live choices rerender with the countdown. Read the current props without
+  // restoring focus or unlocking scroll until the dialog actually closes.
+  const initialTarget = useEffectEvent(() => initialFocusRef?.current);
+  const handleEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (!closeOnEscape) return;
+    event.preventDefault();
+    onClose();
+  });
+
   useEffect(() => {
     if (!isOpen) return;
 
@@ -98,7 +107,7 @@ export function Dialog({
     }
 
     const focusDialog = () => {
-      const initial = initialFocusRef?.current;
+      const initial = initialTarget();
       if (initial) {
         initial.focus();
         return;
@@ -117,9 +126,8 @@ export function Dialog({
 
       if (!isTopmostDialog(dialogId)) return;
 
-      if (event.key === 'Escape' && closeOnEscape) {
-        event.preventDefault();
-        onClose();
+      if (event.key === 'Escape') {
+        handleEscape(event);
         return;
       }
 
@@ -163,7 +171,7 @@ export function Dialog({
 
       previouslyFocusedRef.current?.focus();
     };
-  }, [isOpen, closeOnEscape, initialFocusRef, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
