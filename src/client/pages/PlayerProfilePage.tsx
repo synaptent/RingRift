@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -13,35 +13,7 @@ const BOARD_LABELS: Record<string, string> = {
   hexagonal: 'Hex Large',
 };
 
-interface PublicProfile {
-  user: {
-    id: string;
-    username: string;
-    rating: number;
-    gamesPlayed: number;
-    gamesWon: number;
-    winRate: number;
-    isProvisional: boolean;
-    memberSince: string;
-  };
-  recentGames: Array<{
-    id: string;
-    boardType: string;
-    winnerId: string | null;
-    winnerSeat?: number;
-    endedAt: string | null;
-    maxPlayers: number;
-    player1: { id: string; username: string } | null;
-    player2: { id: string; username: string } | null;
-    player3: { id: string; username: string } | null;
-    player4: { id: string; username: string } | null;
-  }>;
-  ratingHistory: Array<{
-    date: string;
-    rating: number;
-    change: number;
-  }>;
-}
+type PublicProfile = Awaited<ReturnType<typeof userApi.getPublicProfile>>;
 
 export default function PlayerProfilePage() {
   const { userId } = useParams<{ userId: string }>();
@@ -155,15 +127,20 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
         <div className="px-5 py-4 border-b border-slate-700">
           <h2 className="text-lg font-semibold text-white">Recent Games</h2>
         </div>
-        {recentGames.length === 0 ? (
-          <div className="px-5 py-8 text-center text-slate-400">No completed games yet</div>
+        {profile.recentGamesAvailable === false || recentGames.length === 0 ? (
+          <div className="px-5 py-8 text-center text-slate-400">
+            {profile.recentGamesAvailable === false
+              ? 'Recent games are unavailable.'
+              : 'No public games to show.'}
+          </div>
         ) : (
           <div className="divide-y divide-slate-700">
             {recentGames.map((game) => {
               const won = game.winnerId === userId;
               const drew = !game.winnerId && game.winnerSeat == null;
-              const players = [game.player1, game.player2, game.player3, game.player4].filter(
-                Boolean
+              const opponents = [game.player1, game.player2, game.player3, game.player4].flatMap(
+                (player) =>
+                  player && player.id !== userId && player.username.trim() ? [player.username] : []
               );
 
               return (
@@ -187,13 +164,11 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
                       <span className="text-sm text-white">
                         {BOARD_LABELS[game.boardType] || game.boardType}
                       </span>
-                      <span className="text-xs text-slate-500 ml-2">
-                        vs{' '}
-                        {players
-                          .filter((p) => p!.id !== userId)
-                          .map((p) => p!.username)
-                          .join(', ')}
-                      </span>
+                      {opponents.length > 0 && (
+                        <span className="text-xs text-slate-500 ml-2">
+                          vs {opponents.join(', ')}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <span className="text-xs text-slate-500">

@@ -585,6 +585,7 @@ export const userApi = {
       isProvisional: boolean;
       memberSince: string;
     };
+    recentGamesAvailable?: boolean;
     recentGames: Array<{
       id: string;
       boardType: string;

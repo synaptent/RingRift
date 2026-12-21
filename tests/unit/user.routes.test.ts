@@ -127,6 +127,35 @@ describe('User HTTP routes', () => {
     mockAuthError = null;
   });
 
+  describe('public recent games', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const url = '/api/users/' + id + '/public-profile';
+
+    it('keeps stats available when the recent games lookup times out', async () => {
+      (withQueryTimeoutStrict as jest.Mock)
+        .mockResolvedValueOnce({ success: true, data: { ...mockUser, id } })
+        .mockResolvedValueOnce({ success: false });
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data).toMatchObject({
+        user: { id, gamesPlayed: mockUser.gamesPlayed },
+        recentGamesAvailable: false,
+        recentGames: [],
+      });
+    });
+
+    it('distinguishes a successful lookup with no public results', async () => {
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockResolvedValueOnce([]);
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(mockFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ allowSpectators: true, status: 'completed' }),
+        })
+      );
+      expect(res.body.data).toMatchObject({ recentGamesAvailable: true, recentGames: [] });
+    });
+  });
+
   describe('GET /api/users/profile', () => {
     it('returns user profile for authenticated user', async () => {
       mockFindUnique.mockResolvedValue(mockUser);

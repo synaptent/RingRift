@@ -1131,7 +1131,9 @@ router.get(
  *     summary: Get public profile for a user
  *     description: |
  *       Returns public profile information for a user, including stats,
- *       recent games, and rating history. No private data is exposed.
+ *       recent public games, and rating history. No private data is exposed.
+ *       If the recent games query times out, recentGamesAvailable is false
+ *       and recentGames is empty. Otherwise recentGamesAvailable is true.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -1249,6 +1251,7 @@ router.get(
           isProvisional: user.gamesPlayed < 20,
           memberSince: user.createdAt,
         },
+        recentGamesAvailable: recentGamesResult.success,
         recentGames: recentGamesResult.success
           ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
               const metadata = replayMetadata({

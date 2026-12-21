@@ -189,6 +189,68 @@ describe('PlayerProfilePage stale replies', () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
+  describe('public recent games', () => {
+    const profile = makeProfile('A', 'Alpha');
+    const game: Profile['recentGames'][number] = {
+      id: 'match',
+      boardType: 'square8',
+      endedAt: null,
+      maxPlayers: 4,
+      winnerId: 'A',
+      player1: null,
+      player2: { id: 'A', username: 'Alpha' },
+      player3: null,
+      player4: null,
+    };
+
+    it('distinguishes unavailable results from no completed games', async () => {
+      jest
+        .mocked(userApi.getPublicProfile)
+        .mockResolvedValueOnce({ ...profile, recentGamesAvailable: false });
+      renderAt('A');
+      expect(await screen.findByText('Alpha')).toBeInTheDocument();
+      expect(screen.getByText('Recent games are unavailable.')).toBeInTheDocument();
+      expect(screen.queryByText(/no (public|completed) games/i)).not.toBeInTheDocument();
+    });
+
+    it.each([{}, { recentGamesAvailable: true }])(
+      'limits empty claims to public results with %j',
+      async (fields) => {
+        jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({ ...profile, ...fields });
+        renderAt('A');
+        expect(await screen.findByText('Alpha')).toBeInTheDocument();
+        expect(screen.getByText('No public games to show.')).toBeInTheDocument();
+      }
+    );
+
+    it('omits the opponent label when only the profile owner is named', async () => {
+      jest
+        .mocked(userApi.getPublicProfile)
+        .mockResolvedValueOnce({ ...profile, recentGames: [game] });
+      renderAt('A');
+      expect(await screen.findByText('Square 8x8')).toBeInTheDocument();
+      expect(screen.getByText('W')).toBeInTheDocument();
+      expect(screen.queryByText(/^vs/i)).not.toBeInTheDocument();
+    });
+
+    it('shows just the named opponents in seat order', async () => {
+      jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+        ...profile,
+        recentGames: [
+          {
+            ...game,
+            player1: { id: 'B', username: 'Bravo' },
+            player3: { id: 'C', username: ' ' },
+            player4: { id: 'D', username: 'Delta' },
+          },
+        ],
+      });
+      renderAt('A');
+      expect(await screen.findByText('Square 8x8')).toBeInTheDocument();
+      expect(screen.getByText('vs Bravo, Delta')).toBeInTheDocument();
+    });
+  });
+
   describe('public profile identity', () => {
     async function changePlayer(record?: (id: string, heading: string | undefined) => void) {
       const { a, b } = setupAB();
