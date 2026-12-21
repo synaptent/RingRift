@@ -124,6 +124,39 @@ describe('file-only scenario export', () => {
       }
     );
 
+    it.each([
+      ['square8', 0],
+      ['square8', 2],
+      ['hex8', 0],
+      ['hex8', 2],
+    ] as const)(
+      'reopens a %s snapshot even with %i outer debug moves',
+      async (boardType, count) => {
+        const record = games.find((g) => g.players === 2 && g.board === boardType);
+        if (!record) throw new Error('Missing synthetic recording');
+        const fixture = { kind: 'ringrift_sandbox_fixture_v1', boardType };
+        const start = await importScenarioFromFile(
+          file({ ...fixture, moveHistory: record.moves.slice(0, 1) })
+        );
+        const playback = prepareRecordedPlayback(start);
+        if (!playback) throw new Error('Missing fixture prefix');
+        const state = getSerializedState(playback.final);
+        expect(state.moveHistory).toHaveLength(1);
+
+        const snapshot = await importScenarioFromFile(
+          file({ ...fixture, state, moveHistory: record.moves.slice(0, count) })
+        );
+        exportScenarioToFile(snapshot);
+        const loaded = await fromDownload();
+        expect(snapshot.selfPlayMeta?.totalMoves).toBe(1);
+        expect(snapshot.selfPlayMeta).not.toHaveProperty('moves');
+        expect(loaded.selfPlayMeta).toEqual(snapshot.selfPlayMeta);
+        expect(loaded.state).toEqual(snapshot.state);
+        expect(prepareRecordedPlayback(loaded)).toBeUndefined();
+        expect(localStorage.getItem(key)).toBeNull();
+      }
+    );
+
     it('keeps snapshots distinct from an ordinary position and never applies their prefix twice', async () => {
       const start = await importScenarioFromFile(
         file({

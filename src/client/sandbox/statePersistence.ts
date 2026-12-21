@@ -343,11 +343,9 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       if (problem) return { valid: false, errors: [problem] };
     }
 
-    const fixtureMoves = Array.isArray(fixture.moveHistory)
-      ? fixture.moveHistory
-      : Array.isArray(fixtureState?.moveHistory)
-        ? fixtureState.moveHistory
-        : [];
+    // A snapshot already contains the applied actions. Its outer debug list
+    // may be incomplete and is not part of the exported recording.
+    const fixtureMoves = serializedState?.moveHistory ?? fixture.moveHistory ?? [];
 
     const baseId =
       typeof fixture.id === 'string' && fixture.id.trim()
