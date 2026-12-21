@@ -180,12 +180,14 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
         <input
           ref={searchInputRef}
           type="text"
+          aria-label="Search scenarios"
           placeholder="Search scenarios..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
         />
         <select
+          aria-label="Filter by category"
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value as ScenarioCategory | 'all')}
           className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"

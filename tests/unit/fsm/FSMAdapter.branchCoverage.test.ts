@@ -649,17 +649,14 @@ describe('FSMAdapter - Branch Coverage', () => {
 
   // ===========================================================================
   // validateEvent (lines 866-882)
-  // NOTE: validateEvent requires moveHistory which the fixture provides,
-  // but there's a test environment issue. Coverage for this function is
-  // adequately tested through integration with validateMoveWithFSM.
+  // NOTE: signature is validateEvent(event, gameState).
   // ===========================================================================
-  // SKIP-REASON: KEEP-SKIPPED - test env issue; validateEvent covered via validateMoveWithFSM integration
-  describe.skip('validateEvent', () => {
+  describe('validateEvent', () => {
     it('should validate PLACE_RING event in ring_placement phase', () => {
       const state = createTestGameState({ currentPhase: 'ring_placement', currentPlayer: 1 });
       const event: TurnEvent = { type: 'PLACE_RING', to: { x: 3, y: 3 } };
-      const result = validateEvent(state, event);
-      expect(result.valid).toBeDefined();
+      const result = validateEvent(event, state);
+      expect(result.valid).toBe(true);
     });
 
     it('should reject invalid event for phase', () => {
@@ -669,7 +666,7 @@ describe('FSMAdapter - Branch Coverage', () => {
         from: { x: 1, y: 1 },
         to: { x: 2, y: 2 },
       };
-      const result = validateEvent(state, event);
+      const result = validateEvent(event, state);
       expect(result.valid).toBe(false);
     });
   });

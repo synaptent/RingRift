@@ -253,7 +253,11 @@ class TestGetTailscaleIp:
         mock_result.returncode = 0
         mock_result.stdout = "100.64.1.100\n"
 
-        with patch("subprocess.run", return_value=mock_result):
+        # Resolve the binary via a stub so the test does not depend on the
+        # host having tailscale installed (or on the class-level binary cache).
+        with patch.object(
+            type(detector), "_find_tailscale_binary", return_value="/usr/bin/tailscale"
+        ), patch("subprocess.run", return_value=mock_result):
             ip = detector.get_tailscale_ip()
 
         assert ip == "100.64.1.100"

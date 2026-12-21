@@ -11,6 +11,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
 import type { GameResult, Position } from '../../../src/shared/types/game';
 import type { LocalPlayerType } from '../../../src/client/contexts/SandboxContext';
 import { gameApi } from '../../../src/client/services/api';
@@ -83,6 +84,12 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
 
 jest.mock('../../../src/client/services/api');
 
+jest.mock('../../../src/client/utils/aiOpponent', () => ({
+  __esModule: true,
+  ...jest.requireActual('../../../src/client/utils/aiOpponent'),
+  checkOpponents: jest.fn().mockResolvedValue('service'),
+}));
+
 jest.mock('../../../src/client/services/LocalGameStorage', () => ({
   __esModule: true,
   storeGameLocally: jest.fn(),
@@ -136,16 +143,6 @@ jest.mock('../../../src/client/components/ReplayPanel', () => ({
   ReplayPanel: () => null,
 }));
 
-jest.mock('../../../src/client/components/sandbox', () => {
-  const React = require('react');
-  return {
-    __esModule: true,
-    SandboxBoardSection: (props: any) =>
-      React.createElement('div', { 'data-testid': 'sandbox-board-section' }, props.children),
-    SandboxGameSidebar: () => React.createElement('div', { 'data-testid': 'sandbox-game-sidebar' }),
-  };
-});
-
 jest.mock('../../../src/client/components/VictoryModal', () => ({
   __esModule: true,
   VictoryModal: () => null,
@@ -194,6 +191,7 @@ jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
+  ...jest.requireActual('../../../src/client/components/TeachingOverlay'),
   TeachingOverlay: () => null,
 }));
 jest.mock('../../../src/client/components/AIServiceStatusBanner', () => ({
@@ -258,39 +256,6 @@ jest.mock('../../../src/client/hooks/useSandboxPersistence', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
-  __esModule: true,
-  useSandboxEvaluation: () => ({
-    showEvaluation: false,
-    evaluation: null,
-    isEvaluating: false,
-    toggleEvaluation: jest.fn(),
-  }),
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxScenarios', () => ({
-  __esModule: true,
-  useSandboxScenarios: () => ({
-    loadedScenario: null,
-    loadScenario: jest.fn(),
-    clearScenario: jest.fn(),
-    isLoadingScenario: false,
-  }),
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxClock', () => ({
-  __esModule: true,
-  useSandboxClock: () => ({
-    clockP1: 300000,
-    clockP2: 300000,
-    clockP3: 300000,
-    clockP4: 300000,
-    activePlayer: null,
-    isLowTime: false,
-    isPaused: true,
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useSandboxAITracking', () => ({
   __esModule: true,
   useSandboxAITracking: () => ({
@@ -346,19 +311,6 @@ jest.mock('../../../src/client/hooks/useSandboxBoardSelection', () => ({
     { selectedCell: null, highlightedCells: [] },
     { setSelectedCell: jest.fn(), setHighlightedCells: jest.fn(), clearSelection: jest.fn() },
   ],
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxGameLifecycle', () => ({
-  __esModule: true,
-  useSandboxGameLifecycle: () => ({
-    actions: {
-      startLocalGame: jest.fn(),
-      startGame: jest.fn(),
-      applyQuickStartPreset: jest.fn(),
-      resetToSetup: jest.fn(),
-      rematch: jest.fn(),
-    },
-  }),
 }));
 
 jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
@@ -426,11 +378,10 @@ import {
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TODO(2026-01-20): Tests split from SandboxGameHost.test.tsx for memory isolation.
-// The original tests were skipped due to OOM issues. After splitting, tests now run
-// in separate Jest workers but need assertion updates for current component structure.
-// The component's internal rendering changed since these tests were written.
-describe.skip('SandboxGameHost - Evaluation Panel', () => {
+// Split from SandboxGameHost.test.tsx for memory isolation. Hooks that own the behaviour under
+// test (lifecycle, scenarios, persistence, diagnostics, board selection) run for real; only
+// network, storage and heavy UI children are mocked.
+describe('SandboxGameHost - Evaluation Panel', () => {
   let consoleErrorSpy: jest.SpyInstance;
   let consoleWarnSpy: jest.SpyInstance;
 
@@ -498,7 +449,11 @@ describe.skip('SandboxGameHost - Evaluation Panel', () => {
       .mockResolvedValue({ ok: true, json: async () => mockResponseData } as any);
     (global as any).fetch = fetchMock;
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     const evalButton = screen.getByRole('button', { name: /Request evaluation/i });
     fireEvent.click(evalButton);
@@ -544,7 +499,11 @@ describe.skip('SandboxGameHost - Evaluation Panel', () => {
     } as any);
     (global as any).fetch = fetchMock;
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     const evalButton = screen.getByRole('button', { name: /Request evaluation/i });
     fireEvent.click(evalButton);
@@ -568,7 +527,11 @@ describe.skip('SandboxGameHost - Evaluation Panel', () => {
       }),
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     fireEvent.click(screen.getByRole('button', { name: /Show advanced options/i }));
 
@@ -585,7 +548,6 @@ describe.skip('SandboxGameHost - Evaluation Panel', () => {
       count: 1,
       difficulty: [5],
       mode: 'service',
-      aiType: 'heuristic',
     });
     expect(payload.rulesOptions).toEqual({ swapRuleEnabled: false });
   });
@@ -617,7 +579,11 @@ describe.skip('SandboxGameHost - Evaluation Panel', () => {
       setSandboxLastProgressAt,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     fireEvent.click(screen.getByRole('button', { name: /Change Setup/i }));
 

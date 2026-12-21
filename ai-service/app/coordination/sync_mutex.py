@@ -209,6 +209,14 @@ class SyncMutex:
 
         conn.commit()
 
+    @staticmethod
+    def _rollback(conn: sqlite3.Connection) -> None:
+        """Roll back any open transaction, ignoring errors."""
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+
     def acquire(
         self,
         host: str,
@@ -258,7 +266,9 @@ class SyncMutex:
                 return True
 
             except sqlite3.IntegrityError:
-                # Lock already held - check if we should wait
+                # Lock already held: end the implicit write transaction so we
+                # do not block other writers.
+                self._rollback(conn)
                 if not wait:
                     return False
 
@@ -283,6 +293,7 @@ class SyncMutex:
                 self._cleanup_expired(conn)
 
             except sqlite3.Error as e:
+                self._rollback(conn)
                 logger.error(f"Database error acquiring lock for {host}: {e}")
                 return False
 
@@ -316,14 +327,10 @@ class SyncMutex:
                     conn.commit()
                     return cursor.rowcount > 0
                 except sqlite3.OperationalError as e:
+                    self._rollback(conn)
                     if "locked" not in str(e).lower():
                         logger.error(f"Database error releasing lock for {host}: {e}")
                         return False
-
-                    try:
-                        conn.rollback()
-                    except sqlite3.Error:
-                        pass
 
                     if attempt == RELEASE_RETRY_ATTEMPTS - 1:
                         logger.warning(
@@ -348,11 +355,15 @@ class SyncMutex:
         hostname = socket.gethostname()
         pid = os.getpid()
 
-        cursor = conn.execute(
-            'DELETE FROM sync_locks WHERE holder_pid = ? AND holder_hostname = ?',
-            (pid, hostname)
-        )
-        conn.commit()
+        try:
+            cursor = conn.execute(
+                'DELETE FROM sync_locks WHERE holder_pid = ? AND holder_hostname = ?',
+                (pid, hostname)
+            )
+            conn.commit()
+        except sqlite3.Error:
+            self._rollback(conn)
+            raise
         return cursor.rowcount
 
     def is_locked(self, host: str) -> bool:
@@ -449,10 +460,11 @@ class SyncMutex:
             # Also clean up crashed locks (does its own commit)
             crashed_count = self.cleanup_crashed_locks()
 
-            if expired_count > 0:
-                conn.commit()
+            # Always commit: even a zero-row DELETE opens a write transaction.
+            conn.commit()
             return expired_count + crashed_count
         except sqlite3.OperationalError as e:
+            self._rollback(conn)
             if "locked" in str(e).lower():
                 logger.debug("Skipping expired lock cleanup due to transient SQLite lock")
                 return 0
@@ -468,10 +480,14 @@ class SyncMutex:
             True if lock was released
         """
         conn = self._get_connection()
-        cursor = conn.execute(
-            'DELETE FROM sync_locks WHERE host = ?', (host,)
-        )
-        conn.commit()
+        try:
+            cursor = conn.execute(
+                'DELETE FROM sync_locks WHERE host = ?', (host,)
+            )
+            conn.commit()
+        except sqlite3.Error:
+            self._rollback(conn)
+            raise
         return cursor.rowcount > 0
 
     def heartbeat(self, host: str) -> bool:
@@ -492,13 +508,17 @@ class SyncMutex:
         hostname = socket.gethostname()
 
         # Only update if we own the lock
-        cursor = conn.execute(
-            '''UPDATE sync_locks
-               SET last_heartbeat = ?
-               WHERE host = ? AND holder_pid = ? AND holder_hostname = ?''',
-            (now, host, pid, hostname)
-        )
-        conn.commit()
+        try:
+            cursor = conn.execute(
+                '''UPDATE sync_locks
+                   SET last_heartbeat = ?
+                   WHERE host = ? AND holder_pid = ? AND holder_hostname = ?''',
+                (now, host, pid, hostname)
+            )
+            conn.commit()
+        except sqlite3.Error:
+            self._rollback(conn)
+            raise
         return cursor.rowcount > 0
 
     def _is_process_alive(self, pid: int, hostname: str) -> bool:
@@ -568,11 +588,12 @@ class SyncMutex:
                     cleaned += 1
                     logger.info(f"Released stale lock for {host}: {reason}")
 
-            if cleaned > 0:
-                conn.commit()
+            # Always commit so no write transaction is left open.
+            conn.commit()
 
             return cleaned
         except sqlite3.OperationalError as e:
+            self._rollback(conn)
             if "locked" in str(e).lower():
                 logger.debug("Skipping crashed lock cleanup due to transient SQLite lock")
                 return cleaned
