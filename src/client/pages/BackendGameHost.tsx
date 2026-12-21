@@ -907,11 +907,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [submitMove]);
 
   // Early-loading states
+  const joinActions = (
+    <div className="mt-4 flex gap-2">
+      {!isConnecting && routeGameId && (
+        <Button type="button" onClick={connection.reconnect}>
+          Retry
+        </Button>
+      )}
+      <Button type="button" variant="secondary" onClick={() => navigate('/lobby')}>
+        Lobby
+      </Button>
+    </div>
+  );
+
   if (isConnecting && !gameState) {
     return (
       <div className="container mx-auto px-4 py-8">
         <h1 className="text-2xl font-bold mb-2">Connecting to game…</h1>
         <p className="text-sm text-gray-500">Game ID: {routeGameId}</p>
+        {joinActions}
       </div>
     );
   }
@@ -955,6 +969,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <h1 className="text-2xl font-bold mb-2">Unable to load game</h1>
         <p className="text-sm text-red-400">{error}</p>
         <p className="text-xs text-gray-500">Game ID: {routeGameId}</p>
+        {joinActions}
       </div>
     );
   }
@@ -964,6 +979,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <div className="container mx-auto px-4 py-8">
         <h1 className="text-2xl font-bold mb-2">Game not available</h1>
         <p className="text-sm text-gray-500">No game state received from server.</p>
+        {joinActions}
       </div>
     );
   }

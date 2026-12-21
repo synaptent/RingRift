@@ -206,6 +206,21 @@ describe('useBackendConnectionShell', () => {
     });
   });
 
+  describe('join recovery', () => {
+    it('releases the connected transport before retrying a room with no board', () => {
+      mockConnection = {
+        ...mockConnection,
+        gameId: null,
+        status: 'connected',
+        isConnecting: false,
+      };
+      const { result } = mount('game-A');
+      log.length = 0;
+      result.current.reconnect();
+      expect(log).toEqual(['disconnect', 'connect:game-A']);
+    });
+  });
+
   describe('reconnect', () => {
     it('connects again with the current id and does not disconnect', () => {
       const { result } = mount('game-A');

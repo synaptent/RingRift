@@ -86,6 +86,9 @@ export function useBackendConnectionShell(routeGameId: string): BackendConnectio
       if (!routeGameId) {
         return;
       }
+      // A connected socket can still be waiting for its first board.
+      // Release that join before retrying or GameContext deduplicates it.
+      if (status === 'connected' && !gameId) disconnect();
       void connectToGame(routeGameId);
     },
   };

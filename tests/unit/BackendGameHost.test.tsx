@@ -1,7 +1,7 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { BackendGameHost } from '../../src/client/pages/BackendGameHost';
 import { useGame } from '../../src/client/contexts/GameContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
@@ -29,6 +29,51 @@ describe('BackendGameHost', () => {
       logout: jest.fn(),
       updateUser: jest.fn(),
     });
+  });
+
+  describe('join recovery', () => {
+    it.each(['connecting', 'reconnecting', 'disconnected', 'connected'] as const)(
+      'can leave while %s and manually retry only an idle join',
+      (status) => {
+        const connectToGame = jest.fn().mockResolvedValue(undefined);
+        const disconnect = jest.fn();
+        const pending = status === 'connecting' || status === 'reconnecting';
+        mockedUseGame.mockReturnValue({
+          gameId: null,
+          gameState: null,
+          connectionStatus: status,
+          isConnecting: pending,
+          error: status === 'disconnected' ? 'Could not join' : null,
+          validMoves: null,
+          victoryState: null,
+          pendingChoice: null,
+          chatMessages: [],
+          disconnect,
+          connectToGame,
+        } as unknown as ReturnType<typeof useGame>);
+
+        render(
+          <MemoryRouter initialEntries={['/game/try-again']}>
+            <Routes>
+              <Route path="/game/:id" element={<BackendGameHost gameId="try-again" />} />
+              <Route path="/lobby" element={<h1>Lobby reached</h1>} />
+            </Routes>
+          </MemoryRouter>
+        );
+        expect(connectToGame).toHaveBeenCalledTimes(1);
+        if (pending) {
+          expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+          expect(connectToGame).toHaveBeenCalledTimes(2);
+          expect(connectToGame).toHaveBeenLastCalledWith('try-again');
+        }
+        expect(disconnect).toHaveBeenCalledTimes(status === 'connected' ? 1 : 0);
+        fireEvent.click(screen.getByRole('button', { name: 'Lobby' }));
+        expect(screen.getByRole('heading', { name: 'Lobby reached' })).toBeInTheDocument();
+        expect(disconnect).toHaveBeenCalledTimes(status === 'connected' ? 2 : 1);
+      }
+    );
   });
 
   it('connects to backend game and shows connecting state when game is loading', async () => {
