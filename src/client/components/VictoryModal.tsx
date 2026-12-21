@@ -941,6 +941,10 @@ export function VictoryModal({
   aiAverageThinkTimeMsByPlayer,
   sessionRecord = null,
 }: VictoryModalProps) {
+  // Hosts normally supply a model alone. Teaching and display must use the
+  // same ending and match context, including when raw props are absent.
+  const effectiveGameResult = gameResult ?? viewModel?.ending?.result ?? null;
+  const isRanked = gameState?.isRated ?? viewModel?.gameSummary.isRated ?? false;
   const overlaySessionIdRef = useRef<string | null>(null);
   const weirdStateImpressionLoggedRef = useRef<string | null>(null);
   const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
@@ -965,11 +969,10 @@ export function VictoryModal({
     if (!isOpen) return;
 
     const effectivePlayersLocal = players ?? [];
-    const effectiveGameResultLocal = gameResult ?? null;
 
     const vm =
       viewModel ??
-      toVictoryViewModel(effectiveGameResultLocal, effectivePlayersLocal, gameState, {
+      toVictoryViewModel(effectiveGameResult, effectivePlayersLocal, gameState, {
         currentUserId,
         isDismissed: false,
         colorVisionMode,
@@ -981,7 +984,7 @@ export function VictoryModal({
     }
 
     const effectiveExplanation = gameEndExplanation ?? null;
-    const fallbackWeirdInfo = getWeirdStateReasonForGameResult(effectiveGameResultLocal);
+    const fallbackWeirdInfo = getWeirdStateReasonForGameResult(effectiveGameResult);
 
     const reasonCode =
       effectiveExplanation?.weirdStateContext?.primaryReasonCode ??
@@ -1025,14 +1028,15 @@ export function VictoryModal({
       source: 'victory_modal',
       weirdStateType,
       reasonCode,
-      isRanked: gameState?.isRated ?? false,
+      isRanked,
       isSandbox: isSandbox ?? false,
       overlaySessionId,
     });
     weirdStateImpressionLoggedRef.current = overlaySessionId;
   }, [
     isOpen,
-    gameResult,
+    effectiveGameResult,
+    isRanked,
     players,
     gameState,
     viewModel,
@@ -1045,7 +1049,6 @@ export function VictoryModal({
   if (!isOpen) return null;
 
   const effectivePlayers = players ?? [];
-  const effectiveGameResult = gameResult ?? null;
 
   const effectiveViewModel: VictoryViewModel | null =
     viewModel ??
@@ -1129,7 +1132,7 @@ export function VictoryModal({
           weirdStateType: surfaceableWeirdStateInfo.weirdStateType,
           boardType: gameSummary.boardType,
           numPlayers: gameSummary.playerCount,
-          isRanked: gameState?.isRated ?? false,
+          isRanked,
           isSandbox: isSandbox ?? false,
           overlaySessionId: overlaySessionIdRef.current,
         }
@@ -1160,7 +1163,7 @@ export function VictoryModal({
       source: 'victory_modal',
       weirdStateType: surfaceableWeirdStateInfo.weirdStateType,
       reasonCode: surfaceableWeirdStateInfo.reasonCode,
-      isRanked: gameState?.isRated ?? false,
+      isRanked,
       isSandbox: isSandbox ?? false,
       overlaySessionId,
       topic: weirdStateTeachingTopic,
@@ -1168,9 +1171,8 @@ export function VictoryModal({
   };
 
   const { ending } = effectiveViewModel;
-  const displayResult = effectiveGameResult ?? ending?.result ?? null;
   const showConfetti =
-    !effectiveReducedMotion && !isDraw && displayResult?.reason !== 'abandonment';
+    !effectiveReducedMotion && !isDraw && effectiveGameResult?.reason !== 'abandonment';
 
   return (
     <>
@@ -1206,7 +1208,7 @@ export function VictoryModal({
           <div className="text-center space-y-2 relative z-10">
             {/* Animated Trophy */}
             <AnimatedTrophy
-              victoryCondition={displayResult?.reason ?? 'ring_elimination'}
+              victoryCondition={effectiveGameResult?.reason ?? 'ring_elimination'}
               animate={!effectiveReducedMotion}
             />
 
@@ -1245,7 +1247,7 @@ export function VictoryModal({
           {/* Victory Breakdown - explains why the winner won */}
           <div className={`${!effectiveReducedMotion ? 'stats-animate' : ''} relative z-10`.trim()}>
             <VictoryBreakdown
-              gameResult={displayResult}
+              gameResult={effectiveGameResult}
               winner={finalStats.find((s) => s.isWinner)}
               playerCount={gameSummary.playerCount}
               ringThreshold={gameState?.victoryThreshold ?? ending?.ringThreshold}
