@@ -4,7 +4,12 @@ import { resolve } from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ChainPuzzlePage from '../../../src/client/pages/ChainPuzzlePage';
-import { compactChainBank } from '../../../src/shared/puzzles/compactChainBank';
+import {
+  AccessibilityProvider,
+  type ColorVisionMode,
+} from '../../../src/client/contexts/AccessibilityContext';
+import { getPlayerColors } from '../../../src/client/adapters/gameViewModels';
+import { compactChainBank, type ChainPuzzle } from '../../../src/shared/puzzles/compactChainBank';
 
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
 
@@ -75,6 +80,42 @@ describe('puzzle loading', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     }
   );
+
+  describe('puzzle palette', () => {
+    const storageKey = 'ringrift-accessibility-preferences';
+
+    afterEach(() => {
+      localStorage.removeItem(storageKey);
+      delete document.documentElement.dataset.colorVision;
+    });
+
+    it.each<[ColorVisionMode, number, string]>([
+      ['normal', 1, 'green'],
+      ['normal', 2, 'blue'],
+      ['deuteranopia', 1, 'blue'],
+      ['deuteranopia', 2, 'orange'],
+      ['protanopia', 1, 'blue'],
+      ['protanopia', 2, 'orange'],
+      ['tritanopia', 1, 'pink'],
+      ['tritanopia', 2, 'cyan'],
+    ])('matches %s board rings for player %i', async (colorVisionMode, player, name) => {
+      const puzzle = bank.puzzles.find((p: ChainPuzzle) => p.state.currentPlayer === player);
+      localStorage.setItem(storageKey, JSON.stringify({ colorVisionMode }));
+      request.mockResolvedValueOnce(good);
+      render(
+        <AccessibilityProvider>
+          <MemoryRouter initialEntries={['/puzzles?id=' + encodeURIComponent(puzzle.id)]}>
+            <ChainPuzzlePage />
+          </MemoryRouter>
+        </AccessibilityProvider>
+      );
+      await advance(0);
+      const legend = screen.getByText(/^Player [12] /);
+      expect(legend).toHaveTextContent('Player ' + player + ' (' + name + ')');
+      const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
+      expect(legend.querySelector('[aria-hidden="true"]')).toHaveClass(ring, ringBorder);
+    });
+  });
 
   describe('puzzle interaction by coordinate', () => {
     const button = (name: string | RegExp) => screen.getByRole('button', { name });

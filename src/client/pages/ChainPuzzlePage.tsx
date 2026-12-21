@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
+import { getPlayerColors } from '../adapters/gameViewModels';
+import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
@@ -14,6 +16,13 @@ import {
 } from '../utils/chainPuzzle';
 import type { GameState, Move, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+
+const ringNames: Record<ColorVisionMode, readonly [string, string]> = {
+  normal: ['green', 'blue'],
+  deuteranopia: ['blue', 'orange'],
+  protanopia: ['blue', 'orange'],
+  tritanopia: ['pink', 'cyan'],
+};
 
 const PUZZLE_LOAD_TIMEOUT_MS = 8_000;
 
@@ -139,6 +148,10 @@ function Challenge({
   initial: GameState;
   next: () => void;
 }) {
+  const { colorVisionMode } = useAccessibility();
+  const player = initial.currentPlayer;
+  const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
+  const name = (ringNames[colorVisionMode] ?? ringNames.normal)[player - 1];
   const [state, setState] = useState(initial);
   const [help, setHelp] = useState(false);
   const prompt = useRef<HTMLParagraphElement>(null);
@@ -232,11 +245,12 @@ function Challenge({
         <div>
           <p className="text-base">
             Play as{' '}
-            <strong
-              className={puzzle.state.currentPlayer === 1 ? 'text-emerald-300' : 'text-sky-300'}
-            >
-              Player {puzzle.state.currentPlayer} (
-              {puzzle.state.currentPlayer === 1 ? 'green' : 'blue'})
+            <strong>
+              <span
+                aria-hidden="true"
+                className={`mr-1 inline-block h-3 w-3 rounded-full border ${ring} ${ringBorder}`}
+              />
+              Player {player} ({name})
             </strong>
             . Capture {goal} rings in one turn.
           </p>
