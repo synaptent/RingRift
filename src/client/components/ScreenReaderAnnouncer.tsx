@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useEffectEvent } from 'react';
 import type { GameResult } from '../../shared/types/game';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -320,38 +320,45 @@ export function ScreenReaderAnnouncer({
   const [currentPoliteness, setCurrentPoliteness] = useState<'polite' | 'assertive'>('polite');
   const [isFirst, setIsFirst] = useState(true);
   const prevMessageRef = useRef<string>('');
-  const isProcessingRef = useRef(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const notifySpoken = useEffectEvent((id: string) => onAnnouncementSpoken?.(id));
 
-  // Process queue announcements
+  // Only a higher priority can interrupt an item still in the queue. In
+  // particular, merging another queue can introduce older items of equal rank.
+  const active = queue?.find((item) => item.id === activeId);
+  const first = queue?.reduce<QueuedAnnouncement | undefined>(
+    (best, item) => (!best || comparePriority(item, best) < 0 ? item : best),
+    undefined
+  );
+  const next = active && active.priority === first?.priority ? active : first;
+  const nextId = next?.id;
+  const nextMessage = next?.message;
+  const nextPoliteness = next?.politeness;
+
+  // An emptied queue must release the live region. Leave standalone messages
+  // alone when this component has never displayed a queued item.
   useEffect(() => {
-    if (!queue || queue.length === 0 || isProcessingRef.current) return;
+    if (nextId === undefined && activeId !== null) {
+      setActiveId(null);
+      setCurrentMessage('');
+    }
+  }, [nextId, activeId]);
 
-    // Sort queue by priority
-    const sortedQueue = [...queue].sort(comparePriority);
-    const nextAnnouncement = sortedQueue[0];
-
-    if (!nextAnnouncement) return;
-
-    isProcessingRef.current = true;
-
-    // Set the announcement
-    setCurrentMessage(nextAnnouncement.message);
-    setCurrentPoliteness(nextAnnouncement.politeness);
+  // Queue updates and callback replacements must not move the current
+  // message between live regions or restart its display time.
+  useEffect(() => {
+    if (nextId === undefined || nextMessage === undefined || nextPoliteness === undefined) return;
+    setActiveId(nextId);
+    setCurrentMessage(nextMessage);
+    setCurrentPoliteness(nextPoliteness);
     setIsFirst((prev) => !prev);
 
-    // Notify that announcement was spoken
     const timeoutId = setTimeout(() => {
-      onAnnouncementSpoken?.(nextAnnouncement.id);
-      isProcessingRef.current = false;
-      // Clear message after speaking
+      notifySpoken(nextId);
       setCurrentMessage('');
     }, 1000);
-
-    return () => {
-      clearTimeout(timeoutId);
-      isProcessingRef.current = false;
-    };
-  }, [queue, onAnnouncementSpoken]);
+    return () => clearTimeout(timeoutId);
+  }, [nextId, nextMessage, nextPoliteness]);
 
   // Handle simple message prop (backward compatibility)
   useEffect(() => {

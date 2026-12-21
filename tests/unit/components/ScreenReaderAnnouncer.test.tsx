@@ -11,8 +11,8 @@
  */
 
 import React from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
-import { renderHook } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { render, renderHook, screen, act } from '@testing-library/react';
 import {
   ScreenReaderAnnouncer,
   useScreenReaderAnnouncement,
@@ -126,6 +126,180 @@ describe('ScreenReaderAnnouncer', () => {
   });
 
   describe('Queue mode', () => {
+    it('leaves a standalone message intact when there is no queue in StrictMode', () => {
+      render(
+        <React.StrictMode>
+          <ScreenReaderAnnouncer message="Standalone" />
+        </React.StrictMode>
+      );
+      expect(screen.getByText('Standalone')).toBeInTheDocument();
+    });
+
+    function liveQueue(strict = false) {
+      const spoken = jest.fn();
+      let controls: ReturnType<typeof useGameAnnouncements>;
+      function GameMessages() {
+        controls = useGameAnnouncements();
+        const { queue, removeAnnouncement } = controls;
+        return (
+          <ScreenReaderAnnouncer
+            queue={queue}
+            onAnnouncementSpoken={(id) => {
+              spoken(id);
+              removeAnnouncement(id);
+            }}
+          />
+        );
+      }
+      const view = render(
+        strict ? (
+          <React.StrictMode>
+            <GameMessages />
+          </React.StrictMode>
+        ) : (
+          <GameMessages />
+        )
+      );
+      return {
+        ...view,
+        spoken,
+        say(text: string, category: AnnouncementCategory) {
+          act(() => controls.announce(text, category));
+          return controls.queue[controls.queue.length - 1].id;
+        },
+        clear() {
+          act(() => controls.clearQueue());
+        },
+        remove(id: string) {
+          act(() => controls.removeAnnouncement(id));
+        },
+      };
+    }
+
+    const advance = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+
+    it.each(['timer_warning', 'info'] as const)(
+      'keeps the turn announcement in place and on time when %s arrives',
+      (category) => {
+        const { say, spoken } = liveQueue();
+        const turn = say("It's your turn!", 'your_turn');
+        const region = screen.getByText("It's your turn!");
+        advance(500);
+        const next = say('Next event', category);
+        expect(screen.getByText("It's your turn!")).toBe(region);
+        expect(screen.queryByText('Next event')).toBeNull();
+        advance(499);
+        expect(spoken).not.toHaveBeenCalled();
+        advance(1);
+        expect(spoken.mock.calls).toEqual([[turn]]);
+        expect(screen.getByText('Next event')).toBeInTheDocument();
+        advance(1000);
+        expect(spoken.mock.calls).toEqual([[turn], [next]]);
+      }
+    );
+
+    it('interrupts for a higher priority and resumes the queued item', () => {
+      const { say, spoken } = liveQueue();
+      const info = say('Quiet message', 'info');
+      advance(600);
+      const urgent = say('Urgent warning', 'timer_warning');
+      expect(screen.getByText('Urgent warning')).toBeInTheDocument();
+      advance(999);
+      expect(spoken).not.toHaveBeenCalled();
+      advance(1);
+      expect(spoken.mock.calls).toEqual([[urgent]]);
+      expect(screen.getByText('Quiet message')).toBeInTheDocument();
+      advance(1000);
+      expect(spoken.mock.calls).toEqual([[urgent], [info]]);
+    });
+
+    it('discards removed messages and their timers, including the last one', () => {
+      const { say, spoken, remove, clear } = liveQueue();
+      const turn = say('Turn now', 'your_turn');
+      say('Next', 'info');
+      advance(400);
+      remove(turn);
+      expect(screen.getByText('Next')).toBeInTheDocument();
+      advance(600);
+      expect(spoken).not.toHaveBeenCalled();
+      clear();
+      expect(screen.queryByText('Next')).toBeNull();
+      advance(1000);
+      expect(spoken).not.toHaveBeenCalled();
+    });
+
+    it('does not interrupt the active item for an older equal-priority entry in a merged queue', () => {
+      const active: QueuedAnnouncement = {
+        id: 'a',
+        message: 'Current',
+        category: 'info',
+        priority: 'low',
+        politeness: 'polite',
+        timestamp: 2,
+      };
+      const older = { ...active, id: 'b', message: 'Delayed', timestamp: 1 };
+      const done = jest.fn();
+      const renderQueue = (queue: QueuedAnnouncement[]) => (
+        <React.StrictMode>
+          <ScreenReaderAnnouncer queue={queue} onAnnouncementSpoken={done} />
+        </React.StrictMode>
+      );
+      const { rerender } = render(renderQueue([active]));
+      const region = screen.getByText('Current');
+      advance(500);
+      rerender(renderQueue([older, active]));
+      expect(screen.getByText('Current')).toBe(region);
+      advance(500);
+      expect(done.mock.calls).toEqual([['a']]);
+      rerender(renderQueue([older]));
+      expect(screen.getByText('Delayed')).toBeInTheDocument();
+      advance(1000);
+      expect(done.mock.calls).toEqual([['a'], ['b']]);
+    });
+
+    it('uses the latest completion handler without restarting the timer', () => {
+      const entry: QueuedAnnouncement = {
+        id: 'm1',
+        message: 'Same item',
+        category: 'info',
+        priority: 'low',
+        politeness: 'polite',
+        timestamp: 1,
+      };
+      const first = jest.fn();
+      const latest = jest.fn();
+      const { rerender } = render(
+        <ScreenReaderAnnouncer queue={[entry]} onAnnouncementSpoken={first} />
+      );
+      const region = screen.getByText(entry.message);
+      advance(700);
+      rerender(<ScreenReaderAnnouncer queue={[{ ...entry }]} onAnnouncementSpoken={latest} />);
+      expect(screen.getByText(entry.message)).toBe(region);
+      advance(300);
+      expect(first).not.toHaveBeenCalled();
+      expect(latest.mock.calls).toEqual([['m1']]);
+    });
+
+    it('keeps identical messages with separate ids distinct and cancels work on unmount', () => {
+      const { say, spoken, unmount } = liveQueue(true);
+      const first = say('Same', 'info');
+      const original = screen.getByText('Same');
+      const second = say('Same', 'your_turn');
+      expect(screen.getByText('Same')).not.toBe(original);
+      advance(1000);
+      expect(spoken.mock.calls).toEqual([[second]]);
+      expect(screen.getByText('Same')).toBe(original);
+      advance(1000);
+      expect(spoken.mock.calls).toEqual([[second], [first]]);
+      say('Pending', 'timer_warning');
+      unmount();
+      advance(2000);
+      expect(spoken).toHaveBeenCalledTimes(2);
+    });
+
     it('processes announcements from the queue', () => {
       const mockOnSpoken = jest.fn();
       const queue: QueuedAnnouncement[] = [
