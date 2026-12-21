@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { storeGameLocally } from '../../../src/client/services/LocalGameStorage';
-import { createTestGameState } from '../../utils/fixtures';
+import { createTestGameState, createTestMove } from '../../utils/fixtures';
 
 const mockUpload = jest.fn();
 jest.mock('../../../src/client/services/ReplayService', () => ({
@@ -20,8 +20,13 @@ jest.mock('react-hot-toast', () => ({ success: jest.fn(), error: jest.fn() }));
 function fixture() {
   const opening = createTestGameState();
   let finished = false;
+  let moves = opening.moveHistory;
   const engine = {
-    getGameState: () => (finished ? { ...opening, gameStatus: 'completed', winner: 1 } : opening),
+    getGameState: () => ({
+      ...opening,
+      moveHistory: moves,
+      ...(finished ? { gameStatus: 'completed', winner: 1 } : {}),
+    }),
     getVictoryResult: () => (finished ? { winner: 1, reason: 'timeout' } : null),
   } as unknown as ClientSandboxEngine;
   const mount = (serverPersistenceEnabled: boolean, defaultAutoSave = true) =>
@@ -36,6 +41,9 @@ function fixture() {
     );
   return {
     mount,
+    advance: () => {
+      moves = [{ ...createTestMove(1, { id: 'fixture' }), type: 'place_ring' }];
+    },
     finish: () => {
       finished = true;
     },
@@ -47,6 +55,137 @@ describe('retained recording choice', () => {
     jest.clearAllMocks();
     mockUpload.mockResolvedValue({ success: true });
     jest.mocked(storeGameLocally).mockResolvedValue({ success: true, id: 'test' });
+  });
+
+  describe('completed recording', () => {
+    it.each([
+      [false, false, 'saved-local'],
+      [true, false, 'saved'],
+      [false, true, 'saved-local'],
+      [true, true, 'saved'],
+    ] as const)('remembers sync %s with moves %s', async (sync, hasMoves, status) => {
+      const board = fixture();
+      const first = board.mount(sync);
+      if (hasMoves) board.advance();
+      board.finish();
+      await act(async () => first.rerender());
+      expect(first.result.current.gameSaveStatus).toBe(status);
+      first.unmount();
+      const returned = board.mount(sync);
+      await act(async () => returned.rerender());
+      expect(mockUpload).toHaveBeenCalledTimes(sync ? 1 : 0);
+      expect(storeGameLocally).toHaveBeenCalledTimes(sync ? 0 : 1);
+      expect(returned.result.current.gameSavedRef.current).toBe(true);
+      expect(returned.result.current.gameSaveStatus).toBe(status);
+      expect(returned.result.current.initialGameStateRef.current?.gameStatus).toBe('active');
+    });
+
+    it('never uploads an already saved guest game on account remount', async () => {
+      const board = fixture();
+      const first = board.mount(false);
+      board.finish();
+      await act(async () => first.rerender());
+      first.unmount();
+      const returned = board.mount(true);
+      await act(async () => returned.rerender());
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(storeGameLocally).toHaveBeenCalledTimes(1);
+      expect(returned.result.current.gameSaveStatus).toBe('saved-local');
+    });
+
+    it('follows one outstanding receipt through a remount', async () => {
+      let finish!: (result: { success: boolean }) => void;
+      mockUpload.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      const board = fixture();
+      const first = board.mount(true);
+      board.finish();
+      first.rerender();
+      expect(first.result.current.gameSaveStatus).toBe('saving');
+      first.unmount();
+      const returned = board.mount(true);
+      expect(returned.result.current.gameSaveStatus).toBe('saving');
+      await act(async () => finish({ success: true }));
+      expect(mockUpload).toHaveBeenCalledTimes(1);
+      expect(returned.result.current.gameSaveStatus).toBe('saved');
+      expect(returned.result.current.gameSavedRef.current).toBe(true);
+    });
+
+    it('requires an explicit retry of a failed save after returning', async () => {
+      jest.mocked(storeGameLocally).mockResolvedValueOnce({ success: false, id: '' });
+      const board = fixture();
+      const first = board.mount(false);
+      board.finish();
+      await act(async () => first.rerender());
+      expect(first.result.current.gameSaveStatus).toBe('error');
+      first.unmount();
+      const returned = board.mount(false);
+      expect(storeGameLocally).toHaveBeenCalledTimes(1);
+      expect(returned.result.current.gameSaveStatus).toBe('error');
+      act(() => returned.result.current.setAutoSaveGames(false));
+      await act(async () => returned.result.current.setAutoSaveGames(true));
+      expect(storeGameLocally).toHaveBeenCalledTimes(2);
+      expect(returned.result.current.gameSaveStatus).toBe('saved-local');
+      expect(jest.mocked(storeGameLocally).mock.calls[1][0].gameStatus).toBe('active');
+    });
+
+    it('keeps an explicit retry local if the first attempt was a guest save', async () => {
+      const board = fixture();
+      const first = board.mount(false);
+      jest.mocked(storeGameLocally).mockResolvedValueOnce({ success: false, id: '' });
+      board.finish();
+      await act(async () => first.rerender());
+      first.unmount();
+
+      const returned = board.mount(true);
+      expect(returned.result.current.gameSaveStatus).toBe('error');
+      act(() => returned.result.current.setAutoSaveGames(false));
+      await act(async () => returned.result.current.setAutoSaveGames(true));
+      expect(returned.result.current.gameSaveStatus).toBe('saved-local');
+      expect(storeGameLocally).toHaveBeenCalledTimes(2);
+      expect(jest.mocked(storeGameLocally).mock.calls[1][3]).toMatchObject({
+        syncPolicy: 'local_only',
+        skipServerSync: true,
+        localOnly: true,
+      });
+      expect(mockUpload).not.toHaveBeenCalled();
+    });
+
+    it('keeps a late local fallback separate from a new engine with the same ID', async () => {
+      const board = fixture();
+      let fail!: (result: { success: boolean }) => void;
+      mockUpload.mockReturnValueOnce(
+        new Promise((resolve) => {
+          fail = resolve;
+        })
+      );
+      const first = board.mount(true);
+      board.finish();
+      first.rerender();
+      first.unmount();
+      const fresh = fixture().mount(true);
+      await act(async () => fail({ success: false }));
+      expect(fresh.result.current.gameSaveStatus).toBe('idle');
+      expect(fresh.result.current.gameSavedRef.current).toBe(false);
+      const previous = board.mount(true);
+      expect(previous.result.current.gameSaveStatus).toBe('saved-local');
+      expect(previous.result.current.gameSavedRef.current).toBe(true);
+      expect(mockUpload).toHaveBeenCalledTimes(1);
+      expect(storeGameLocally).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not treat a terminal state as a new opening', async () => {
+      const board = fixture();
+      board.finish();
+      const late = board.mount(true);
+      await act(async () => late.rerender());
+      expect(late.result.current.initialGameStateRef.current).toBeNull();
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(storeGameLocally).not.toHaveBeenCalled();
+    });
   });
 
   it.each([true, false])('respects OFF on route return before move one (sync %s)', async (sync) => {
