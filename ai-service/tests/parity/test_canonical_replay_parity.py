@@ -61,8 +61,19 @@ def _iter_canonical_fixtures() -> Iterable[tuple[str, str]]:
   return pairs
 
 
+_CANONICAL_PAIRS = list(_iter_canonical_fixtures())
+
+if not _CANONICAL_PAIRS:
+  pytest.skip(
+    "no committed GameReplayDB fixtures: parity_fixtures/generated records "
+    "hold absolute paths on one machine; fresh-game parity is covered by "
+    "scripts/fuzz_parity_matrix.py",
+    allow_module_level=True,
+  )
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("db_path,game_id", _iter_canonical_fixtures())
+@pytest.mark.parametrize("db_path,game_id", _CANONICAL_PAIRS)
 def test_canonical_replay_parity_holds(db_path: str, game_id: str) -> None:
   """Canonical fixtures must remain fully parity-clean.
 
