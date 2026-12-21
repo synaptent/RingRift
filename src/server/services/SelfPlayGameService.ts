@@ -83,21 +83,27 @@ export interface DatabaseInfo {
  * Service for querying self-play game databases.
  */
 export class SelfPlayGameService {
-  private dbCache: Map<string, Database.Database> = new Map();
+  private dbCache = new Map<string, { db: Database.Database; dev: bigint; ino: bigint }>();
 
-  /**
-   * Get or open a database connection.
-   */
-  private getDb(dbPath: string): Database.Database {
-    if (!fs.existsSync(dbPath)) {
-      throw new Error(`Database not found: ${dbPath}`);
+  private getDb(dbPath: string, cache = true): Database.Database {
+    // An archive can be atomically replaced. The open SQLite handle still
+    // refers to the old inode, even when the file name and size are unchanged.
+    const cached = this.dbCache.get(dbPath);
+    let file: fs.BigIntStats | undefined;
+    try {
+      file = fs.statSync(dbPath, { bigint: true });
+    } catch {
+      // Discard an unreachable reader before reporting the missing archive.
     }
+    if (cached) {
+      if (file && file.dev === cached.dev && file.ino === cached.ino) return cached.db;
+      this.dbCache.delete(dbPath);
+      cached.db.close();
+    }
+    if (!file) throw new Error(`Database not found: ${dbPath}`);
 
-    let db = this.dbCache.get(dbPath);
-    if (!db) {
-      db = new Database(dbPath, { readonly: true });
-      this.dbCache.set(dbPath, db);
-    }
+    const db = new Database(dbPath, { readonly: true });
+    if (cache) this.dbCache.set(dbPath, { db, dev: file.dev, ino: file.ino });
     return db;
   }
 
@@ -105,7 +111,7 @@ export class SelfPlayGameService {
    * Close all open database connections.
    */
   closeAll(): void {
-    for (const db of this.dbCache.values()) {
+    for (const { db } of this.dbCache.values()) {
       db.close();
     }
     this.dbCache.clear();
@@ -145,10 +151,9 @@ export class SelfPlayGameService {
           this.findDatabasesRecursive(fullPath, results, maxDepth - 1);
         } else if (entry.name === 'games.db' || entry.name.endsWith('.db')) {
           // Scanning a directory must not pin every file in the playback cache.
-          const cached = this.dbCache.get(fullPath);
-          let db = cached;
+          let db: Database.Database | undefined;
           try {
-            db ??= new Database(fullPath, { readonly: true });
+            db = this.getDb(fullPath, false);
             const countResult = db.prepare('SELECT COUNT(*) as count FROM games').get() as {
               count: number;
             };
@@ -177,7 +182,7 @@ export class SelfPlayGameService {
           } catch {
             // Skip invalid databases
           } finally {
-            if (!cached) db?.close();
+            if (db && db !== this.dbCache.get(fullPath)?.db) db.close();
           }
         }
       }

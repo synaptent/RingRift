@@ -232,6 +232,69 @@ describe('SelfPlayGameService', () => {
       fs.rmSync(root, { recursive: true, force: true });
     });
 
+    describe('archive replacement', () => {
+      function replace() {
+        const next = path.join(root, 'replacement.db');
+        fs.copyFileSync(testDbPath, next);
+        const db = new Database(next);
+        try {
+          db.exec(
+            "DELETE FROM games WHERE game_id = 'game-002'; UPDATE games SET game_id = 'new-game-003' WHERE game_id = 'game-003'"
+          );
+        } finally {
+          db.close();
+        }
+        fs.renameSync(next, archive);
+      }
+
+      it('reports new counts on discovery without pinning the replacement', () => {
+        service.listGames(archive);
+        const first = service['dbCache'].get(archive)?.db;
+        expect(service.listDatabases(root)[0].gameCount).toBe(3);
+        replace();
+        expect(service.listDatabases(root)[0].gameCount).toBe(2);
+        expect(first?.open).toBe(false);
+        expect(service['dbCache'].size).toBe(0);
+      });
+
+      it('stops returning stale recordings when another file takes over the path', () => {
+        expect(service.getGame(archive, 'game-002')).not.toBeNull();
+        const first = service['dbCache'].get(archive)?.db;
+        replace();
+        expect(service.getGame(archive, 'game-002')).toBeNull();
+        expect(service.getGame(archive, 'new-game-003')?.gameId).toBe('new-game-003');
+        expect(service.listGames(archive).map((row) => row.gameId)).toEqual([
+          'new-game-003',
+          'game-001',
+        ]);
+        expect(service.getStats(archive).totalGames).toBe(2);
+        expect(first?.open).toBe(false);
+      });
+
+      it('evicts a removed archive on the next attempted read', () => {
+        service.listGames(archive);
+        const first = service['dbCache'].get(archive)?.db;
+        fs.unlinkSync(archive);
+        expect(() => service.listGames(archive)).toThrow('Database not found');
+        expect(first?.open).toBe(false);
+        expect(service['dbCache'].has(archive)).toBe(false);
+      });
+
+      it('keeps the reader for an in-place update', () => {
+        service.listGames(archive);
+        const first = service['dbCache'].get(archive)?.db;
+        const writer = new Database(archive);
+        try {
+          writer.exec("DELETE FROM games WHERE game_id = 'game-002'");
+        } finally {
+          writer.close();
+        }
+        expect(service.listGames(archive)).toHaveLength(2);
+        expect(service['dbCache'].get(archive)?.db).toBe(first);
+        expect(first?.open).toBe(true);
+      });
+    });
+
     it('releases readers after a match, an empty result or a query error', () => {
       const prepare = jest.spyOn(Database.prototype, 'prepare');
       try {
@@ -251,13 +314,13 @@ describe('SelfPlayGameService', () => {
 
     it('leaves a reader already used by the player open across repeated scans', () => {
       const games = service.listGames(archive);
-      const cached = service['dbCache'].get(archive);
+      const cached = service['dbCache'].get(archive)?.db;
       expect(cached?.open).toBe(true);
       expect(service.listDatabases(root)).toHaveLength(1);
       expect(service.listDatabases(root)).toHaveLength(1);
       expect(cached?.open).toBe(true);
       expect(service.listGames(archive)).toEqual(games);
-      expect(service['dbCache'].get(archive)).toBe(cached);
+      expect(service['dbCache'].get(archive)?.db).toBe(cached);
       expect(service['dbCache'].size).toBe(1);
     });
   });
