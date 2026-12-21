@@ -418,6 +418,51 @@ class TestSyncMutexThreadSafety:
         assert sum(acquired_count) == 1
         mutex.close()
 
+    def test_cleanup_expired_leaves_no_open_transaction(self, mutex, monkeypatch):
+        """A cleanup that removes nothing must not leave a write transaction open."""
+        # cleanup_crashed_locks commits on the same connection; stub it out so
+        # this test sees only _cleanup_expired's own commit.
+        monkeypatch.setattr(mutex, "cleanup_crashed_locks", lambda: 0)
+        conn = mutex._get_connection()
+        assert mutex._cleanup_expired(conn) == 0
+        assert not conn.in_transaction
+
+    def test_lost_acquire_does_not_block_winner_release(
+        self, temp_db, multi_host_capacity
+    ):
+        """A losing acquire must leave no open write transaction on its connection."""
+        mutex = SyncMutex(temp_db)
+        assert mutex.acquire("test-host", "rsync", wait=False)
+
+        outcome = {}
+
+        def lose():
+            outcome["acquired"] = mutex.acquire("test-host", "rsync", wait=False)
+            outcome["in_transaction"] = mutex._get_connection().in_transaction
+
+        t = threading.Thread(target=lose)
+        t.start()
+        t.join()
+        assert outcome["acquired"] is False
+        assert outcome["in_transaction"] is False
+
+        start = time.monotonic()
+        released = mutex.release("test-host")
+        elapsed = time.monotonic() - start
+        assert released is True
+        assert elapsed < 1.0
+        assert not mutex.is_locked("test-host")
+
+        # Another holder can now take the lock.
+        result = {}
+        t2 = threading.Thread(
+            target=lambda: result.update(ok=mutex.acquire("test-host", "rsync"))
+        )
+        t2.start()
+        t2.join()
+        assert result["ok"] is True
+        mutex.close()
+
     def test_concurrent_access_different_hosts(self, temp_db, multi_host_capacity):
         """Multiple threads should access different hosts concurrently."""
         mutex = SyncMutex(temp_db)
