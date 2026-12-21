@@ -627,7 +627,10 @@ export const userApi = {
     return response.data.data;
   },
 
-  async getPublicProfile(userId: string): Promise<{
+  async getPublicProfile(
+    userId: string,
+    signal?: AbortSignal
+  ): Promise<{
     user: {
       id: string;
       username: string;
@@ -657,7 +660,8 @@ export const userApi = {
       change: number;
     }>;
   }> {
-    const response = await api.get(`/users/${userId}/public-profile`);
+    const url = `/users/${userId}/public-profile`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data;
   },
 };

@@ -106,7 +106,7 @@ describe('PlayerProfilePage stale replies', () => {
     act(() => {
       screen.getByText('go-to-B').click();
     });
-    expect(userApi.getPublicProfile).toHaveBeenCalledWith('B');
+    expect(userApi.getPublicProfile).toHaveBeenCalledWith('B', expect.any(AbortSignal));
 
     await act(async () => {
       b.resolve(makeProfile('B', 'Bravo'));
@@ -202,6 +202,89 @@ describe('PlayerProfilePage stale replies', () => {
       player3: null,
       player4: null,
     };
+
+    describe('bounded public profile', () => {
+      const read = userApi.getPublicProfile as jest.Mock;
+      const retry = () => screen.getByRole('button', { name: 'Try again' });
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+        read.mockReset();
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('lets the viewer retry the same player after timeout and ignores the stale reply', async () => {
+        const pending = deferred<Profile>();
+        read.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(profile);
+        renderAt('A');
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(screen.getByRole('alert')).toHaveTextContent(/timed out/i);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(read.mock.calls[0][1].aborted).toBe(true);
+        await act(async () => retry().click());
+        expect(read.mock.calls.map(([id]) => id)).toEqual(['A', 'A']);
+        expect(read.mock.calls[1][1].aborted).toBe(false);
+        await act(async () => pending.resolve(makeProfile('A', 'Stale')));
+        expect(screen.getByRole('heading', { name: 'Alpha' })).toBeInTheDocument();
+        expect(document.title).toBe("Alpha's Profile - RingRift");
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('cancels both superseded and unmounted reads', () => {
+        setupAB();
+        const view = renderAt('A');
+        act(() => screen.getByText('go-to-B').click());
+        expect(read.mock.calls.map(([, signal]) => signal?.aborted)).toEqual([true, false]);
+        view.unmount();
+        expect(read.mock.calls[1][1].aborted).toBe(true);
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it.each([
+        ['empty', null],
+        ['unidentified', {}],
+        ['different player', makeProfile('B', 'Bravo')],
+        ['missing name', { ...profile, user: { ...profile.user, username: null } }],
+        ['blank name', { ...profile, user: { ...profile.user, username: '   ' } }],
+        ['invalid rating', { ...profile, user: { ...profile.user, rating: Infinity } }],
+        ['non-array games', { ...profile, recentGames: {} }],
+        ['invalid game', { ...profile, recentGames: [null] }],
+        [
+          'invalid seat',
+          { ...profile, recentGames: [{ ...game, player1: { id: 'B', username: 22 } }] },
+        ],
+        ['invalid rating series', { ...profile, ratingHistory: {} }],
+        ['invalid chart row', { ...profile, ratingHistory: [null, null] }],
+      ])('withholds %s from the title and page until a valid retry', async (_, data) => {
+        read.mockResolvedValueOnce(data).mockResolvedValueOnce(profile);
+        await act(async () => {
+          renderAt('A');
+        });
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+        expect(document.title).toBe('Player Profile - RingRift');
+        await act(async () => retry().click());
+        expect(screen.getByRole('heading', { name: 'Alpha' })).toBeInTheDocument();
+        expect(consoleError).not.toHaveBeenCalled();
+      });
+
+      it('keeps the leaderboard link and presents a neutral missing-player message on 404', async () => {
+        read.mockRejectedValueOnce(
+          Object.assign(new Error('Request failed with status code 404'), {
+            response: { status: 404 },
+          })
+        );
+        await act(async () => {
+          renderAt('A');
+        });
+        expect(screen.getByRole('alert')).toHaveTextContent('Player not found');
+        expect(screen.getByText('Back to Leaderboard')).toHaveAttribute('href', '/leaderboard');
+        expect(retry()).toBeEnabled();
+      });
+    });
 
     it('distinguishes unavailable results from no completed games', async () => {
       jest

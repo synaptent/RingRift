@@ -1,8 +1,11 @@
+import { z } from 'zod';
 import { useEffect, useState } from 'react';
 import { useParams, Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { userApi } from '../services/api';
+import { readWithDeadline } from '../utils/replayRead';
+import { Button } from '../components/ui/Button';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { RatingHistoryChart } from '../components/RatingHistoryChart';
 
@@ -15,6 +18,41 @@ const BOARD_LABELS: Record<string, string> = {
 
 type PublicProfile = Awaited<ReturnType<typeof userApi.getPublicProfile>>;
 
+// Check the public projection before using it in the document title, chart or game list.
+const dateString = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const publicSeat = z.object({ id: z.string().min(1), username: z.string() }).nullable();
+const publicGame = z
+  .object({
+    id: z.string().min(1),
+    boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+    winnerId: z.string().min(1).nullable(),
+    winnerSeat: z.number().int().positive().optional(),
+    maxPlayers: z.number().int().min(2).max(4),
+    endedAt: dateString.nullable(),
+    player1: publicSeat,
+    player2: publicSeat,
+    player3: publicSeat,
+    player4: publicSeat,
+  })
+  .refine((game) => game.winnerSeat === undefined || game.winnerSeat <= game.maxPlayers);
+const publicProfile = z.object({
+  user: z.object({
+    id: z.string().min(1),
+    username: z.string().trim().min(1),
+    rating: z.number().finite(),
+    gamesPlayed: z.number().int().nonnegative(),
+    gamesWon: z.number().int().nonnegative(),
+    winRate: z.number().min(0).max(100),
+    isProvisional: z.boolean(),
+    memberSince: dateString,
+  }),
+  recentGamesAvailable: z.boolean().optional(),
+  recentGames: z.array(publicGame),
+  ratingHistory: z.array(
+    z.object({ date: dateString, rating: z.number().finite(), change: z.number().finite() })
+  ),
+});
+
 export default function PlayerProfilePage() {
   const { userId } = useParams<{ userId: string }>();
   const { user: currentUser } = useAuth();
@@ -26,6 +64,7 @@ export default function PlayerProfilePage() {
 
 function PublicPlayerProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<PublicProfile | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,13 +72,30 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
 
     const fetchProfile = async () => {
       try {
-        const data = await userApi.getPublicProfile(userId);
-        if (!cancelled && data?.user?.id === userId) setProfile(data);
+        const data = await readWithDeadline(
+          controller,
+          'Player profile request timed out.',
+          (signal) => userApi.getPublicProfile(userId, signal)
+        );
+        if (cancelled) return;
+        if (data?.user?.id !== userId) return;
+        if (!publicProfile.safeParse(data).success) {
+          setError('Failed to load player profile');
+          return;
+        }
+        setProfile(data);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Failed to load player profile';
+        const status = (err as { response?: { status?: number } } | null)?.response?.status;
+        const message =
+          status === 404
+            ? 'Player not found'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to load player profile';
         if (!cancelled) setError(message);
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -49,8 +105,9 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
     fetchProfile();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [userId]);
+  }, [userId, attempt]);
 
   if (isLoading) {
     return (
@@ -64,10 +121,23 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
     return (
       <div className="container mx-auto px-4 py-8 max-w-4xl">
         <div className="bg-red-900/30 border border-red-700 rounded-xl p-6 text-center">
-          <p className="text-red-400">{error || 'Player not found'}</p>
+          <p role="alert" className="text-red-400 mb-4">
+            {error || 'Player not found'}
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setIsLoading(true);
+              setError(null);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Try again
+          </Button>
           <Link
             to="/leaderboard"
-            className="inline-block mt-4 text-sm text-sky-400 hover:text-sky-300 underline"
+            className="block w-fit mx-auto mt-4 text-sm text-sky-400 hover:text-sky-300 underline"
           >
             Back to Leaderboard
           </Link>
