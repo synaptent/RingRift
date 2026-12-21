@@ -126,6 +126,27 @@ if TYPE_CHECKING:
 
 _RAY_TABLE: dict = {}
 
+def _init_canon():
+    from ...models import BoardType
+    from ..fast_geometry import FastGeometry
+
+    # Value copies: later mutation of FastGeometry's lists cannot alter these.
+    canon = {
+        False: [tuple(d) for d in FastGeometry.SQUARE_LOS_DIRECTIONS],
+        True: [tuple(d) for d in FastGeometry.HEX_DIRECTIONS],
+    }
+    limits = {
+        BoardType.SQUARE8: 8,
+        BoardType.SQUARE19: 19,
+        BoardType.HEX8: 8,  # size 9 -> limit size-1 (as _get_visible_stacks)
+        BoardType.HEXAGONAL: 24,  # size 25
+    }
+    radius = {BoardType.HEX8: 4, BoardType.HEXAGONAL: 12}
+    return canon, limits, radius
+
+
+_CANON_DIRS, _CANON_LIMIT, _HEX_RADIUS = _init_canon()
+
 
 def _build_rays(directions, is_hex, limit, curr_x, curr_y, curr_z):
     """Position keys along each LoS direction (same walk/bounds as before)."""
@@ -671,16 +692,35 @@ class TacticalEvaluator:
         else:
             curr_z = 0
 
-        # Static ray table: the keys along each direction from this origin
-        # depend only on (geometry, limit, origin), never on the board state.
         directions = self.fast_geo.get_los_directions(board_type)
-        table_key = (is_hex, limit, curr_x, curr_y, curr_z, id(directions))
-        rays = _RAY_TABLE.get(table_key)
+        rays = None
+        # Static ray table, only for canonical geometry: stock FastGeometry
+        # direction *values* (compared each call, so in-place edits or
+        # reordering of an injected list are never served stale rays), the
+        # canonical limit for this board type, and an on-board origin.
+        # Bound: one entry per canonical (board, origin) = 64 + 361 + 61 + 469
+        # = 955 entries; equal-but-fresh direction lists add nothing.
+        if limit == _CANON_LIMIT.get(board_type) and directions == _CANON_DIRS[is_hex]:
+            if is_hex:
+                on_board = (
+                    abs(curr_x) <= _HEX_RADIUS[board_type]
+                    and abs(curr_y) <= _HEX_RADIUS[board_type]
+                    and abs(curr_z) <= _HEX_RADIUS[board_type]
+                    and curr_x + curr_y + curr_z == 0
+                )
+            else:
+                on_board = 0 <= curr_x < limit and 0 <= curr_y < limit
+            if on_board:
+                table_key = (is_hex, limit, curr_x, curr_y, curr_z)
+                rays = _RAY_TABLE.get(table_key)
+                if rays is None:
+                    rays = _build_rays(
+                        _CANON_DIRS[is_hex], is_hex, limit, curr_x, curr_y, curr_z
+                    )
+                    _RAY_TABLE[table_key] = rays
         if rays is None:
+            # Reference walk (pre-#140 path) for any non-canonical geometry.
             rays = _build_rays(directions, is_hex, limit, curr_x, curr_y, curr_z)
-            _RAY_TABLE[table_key] = (rays, directions)
-        else:
-            rays = rays[0]
 
         stacks_get = stacks.get
         for ray in rays:

@@ -105,3 +105,118 @@ def test_fusion_disabled_when_overridden():
     assert not ai._can_fuse_vulnerability_overtake()
     st = _states(BoardType.SQUARE8, 2, 3, 1)[0]
     assert ai._compute_component_scores(st)["vulnerability"] == 7.0
+
+
+# --- ray table: value-keyed, bounded, canonical-only (Codex RR-140-REVIEW-1220) ---
+
+class _Geo:
+    """Injected geometry with caller-controlled direction lists."""
+
+    def __init__(self, sq, hx):
+        self.sq, self.hx = sq, hx
+
+    def get_los_directions(self, board_type):
+        return self.hx if board_type in (BoardType.HEXAGONAL, BoardType.HEX8) else self.sq
+
+
+def _canon_lists():
+    from app.ai.fast_geometry import FastGeometry
+    return ([tuple(d) for d in FastGeometry.SQUARE_LOS_DIRECTIONS],
+            [tuple(d) for d in FastGeometry.HEX_DIRECTIONS])
+
+
+def _ref_with_dirs(state, position, dirs):
+    """Reference walk using the supplied directions (same bounds as production)."""
+    board = state.board
+    bt = board.type
+    is_hex = bt in (BoardType.HEXAGONAL, BoardType.HEX8)
+    limit = (int(board.size) - 1) if is_hex else (8 if bt == BoardType.SQUARE8 else 19)
+    z0 = (position.z if position.z is not None else -position.x - position.y) if is_hex else 0
+    vis = []
+    for dx, dy, dz in dirs:
+        x, y, z = position.x, position.y, z0
+        while True:
+            x += dx
+            y += dy
+            if is_hex:
+                z += dz
+                if abs(x) > limit or abs(y) > limit or abs(z) > limit:
+                    break
+                k = f"{x},{y},{z}"
+            else:
+                if x < 0 or x >= limit or y < 0 or y >= limit:
+                    break
+                k = f"{x},{y}"
+            st = board.stacks.get(k)
+            if st is not None:
+                vis.append(st)
+                break
+    return vis
+
+
+def _ids(l):
+    return [id(s) for s in l]
+
+
+@pytest.mark.parametrize("bt,n", CASES)
+def test_ray_table_fresh_equal_lists_no_growth(bt, n):
+    from app.ai.evaluators import tactical_evaluator as T
+    ai = HeuristicAI(1, AIConfig(difficulty=2, randomness=0.0, rng_seed=1))
+    te = ai.tactical_evaluator
+    sq, hx = _canon_lists()
+    sts = _states(bt, n, 30, 7)
+    for st in sts:  # warm the table
+        for stack in list(st.board.stacks.values()):
+            te._visible_stacks_cache.clear()
+            te._get_visible_stacks(stack.position, st)
+    size0 = len(T._RAY_TABLE)
+    assert size0 <= 64 + 361 + 61 + 469
+    for st in sts:
+        for stack in list(st.board.stacks.values()):
+            te.set_geometry(_Geo(list(sq), list(hx)))  # fresh equal lists every call
+            te._visible_stacks_cache.clear()
+            got = te._get_visible_stacks(stack.position, st)
+            assert _ids(got) == _ids(_ref_visible(st, stack.position))
+    assert len(T._RAY_TABLE) == size0
+
+
+def test_ray_table_in_place_mutation_and_reorder_not_stale():
+    ai = HeuristicAI(1, AIConfig(difficulty=2, randomness=0.0, rng_seed=1))
+    te = ai.tactical_evaluator
+    sq, hx = _canon_lists()
+    for bt, n, dirs in ((BoardType.SQUARE8, 2, sq), (BoardType.HEX8, 2, hx)):
+        sts = _states(bt, n, 40, 11)
+        live = list(dirs)
+        te.set_geometry(_Geo(live if bt == BoardType.SQUARE8 else sq, live if bt == BoardType.HEX8 else hx))
+        variants = [list(dirs), list(reversed(dirs)), list(dirs[:-1]), list(dirs[1:]) + [dirs[0]], list(dirs)]
+        for v in variants:
+            live[:] = v  # in place, same list object (same id) as before
+            for st in sts:
+                for stack in list(st.board.stacks.values()):
+                    te._visible_stacks_cache.clear()
+                    got = te._get_visible_stacks(stack.position, st)
+                    assert _ids(got) == _ids(_ref_with_dirs(st, stack.position, v))
+
+
+def test_ray_table_nonstandard_geometry_uses_reference_walk():
+    from app.ai.evaluators import tactical_evaluator as T
+    ai = HeuristicAI(1, AIConfig(difficulty=2, randomness=0.0, rng_seed=1))
+    te = ai.tactical_evaluator
+    sq, hx = _canon_lists()
+    size0 = len(T._RAY_TABLE)
+    odd_sq = [(1, 0, 0), (0, 1, 0), (2, 2, 0)]
+    odd_hx = [(1, 0, -1), (0, 1, -1)]
+    te.set_geometry(_Geo(odd_sq, odd_hx))
+    for bt in (BoardType.SQUARE8, BoardType.HEX8):
+        for st in _states(bt, 2, 30, 5):
+            for stack in list(st.board.stacks.values()):
+                te._visible_stacks_cache.clear()
+                got = te._get_visible_stacks(stack.position, st)
+                assert _ids(got) == _ids(_ref_with_dirs(st, stack.position, odd_sq if bt == BoardType.SQUARE8 else odd_hx))
+    assert len(T._RAY_TABLE) == size0  # nonstandard geometry never populates the table
+    # tuple-typed (non-list) directions are also treated as nonstandard, still correct
+    te.set_geometry(_Geo(tuple(sq), tuple(hx)))
+    st = _states(BoardType.SQUARE8, 2, 10, 5)[-1]
+    for stack in list(st.board.stacks.values()):
+        te._visible_stacks_cache.clear()
+        assert _ids(te._get_visible_stacks(stack.position, st)) == _ids(_ref_with_dirs(st, stack.position, sq))
