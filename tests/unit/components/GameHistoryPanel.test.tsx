@@ -361,6 +361,64 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  describe('invalid history', () => {
+    const row = createMove({ playerName: 'Invalid page' });
+    const valid = { gameId: 'mine', moves: [createMove()], totalMoves: 1 };
+
+    it.each([
+      ['missing list', { moves: undefined }],
+      ['null list', { moves: null }],
+      ['non-array', { moves: {} }],
+      ['null row', { moves: [null] }],
+      ['non-object row', { moves: [3] }],
+      ['null data', { moves: [{ ...row, moveData: null }] }],
+      ['array data', { moves: [{ ...row, moveData: [] }] }],
+      ['bad coordinate', { moves: [{ ...row, moveData: { to: { x: 1, y: {} } } }] }],
+      ['inherited label', { moves: [{ ...row, moveType: '__proto__' }] }],
+      ['bad action', { moves: [{ ...row, moveType: {} }] }],
+      ['bad actor', { moves: [{ ...row, playerName: {} }] }],
+      ['partial list', { totalMoves: 2 }],
+      ['invalid result', { result: { reason: 'timeout', winner: {} } }],
+      ['invalid badge', { moves: [{ ...row, autoResolved: { reason: {} } }] }],
+    ] as const)(
+      'offers a fresh read for %s without publishing partial data',
+      async (_problem, patch) => {
+        const onError = jest.fn();
+        const invalid: unknown = {
+          ...valid,
+          moves: [row],
+          result: { reason: 'timeout', winner: 1 },
+          ...patch,
+        };
+        mockGetGameHistory
+          .mockReset()
+          .mockResolvedValueOnce(invalid as GameHistoryResponse)
+          .mockResolvedValueOnce(valid);
+        await act(async () => {
+          render(<GameHistoryPanel gameId="mine" onError={onError} />);
+        });
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(/move history is incomplete or invalid/i)).toBeVisible();
+        expect(screen.queryByText('Invalid page')).toBeNull();
+        expect(screen.queryByTestId('open-replay-button')).toBeNull();
+        expect(screen.queryByText(/Winner: P1/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(await screen.findByText('Player One')).toBeVisible();
+        expect(mockGetGameHistory.mock.calls).toEqual([['mine'], ['mine']]);
+        expect(onError).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('still displays an unfamiliar legacy action without optional coordinates', async () => {
+      mockGetGameHistory.mockReset().mockResolvedValueOnce({
+        ...valid,
+        moves: [createMove({ moveType: 'older_action', moveData: {} })],
+      });
+      render(<GameHistoryPanel gameId="mine" />);
+      expect(await screen.findByText('older action')).toBeVisible();
+    });
+  });
+
   describe('history response identity', () => {
     const foreign: GameHistoryResponse = {
       gameId: 'other-game',

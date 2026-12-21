@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { z } from 'zod';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -38,6 +39,45 @@ export interface GameHistoryPanelProps {
 function formatMoveType(moveType: string): string {
   return formatMoveTypeLabel(moveType as Move['type']);
 }
+
+// Check only the fields the panel renders. Keep the original payload for
+// strict replay, including legacy fields and actions unknown to this client.
+const displayPosition = z
+  .object({
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int().nullish(),
+  })
+  .nullish();
+const displayHistory = z.object({
+  totalMoves: z.number().int().nonnegative(),
+  moves: z.array(
+    z.object({
+      moveNumber: z.number().int().positive(),
+      playerId: z.string(),
+      playerName: z.string(),
+      moveType: z
+        .string()
+        .min(1)
+        .refine((type) => typeof formatMoveType(type) === 'string'),
+      moveData: z.object({ from: displayPosition, to: displayPosition }),
+      timestamp: z.string(),
+      autoResolved: z
+        .object({
+          reason: z.string(),
+          choiceKind: z.string().nullish(),
+          choiceType: z.string().nullish(),
+        })
+        .nullish(),
+    })
+  ),
+  result: z
+    .object({
+      reason: z.string(),
+      winner: z.number().int().min(1).max(4).nullish(),
+    })
+    .nullish(),
+});
 
 /**
  * Format timestamp for display
@@ -264,6 +304,9 @@ export function GameHistoryPanel({
         if (cancelled) return;
         if (data?.gameId !== gameId) {
           throw new Error('The move history does not match this game.');
+        }
+        if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
+          throw new Error('The move history is incomplete or invalid.');
         }
         setHistory(data);
       } catch (err) {
