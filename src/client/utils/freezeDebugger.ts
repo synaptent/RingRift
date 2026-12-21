@@ -62,6 +62,7 @@ class FreezeDebuggerClass {
   private criticalTimer: ReturnType<typeof setTimeout> | null = null;
   private unsavedState: FreezeDebugState | null = null;
   private history: FreezeDebugState[] = [];
+  private historyBackupIncomplete = false;
   private db: IDBDatabase | null = null;
 
   constructor() {
@@ -155,8 +156,17 @@ class FreezeDebuggerClass {
         this.history.shift();
       }
 
-      // Save history to localStorage
-      this.saveHistoryToLocalStorage();
+      // A smaller backup can help another tab recover without discarding captures here.
+      const complete = this.saveHistoryToLocalStorage(this.history);
+      if (!complete && this.history.length > 5) {
+        this.saveHistoryToLocalStorage(this.history.slice(-5));
+      }
+      if (!complete && !this.historyBackupIncomplete) {
+        console.warn(
+          'History backup incomplete. Export the full recent history from this tab before closing it.'
+        );
+      }
+      this.historyBackupIncomplete = !complete;
 
       // Save to IndexedDB (async, can include full state)
       this.saveToIndexedDB({ ...snapshot, rawState: state });
@@ -215,6 +225,11 @@ class FreezeDebuggerClass {
    * Get recent state history
    */
   getHistory(): FreezeDebugState[] {
+    if (this.historyBackupIncomplete) return this.history.slice();
+    return this.readStoredHistory();
+  }
+
+  private readStoredHistory(): FreezeDebugState[] {
     try {
       const stored = localStorage.getItem(LOCALSTORAGE_HISTORY_KEY);
       if (stored) {
@@ -275,6 +290,7 @@ class FreezeDebuggerClass {
     localStorage.removeItem(LOCALSTORAGE_KEY);
     localStorage.removeItem(LOCALSTORAGE_HISTORY_KEY);
     this.history = [];
+    this.historyBackupIncomplete = false;
     this.unsavedState = null;
 
     // Clear IndexedDB
@@ -291,7 +307,7 @@ class FreezeDebuggerClass {
    */
   getStats(): void {
     const lastState = this.getLastState();
-    const history = this.getHistory();
+    const history = this.readStoredHistory();
 
     console.log('%c📊 Freeze Debugger Stats', 'font-weight: bold;');
     console.log(`  Enabled: ${this.enabled}`);
@@ -318,19 +334,16 @@ class FreezeDebuggerClass {
     }
   }
 
-  private saveHistoryToLocalStorage(): void {
+  private saveHistoryToLocalStorage(states: FreezeDebugState[]): boolean {
     try {
       const historyData: FreezeDebugHistory = {
-        states: this.history.map(({ rawState: _rawState, ...rest }) => rest),
+        states: states.map(({ rawState: _rawState, ...rest }) => rest),
         lastUpdated: new Date().toISOString(),
       };
       localStorage.setItem(LOCALSTORAGE_HISTORY_KEY, JSON.stringify(historyData));
-    } catch (_err) {
-      // localStorage might be full - trim history
-      if (this.history.length > 5) {
-        this.history = this.history.slice(-5);
-        this.saveHistoryToLocalStorage();
-      }
+      return true;
+    } catch {
+      return false;
     }
   }
 

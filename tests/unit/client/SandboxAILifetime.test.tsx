@@ -155,6 +155,73 @@ describe('debugger storage', () => {
     });
   });
 
+  it.each([0, 5])(
+    'history persistence keeps ten turns exportable with a %i-entry write limit',
+    async (limit) => {
+      const historyKey = 'ringrift_freeze_debug_history';
+      const store = Storage.prototype.setItem;
+      const turns = (records: { turnNumber: number }[]) =>
+        records.map((record) => record.turnNumber);
+      const recent = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+      const backup = limit ? recent.slice(-limit) : [1];
+      await jest.isolateModulesAsync(async () => {
+        const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+        const state = game().getGameState();
+        FreezeDebugger.enable();
+        FreezeDebugger.beforeAITurn(state, 1);
+        FreezeDebugger.afterAITurn();
+        jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+          this: Storage,
+          name,
+          value
+        ) {
+          if (name === historyKey && JSON.parse(value).states.length > limit) {
+            throw new DOMException('Full', 'QuotaExceededError');
+          }
+          store.call(this, name, value);
+        });
+        for (let turn = 2; turn <= 12; turn++) {
+          FreezeDebugger.beforeAITurn(state, turn);
+          FreezeDebugger.afterAITurn();
+        }
+        expect(turns(FreezeDebugger.getHistory())).toEqual(recent);
+        expect(await readDownload(() => FreezeDebugger.exportHistory())).toEqual(
+          FreezeDebugger.getHistory()
+        );
+        expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/history.*this tab/i));
+        const stats = jest.spyOn(console, 'log');
+        FreezeDebugger.getStats();
+        expect(stats).toHaveBeenCalledWith('  States in memory: 10');
+        expect(stats).toHaveBeenCalledWith('  States in localStorage history: ' + backup.length);
+        FreezeDebugger.getHistory().pop();
+        expect(turns(FreezeDebugger.getHistory())).toEqual(recent);
+      });
+      await jest.isolateModulesAsync(async () => {
+        const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+        expect(turns(FreezeDebugger.getHistory())).toEqual(backup);
+      });
+    }
+  );
+
+  it('history persistence restores full disk backups on the next successful write', async () => {
+    await jest.isolateModulesAsync(async () => {
+      const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+      FreezeDebugger.enable();
+      const state = game().getGameState();
+      const blocked = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(denied);
+      for (let turn = 1; turn <= 9; turn++) {
+        FreezeDebugger.beforeAITurn(state, turn);
+        FreezeDebugger.afterAITurn();
+      }
+      blocked.mockRestore();
+      FreezeDebugger.beforeAITurn(state, 10);
+      FreezeDebugger.afterAITurn();
+      expect(FreezeDebugger.getHistory()).toHaveLength(10);
+      localStorage.removeItem('ringrift_freeze_debug_history');
+      expect(FreezeDebugger.getHistory()).toEqual([]);
+    });
+  });
+
   it('cancels both watchdogs even if removing the preference fails', async () => {
     jest.useFakeTimers();
     await jest.isolateModulesAsync(async () => {
