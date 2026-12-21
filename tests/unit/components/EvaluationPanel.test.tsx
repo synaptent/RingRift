@@ -17,6 +17,56 @@ describe('EvaluationPanel', () => {
     },
   };
 
+  describe('evaluation gaps', () => {
+    const partial = {
+      ...baseSnapshot,
+      perPlayer: { 1: { totalEval: NaN }, 2: { totalEval: -1 } },
+    };
+
+    it('draws the first estimate for both seats at the center', () => {
+      render(<EvaluationPanel evaluationHistory={[baseSnapshot]} players={[]} />);
+      const chart = screen.getByTestId('evaluation-sparkline');
+      const dots = Array.from(chart.querySelectorAll('circle'));
+      expect(dots).toHaveLength(2);
+      expect(dots.map((p) => Number(p.getAttribute('cx')))).toEqual([110, 110]);
+      expect(dots.map((p) => Number(p.getAttribute('cy')))).toEqual([4, 56]);
+    });
+
+    it('breaks only the affected series without closing up the time axis', () => {
+      render(
+        <EvaluationPanel
+          evaluationHistory={[baseSnapshot, baseSnapshot, partial, baseSnapshot, baseSnapshot]}
+          players={[]}
+        />
+      );
+      const chart = screen.getByTestId('evaluation-sparkline');
+      const segments = Array.from(chart.querySelectorAll('polyline'), (line) =>
+        line
+          .getAttribute('points')
+          ?.split(' ')
+          .map((point) => Number(point.split(',')[0]))
+      );
+      expect(segments).toEqual([
+        [0, 55],
+        [165, 220],
+        [0, 55, 110, 165, 220],
+      ]);
+      expect(chart.querySelector('circle')).toBeNull();
+    });
+
+    it('keeps isolated estimates on either side of a gap as separate dots', () => {
+      render(
+        <EvaluationPanel evaluationHistory={[baseSnapshot, partial, baseSnapshot]} players={[]} />
+      );
+      const chart = screen.getByTestId('evaluation-sparkline');
+      expect(chart.querySelectorAll('polyline')).toHaveLength(1);
+      expect(
+        Array.from(chart.querySelectorAll('circle'), (p) => Number(p.getAttribute('cx')))
+      ).toEqual([0, 220]);
+      expect(screen.getAllByText('P1')).toHaveLength(2);
+    });
+  });
+
   describe('incomplete evaluation data', () => {
     function runtime(value: unknown) {
       return value as PositionEvaluationPayload['data'];

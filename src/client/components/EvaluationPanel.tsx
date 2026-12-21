@@ -117,20 +117,25 @@ export function EvaluationPanel({
       .map((playerNumber) => {
         const colors = getPlayerColors(playerNumber, colorVisionMode);
 
-        const points: string[] = [];
+        // Do not imply a continuous estimate through a missing sample.
+        type Point = { index: number; x: string; y: string };
+        const segments: Point[][] = [];
+        let points: Point[] = [];
         evaluationHistory.forEach((snapshot, index) => {
           const ev = snapshot.perPlayer[playerNumber];
           if (!ev || !Number.isFinite(ev.totalEval)) {
+            points = [];
             return;
           }
+          if (points.length === 0) segments.push(points);
           const value = ev.totalEval;
           const normalized = value / maxAbs;
           const x = count > 1 ? index * step : width / 2;
           const y = midY - normalized * (midY - verticalMargin);
-          points.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+          points.push({ index, x: x.toFixed(1), y: y.toFixed(1) });
         });
 
-        if (points.length === 0) {
+        if (segments.length === 0) {
           return null;
         }
 
@@ -141,15 +146,10 @@ export function EvaluationPanel({
           playerNumber,
           label,
           stroke: colors.hex,
-          points: points.join(' '),
+          segments,
         };
       })
-      .filter(Boolean) as Array<{
-      playerNumber: number;
-      label: string;
-      stroke: string;
-      points: string;
-    }>;
+      .filter((entry) => entry !== null);
 
     if (series.length === 0) {
       return null;
@@ -281,14 +281,22 @@ export function EvaluationPanel({
                   strokeDasharray="2 2"
                 />
                 {sparkline.series.map((s) => (
-                  <polyline
-                    key={s.playerNumber}
-                    fill="none"
-                    stroke={s.stroke}
-                    strokeWidth={1.5}
-                    points={s.points}
-                    className="opacity-80"
-                  />
+                  <g key={s.playerNumber} className="opacity-80">
+                    {s.segments.map((segment) => {
+                      const first = segment[0];
+                      return segment.length === 1 ? (
+                        <circle key={first.index} cx={first.x} cy={first.y} r={2} fill={s.stroke} />
+                      ) : (
+                        <polyline
+                          key={first.index}
+                          fill="none"
+                          stroke={s.stroke}
+                          strokeWidth={1.5}
+                          points={segment.map((p) => `${p.x},${p.y}`).join(' ')}
+                        />
+                      );
+                    })}
+                  </g>
                 ))}
               </svg>
               <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-slate-400">
