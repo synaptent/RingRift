@@ -3,6 +3,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
 import { Socket } from 'socket.io';
 import { ZodError } from 'zod';
+import type { Prisma } from '@prisma/client';
 import { getDatabaseClient } from '../database/connection';
 import {
   checkChatRateLimit,
@@ -40,6 +41,8 @@ import {
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService } from '../services/RematchService';
+import { readGameSnapshot } from '../services/replayMetadata';
+import { CreateGameSchema } from '../../shared/validation/schemas';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { serializeBoardState } from '../../shared/engine/contracts/serialization';
 
@@ -921,6 +924,7 @@ export class WebSocketServer {
                     boardType: true,
                     maxPlayers: true,
                     timeControl: true,
+                    gameState: true,
                     isRated: true,
                     allowSpectators: true,
                     player1Id: true,
@@ -946,6 +950,7 @@ export class WebSocketServer {
                     isRated: originalGame.isRated,
                     allowSpectators: originalGame.allowSpectators,
                     status: 'waiting',
+                    gameState: rematchSetup(originalGame),
                     player1Id: originalGame.player2Id, // Swap first two players
                     player2Id: originalGame.player1Id,
                     player3Id: originalGame.player3Id,
@@ -2066,4 +2071,34 @@ export class WebSocketServer {
       activeGames: this.gameRooms.size,
     };
   }
+}
+
+// A completed snapshot also contains the old board, runtime protocols,
+// calibration and fallback consent. Only validated creation settings belong here.
+function rematchSetup(original: { gameState: unknown; maxPlayers: number; isRated: boolean }) {
+  const saved = readGameSnapshot(original.gameState);
+  const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
+  if (
+    ai?.count &&
+    (original.isRated || ai.count > original.maxPlayers - 1 || ai.difficulty.length < ai.count)
+  ) {
+    throw new Error('Invalid saved AI configuration for rematch');
+  }
+
+  const { swapRuleEnabled, ringsPerPlayer, lpsRoundsRequired } =
+    CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
+  if (config.isProduction && (ringsPerPlayer !== undefined || lpsRoundsRequired !== undefined)) {
+    throw new Error('Experimental rules options are not permitted in production');
+  }
+  const rulesOptions = {
+    ...(original.maxPlayers === 2 && swapRuleEnabled !== undefined && { swapRuleEnabled }),
+    ...(ringsPerPlayer !== undefined && { ringsPerPlayer }),
+    ...(lpsRoundsRequired !== undefined && { lpsRoundsRequired }),
+  };
+  return {
+    // As in createGameRoute, the schema allows optional persona slots.
+    // Persisted JSON cannot contain undefined array entries.
+    ...(ai?.count && { aiOpponents: ai as Prisma.InputJsonValue }),
+    ...(Object.keys(rulesOptions).length > 0 && { rulesOptions }),
+  };
 }
