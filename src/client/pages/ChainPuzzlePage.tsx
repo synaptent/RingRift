@@ -142,7 +142,7 @@ function Challenge({
   const [state, setState] = useState(initial);
   const [help, setHelp] = useState(false);
   const prompt = useRef<HTMLParagraphElement>(null);
-  const nextButton = useRef<HTMLButtonElement>(null);
+  const resultAction = useRef<HTMLButtonElement>(null);
   const [selected, select] = useState<Position>();
   const [hint, setHint] = useState<Move>();
   const [revealed, reveal] = useState(false);
@@ -151,6 +151,7 @@ function Challenge({
   const taken = state.moveHistory.length;
   const goal = puzzle.solution.score;
   const finished = taken > 0 && state.currentPhase !== 'chain_capture';
+  const solved = finished && taken === goal;
   const targets = moves.filter((m) => sameCell(m.from, selected)).map((m) => m.to);
   const pos = (p: Position) => formatPosition(p, { boardType: state.boardType });
 
@@ -171,7 +172,7 @@ function Challenge({
   }
   function choose(cell: Position) {
     attempt(cell);
-    requestAnimationFrame(() => (prompt.current ?? nextButton.current)?.focus());
+    requestAnimationFrame(() => (prompt.current ?? resultAction.current)?.focus());
   }
   function play(move: Move) {
     const after = takeSegment(state, move);
@@ -310,7 +311,11 @@ function Challenge({
               Hint
             </button>
           )}
-          <button className={button} onClick={reset}>
+          <button
+            ref={finished && !solved ? resultAction : null}
+            className={button}
+            onClick={reset}
+          >
             Restart
           </button>
           <button className={button} aria-expanded={revealed} onClick={() => reveal(!revealed)}>
@@ -331,7 +336,7 @@ function Challenge({
           </ol>
         )}
         <button
-          ref={nextButton}
+          ref={solved ? resultAction : null}
           onClick={next}
           className="min-h-11 w-full rounded-lg bg-emerald-300 px-4 py-2 font-semibold text-slate-950 hover:bg-emerald-200"
         >

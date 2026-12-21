@@ -76,6 +76,63 @@ describe('puzzle loading', () => {
     }
   );
 
+  describe('puzzle interaction by coordinate', () => {
+    const button = (name: string | RegExp) => screen.getByRole('button', { name });
+    async function choose(name: string | RegExp) {
+      const option = button(name);
+      option.focus();
+      fireEvent.click(option);
+      await advance(20);
+    }
+
+    beforeEach(async () => {
+      request.mockResolvedValueOnce(good);
+      show();
+      await advance(0);
+      fireEvent.click(screen.getByText('Play by coordinate'));
+    });
+
+    it.each(['h7', 'h8'])('focuses Restart for a short chain ending on %s', async (to) => {
+      await choose('Choose stack h4');
+      expect(screen.getByText('Land from h4')).toHaveFocus();
+      await choose(new RegExp('^Land on ' + to + ','));
+      expect(screen.getByRole('status')).toHaveTextContent('That chain ended early');
+      expect(button('Restart')).toHaveFocus();
+      fireEvent.click(button('Restart'));
+      expect(screen.getByText('0 of 3 captured')).toBeVisible();
+      expect(button('Hint')).toBeEnabled();
+    });
+
+    it('keeps the next landing in reach and focuses Next puzzle only after solving', async () => {
+      for (const [from, to] of [
+        ['h4', 'h9'],
+        ['h9', 'c4'],
+        ['c4', 'f7'],
+      ]) {
+        fireEvent.click(button('Hint'));
+        expect(screen.getByRole('status')).toHaveTextContent('Jump from ' + from + ' to ' + to);
+        await choose(new RegExp('^Land on ' + to + ','));
+        if (to !== 'f7') {
+          expect(screen.getByText('Land from ' + to)).toHaveFocus();
+          expect(screen.getByRole('status')).toHaveTextContent('Keep capturing');
+        }
+      }
+      expect(screen.getByRole('status')).toHaveTextContent('Solved!');
+      expect(button('Next puzzle')).toHaveFocus();
+    });
+
+    it('clears the hint on changing stack or restarting', () => {
+      for (const action of ['Change stack', 'Restart']) {
+        fireEvent.click(button('Hint'));
+        expect(screen.getByRole('status')).toHaveTextContent('Jump from h4 to h9');
+        fireEvent.click(button(action));
+        expect(screen.getByRole('status')).toHaveTextContent('Choose your stack');
+        expect(button('Choose stack h4')).toBeEnabled();
+        expect(screen.queryByRole('button', { name: /^Land on / })).toBeNull();
+      }
+    });
+  });
+
   it('cancels a pending attempt on unmount', async () => {
     request.mockReturnValueOnce(new Promise(() => {}));
     const { unmount } = show();
