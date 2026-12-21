@@ -39,6 +39,7 @@ export default function LeaderboardPage() {
   const [isSearching, setIsSearching] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchVersion = useRef(0);
 
   useEffect(() => {
     fetchLeaderboard();
@@ -58,7 +59,10 @@ export default function LeaderboardPage() {
   };
 
   const handleSearch = useCallback((query: string) => {
+    // An earlier search may already be in flight when the query changes.
+    const version = ++searchVersion.current;
     setSearchQuery(query);
+    setSearchResults(null);
     setSearchFailed(false);
 
     if (searchTimerRef.current) {
@@ -66,7 +70,6 @@ export default function LeaderboardPage() {
     }
 
     if (query.length < 2) {
-      setSearchResults(null);
       setIsSearching(false);
       return;
     }
@@ -75,14 +78,12 @@ export default function LeaderboardPage() {
     searchTimerRef.current = setTimeout(async () => {
       try {
         const result = await userApi.searchUsers(query, 10);
-        setSearchResults(result.users);
-        setSearchFailed(false);
+        if (version === searchVersion.current) setSearchResults(result.users);
       } catch {
         // Leaderboard stays visible; the status line says the search failed
-        setSearchResults(null);
-        setSearchFailed(true);
+        if (version === searchVersion.current) setSearchFailed(true);
       } finally {
-        setIsSearching(false);
+        if (version === searchVersion.current) setIsSearching(false);
       }
     }, 300);
   }, []);
@@ -90,6 +91,7 @@ export default function LeaderboardPage() {
   // Clean up timer on unmount
   useEffect(() => {
     return () => {
+      searchVersion.current++;
       if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     };
   }, []);

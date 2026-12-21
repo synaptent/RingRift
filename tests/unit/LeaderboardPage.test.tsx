@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom';
 
@@ -306,6 +306,91 @@ describe('LeaderboardPage', () => {
       fireEvent.change(input, { target: { value: text } });
       return input;
     };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    describe('overlapping searches', () => {
+      const advanceSearch = async () => {
+        await act(async () => {
+          jest.advanceTimersByTime(300);
+        });
+      };
+
+      const startSearch = async () => {
+        let resolve!: (result: { users: typeof mockUsers }) => void;
+        let reject!: (reason: Error) => void;
+        const pending = new Promise<{ users: typeof mockUsers }>((ok, fail) => {
+          resolve = ok;
+          reject = fail;
+        });
+        mockSearchUsers.mockReturnValueOnce(pending);
+        const input = await renderAndType('first');
+        await advanceSearch();
+        expect(mockSearchUsers).toHaveBeenCalledWith('first', 10);
+        return {
+          change: (value: string) => fireEvent.change(input, { target: { value } }),
+          succeed: () => resolve({ users: [{ ...mockUsers[0], username: 'OldMatch' }] }),
+          fail: () => reject(new Error('superseded request')),
+        };
+      };
+
+      it.each(['succeed', 'fail'] as const)(
+        'keeps the latest matches when the old request settles (%s)',
+        async (outcome) => {
+          const first = await startSearch();
+          mockSearchUsers.mockResolvedValueOnce({
+            users: [{ ...mockUsers[0], username: 'NewMatch' }],
+          });
+          first.change('second');
+          await advanceSearch();
+          expect(screen.getByText('NewMatch')).toBeInTheDocument();
+          await act(async () => {
+            first[outcome]();
+          });
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.getByText('NewMatch')).toBeInTheDocument();
+        }
+      );
+
+      it.each(['', 'a'])('keeps the rankings after shortening the input to "%s"', async (value) => {
+        const first = await startSearch();
+        first.change(value);
+        await act(async () => {
+          first.succeed();
+        });
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+        expect(screen.queryByText('OldMatch')).not.toBeInTheDocument();
+      });
+
+      it('keeps the spinner during the new debounce when an earlier reply arrives', async () => {
+        const first = await startSearch();
+        first.change('second');
+        await act(async () => {
+          first.succeed();
+        });
+        expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument();
+        expect(screen.queryByText('OldMatch')).not.toBeInTheDocument();
+        await advanceSearch();
+        expect(screen.queryByRole('status', { name: 'Loading' })).not.toBeInTheDocument();
+      });
+
+      it('removes already displayed matches when the query changes', async () => {
+        const first = await startSearch();
+        await act(async () => {
+          first.succeed();
+        });
+        expect(screen.getByText('OldMatch')).toBeInTheDocument();
+        first.change('second');
+        expect(screen.queryByText('OldMatch')).not.toBeInTheDocument();
+        expect(screen.queryByText('1 player found')).not.toBeInTheDocument();
+      });
+    });
 
     it('says the search failed, not "No players found", when the search request fails', async () => {
       mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));
