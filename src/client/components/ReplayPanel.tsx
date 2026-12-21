@@ -47,6 +47,7 @@ export interface ReplayPanelProps {
 
 // Number of games to show per page in the list
 const DEFAULT_PAGE_SIZE = 10;
+const GAME_LIST_TIMEOUT_MS = 15_000;
 
 // Base delay between moves (ms) - divided by playback speed
 const BASE_DELAY_MS = 1000;
@@ -224,6 +225,7 @@ function AccountReplayPanel({
   const [userGames, setUserGames] = useState<GameSummary[]>([]);
   const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<string | null>(null);
+  const [listRetry, setListRetry] = useState(0);
 
   const [nextBatch, setNextBatch] = useState<{ offset: number; total: number } | null>(null);
   const [requestedBatch, setRequestedBatch] = useState<number | null>(null);
@@ -276,17 +278,27 @@ function AccountReplayPanel({
     const account = userId;
     const offset = batchOffset;
     let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), GAME_LIST_TIMEOUT_MS);
 
     async function loadUserGames() {
       try {
         setIsLoadingGames(offset === 0);
         setGamesError(null);
 
-        const response = await gameApi.getUserGames(account, {
-          limit: 100,
-          offset,
-          status: 'completed',
+        // Settle the panel even when the transport ignores cancellation.
+        const stopped = new Promise<never>((_, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new Error('The completed games request timed out.')),
+            { once: true }
+          );
         });
+        const response = await Promise.race([
+          gameApi.getUserGames(account, { limit: 100, offset, status: 'completed', signal }),
+          stopped,
+        ]);
 
         if (cancelled) return;
         const { games, pagination } = response;
@@ -320,6 +332,7 @@ function AccountReplayPanel({
           setGamesError(message);
         }
       } finally {
+        clearTimeout(timer);
         if (!cancelled) {
           setIsLoadingGames(false);
           setRequestedBatch(null);
@@ -331,8 +344,10 @@ function AccountReplayPanel({
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
     };
-  }, [isCollapsed, userId, batchOffset]);
+  }, [isCollapsed, userId, batchOffset, listRetry]);
 
   // Update parent with current GameState when it changes.
   useEffect(() => {
@@ -810,6 +825,16 @@ function AccountReplayPanel({
                     hasMore={hasMore}
                     onPageChange={handlePageChange}
                   />
+                  {!hasGames && gamesError && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setListRetry((n) => n + 1)}
+                    >
+                      Retry
+                    </Button>
+                  )}
                   {nextBatch && (
                     <div className="space-y-2 text-xs text-slate-400">
                       <p>

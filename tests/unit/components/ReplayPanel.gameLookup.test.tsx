@@ -64,6 +64,88 @@ describe('completed game browser', () => {
       return result;
     }
 
+    describe('recording list deadline', () => {
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it.each(['Retry', 'reopen'])(
+        'can recover the first page on %s after a timeout',
+        async (action) => {
+          const stale = pending();
+          render(panel());
+          await act(async () => {
+            jest.advanceTimersByTime(14_999);
+          });
+          expect(screen.getByText(/Loading games/)).toBeVisible();
+          await act(async () => {
+            jest.advanceTimersByTime(1);
+          });
+          expect(screen.queryByText(/Loading games/)).toBeNull();
+          expect(screen.getByText(/timed out/i)).toBeVisible();
+          expect(list.mock.calls[0][1]?.signal?.aborted).toBe(true);
+          expect(list).toHaveBeenCalledTimes(1);
+          if (action === 'reopen') toggle();
+          await act(async () => {
+            if (action === 'reopen') toggle();
+            else fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+          });
+          expect(screen.getByText('first')).toBeVisible();
+          await act(async () => stale(rows('obsolete')));
+          expect(screen.queryByText(/obsolete|timed out/i)).toBeNull();
+          expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 0]);
+          expect(jest.getTimerCount()).toBe(0);
+        }
+      );
+
+      it('keeps the confirmed list and retries only the timed out batch', async () => {
+        list.mockResolvedValueOnce(batch(0));
+        const stale = pending();
+        list.mockResolvedValueOnce(batch(100));
+        await act(async () => {
+          render(panel());
+        });
+        await loadMore();
+        await act(async () => {
+          jest.advanceTimersByTime(15_000);
+        });
+        expect(older()).toBeEnabled();
+        expect(screen.getByText(/could not load older games/i)).toBeVisible();
+        expect(screen.getByText('g0')).toBeVisible();
+        expect(list.mock.calls[1][1]?.signal?.aborted).toBe(true);
+        await act(async () => stale(batch(100, 500)));
+        expect(screen.getByText(/100 of 150/)).toBeVisible();
+        await loadMore();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+        expect(screen.getByText('1–10 of 150')).toBeVisible();
+        expect(screen.queryByText(/could not load older games/i)).toBeNull();
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it.each(['collapse', 'unmount', 'sign out'])(
+        'releases the live read on %s',
+        async (reason) => {
+          const stale = pending();
+          const page = render(panel());
+          const signal = list.mock.calls[0][1]?.signal;
+          if (reason === 'unmount') page.unmount();
+          else if (reason === 'collapse') toggle();
+          else {
+            mockUserId = null;
+            page.rerender(panel());
+          }
+          expect(signal?.aborted).toBe(true);
+          expect(jest.getTimerCount()).toBe(0);
+          await act(async () => stale(rows('obsolete')));
+          expect(screen.queryByText('obsolete')).toBeNull();
+          expect(list).toHaveBeenCalledTimes(1);
+        }
+      );
+    });
+
     it('loads 101–150 only on request and keeps active filters even with no matches yet', async () => {
       const remaining = batch(100);
       remaining.games[49].boardType = 'square19';
@@ -82,6 +164,7 @@ describe('completed game browser', () => {
         limit: 100,
         offset: 100,
         status: 'completed',
+        signal: expect.any(AbortSignal),
       });
       expect(screen.getByText('g149')).toBeVisible();
       expect(screen.queryByText('g0')).toBeNull();
