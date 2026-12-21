@@ -9,16 +9,33 @@ import { extractErrorMessage } from '../utils/errorReporting';
 
 export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
-  const navigate = useNavigate();
   const { user } = useAuth();
+  const userId = user?.id;
+
+  // Replace the old error, room details and Spectate action on the first
+  // render for a new invitation or viewer, before request effects run.
+  return (
+    <InviteAttempt
+      key={JSON.stringify([inviteCode, userId])}
+      inviteCode={inviteCode}
+      userId={userId}
+    />
+  );
+}
+
+function InviteAttempt({
+  inviteCode,
+  userId,
+}: {
+  inviteCode: string | undefined;
+  userId: string | undefined;
+}) {
+  const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   type InviteInfo = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
   const [isJoining, setIsJoining] = useState(false);
-  const userId = user?.id;
   useEffect(() => {
-    setGameInfo(null);
-    setError(null);
     if (!inviteCode || !InviteCodeSchema.safeParse(inviteCode).success) {
       setError('Invalid invitation link.');
       return;
@@ -31,6 +48,9 @@ export default function JoinByInvitePage() {
     let cancelled = false;
     function resolveSeat(info: InviteInfo) {
       if (cancelled) return true;
+      if (info.inviteCode !== inviteCode) {
+        throw new Error('The invitation changed. Please reopen the link.');
+      }
       setGameInfo(info);
       if (info.players.some((p) => p.id === userId)) {
         navigate('/game/' + info.id, { replace: true });

@@ -1,11 +1,14 @@
-import { render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
+import '@testing-library/jest-dom';
+import { useLayoutEffect } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { Link, useLocation, MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import JoinByInvitePage from '../../src/client/pages/JoinByInvitePage';
 import { gameApi } from '../../src/client/services/api';
 
 jest.mock('../../src/client/services/api');
+let mockViewer = 'guest';
 jest.mock('../../src/client/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'guest' } }),
+  useAuth: () => ({ user: { id: mockViewer } }),
 }));
 const read = jest.mocked(gameApi.getGameByInvite);
 const submit = jest.mocked(gameApi.joinByInvite);
@@ -36,6 +39,7 @@ function show() {
   );
 }
 beforeEach(() => {
+  mockViewer = 'guest';
   read.mockReset();
   submit.mockReset();
 });
@@ -86,4 +90,125 @@ it('returns a player already waiting without another join', async () => {
   show();
   expect(await screen.findByText('Board expected')).toBeVisible();
   expect(submit).not.toHaveBeenCalled();
+});
+
+describe('invite lifecycle', () => {
+  type Lookup = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
+  function pending<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+  function Visit({ onCommit }: { onCommit: (s: string) => void }) {
+    const path = useLocation().pathname;
+    useLayoutEffect(() => {
+      onCommit(document.body.textContent ?? '');
+    }, [path, onCommit]);
+    return (
+      <>
+        <Link to="/join/ijklmnop">Another invitation</Link>
+        <Link to="/elsewhere">Leave</Link>
+        <Routes>
+          <Route path="/join/:inviteCode" element={<JoinByInvitePage />} />
+          <Route path="/game/:id" element={<Game />} />
+          <Route path="/elsewhere" element={<p>Elsewhere</p>} />
+        </Routes>
+      </>
+    );
+  }
+  function visit(onCommit = jest.fn()) {
+    return (
+      <MemoryRouter initialEntries={['/join/abcdefgh']}>
+        <Visit onCommit={onCommit} />
+      </MemoryRouter>
+    );
+  }
+
+  it.each(['lookup', 'join', 'recovery'])(
+    'ignores late %s after leaving the invite',
+    async (stage) => {
+      const lookup = pending<Lookup>();
+      const join = pending<{ id: string }>();
+      if (stage === 'lookup') read.mockReturnValueOnce(lookup.promise);
+      else {
+        read.mockResolvedValueOnce(waiting).mockReturnValueOnce(lookup.promise);
+        if (stage === 'join') submit.mockReturnValueOnce(join.promise);
+        else submit.mockRejectedValueOnce(new Error('Lost reply'));
+      }
+      await act(async () => {
+        render(visit());
+      });
+      expect(read).toHaveBeenCalledTimes(stage === 'recovery' ? 2 : 1);
+      expect(submit).toHaveBeenCalledTimes(stage === 'lookup' ? 0 : 1);
+      fireEvent.click(screen.getByText('Leave'));
+      await act(async () => {
+        if (stage === 'join') join.resolve({ id: waiting.id });
+        else lookup.resolve({ ...waiting, players: [me] });
+      });
+      expect(screen.getByText('Elsewhere')).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(stage === 'lookup' ? 0 : 1);
+    }
+  );
+
+  it('does not let the first lookup displace a second invitation', async () => {
+    const lookup = pending<Lookup>();
+    read
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValueOnce({ ...waiting, id: 'next', inviteCode: 'ijklmnop', players: [me] });
+    render(visit());
+    fireEvent.click(screen.getByText('Another invitation'));
+    await act(async () => {
+      lookup.resolve({ ...waiting, players: [me] });
+    });
+    expect(screen.getByText('Board next')).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(['invitation', 'viewer'])(
+    'never commits departed game details to the next %s',
+    async (change) => {
+      read
+        .mockResolvedValueOnce({ ...waiting, status: 'active', allowSpectators: true })
+        .mockReturnValueOnce(pending<Lookup>().promise);
+      const page = render(visit());
+      expect(await screen.findByText('Spectate')).toBeVisible();
+      const commit = jest.fn();
+      if (change === 'viewer') {
+        mockViewer = 'next';
+        page.rerender(visit(commit));
+      } else {
+        page.rerender(visit(commit));
+        commit.mockClear();
+        fireEvent.click(screen.getByText('Another invitation'));
+      }
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(commit.mock.calls[0][0]).not.toMatch(/Spectate|hex8|Cannot Join Game/);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['waiting', 'member', 'recovery'])(
+    'rejects a mismatched invitation on %s',
+    async (stage) => {
+      const other = {
+        ...waiting,
+        inviteCode: 'ijklmnop',
+        players: stage === 'waiting' ? [] : [me],
+      };
+      if (stage === 'recovery') {
+        read.mockResolvedValueOnce(waiting);
+        submit.mockRejectedValueOnce(new Error('Lost reply'));
+      }
+      read.mockResolvedValue(other);
+      await act(async () => {
+        render(visit());
+      });
+      expect(submit).toHaveBeenCalledTimes(stage === 'recovery' ? 1 : 0);
+      expect(screen.getByText('Cannot Join Game')).toBeVisible();
+      expect(screen.queryByText('Board expected')).toBeNull();
+    }
+  );
 });
