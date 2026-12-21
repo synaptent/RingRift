@@ -1,3 +1,5 @@
+import { config } from '../../src/server/config';
+import { markConnected } from '../../src/shared/stateMachines/connection';
 import { WebSocketServer } from '../../src/server/websocket/server';
 import { getMetricsService } from '../../src/server/services/MetricsService';
 import { withTimeControl } from '../helpers/TimeController';
@@ -460,6 +462,71 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     // Ensure stale choices would be cleared via interaction handler
     const interactionHandler = mockSession.getInteractionHandler();
     expect(interactionHandler.cancelAllChoicesForPlayer).toHaveBeenCalledWith(playerNumber);
+  });
+
+  it.each([
+    { transport: 'live', isRated: true },
+    { transport: 'live', isRated: false },
+    { transport: 'lobby', isRated: true },
+    { transport: 'absent', isRated: true },
+    { transport: 'stale', isRated: true },
+  ])(
+    'keeps the original multiplayer deadline on forced disconnect ($transport, rated=$isRated)',
+    async ({ transport, isRated }) => {
+      await withTimeControl(async (tc) => {
+        const state = mockSession.getGameState();
+        state.gameStatus = 'active';
+        state.isRated = isRated;
+        state.players.push({ id: 'u2', playerNumber: 2, type: 'human' });
+        mockSession.terminate = jest.fn();
+        wsServer['playerConnectionStates'].set(
+          gameId + ':u2',
+          markConnected(gameId, 'u2', 2, undefined)
+        );
+        await wsServer['handleJoinGame'](socket, gameId);
+        const timeout = config.server.wsReconnectionTimeoutMs;
+        const elapsed = transport === 'live' ? 0 : Math.floor(timeout / 2);
+        if (transport !== 'live') {
+          wsServer['handleDisconnect'](socket);
+          await tc.advanceTime(elapsed);
+        }
+        if (transport !== 'absent') wsServer['userSockets'].set(userId, socket.id);
+        if (transport === 'live' || transport === 'lobby') {
+          if (transport === 'lobby') socket.gameId = undefined;
+          socket.disconnect = jest.fn(() => wsServer['handleDisconnect'](socket));
+          wsServer['io'].sockets.sockets.set(socket.id, socket);
+        }
+        wsServer.terminateUserSessions(userId, 'Account deleted');
+        expect(mockSession.terminate).toHaveBeenCalledTimes(1);
+        await tc.advanceTime(timeout - elapsed - 1);
+        const abandon = mockSession.handleAbandonmentForDisconnectedPlayer;
+        expect(abandon).not.toHaveBeenCalled();
+        await tc.advanceTime(1);
+        expect(abandon).toHaveBeenCalledWith(playerNumber, isRated);
+        await tc.advanceTime(timeout);
+        expect(abandon).toHaveBeenCalledTimes(1);
+        expect(wsServer['pendingReconnections'].size).toBe(0);
+      });
+    }
+  );
+
+  it.each(['waiting', 'ai'])('still clears forced disconnect timers for %s games', async (mode) => {
+    await withTimeControl(async (tc) => {
+      const state = mockSession.getGameState();
+      state.gameStatus = mode === 'waiting' ? 'waiting' : 'active';
+      state.players.push({ id: 'u2', playerNumber: 2, type: mode === 'ai' ? 'ai' : 'human' });
+      mockSession.terminate = jest.fn();
+      await wsServer['handleJoinGame'](socket, gameId);
+      wsServer['userSockets'].set(userId, socket.id);
+      socket.disconnect = jest.fn(() => wsServer['handleDisconnect'](socket));
+      wsServer['io'].sockets.sockets.set(socket.id, socket);
+
+      wsServer.terminateUserSessions(userId, 'Account deleted');
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(wsServer['pendingReconnections'].size).toBe(0);
+      await tc.advanceTime(config.server.wsReconnectionTimeoutMs);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+    });
   });
 
   it('drives reconnection timeout via timers and applies abandonment semantics', async () => {

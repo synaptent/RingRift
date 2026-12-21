@@ -1844,6 +1844,7 @@ export class WebSocketServer {
     // Best-effort cleanup of any in-memory GameSession instances associated
     // with this user so that session-scoped cancellation (AI turns, decision
     // timers) runs alongside socket teardown.
+    const activeMultiplayerGames = new Set<string>();
     const terminateSessionsForUser = (socket?: AuthenticatedSocket) => {
       const gameIds = new Set<string>();
 
@@ -1869,8 +1870,14 @@ export class WebSocketServer {
         try {
           // A room or diagnostic entry can also belong to a spectator or former
           // player. Cancelling a session stops decisions and AI for every seat.
-          const { players } = session.getGameState();
+          const { players, gameStatus } = session.getGameState();
           if (!players.some((player) => player.id === userId && player.type === 'human')) continue;
+          if (
+            gameStatus === 'active' &&
+            players.some((player) => player.type === 'human' && player.id !== userId)
+          ) {
+            activeMultiplayerGames.add(gameId);
+          }
           session.terminate('session_cleanup');
         } catch (err) {
           logger.warn('Failed to terminate GameSession during WebSocket session termination', {
@@ -1920,9 +1927,11 @@ export class WebSocketServer {
     // Clean up tracking maps
     this.userSockets.delete(userId);
 
-    // Clean up any pending reconnection timeouts for this user
+    // disconnect() can synchronously start a window. Keep that deadline (or
+    // one already running in another game) while a human opponent is waiting.
+    // The normal timeout rechecks the seat and result policy under the game lock.
     for (const [key, pending] of this.pendingReconnections.entries()) {
-      if (pending.userId === userId) {
+      if (pending.userId === userId && !activeMultiplayerGames.has(pending.gameId)) {
         clearTimeout(pending.timeout);
         this.pendingReconnections.delete(key);
         logger.info('Cleared pending reconnection for terminated user', {
