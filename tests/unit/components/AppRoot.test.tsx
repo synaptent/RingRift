@@ -1,6 +1,7 @@
-import { StrictMode, type ReactNode } from 'react';
+import { StrictMode, type ReactNode, useState, useEffect } from 'react';
+import { useLocation, Link } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import AppRoot from '../../../src/client/AppRoot';
 import { reportClientError } from '../../../src/client/utils/errorReporting';
@@ -19,14 +20,28 @@ function mockGame({ children }: { children: ReactNode }) {
   return <div data-testid="game">{children}</div>;
 }
 
-function mockApp() {
-  if (mockFailure === 'page') throw new Error('Page failed');
-  return <main>Ready to play</main>;
+const mockMount = jest.fn();
+function MockApp() {
+  const { pathname } = useLocation();
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    mockMount();
+  }, []);
+  if (mockFailure === 'page' || pathname.startsWith('/broken')) throw new Error('Page failed');
+  return (
+    <>
+      <main>Ready to play</main>
+      <span>{pathname}</span>
+      <Link to="/broken">Broken page</Link>
+      <Link to="/help">Help</Link>
+      <button onClick={() => setCount(count + 1)}>Count {count}</button>
+    </>
+  );
 }
 
 jest.mock('../../../src/client/contexts/SandboxContext', () => ({ SandboxProvider: mockSandbox }));
 jest.mock('../../../src/client/contexts/GameContext', () => ({ GameProvider: mockGame }));
-jest.mock('../../../src/client/App', () => ({ __esModule: true, default: mockApp }));
+jest.mock('../../../src/client/App', () => ({ __esModule: true, default: MockApp }));
 
 function start(strict = true) {
   const app = <AppRoot queryClient={new QueryClient()} />;
@@ -41,11 +56,13 @@ function expectRecovery() {
 
 describe('application startup', () => {
   beforeEach(() => {
+    window.history.replaceState(null, '', '/');
     mockFailure = undefined;
     jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
+    window.history.replaceState(null, '', '/');
     jest.restoreAllMocks();
     jest.clearAllMocks();
   });
@@ -81,6 +98,54 @@ describe('application startup', () => {
     expectRecovery();
     expect(screen.getByTestId('game')).toContainElement(screen.getByRole('button'));
   });
+
+  it('recovers the prior page on browser Back without restarting the providers', async () => {
+    start(false);
+    const game = screen.getByTestId('game');
+    const sandbox = screen.getByTestId('sandbox');
+    fireEvent.click(screen.getByRole('link', { name: 'Broken page' }));
+    expect(await screen.findByRole('heading')).toHaveTextContent('Something went wrong');
+    expect(window.location.pathname).toBe('/broken');
+    expect(reportClientError).toHaveBeenCalledTimes(1);
+
+    window.history.back();
+    expect(await screen.findByText('Ready to play')).toBeVisible();
+    expect(window.location.pathname).toBe('/');
+    expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
+    expect(screen.getByTestId('game')).toBe(game);
+    expect(screen.getByTestId('sandbox')).toBe(sandbox);
+    expect(reportClientError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a direct crash once and handles a different broken page once', async () => {
+    window.history.replaceState(null, '', '/broken');
+    start(false);
+    expectRecovery();
+    expect(reportClientError).toHaveBeenCalledTimes(1);
+    window.history.pushState({ key: 'second' }, '', '/broken-again');
+    fireEvent.popState(window, { state: window.history.state });
+    await waitFor(() => expect(reportClientError).toHaveBeenCalledTimes(2));
+    expectRecovery();
+  });
+
+  it('retains app state across healthy navigation', async () => {
+    start(false);
+    const button = screen.getByRole('button', { name: 'Count 0' });
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('link', { name: 'Help' }));
+    expect(await screen.findByText('/help')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Count 1' })).toBe(button);
+    expect(mockMount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['provider', 'page'] as const)(
+    'offers a direct route home after a %s crash',
+    (failure) => {
+      mockFailure = failure;
+      start(false);
+      expect(screen.getByRole('link', { name: 'Go home' })).toHaveAttribute('href', '/');
+    }
+  );
 
   it('renders the normal app without recovery controls', () => {
     start();
