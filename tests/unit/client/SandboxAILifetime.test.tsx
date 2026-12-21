@@ -81,6 +81,80 @@ describe('debugger storage', () => {
     });
   });
 
+  async function readDownload(download: () => void) {
+    const OriginalURL = globalThis.URL;
+    const read = new FileReader();
+    const clicked = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      globalThis.URL = class extends OriginalURL {
+        static createObjectURL(blob: Blob) {
+          read.readAsText(blob);
+          return 'blob:debug';
+        }
+        static revokeObjectURL() {}
+      };
+      download();
+      expect(clicked).toHaveBeenCalledTimes(1);
+      await new Promise<void>((resolve, reject) => {
+        read.onload = () => resolve();
+        read.onerror = () => reject(read.error);
+      });
+      return JSON.parse(String(read.result)) as unknown;
+    } finally {
+      globalThis.URL = OriginalURL;
+    }
+  }
+
+  it('snapshot persistence keeps the latest turn available for export after a quota error', async () => {
+    await jest.isolateModulesAsync(async () => {
+      const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+      FreezeDebugger.enable();
+      const state = game().getGameState();
+      const snapshot = 'ringrift_freeze_debug_state';
+      FreezeDebugger.beforeAITurn(state, 1);
+      FreezeDebugger.afterAITurn();
+      const older = localStorage.getItem(snapshot);
+      expect(older).not.toBeNull();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      FreezeDebugger.beforeAITurn(state, 2);
+      FreezeDebugger.afterAITurn();
+      expect(localStorage.getItem(snapshot)).toBe(older);
+      expect(FreezeDebugger.getLastState()?.turnNumber).toBe(2);
+      expect(await readDownload(() => FreezeDebugger.exportState())).toMatchObject({
+        turnNumber: 2,
+      });
+      FreezeDebugger.beforeAITurn(state, 3);
+      FreezeDebugger.afterAITurn();
+      expect(FreezeDebugger.getLastState()?.turnNumber).toBe(3);
+      expect(localStorage.getItem(snapshot)).not.toBe(older);
+    });
+  });
+
+  it('snapshot persistence only recommends recovery in a new tab after a successful write', async () => {
+    jest.useFakeTimers();
+    const critical = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await jest.isolateModulesAsync(async () => {
+      const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+      FreezeDebugger.enable();
+      const state = game().getGameState();
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(denied);
+      FreezeDebugger.beforeAITurn(state, 1);
+      jest.advanceTimersByTime(5000);
+      expect(console.warn).not.toHaveBeenCalledWith(expect.stringMatching(/state has been saved/i));
+      expect(critical).not.toHaveBeenCalledWith(expect.stringMatching(/state saved|force quit/i));
+      for (const output of [console.warn, critical]) {
+        expect(output).toHaveBeenCalledWith(expect.stringMatching(/not saved.*this tab/i));
+      }
+      FreezeDebugger.beforeAITurn(state, 2);
+      jest.advanceTimersByTime(5000);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/state has been saved/i));
+      expect(critical).toHaveBeenCalledWith(expect.stringMatching(/state saved to localStorage/i));
+      FreezeDebugger.afterAITurn();
+    });
+  });
+
   it('cancels both watchdogs even if removing the preference fails', async () => {
     jest.useFakeTimers();
     await jest.isolateModulesAsync(async () => {

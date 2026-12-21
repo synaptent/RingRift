@@ -60,7 +60,7 @@ class FreezeDebuggerClass {
   private turnNumber = 0;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private criticalTimer: ReturnType<typeof setTimeout> | null = null;
-  private currentState: FreezeDebugState | null = null;
+  private unsavedState: FreezeDebugState | null = null;
   private history: FreezeDebugState[] = [];
   private db: IDBDatabase | null = null;
 
@@ -132,7 +132,7 @@ class FreezeDebuggerClass {
 
     try {
       // Capture state
-      this.currentState = {
+      const snapshot: FreezeDebugState = {
         timestamp: new Date().toISOString(),
         turnNumber: this.turnNumber,
         boardType: state.boardType,
@@ -147,10 +147,10 @@ class FreezeDebuggerClass {
       };
 
       // Save to localStorage immediately (sync, fast)
-      this.saveToLocalStorage(this.currentState);
+      this.unsavedState = this.saveToLocalStorage(snapshot) ? null : snapshot;
 
       // Add to history
-      this.history.push(this.currentState);
+      this.history.push(snapshot);
       if (this.history.length > MAX_HISTORY_SIZE) {
         this.history.shift();
       }
@@ -159,7 +159,7 @@ class FreezeDebuggerClass {
       this.saveHistoryToLocalStorage();
 
       // Save to IndexedDB (async, can include full state)
-      this.saveToIndexedDB({ ...this.currentState, rawState: state });
+      this.saveToIndexedDB({ ...snapshot, rawState: state });
 
       // Start watchdog timer
       this.startWatchdog();
@@ -187,6 +187,9 @@ class FreezeDebuggerClass {
    * Get the last captured state (call from a new tab after freeze)
    */
   getLastState(): FreezeDebugState | null {
+    // A failed write leaves the previous turn in storage. Prefer this tab's newer capture.
+    if (this.unsavedState) return this.unsavedState;
+
     try {
       const stored = localStorage.getItem(LOCALSTORAGE_KEY);
       if (stored) {
@@ -272,7 +275,7 @@ class FreezeDebuggerClass {
     localStorage.removeItem(LOCALSTORAGE_KEY);
     localStorage.removeItem(LOCALSTORAGE_HISTORY_KEY);
     this.history = [];
-    this.currentState = null;
+    this.unsavedState = null;
 
     // Clear IndexedDB
     if (this.db) {
@@ -300,16 +303,18 @@ class FreezeDebuggerClass {
 
   // Private methods
 
-  private saveToLocalStorage(state: FreezeDebugState): void {
+  private saveToLocalStorage(state: FreezeDebugState): boolean {
     try {
       // Don't include rawState in localStorage (too large)
       const { rawState: _rawState, ...stateWithoutRaw } = state as FreezeDebugState & {
         rawState?: GameState;
       };
       localStorage.setItem(LOCALSTORAGE_KEY, JSON.stringify(stateWithoutRaw));
+      return true;
     } catch (err) {
       // localStorage might be full
       console.warn('Failed to save to localStorage:', err);
+      return false;
     }
   }
 
@@ -385,12 +390,16 @@ class FreezeDebuggerClass {
   private startWatchdog(): void {
     this.clearWatchdog();
 
+    const unsavedAdvice =
+      'Snapshot not saved to localStorage. Run __FREEZE_DEBUGGER__.exportState() in this tab before closing it.';
+
     // Warning timer
     this.watchdogTimer = setTimeout(() => {
       console.warn(
         `%c⚠️ AI turn ${this.turnNumber} taking >${WATCHDOG_WARNING_MS}ms`,
         'background: #f59e0b; color: black; padding: 2px 6px; border-radius: 4px;'
       );
+      if (this.unsavedState) return console.warn(unsavedAdvice);
       console.warn('State has been saved. If browser freezes, open new tab and run:');
       console.warn('  __FREEZE_DEBUGGER__.getLastState()');
     }, WATCHDOG_WARNING_MS);
@@ -401,6 +410,7 @@ class FreezeDebuggerClass {
         `%c🔴 AI turn ${this.turnNumber} CRITICAL: >${WATCHDOG_CRITICAL_MS}ms - possible freeze!`,
         'background: #dc2626; color: white; padding: 2px 6px; border-radius: 4px;'
       );
+      if (this.unsavedState) return console.error(unsavedAdvice);
       console.error('State saved to localStorage. If browser becomes unresponsive:');
       console.error('1. Force quit browser');
       console.error('2. Reopen and navigate to same origin');
