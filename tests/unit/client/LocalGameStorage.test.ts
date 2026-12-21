@@ -57,6 +57,7 @@ function createRequest(initialResult?: unknown): AnyRequest {
         };
       },
       transaction(_stores: string[], _mode: 'readonly' | 'readwrite') {
+        let putQueued = false;
         const transaction: {
           objectStore: () => {
             add: (record: LocalGameRecord) => AnyRequest;
@@ -94,11 +95,13 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 const req = createRequest(record ? { ...record } : undefined);
                 setTimeout(() => {
                   req.onsuccess?.({ target: req });
-                  if (!record) transaction.oncomplete?.({});
+                  // A read that finds a protected game can finish without a put.
+                  if (!putQueued) transaction.oncomplete?.({});
                 }, 0);
                 return req;
               },
               put(record: LocalGameRecord) {
+                putQueued = true;
                 storeData.set(record.id, { ...record });
                 const req = createRequest();
                 setTimeout(() => {
@@ -192,11 +195,13 @@ function createRequest(initialResult?: unknown): AnyRequest {
                     }, 0);
                     return req;
                   },
-                  openCursor(range: { value: unknown }) {
+                  openCursor(range: { value: unknown } | null) {
                     const req = createRequest();
-                    const matching = [...storeData.values()].filter(
-                      (r) => r.synced === (range.value as boolean)
-                    );
+                    const records = [...storeData.values()];
+                    const matching =
+                      name === 'createdAt' && range === null
+                        ? records.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+                        : records.filter((r) => r.synced === range?.value);
 
                     setTimeout(() => {
                       let index = 0;
@@ -309,6 +314,80 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
       expect(storeData.has(result.id)).toBe(true);
     }
   );
+
+  describe('unknown sync policy', () => {
+    function seed(raw: unknown) {
+      const id = 'old';
+      storeData.set(id, {
+        id,
+        initialState: state,
+        finalState: state,
+        moves: [],
+        synced: false,
+        createdAt: '2000-01-01T00:00:00Z',
+        metadata: raw as LocalGameRecord['metadata'],
+      });
+      return id;
+    }
+
+    it.each([
+      { ...metadata, localOnly: 'true' },
+      { ...metadata, localOnly: 0 },
+      { ...metadata, skipServerSync: 1 },
+      { ...metadata, skipServerSync: 'false', syncPolicy: 'sync_when_available' },
+      { ...metadata, syncPolicy: 'local_only_v2' },
+      { ...metadata, syncPolicy: 'LOCAL_ONLY' },
+      { ...metadata, syncPolicy: null },
+      { ...metadata, syncPolicy: 42 },
+      {},
+      { source: '  ' },
+      [],
+      'invalid',
+      null,
+    ])('leaves an ambiguous recording untouched for %j', async (raw) => {
+      const id = seed(raw);
+      const queued = await getUnsyncedGames();
+      const pending = await getPendingCount();
+      const marked = await markGameSynced(id);
+      const row = storeData.get(id);
+      if (!row) throw new Error('Missing local save');
+      const synced = row.synced;
+      // Legacy clients also marked local-only saves as synced.
+      row.synced = true;
+      const removed = await cleanupSyncedGames();
+      expect({ queued, pending, marked, synced, removed, kept: storeData.has(id) }).toEqual({
+        queued: [],
+        pending: 0,
+        marked: false,
+        synced: false,
+        removed: 0,
+        kept: true,
+      });
+    });
+
+    it.each([{}, { localOnly: false, skipServerSync: false, syncPolicy: 'sync_when_available' }])(
+      'still uploads and cleans up a supported recording with %j',
+      async (fields) => {
+        const id = seed({ ...metadata, ...fields });
+        expect(await getPendingCount()).toBe(1);
+        expect(await markGameSynced(id)).toBe(true);
+        expect(await cleanupSyncedGames()).toBe(1);
+        expect(storeData.has(id)).toBe(false);
+      }
+    );
+
+    it('preserves guest review and explicit deletion for a local-only save', async () => {
+      const { listGuestGames, getGuestGame } =
+        await import('../../../src/client/services/LocalGameStorage');
+      const id = seed({ ...metadata, localOnly: true, syncPolicy: 'local_only' });
+      expect(await listGuestGames()).toEqual([expect.objectContaining({ id })]);
+      expect(await getGuestGame(id)).toEqual(storeData.get(id));
+      expect(await getUnsyncedGames()).toEqual([]);
+      expect(await markGameSynced(id)).toBe(false);
+      expect(await deleteGame(id)).toBe(true);
+      expect(storeData.has(id)).toBe(false);
+    });
+  });
 
   it('distinguishes a queue read failure from an empty list or zero count', async () => {
     const { id } = await storeGameLocally(state, state, [], metadata);

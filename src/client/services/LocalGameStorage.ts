@@ -72,11 +72,17 @@ function generateId(): string {
 // Old clients used synced=true to suppress uploads of private recordings.
 // Only a receipt for an uploadable game makes the local copy disposable.
 function allowsSync(metadata: LocalGameRecord['metadata']): boolean {
+  // IndexedDB rows are untyped at runtime. Older account saves omit the
+  // optional flags, but an unknown policy must never permit upload or deletion.
   return (
     !!metadata &&
-    metadata.localOnly !== true &&
-    metadata.skipServerSync !== true &&
-    metadata.syncPolicy !== 'local_only'
+    typeof metadata === 'object' &&
+    !Array.isArray(metadata) &&
+    typeof metadata.source === 'string' &&
+    metadata.source.trim().length > 0 &&
+    (metadata.localOnly === undefined || metadata.localOnly === false) &&
+    (metadata.skipServerSync === undefined || metadata.skipServerSync === false) &&
+    (metadata.syncPolicy === undefined || metadata.syncPolicy === 'sync_when_available')
   );
 }
 
