@@ -9,6 +9,7 @@ import type { GameState } from '../../shared/types/game';
 
 const DB_NAME = 'RingRiftGameStorage';
 const DB_VERSION = 1;
+const OPEN_TIMEOUT_MS = 5_000;
 const STORE_NAME = 'pendingGames';
 
 export interface LocalGameRecord {
@@ -41,15 +42,35 @@ function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
 
-    request.onerror = () => {
-      reject(new Error('Failed to open IndexedDB'));
-    };
+    let abandoned = false;
+    const timer = setTimeout(() => fail('Opening IndexedDB timed out'), OPEN_TIMEOUT_MS);
+
+    function fail(message: string) {
+      if (abandoned) return;
+      abandoned = true;
+      clearTimeout(timer);
+      reject(new Error(message));
+    }
+
+    request.onblocked = () => fail('Opening IndexedDB was blocked by another tab');
+    request.onerror = () => fail('Failed to open IndexedDB');
 
     request.onsuccess = () => {
+      clearTimeout(timer);
+      // The browser cannot cancel an open request. A late connection must not
+      // start a transaction for a save we already reported as unsuccessful.
+      if (abandoned) {
+        request.result.close();
+        return;
+      }
       resolve(request.result);
     };
 
     request.onupgradeneeded = (event) => {
+      if (abandoned) {
+        request.transaction?.abort();
+        return;
+      }
       const db = (event.target as IDBOpenDBRequest).result;
 
       // Create the pending games store

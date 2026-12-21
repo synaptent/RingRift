@@ -300,6 +300,101 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
     numPlayers: 2,
     playerTypes: ['human', 'ai'],
   };
+  describe('database opening', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    });
+
+    function stallOpen() {
+      const handle = { close: jest.fn(), transaction: jest.fn() };
+      const request: AnyRequest & {
+        onblocked: (() => void) | null;
+        onupgradeneeded: ((event: { target: AnyRequest }) => void) | null;
+        transaction: { abort: jest.Mock };
+      } = {
+        ...createRequest(handle),
+        onblocked: null,
+        onupgradeneeded: null,
+        transaction: { abort: jest.fn() },
+      };
+      jest.spyOn(indexedDB, 'open').mockReturnValueOnce(request as unknown as IDBOpenDBRequest);
+      return { handle, request };
+    }
+
+    it('fails a stalled save only at the deadline and closes a late handle without writing', async () => {
+      const { handle, request } = stallOpen();
+      const result = jest.fn();
+      const save = storeGameLocally(state, state, [], metadata).then(result);
+      await jest.advanceTimersByTimeAsync(4_999);
+      expect(result).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(result).toHaveBeenCalledWith({ success: false, id: '' });
+      request.onsuccess?.({ target: request });
+      await save;
+      expect(handle.close).toHaveBeenCalledTimes(1);
+      expect(handle.transaction).not.toHaveBeenCalled();
+      expect(storeData.size).toBe(0);
+    });
+
+    it('surfaces a timed out count and permits an immediate save and read', async () => {
+      stallOpen();
+      const failure = jest.fn();
+      void getPendingCount().catch(failure);
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(failure).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/timed out/i) })
+      );
+      const save = storeGameLocally(state, state, [], metadata);
+      await jest.advanceTimersByTimeAsync(10);
+      const saved = await save;
+      expect(saved.success).toBe(true);
+      const read = getUnsyncedGames();
+      await jest.advanceTimersByTimeAsync(10);
+      expect((await read).map((record) => record.id)).toEqual([saved.id]);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('returns a blocked read immediately and discards its eventual connection', async () => {
+      const { handle, request } = stallOpen();
+      const failure = jest.fn();
+      void getUnsyncedGames().catch(failure);
+      request.onblocked?.();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(failure).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/blocked/i) })
+      );
+      expect(jest.getTimerCount()).toBe(0);
+      request.onsuccess?.({ target: request });
+      expect(handle.close).toHaveBeenCalledTimes(1);
+      expect(handle.transaction).not.toHaveBeenCalled();
+    });
+
+    it('declines a late database upgrade after giving up the open request', async () => {
+      const { request } = stallOpen();
+      const failure = jest.fn();
+      void getPendingCount().catch(failure);
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(failure).toHaveBeenCalledTimes(1);
+      request.onupgradeneeded?.({ target: request });
+      expect(request.transaction.abort).toHaveBeenCalledTimes(1);
+      request.onerror?.();
+      expect(failure).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears the open deadline when the database reports a failure', async () => {
+      const { request } = stallOpen();
+      const count = getPendingCount();
+      request.onerror?.();
+      await expect(count).rejects.toThrow('Failed to open IndexedDB');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   it.each([{ localOnly: true }, { skipServerSync: true }, { syncPolicy: 'local_only' as const }])(
     'never queues or ages out the only private copy with %j',
     async (flag) => {
