@@ -298,3 +298,123 @@ def test_adapter_prior_scores_children_from_the_mover_seat(monkeypatch):
     adapter.evaluate_batch([state])
     child_calls = seen[1:]
     assert child_calls and all(vh == state.current_player for vh, _ in child_calls)
+
+
+# --- 6. a failed rebuild must not leave a half-built player (review 1220) ----------
+
+
+def _inner_select_move_target(cls):
+    from app.ai.gumbel_mcts_ai import GumbelMCTSAI
+    from app.ai.maxn_ai import BRSAI, MaxNAI
+    from app.ai.mcts_ai import MCTSAI
+
+    return {
+        NNUEGumbelAI: (GumbelMCTSAI, "_gumbel_ai"),
+        NNUEMCTSAI: (MCTSAI, "_mcts_ai"),
+        NNUEBRSAI: (BRSAI, "_brs_ai"),
+        NNUEMaxNAI: (MaxNAI, "_maxn_ai"),
+    }[cls]
+
+
+@pytest.mark.parametrize("cls", [NNUEGumbelAI, NNUEMCTSAI, NNUEBRSAI, NNUEMaxNAI])
+@pytest.mark.parametrize("failure", ["corrupt", "strict_missing"])
+def test_failed_rebuild_keeps_or_restores_working_engine(monkeypatch, tmp_path, cls, failure):
+    """A -> failing B (caught) -> A again.
+
+    On 78dae9424 ``_build`` cleared the inner engine before failing while
+    ``_init_key`` still named A, so A silently played heuristic (Gumbel) or
+    called ``None.select_move`` (MCTS, BRS, MaxN).
+    """
+    model = tmp_path / "nnue_fake.pt"
+    model.write_bytes(b"x")
+    a_state = _state(BoardType.SQUARE8, 2)
+    b_state = _state(BoardType.HEX8, 2)
+
+    def boom(board_type):
+        if failure == "corrupt":
+            raise ValueError("corrupt NNUE checkpoint")
+        raise FileNotFoundError("NNUE model not found")
+
+    def resolve(bt, n, p):
+        if bt == BoardType.HEX8 and failure == "strict_missing":
+            boom(bt)
+        return model
+
+    def scorer(path, bt, n):
+        if bt == BoardType.HEX8:
+            boom(bt)
+        return _FakeScorer(path, bt, n)
+
+    def adapter(board_type, num_players, model_path=None):
+        if board_type == BoardType.HEX8:
+            boom(board_type)
+        return _FakeAdapter()
+
+    monkeypatch.setattr(nsa, "_resolve_model_path", resolve)
+    monkeypatch.setattr(nsa, "NNUEScorer", scorer)
+    monkeypatch.setattr(nsa, "get_nnue_adapter", adapter)
+
+    base, attr = _inner_select_move_target(cls)
+    sentinel = object()
+    calls = []
+
+    def fake_select_move(self, state):
+        calls.append(state)
+        return sentinel
+
+    monkeypatch.setattr(base, "select_move", fake_select_move)
+
+    ai = cls(1, _cfg(), strict=True)
+
+    def no_heuristic():
+        raise AssertionError("silently played heuristic in strict mode")
+
+    monkeypatch.setattr(ai, "_heuristic", no_heuristic)
+
+    assert ai.select_move(a_state) is sentinel
+    assert getattr(ai, attr) is not None and not ai.using_heuristic_fallback
+
+    expected = ValueError if failure == "corrupt" else FileNotFoundError
+    with pytest.raises(expected):
+        ai.select_move(b_state)
+
+    # No half-built state: engine present, flag clean, key still A.
+    assert getattr(ai, attr) is not None
+    assert not ai.using_heuristic_fallback
+
+    calls.clear()
+    assert ai.select_move(a_state) is sentinel  # real engine, not None / heuristic
+    assert calls == [a_state]
+    assert not ai.using_heuristic_fallback
+
+
+@pytest.mark.parametrize("cls", [NNUEGumbelAI, NNUEMCTSAI, NNUEBRSAI, NNUEMaxNAI])
+def test_failed_first_build_is_retried_not_cached(monkeypatch, tmp_path, cls):
+    """A failed first build leaves the player uninitialised, so the next call retries."""
+    model = tmp_path / "nnue_fake.pt"
+    model.write_bytes(b"x")
+    fail = {"on": True}
+
+    def scorer(path, bt, n):
+        if fail["on"]:
+            raise ValueError("corrupt NNUE checkpoint")
+        return _FakeScorer(path, bt, n)
+
+    def adapter(board_type, num_players, model_path=None):
+        if fail["on"]:
+            raise ValueError("corrupt NNUE checkpoint")
+        return _FakeAdapter()
+
+    monkeypatch.setattr(nsa, "_resolve_model_path", lambda bt, n, p: model)
+    monkeypatch.setattr(nsa, "NNUEScorer", scorer)
+    monkeypatch.setattr(nsa, "get_nnue_adapter", adapter)
+    base, attr = _inner_select_move_target(cls)
+    monkeypatch.setattr(base, "select_move", lambda self, state: "ok")
+    ai = cls(1, _cfg(), strict=True)
+    state = _state(BoardType.SQUARE8, 2)
+    with pytest.raises(ValueError):
+        ai.select_move(state)
+    assert getattr(ai, attr) is None
+    fail["on"] = False
+    assert ai.select_move(state) == "ok"
+    assert getattr(ai, attr) is not None

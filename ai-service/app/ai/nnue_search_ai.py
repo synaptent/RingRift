@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from app.ai.base import BaseAI
 from app.ai.nnue_adapter import NNUEMCTSAdapter
 from app.models import AIConfig, BoardType, GameState, Move
+
+if TYPE_CHECKING:
+    from app.rules.mutable_state import MutableGameState
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +181,7 @@ class _NNUEValueAdapter(NNUEMCTSAdapter):
 
         return get_policy_size_for_board(self.board_type)
 
-    def _get_action_encoder(self):  # type: ignore[override]
+    def _get_action_encoder(self):
         if self.board_type in (BoardType.HEX8, BoardType.HEXAGONAL):
             from app.ai.canonical_move_encoding import get_encoder_for_board
 
@@ -191,11 +194,20 @@ class _NNUEValueAdapter(NNUEMCTSAdapter):
 
         return GameEngine.get_valid_moves(state, state.current_player)
 
-    def evaluate_batch(self, states, value_head=None):  # type: ignore[override]
+    def evaluate_batch(
+        self,
+        states: list[GameState],
+        value_head: int | None = None,
+    ) -> tuple[list[float], np.ndarray]:
         self.batches += 1
         return super().evaluate_batch(states, value_head)
 
-    def _derive_policies(self, states, parent_values, value_head=None):  # type: ignore[override]
+    def _derive_policies(
+        self,
+        states: list[GameState],
+        parent_values: list[float],
+        value_head: int | None = None,
+    ) -> np.ndarray:
         from app.game_engine import GameEngine
 
         cfg = self.config
@@ -234,7 +246,7 @@ class _NNUEValueAdapter(NNUEMCTSAdapter):
                 policies[row, idx] += prob  # moves sharing an index share its mass
         return policies
 
-    def get_policy_logits(self, game_state: GameState) -> dict[Move, float]:  # type: ignore[override]
+    def get_policy_logits(self, game_state: GameState) -> dict[Move, float]:
         _, policies = self.evaluate_batch([game_state])
         out: dict[Move, float] = {}
         for move in self._legal_moves(game_state):
@@ -299,7 +311,7 @@ def _make_nnue_maxn(player_number: int, config: AIConfig, scorer: NNUEScorer | N
         def _ensure_nn_initialized(self) -> bool:
             return True
 
-        def _evaluate_all_players_nn(self, state):  # type: ignore[override]
+        def _evaluate_all_players_nn(self, state: MutableGameState) -> dict[int, float] | None:
             immutable = state.to_immutable()
             n = self._num_players or len(immutable.players)
             return scorer.scores(immutable, list(range(1, n + 1)))
@@ -322,7 +334,7 @@ def _make_nnue_brs(player_number: int, config: AIConfig, scorer: NNUEScorer | No
         def _ensure_nn_initialized(self) -> bool:
             return True
 
-        def _evaluate_for_me_nn(self, state):  # type: ignore[override]
+        def _evaluate_for_me_nn(self, state: MutableGameState) -> float | None:
             immutable = state.to_immutable()
             return scorer.scores(immutable, [self.player_number])[self.player_number]
 
@@ -414,10 +426,12 @@ class _NNUESearchBase(BaseAI):
         if self._init_key == key:
             return
         board_type, num_players = key
-        self._nnue_adapter = None
-        self.using_heuristic_fallback = False
+        # Build the complete replacement first; nothing on ``self`` changes
+        # until it is whole, so a failed rebuild (corrupt checkpoint, strict
+        # missing file, ...) leaves the previous engine and its key intact.
+        fallback = False
         try:
-            self._build(board_type, num_players)
+            parts = self._build(board_type, num_players)
         except FileNotFoundError:
             if self._strict:
                 raise
@@ -427,14 +441,20 @@ class _NNUESearchBase(BaseAI):
                 board_type.value,
                 num_players,
             )
-            self.using_heuristic_fallback = True
-            self._build_fallback(board_type, num_players)
+            fallback = True
+            parts = self._build_fallback(board_type, num_players)
+        # Publish engine, adapter, flag and key together.
+        for name, value in parts.items():
+            setattr(self, name, value)
+        self.using_heuristic_fallback = fallback
         self._init_key = key
 
-    def _build(self, board_type: BoardType, num_players: int) -> None:
+    def _build(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        """Return the complete engine attributes; must not mutate ``self``."""
         raise NotImplementedError
 
-    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        """Return the heuristic-fallback attributes; must not mutate ``self``."""
         raise NotImplementedError
 
     def _heuristic(self):
@@ -502,9 +522,8 @@ class NNUEGumbelAI(_NNUESearchBase):
         super().__init__(player_number, config, board_type, num_players, model_path, strict)
         self._gumbel_ai = None
 
-    def _build(self, board_type: BoardType, num_players: int) -> None:
-        self._gumbel_ai = None
-        self._nnue_adapter = get_nnue_adapter(
+    def _build(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        adapter = get_nnue_adapter(
             board_type=board_type,
             num_players=num_players,
             model_path=self._model_path,
@@ -524,17 +543,16 @@ class NNUEGumbelAI(_NNUESearchBase):
             }
         )
         gumbel = GumbelMCTSAI(self.player_number, inner_config, board_type)
-        gumbel.neural_net = self._nnue_adapter
-        self._gumbel_ai = gumbel
+        gumbel.neural_net = adapter
 
         logger.info(
             f"NNUEGumbelAI initialized: {board_type.value} {num_players}p, "
-            f"budget={budget}, adapter={type(self._nnue_adapter).__name__}"
+            f"budget={budget}, adapter={type(adapter).__name__}"
         )
+        return {"_nnue_adapter": adapter, "_gumbel_ai": gumbel}
 
-    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
-        self._gumbel_ai = None
-        self._nnue_adapter = None
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        return {"_nnue_adapter": None, "_gumbel_ai": None}
 
     def _get_simulation_budget(self) -> int:
         """Get simulation budget based on config."""
@@ -602,9 +620,8 @@ class NNUEMCTSAI(_NNUESearchBase):
         super().__init__(player_number, config, board_type, num_players, model_path, strict)
         self._mcts_ai = None
 
-    def _build(self, board_type: BoardType, num_players: int) -> None:
-        self._mcts_ai = None
-        self._nnue_adapter = get_nnue_adapter(
+    def _build(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        adapter = get_nnue_adapter(
             board_type=board_type,
             num_players=num_players,
             model_path=self._model_path,
@@ -616,16 +633,16 @@ class NNUEMCTSAI(_NNUESearchBase):
         # adapter is installed as its evaluator below.
         inner_config = self.config.model_copy(update={"use_neural_net": False})
         mcts = MCTSAI(self.player_number, inner_config)
-        mcts.neural_net = self._nnue_adapter
-        self._mcts_ai = mcts
+        mcts.neural_net = adapter
+        return {"_nnue_adapter": adapter, "_mcts_ai": mcts}
 
-    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
         from app.ai.mcts_ai import MCTSAI
 
-        self._nnue_adapter = None
-        self._mcts_ai = MCTSAI(
+        mcts = MCTSAI(
             self.player_number, self.config.model_copy(update={"use_neural_net": False})
         )
+        return {"_nnue_adapter": None, "_mcts_ai": mcts}
 
     def select_move(self, game_state: GameState) -> Move:
         self._ensure_initialized(game_state)
@@ -661,15 +678,15 @@ class NNUEBRSAI(_NNUESearchBase):
         self._brs_ai = None
         self._scorer: NNUEScorer | None = None
 
-    def _build(self, board_type: BoardType, num_players: int) -> None:
-        self._brs_ai = None
+    def _build(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
         path = _resolve_model_path(board_type, num_players, self._model_path)
-        self._scorer = NNUEScorer(path, board_type, num_players)
-        self._brs_ai = _make_nnue_brs(self.player_number, self.config, self._scorer)
+        scorer = NNUEScorer(path, board_type, num_players)
+        engine = _make_nnue_brs(self.player_number, self.config, scorer)
+        return {"_scorer": scorer, "_brs_ai": engine}
 
-    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
-        self._scorer = None
-        self._brs_ai = _make_nnue_brs(self.player_number, self.config, None)
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        engine = _make_nnue_brs(self.player_number, self.config, None)
+        return {"_scorer": None, "_brs_ai": engine}
 
     def evaluate_position(self, game_state: GameState) -> float:
         self._ensure_initialized(game_state)
@@ -712,15 +729,15 @@ class NNUEMaxNAI(_NNUESearchBase):
         self._maxn_ai = None
         self._scorer: NNUEScorer | None = None
 
-    def _build(self, board_type: BoardType, num_players: int) -> None:
-        self._maxn_ai = None
+    def _build(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
         path = _resolve_model_path(board_type, num_players, self._model_path)
-        self._scorer = NNUEScorer(path, board_type, num_players)
-        self._maxn_ai = _make_nnue_maxn(self.player_number, self.config, self._scorer)
+        scorer = NNUEScorer(path, board_type, num_players)
+        engine = _make_nnue_maxn(self.player_number, self.config, scorer)
+        return {"_scorer": scorer, "_maxn_ai": engine}
 
-    def _build_fallback(self, board_type: BoardType, num_players: int) -> None:
-        self._scorer = None
-        self._maxn_ai = _make_nnue_maxn(self.player_number, self.config, None)
+    def _build_fallback(self, board_type: BoardType, num_players: int) -> dict[str, Any]:
+        engine = _make_nnue_maxn(self.player_number, self.config, None)
+        return {"_scorer": None, "_maxn_ai": engine}
 
     def evaluate_position(self, game_state: GameState) -> float:
         self._ensure_initialized(game_state)
