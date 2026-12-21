@@ -28,6 +28,19 @@ function lobbyDeadline(controller: AbortController) {
   };
 }
 
+// A room ID is used as a single path segment for both reads and navigation.
+function usableRoomId(id: unknown): id is string {
+  return typeof id === 'string' && id !== '.' && id !== '..' && /^[A-Za-z0-9._~-]{1,64}$/.test(id);
+}
+
+function usableRoom(game: Game | GameSummary) {
+  return (
+    usableRoomId(game?.id) &&
+    typeof game.boardType === 'string' &&
+    Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, game.boardType)
+  );
+}
+
 // A malformed list should not block its siblings. Distinguish an unreadable
 // active list from a real empty one so it cannot erase a player's resume links.
 function lobbyRows<T extends Game | GameSummary>(
@@ -39,13 +52,7 @@ function lobbyRows<T extends Game | GameSummary>(
     console.error(`Invalid ${source} lobby list`);
     return;
   }
-  const valid = rows.filter(
-    (game) =>
-      typeof game?.id === 'string' &&
-      game.id.trim().length > 0 &&
-      typeof game.boardType === 'string' &&
-      Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, game.boardType)
-  );
+  const valid = rows.filter(usableRoom);
   if (valid.length !== rows.length) {
     console.error(`Invalid rows in ${source} lobby list`);
     if (!valid.length) return;
@@ -145,8 +152,9 @@ export function useLobbyGames(userId: string) {
       setLoading(false);
     }
 
-    async function refreshSeats({ gameId }: { gameId: string }) {
-      if (closed) return;
+    async function refreshSeats(event: { gameId: string }) {
+      if (closed || !usableRoomId(event?.gameId)) return;
+      const { gameId } = event;
       // The count alone cannot identify the new host after a departure.
       pending.get(gameId)?.abort();
       const request = new AbortController();
@@ -162,7 +170,7 @@ export function useLobbyGames(userId: string) {
       }
       if (pending.get(gameId) !== request) return;
       pending.delete(gameId);
-      replace(gameId, game?.id === gameId ? game : undefined);
+      replace(gameId, game?.id === gameId && usableRoom(game) ? game : undefined);
     }
 
     actions.current = { refresh, remove: replace };
@@ -181,8 +189,12 @@ export function useLobbyGames(userId: string) {
         if (subscribed) void refresh();
         subscribed = true;
       };
-      const created = (game: Game) => replace(game.id, game);
-      const removed = ({ gameId }: { gameId: string }) => replace(gameId);
+      const created = (game: Game) => {
+        if (usableRoom(game)) replace(game.id, game);
+      };
+      const removed = (event: { gameId: string }) => {
+        if (usableRoomId(event?.gameId)) replace(event.gameId);
+      };
 
       socket.on('connect', connected);
       const stopSession = bindSocketSession(socket, (err) =>

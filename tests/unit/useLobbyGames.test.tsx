@@ -443,6 +443,7 @@ describe('useLobbyGames malformed lists', () => {
         {},
         { ...makeGame('X'), id: 5 },
         makeGame(' '),
+        makeGame('wrong/room'),
         { ...makeGame('Y'), boardType: null },
       ];
       mockAvailable.mockResolvedValueOnce(
@@ -622,6 +623,69 @@ describe('useLobbyGames live events', () => {
     expect(ids(mounted.result.current.availableGames)).toEqual(['A', 'B']);
     return mounted;
   }
+
+  describe('live room validity', () => {
+    it.each([
+      null,
+      makeGame(' '),
+      { ...makeGame('B'), id: 5 },
+      makeGame('wrong/room'),
+      { ...makeGame('B'), boardType: 'constructor' },
+      { ...makeGame('new'), boardType: 'unknown' },
+    ])(
+      'ignores a malformed creation and accepts a later valid event (case %#)',
+      async (payload) => {
+        const { result } = await loaded();
+        act(() => socket().fire('lobby:game_created', payload));
+        expect(view(result.current.availableGames)).toEqual(['A:square8', 'B:square8']);
+        act(() => socket().fire('lobby:game_created', makeGame('C', { boardType: 'hex8' })));
+        expect(view(result.current.availableGames)).toEqual(['C:hex8', 'A:square8', 'B:square8']);
+      }
+    );
+
+    it.each(['game_joined', 'game_started', 'game_cancelled'])(
+      'ignores %s without a usable room ID',
+      async (event) => {
+        const { result } = await loaded();
+        const before = result.current.availableGames;
+        for (const payload of [
+          {},
+          { gameId: 7 },
+          { gameId: '  ' },
+          { gameId: 'room?other' },
+          null,
+          undefined,
+        ]) {
+          await act(async () => socket().fire('lobby:' + event, payload));
+          expect(mockGetGame).not.toHaveBeenCalled();
+          expect(result.current.availableGames).toBe(before);
+        }
+      }
+    );
+
+    it('retires a seat after a matching lookup with an unknown board', async () => {
+      const { result } = await loaded();
+      mockGetGame.mockResolvedValueOnce({
+        ...makeGame('B'),
+        boardType: 'unknown',
+      } as unknown as Game);
+      await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
+      expect(ids(result.current.availableGames)).toEqual(['A']);
+    });
+
+    it('ignores a malformed creation without retiring a valid in-flight seat read', async () => {
+      const { result } = await loaded();
+      const pending = deferred<Game>();
+      mockGetGame.mockReturnValueOnce(pending.promise);
+      act(() => {
+        socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 });
+        socket().fire('lobby:game_created', { ...makeGame('B'), boardType: null });
+      });
+      expect(mockGetGame.mock.calls[0]?.[1]?.aborted).toBe(false);
+      await settle(pending, makeGame('B', { boardType: 'hex8' }));
+      expect(view(result.current.availableGames)).toEqual(['B:hex8', 'A:square8']);
+    });
+  });
 
   it('adds a created waiting game at the front', async () => {
     const { result } = await loaded();
