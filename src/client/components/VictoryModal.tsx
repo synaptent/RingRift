@@ -94,6 +94,8 @@ interface VictoryModalProps {
   onReview?: (() => Promise<GameReview>) | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
+  /** Present while a sandbox rematch is checking opponent availability. */
+  onCancelRematchCheck?: (() => void) | undefined;
   /** Called when user requests a rematch in backend games */
   onRequestRematch?: () => void;
   /** Called when user accepts a rematch request */
@@ -604,6 +606,7 @@ function useCountdown(deadline: number): number {
  */
 function RematchSection({
   rematchStatus,
+  onCancelRematchCheck,
   onRematch,
   onRequestRematch,
   onAcceptRematch,
@@ -611,6 +614,7 @@ function RematchSection({
 }: {
   rematchStatus?: RematchStatus | undefined;
   onRematch?: (() => void) | undefined;
+  onCancelRematchCheck?: (() => void) | undefined;
   onRequestRematch?: (() => void) | undefined;
   onAcceptRematch?: ((requestId: string) => void) | undefined;
   onDeclineRematch?: ((requestId: string) => void) | undefined;
@@ -618,12 +622,15 @@ function RematchSection({
   const deadline = Date.parse(rematchStatus?.expiresAt ?? '');
   const countdown = useCountdown(deadline);
 
-  // Local/sandbox game: simple rematch button
+  // Keep keyboard focus on the same button throughout the opponent check.
   if (onRematch && !onRequestRematch) {
     return (
-      <Button type="button" size="lg" onClick={onRematch}>
-        Play Again
-      </Button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {onCancelRematchCheck && <span role="status">Checking AI opponents…</span>}
+        <Button type="button" size="lg" onClick={onCancelRematchCheck ?? onRematch}>
+          {onCancelRematchCheck ? 'Cancel check' : 'Play Again'}
+        </Button>
+      </div>
     );
   }
 
@@ -929,6 +936,7 @@ export function VictoryModal({
   onReturnToLobby,
   onReview,
   onRematch,
+  onCancelRematchCheck,
   onRequestRematch,
   onAcceptRematch,
   onDeclineRematch,
@@ -1290,6 +1298,7 @@ export function VictoryModal({
               <RematchSection
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}
+                onCancelRematchCheck={onCancelRematchCheck}
                 onRequestRematch={onRequestRematch}
                 onAcceptRematch={onAcceptRematch}
                 onDeclineRematch={onDeclineRematch}
@@ -1320,7 +1329,14 @@ export function VictoryModal({
           >
             <div className="flex gap-3 justify-center flex-wrap">
               {onReview && (
-                <Button type="button" size="lg" onClick={() => setReview(() => onReview)}>
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={() => {
+                    onCancelRematchCheck?.();
+                    setReview(() => onReview);
+                  }}
+                >
                   Review game
                 </Button>
               )}
