@@ -478,6 +478,59 @@ describe('VictoryModal', () => {
     expect(title).toHaveClass('text-red-400');
   });
 
+  describe('viewer result', () => {
+    it.each([
+      ['user1', true, false, 'text-green-400'],
+      ['user2', false, true, 'text-red-400'],
+      ['spectator', false, false, 'text-slate-100'],
+      [undefined, false, false, 'text-slate-100'],
+    ] as const)(
+      'reflects only a seated result in the host model for %s',
+      (currentUserId, userWon, userLost, titleColorClass) => {
+        const players = createTestPlayers();
+        const model = toVictoryViewModel(
+          createGameResult(1, 'ring_elimination'),
+          players,
+          createTestGameState(players),
+          { currentUserId }
+        );
+        expect(model).toMatchObject({
+          userWon,
+          userLost,
+          titleColorClass,
+          winner: { playerNumber: 1 },
+        });
+        render(
+          <VictoryModal
+            isOpen
+            viewModel={model}
+            onClose={mockOnClose}
+            onReturnToLobby={mockOnReturnToLobby}
+          />
+        );
+        expect(screen.getByText(/Alice Wins!/)).toHaveClass(titleColorClass);
+      }
+    );
+
+    it.each([true, false])(
+      'keeps an unseated signed-in viewer neutral with raw results (sandbox %s)',
+      (isSandbox) => {
+        render(
+          <VictoryModal
+            isOpen
+            currentUserId="observer"
+            isSandbox={isSandbox}
+            players={createTestPlayers()}
+            gameResult={createGameResult(1, 'ring_elimination')}
+            onClose={mockOnClose}
+            onReturnToLobby={mockOnReturnToLobby}
+          />
+        );
+        expect(screen.getByText(/Alice Wins!/)).toHaveClass('text-slate-100');
+      }
+    );
+  });
+
   it('should close modal on Escape key', () => {
     const players = createTestPlayers();
     const gameResult = createGameResult(1, 'ring_elimination');

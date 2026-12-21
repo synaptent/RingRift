@@ -1898,11 +1898,12 @@ export function toVictoryViewModel(
       : undefined;
 
   const userWon = !!(currentUserId && winner && winner.id === currentUserId);
+  // Signed-in spectators and sandbox observers can have an account but no seat.
   const userLost = !!(
     currentUserId &&
-    gameResult.winner !== undefined &&
     winner &&
-    winner.id !== currentUserId
+    !userWon &&
+    players.some((player) => player.id === currentUserId)
   );
   const isDraw = gameResult.reason === 'draw';
 
