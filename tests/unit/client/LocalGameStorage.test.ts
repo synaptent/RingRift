@@ -20,6 +20,8 @@ type AnyRequest = {
 
 let abortNextWrite = false;
 let abortNextRead = false;
+let abortAfterFirstRow = false;
+let readStats = { bulk: 0, cursors: 0, maxBatch: 0 };
 const storeData = new Map<string, LocalGameRecord>();
 
 function createRequest(initialResult?: unknown): AnyRequest {
@@ -120,8 +122,10 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 return req;
               },
               getAll() {
+                readStats.bulk++;
                 const req = createRequest();
                 setTimeout(() => {
+                  readStats.maxBatch = Math.max(readStats.maxBatch, storeData.size);
                   req.result = [...storeData.values()];
                   req.onsuccess?.({ target: req });
                   if (abortNextRead) {
@@ -132,30 +136,37 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 return req;
               },
               openCursor() {
+                readStats.cursors++;
                 const req = createRequest();
-                const allRecords = [...storeData.values()];
-
+                const rows = storeData.values();
                 setTimeout(() => {
-                  let index = 0;
                   const advance = () => {
-                    if (index >= allRecords.length) {
+                    const next = rows.next();
+                    if (next.done) {
                       req.result = null;
                       req.onsuccess?.({ target: req });
-                      transaction.oncomplete?.({});
+                      if (abortNextRead) {
+                        abortNextRead = false;
+                        transaction.onabort?.();
+                      } else transaction.oncomplete?.({});
                       return;
                     }
-                    const record = allRecords[index];
-                    const cursor = {
+                    readStats.maxBatch = Math.max(readStats.maxBatch, 1);
+                    const record = next.value;
+                    req.result = {
                       value: record,
                       delete() {
                         storeData.delete(record.id);
                       },
                       continue() {
-                        index += 1;
+                        if (abortAfterFirstRow) {
+                          abortAfterFirstRow = false;
+                          transaction.onabort?.();
+                          return;
+                        }
                         advance();
                       },
                     };
-                    req.result = cursor;
                     req.onsuccess?.({ target: req });
                   };
 
@@ -290,6 +301,8 @@ beforeAll(async () => {
 beforeEach(() => {
   storeData.clear();
   abortNextRead = false;
+  abortAfterFirstRow = false;
+  readStats = { bulk: 0, cursors: 0, maxBatch: 0 };
 });
 
 describe('LocalGameStorage with in-memory IndexedDB stub', () => {
@@ -300,6 +313,57 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
     numPlayers: 2,
     playerTypes: ['human', 'ai'],
   };
+  describe('queue cursor', () => {
+    function seed(mixed: boolean) {
+      // Insert in primary key order, with eligible rows interleaved.
+      for (let i = 0; i < 64; i++) {
+        const id = 'row-' + String(i).padStart(2, '0');
+        const eligible = mixed && (i === 0 || i === 23 || i === 63);
+        const flags = [
+          { localOnly: true },
+          { skipServerSync: true },
+          { syncPolicy: 'local_only' as const },
+          {},
+        ];
+        storeData.set(id, {
+          id,
+          initialState: state,
+          finalState: state,
+          moves: [i],
+          createdAt: '2026-01-01T00:00:00Z',
+          metadata: eligible ? metadata : { ...metadata, ...flags[i % 4] },
+          synced: !eligible && i % 4 === 3,
+        });
+      }
+    }
+
+    it.each(['none', 'excluded', 'mixed'])(
+      'counts %s without loading the archive into an array',
+      async (kind) => {
+        if (kind !== 'none') seed(kind === 'mixed');
+        await expect(getPendingCount()).resolves.toBe(kind === 'mixed' ? 3 : 0);
+        expect(readStats).toEqual({ bulk: 0, cursors: 1, maxBatch: kind === 'none' ? 0 : 1 });
+      }
+    );
+
+    it('loads only eligible records into the result in storage order', async () => {
+      seed(true);
+      const ids = ['row-00', 'row-23', 'row-63'];
+      await expect(getUnsyncedGames()).resolves.toEqual(ids.map((id) => storeData.get(id)));
+      expect(readStats).toEqual({ bulk: 0, cursors: 1, maxBatch: 1 });
+      expect(storeData.size).toBe(64);
+    });
+
+    it('rejects partial counts and recordings on an interrupted cursor', async () => {
+      seed(true);
+      abortAfterFirstRow = true;
+      await expect(getPendingCount()).rejects.toThrow('transaction aborted');
+      abortAfterFirstRow = true;
+      await expect(getUnsyncedGames()).rejects.toThrow('transaction aborted');
+      await expect(getPendingCount()).resolves.toBe(3);
+    });
+  });
+
   describe('database opening', () => {
     beforeEach(() => {
       jest.useFakeTimers();

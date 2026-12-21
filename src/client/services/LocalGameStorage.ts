@@ -204,18 +204,30 @@ export function getGuestGame(id: string): Promise<LocalGameRecord | null> {
   });
 }
 
+// Avoid a single getAll result holding every replay on the device. The
+// boolean synced field cannot serve as an IndexedDB index key.
+function forEachPending(visit: (record: LocalGameRecord) => void): Promise<void> {
+  return withStore('readonly', (store) => {
+    const request = store.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value as LocalGameRecord;
+      if (record.synced === false && allowsSync(record.metadata)) visit(record);
+      cursor.continue();
+    };
+    return () => undefined;
+  });
+}
+
 /**
  * Get queued games. Reject on read failure so callers can distinguish an
  * inaccessible queue from a successfully verified empty queue.
  */
 export async function getUnsyncedGames(): Promise<LocalGameRecord[]> {
-  return withStore('readonly', (store) => {
-    const request = store.getAll();
-    return () =>
-      (request.result as LocalGameRecord[]).filter(
-        (record) => record.synced === false && allowsSync(record.metadata)
-      );
-  });
+  const games: LocalGameRecord[] = [];
+  await forEachPending((record) => games.push(record));
+  return games;
 }
 
 /**
@@ -260,7 +272,11 @@ export async function deleteGame(id: string): Promise<boolean> {
  * Get the count of pending (unsynced) games.
  */
 export async function getPendingCount(): Promise<number> {
-  return (await getUnsyncedGames()).length;
+  let count = 0;
+  await forEachPending(() => {
+    count++;
+  });
+  return count;
 }
 
 // IndexedDB can contain older or corrupt rows. Never infer an age from a
