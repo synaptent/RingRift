@@ -34,6 +34,7 @@ from app.ai.neural_net import (
     get_policy_size_for_board,
 )
 from app.training.checkpoint_unified import load_checkpoint
+from app.training.checkpointing import RNG_STATE_KEY
 from app.training.schedulers import create_lr_scheduler
 from app.training.train_model_factory import create_training_model
 from app.training.training_enhancements import EarlyStopping
@@ -72,6 +73,9 @@ class TrainingModelArtifacts:
     eval_feedback_handler: Any
     early_stopper: Any
     start_epoch: int
+    # Saved RNG state from the resume checkpoint, applied by the caller at the
+    # start of the first resumed epoch (None: no resume or old checkpoint).
+    resume_rng_state: dict[str, Any] | None = None
 
 
 def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.Module:
@@ -409,6 +413,14 @@ def validate_model_value_head(
                         f"value_head output mismatch{ctx}: last layer out_features={out_features} "
                         f"but training expects {expected_players} players."
                     )
+
+
+def warn_if_resume_path_missing(resume_path: str | None) -> bool:
+    """Log a WARNING when --resume names a path that does not exist (training starts at epoch 0)."""
+    if resume_path is not None and not os.path.exists(resume_path):
+        logger.warning("Resume checkpoint not found: %s; starting from epoch 0", resume_path)
+        return True
+    return False
 
 
 def prepare_training_model_artifacts(
@@ -841,17 +853,26 @@ def prepare_training_model_artifacts(
         )
 
     start_epoch = 0
+    resume_rng_state: dict[str, Any] | None = None
+    if resume_path is not None:
+        warn_if_resume_path_missing(resume_path)
     if resume_path is not None and os.path.exists(resume_path):
         model_to_load = model.module if distributed else model
+        rng_holder: dict[str, Any] = {}
         start_epoch, _ = load_checkpoint(
             resume_path,
             model_to_load,
             optimizer,
-            scheduler=epoch_scheduler,
+            scheduler=epoch_scheduler if epoch_scheduler is not None else plateau_scheduler,
             early_stopping=early_stopper,
             device=device,
+            rng_state_out=rng_holder,
         )
         start_epoch += 1
+        # Deferred: restoring now would shift the train/validation split, which
+        # draws from the global stream after this point. train.py applies it (and
+        # skips it for distributed runs) at the start of the resumed loop.
+        resume_rng_state = rng_holder.get(RNG_STATE_KEY)
         if is_main:
             logger.info("Resuming training from epoch %s", start_epoch)
 
@@ -865,6 +886,7 @@ def prepare_training_model_artifacts(
         eval_feedback_handler=eval_feedback_handler,
         early_stopper=early_stopper,
         start_epoch=start_epoch,
+        resume_rng_state=resume_rng_state,
     )
 
 

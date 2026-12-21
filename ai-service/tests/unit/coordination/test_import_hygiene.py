@@ -20,7 +20,6 @@ RATCHET_FILES = (
     "ai-service/app/distributed/event_helpers.py",
     "ai-service/app/training/background_selfplay.py",
     "ai-service/app/execution/backends.py",
-    "ai-service/scripts/archive/selfplay/run_random_selfplay.py",
     "ai-service/scripts/cli.py",
     "ai-service/scripts/p2p/managers/selfplay/job_targeting.py",
     "ai-service/scripts/p2p/mixins/status_monitoring_mixin.py",

@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Base URL
 BASE_URL="http://localhost:3000/api/auth"
@@ -26,7 +27,7 @@ USERNAME="user_$(date +%s)"
 
 REGISTER_RESPONSE=$(curl -s -X POST "$BASE_URL/register" \
   -H "Content-Type: application/json" \
-  -d "{\"email\": \"$EMAIL\", \"password\": \"$PASSWORD\", \"confirmPassword\": \"$PASSWORD\", \"username\": \"$USERNAME\"}")
+  -d "{\"email\": \"$EMAIL\", \"password\": \"$PASSWORD\", \"confirmPassword\": \"$PASSWORD\", \"username\": \"$USERNAME\"}") || true
 
 echo "Response: $REGISTER_RESPONSE"
 
@@ -40,7 +41,7 @@ fi
 echo "2. Logging in..."
 LOGIN_RESPONSE=$(curl -s -X POST "$BASE_URL/login" \
   -H "Content-Type: application/json" \
-  -d "{\"email\": \"$EMAIL\", \"password\": \"$PASSWORD\"}")
+  -d "{\"email\": \"$EMAIL\", \"password\": \"$PASSWORD\"}") || true
 
 echo "Response: $LOGIN_RESPONSE"
 
@@ -54,7 +55,7 @@ fi
 echo "3. Requesting password reset..."
 FORGOT_RESPONSE=$(curl -s -X POST "$BASE_URL/forgot-password" \
   -H "Content-Type: application/json" \
-  -d "{\"email\": \"$EMAIL\"}")
+  -d "{\"email\": \"$EMAIL\"}") || true
 
 echo "Response: $FORGOT_RESPONSE"
 

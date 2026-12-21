@@ -7,6 +7,7 @@ training event emission separate from the daemon/event-shell code in
 
 from __future__ import annotations
 
+import contextlib
 import json
 import importlib
 import logging
@@ -646,6 +647,9 @@ class TrainingProtocolMixin:
                 return job_id
 
             except sqlite3.IntegrityError:
+                # The failed INSERT leaves an implicit transaction (and the
+                # write lock) open; end it so other writers are not blocked.
+                conn.rollback()
                 # Race condition - another node started training
                 logger.warning(f"Race condition: {config_key} training started elsewhere")
                 lock.release()
@@ -655,6 +659,9 @@ class TrainingProtocolMixin:
             # Dec 29, 2025: Narrowed from bare Exception
             # Database errors (connection, corruption, etc.)
             logger.error(f"Database error starting training: {e}")
+            # Do not leave a transaction (and write lock) open.
+            with contextlib.suppress(sqlite3.Error):
+                self._get_connection().rollback()
             lock.release()
             return None
         except (AttributeError, TypeError) as e:

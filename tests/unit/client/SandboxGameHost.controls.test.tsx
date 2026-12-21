@@ -11,6 +11,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
 import type { GameResult, Position } from '../../../src/shared/types/game';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -53,14 +54,17 @@ jest.mock('../../../src/client/components/BoardView', () => {
               'data-x': x,
               'data-y': y,
               'data-testid': `cell-${x}-${y}`,
-              className: 'valid-move-cell',
+              // Mirror BoardView: only cells in the validTargets prop are marked.
+              className: (props.validTargets ?? []).some((t: any) => t.x === x && t.y === y)
+                ? 'valid-move-cell'
+                : '',
               onClick: () => props.onCellClick?.({ x, y }),
             })
           );
         }
       }
       // Add SVG overlay and valid move indicator based on props
-      const svgOverlay = props.overlays?.showMovementGrid
+      const svgOverlay = props.showMovementGrid
         ? React.createElement('svg', { key: 'svg-overlay' })
         : null;
       return React.createElement(
@@ -121,7 +125,7 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
 
 jest.mock('../../../src/client/services/ReplayService', () => ({
   __esModule: true,
-  getReplayService: () => ({ storeGame: mockStoreGame }),
+  getReplayService: () => ({ storeGame: mockStoreGame, isConfigured: () => false }),
 }));
 
 jest.mock('../../../src/client/contexts/SandboxContext', () => ({
@@ -139,16 +143,6 @@ jest.mock('../../../src/client/components/ReplayPanel', () => ({
   __esModule: true,
   ReplayPanel: () => null,
 }));
-
-jest.mock('../../../src/client/components/sandbox', () => {
-  const React = require('react');
-  return {
-    __esModule: true,
-    SandboxBoardSection: (props: any) =>
-      React.createElement('div', { 'data-testid': 'sandbox-board-section' }, props.children),
-    SandboxGameSidebar: () => React.createElement('div', { 'data-testid': 'sandbox-game-sidebar' }),
-  };
-});
 
 jest.mock('../../../src/client/components/VictoryModal', () => {
   const React = require('react');
@@ -209,6 +203,7 @@ jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
+  ...jest.requireActual('../../../src/client/components/TeachingOverlay'),
   TeachingOverlay: () => null,
 }));
 jest.mock('../../../src/client/components/AIServiceStatusBanner', () => ({
@@ -262,17 +257,6 @@ jest.mock('../../../src/client/hooks/useFirstTimePlayer', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useSandboxPersistence', () => ({
-  __esModule: true,
-  useSandboxPersistence: () => ({
-    saveStatus: 'idle',
-    pendingLocalGames: 0,
-    syncState: { status: 'idle', pendingCount: 0 },
-    handleTriggerSync: jest.fn(),
-    handleSaveGame: jest.fn().mockResolvedValue({ success: true }),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
   __esModule: true,
   useSandboxEvaluation: () => ({
@@ -280,16 +264,6 @@ jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
     evaluation: null,
     isEvaluating: false,
     toggleEvaluation: jest.fn(),
-  }),
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxScenarios', () => ({
-  __esModule: true,
-  useSandboxScenarios: () => ({
-    loadedScenario: null,
-    loadScenario: jest.fn(),
-    clearScenario: jest.fn(),
-    isLoadingScenario: false,
   }),
 }));
 
@@ -322,56 +296,6 @@ jest.mock('../../../src/client/hooks/useSandboxAITracking', () => ({
       clearAiError: jest.fn(),
       refreshLadderHealth: jest.fn(),
       copyLadderHealth: jest.fn(),
-    },
-  }),
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxDiagnostics', () => ({
-  __esModule: true,
-  useSandboxDiagnostics: () => ({
-    state: { showDiagnostics: false, lpsTrackingState: null },
-    actions: { toggleDiagnostics: jest.fn() },
-  }),
-}));
-
-jest.mock('../../../src/client/hooks/useBoardViewProps', () => ({
-  __esModule: true,
-  useBoardOverlays: () => ({
-    overlays: {
-      showMovementGrid: true,
-      showValidTargets: true,
-      showCoordinateLabels: false,
-      squareRankFromBottom: false,
-      showLineOverlays: false,
-      showTerritoryOverlays: false,
-    },
-    setShowMovementGrid: jest.fn(),
-    setShowValidTargets: jest.fn(),
-    setShowCoordinateLabels: jest.fn(),
-    setSquareRankFromBottom: jest.fn(),
-    setShowLineOverlays: jest.fn(),
-    setShowTerritoryOverlays: jest.fn(),
-    resetOverlays: jest.fn(),
-  }),
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxBoardSelection', () => ({
-  __esModule: true,
-  useSandboxBoardSelection: () => [
-    { selectedCell: null, highlightedCells: [] },
-    { setSelectedCell: jest.fn(), setHighlightedCells: jest.fn(), clearSelection: jest.fn() },
-  ],
-}));
-
-jest.mock('../../../src/client/hooks/useSandboxGameLifecycle', () => ({
-  __esModule: true,
-  useSandboxGameLifecycle: () => ({
-    actions: {
-      startLocalGame: jest.fn(),
-      startGame: jest.fn(),
-      applyQuickStartPreset: jest.fn(),
-      resetToSetup: jest.fn(),
-      rematch: jest.fn(),
     },
   }),
 }));
@@ -443,11 +367,10 @@ import {
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TODO(2026-01-20): Tests split from SandboxGameHost.test.tsx for memory isolation.
-// The original tests were skipped due to OOM issues. After splitting, tests now run
-// in separate Jest workers but need assertion updates for current component structure.
-// The component's internal rendering changed since these tests were written.
-describe.skip('SandboxGameHost - Controls, Stall Warning, Victory', () => {
+// Split from SandboxGameHost.test.tsx for memory isolation. Hooks that own the behaviour under
+// test (lifecycle, scenarios, persistence, diagnostics, board selection) run for real; only
+// network, storage and heavy UI children are mocked.
+describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
   let consoleErrorSpy: jest.SpyInstance;
   let consoleWarnSpy: jest.SpyInstance;
 
@@ -498,7 +421,11 @@ describe.skip('SandboxGameHost - Controls, Stall Warning, Victory', () => {
       sandboxEngine: engine,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     const board = screen.getByTestId('board-view');
 
@@ -545,7 +472,11 @@ describe.skip('SandboxGameHost - Controls, Stall Warning, Victory', () => {
 
     setIsMobile(true);
 
-    const { container } = render(<SandboxGameHost />);
+    const { container } = render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     expect(container.querySelector('[data-testid="mobile-game-hud"]')).not.toBeNull();
   });
@@ -583,7 +514,11 @@ describe.skip('SandboxGameHost - Controls, Stall Warning, Victory', () => {
     const writeText = jest.fn().mockResolvedValue(undefined);
     (navigator as any).clipboard = { writeText };
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     expect(screen.getByText(/Potential AI stall detected/i)).toBeInTheDocument();
 
@@ -642,7 +577,11 @@ describe.skip('SandboxGameHost - Controls, Stall Warning, Victory', () => {
       setSandboxPendingChoice,
     });
 
-    render(<SandboxGameHost />);
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(mockStoreGame).toHaveBeenCalled();

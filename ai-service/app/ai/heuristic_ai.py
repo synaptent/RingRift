@@ -1153,10 +1153,20 @@ class HeuristicAI(BaseAI):
             scores["line_connectivity"] = self._evaluate_line_connectivity(
                 game_state
             )
-            scores["vulnerability"] = self._evaluate_vulnerability(game_state)
-            scores["overtake_potential"] = self._evaluate_overtake_potential(
-                game_state
-            )
+            if self._can_fuse_vulnerability_overtake():
+                # One line-of-sight walk for both features; each value is
+                # bit-identical to the separate evaluate_* call.
+                (
+                    scores["vulnerability"],
+                    scores["overtake_potential"],
+                ) = self.tactical_evaluator.evaluate_vulnerability_and_overtake(
+                    game_state, self.player_number
+                )
+            else:
+                scores["vulnerability"] = self._evaluate_vulnerability(game_state)
+                scores["overtake_potential"] = self._evaluate_overtake_potential(
+                    game_state
+                )
             scores["territory_closure"] = self._evaluate_territory_closure(
                 game_state
             )
@@ -1644,6 +1654,30 @@ class HeuristicAI(BaseAI):
 
         return visible
 
+    def _can_fuse_vulnerability_overtake(self) -> bool:
+        """True when the fused vulnerability+overtake walk is exactly equivalent
+        to calling the two delegating methods (nothing overridden/patched)."""
+        te = self.tactical_evaluator
+        d = self.__dict__
+        td = te.__dict__
+        tt = type(te)
+        return (
+            type(self)._evaluate_vulnerability is _ORIG_HEUR_VULN
+            and type(self)._evaluate_overtake_potential is _ORIG_HEUR_OVER
+            and "_evaluate_vulnerability" not in d
+            and "_evaluate_overtake_potential" not in d
+            and tt.evaluate_vulnerability is _ORIG_TAC_VULN
+            and tt.evaluate_overtake_potential is _ORIG_TAC_OVER
+            and tt._evaluate_vulnerability is _ORIG_TAC_VULN_IMPL
+            and tt._evaluate_overtake_potential is _ORIG_TAC_OVER_IMPL
+            and tt._get_visible_stacks is _ORIG_TAC_VIS
+            and "evaluate_vulnerability" not in td
+            and "evaluate_overtake_potential" not in td
+            and "_evaluate_vulnerability" not in td
+            and "_evaluate_overtake_potential" not in td
+            and "_get_visible_stacks" not in td
+        )
+
     def _evaluate_vulnerability(self, game_state: GameState) -> float:
         """Evaluate vulnerability of our stacks to overtaking captures.
 
@@ -1973,3 +2007,14 @@ class HeuristicAI(BaseAI):
         return self.endgame_evaluator.evaluate_recovery_potential(
             game_state, self.player_number
         )
+
+
+# Originals captured at import time; _can_fuse_vulnerability_overtake falls back
+# to the separate calls if any of these is overridden or monkeypatched.
+_ORIG_HEUR_VULN = HeuristicAI._evaluate_vulnerability
+_ORIG_HEUR_OVER = HeuristicAI._evaluate_overtake_potential
+_ORIG_TAC_VULN = TacticalEvaluator.evaluate_vulnerability
+_ORIG_TAC_OVER = TacticalEvaluator.evaluate_overtake_potential
+_ORIG_TAC_VULN_IMPL = TacticalEvaluator._evaluate_vulnerability
+_ORIG_TAC_OVER_IMPL = TacticalEvaluator._evaluate_overtake_potential
+_ORIG_TAC_VIS = TacticalEvaluator._get_visible_stacks

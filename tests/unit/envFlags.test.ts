@@ -1,3 +1,6 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import {
   readEnv,
   flagEnabled,
@@ -109,89 +112,94 @@ describe('envFlags helpers', () => {
   // environment-related behaviour covered in a single place.
   //
 
-  // TODO-ENV-ISOLATION: These tests cannot properly test NODE_ENV behavior in Jest
-  // because Jest always runs with NODE_ENV=test and the config module caches
-  // environment values at load time. jest.resetModules() cannot change NODE_ENV
-  // after the test process starts.
-  //
-  // WORKAROUND OPTIONS:
-  // 1. Move to integration tests that spawn child processes with explicit NODE_ENV
-  // 2. Use a test script like: NODE_ENV=production npx ts-node scripts/test-jwt-config.ts
-  // 3. Test via Docker container with different NODE_ENV settings
-  //
-  // STATUS: These tests are validated manually during deployment and remain
-  // skipped in CI until a proper integration test harness is implemented.
-  // SKIP-REASON: env-isolation - Jest cannot modify NODE_ENV mid-test; requires process spawn harness
-  it.skip('allows placeholder JWT secrets in development', async () => {
-    process.env = {
-      ...process.env,
-      NODE_ENV: 'development',
-      JWT_SECRET: 'your-super-secret-jwt-key-change-this-in-production',
-      JWT_REFRESH_SECRET: 'your-super-secret-refresh-key-change-this-in-production',
-    } as any;
+  // The config module treats any process with JEST_WORKER_ID set as NODE_ENV=test
+  // (see getEffectiveNodeEnv), so these tests remove JEST_WORKER_ID for the fresh
+  // import. dotenv is stubbed so a local .env file cannot supply secrets, and
+  // RINGRIFT_DEV_SECRET_DIR points at a scratch dir so no file lands in ~/.ringrift.
+  const STRONG_ACCESS = 'strong-access-secret-0123456789-abcdef';
+  const STRONG_REFRESH = 'strong-refresh-secret-0123456789-abcdef';
 
-    jest.resetModules();
-    const { config } = await import('../../src/server/config');
-
-    expect(config.nodeEnv).toBe('development');
-    expect(config.auth.jwtSecret).toBe('your-super-secret-jwt-key-change-this-in-production');
-    expect(config.auth.jwtRefreshSecret).toBe(
-      'your-super-secret-refresh-key-change-this-in-production'
-    );
-  });
-
-  // SKIP-REASON: env-isolation - Jest cannot modify NODE_ENV mid-test; requires process spawn harness
-  it.skip('accepts strong non-placeholder JWT secrets in production', async () => {
-    process.env = {
-      ...process.env,
-      NODE_ENV: 'production',
-      DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
-      REDIS_URL: 'redis://localhost:6379',
-      JWT_SECRET: 'strong-access-secret-123',
-      JWT_REFRESH_SECRET: 'strong-refresh-secret-123',
-    } as any;
-
-    jest.resetModules();
-    const { config } = await import('../../src/server/config');
-
-    expect(config.nodeEnv).toBe('production');
-    expect(config.auth.jwtSecret).toBe('strong-access-secret-123');
-    expect(config.auth.jwtRefreshSecret).toBe('strong-refresh-secret-123');
-  });
-
-  // SKIP-REASON: env-isolation - Jest cannot modify NODE_ENV mid-test; requires process spawn harness
-  it.skip('rejects missing JWT secrets in production', async () => {
-    process.env = {
-      ...process.env,
-      NODE_ENV: 'production',
-      DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
-      REDIS_URL: 'redis://localhost:6379',
-    } as any;
-
+  async function loadConfigAs(env: Record<string, string | undefined>) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-jwt-cfg-'));
+    process.env = { ...originalEnv, RINGRIFT_DEV_SECRET_DIR: scratch } as any;
+    delete (process.env as any).JEST_WORKER_ID;
     delete (process.env as any).JWT_SECRET;
     delete (process.env as any).JWT_REFRESH_SECRET;
-
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete (process.env as any)[k];
+      else (process.env as any)[k] = v;
+    }
     jest.resetModules();
-    await expect(import('../../src/server/config')).rejects.toThrow(
-      /Invalid JWT configuration for NODE_ENV=production/
+    jest.doMock('dotenv', () => ({ __esModule: true, default: { config: jest.fn() } }));
+    try {
+      return await import('../../src/server/config');
+    } finally {
+      jest.dontMock('dotenv');
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  const PROD_BASE = {
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
+    REDIS_URL: 'redis://localhost:6379',
+    AI_SERVICE_URL: 'http://ai-service:8001',
+  };
+
+  it('replaces placeholder JWT secrets with private ones in development', async () => {
+    const placeholderAccess = 'your-super-secret-jwt-key-change-this-in-production';
+    const placeholderRefresh = 'your-super-secret-refresh-key-change-this-in-production';
+    const { config } = await loadConfigAs({
+      NODE_ENV: 'development',
+      JWT_SECRET: placeholderAccess,
+      JWT_REFRESH_SECRET: placeholderRefresh,
+    });
+
+    // Development does not throw on placeholders; it swaps in a random key.
+    expect(config.nodeEnv).toBe('development');
+    expect(config.auth.jwtSecret).not.toBe(placeholderAccess);
+    expect(config.auth.jwtRefreshSecret).not.toBe(placeholderRefresh);
+    expect(config.auth.jwtSecret!.length).toBeGreaterThanOrEqual(32);
+    expect(config.auth.jwtRefreshSecret!.length).toBeGreaterThanOrEqual(32);
+  });
+
+  it('accepts strong non-placeholder JWT secrets in production', async () => {
+    const { config } = await loadConfigAs({
+      ...PROD_BASE,
+      JWT_SECRET: STRONG_ACCESS,
+      JWT_REFRESH_SECRET: STRONG_REFRESH,
+    });
+
+    expect(config.nodeEnv).toBe('production');
+    expect(config.auth.jwtSecret).toBe(STRONG_ACCESS);
+    expect(config.auth.jwtRefreshSecret).toBe(STRONG_REFRESH);
+  });
+
+  it('rejects missing JWT secrets in production', async () => {
+    await expect(loadConfigAs({ ...PROD_BASE })).rejects.toThrow(
+      /Invalid JWT configuration for NODE_ENV=production: JWT secrets must be non-empty/
     );
   });
 
-  // SKIP-REASON: env-isolation - Jest cannot modify NODE_ENV mid-test; requires process spawn harness
-  it.skip('rejects placeholder JWT secrets in production', async () => {
-    process.env = {
-      ...process.env,
-      NODE_ENV: 'production',
-      DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
-      REDIS_URL: 'redis://localhost:6379',
-      JWT_SECRET: 'change-this-secret',
-      JWT_REFRESH_SECRET: 'change-this-refresh-secret',
-    } as any;
+  it('rejects placeholder JWT secrets in production', async () => {
+    await expect(
+      loadConfigAs({
+        ...PROD_BASE,
+        // Both are 32+ characters, so only the placeholder check can reject them.
+        JWT_SECRET: 'your-super-secret-jwt-key-change-this-in-production',
+        JWT_REFRESH_SECRET: 'your-super-secret-refresh-key-change-this-in-production',
+      })
+    ).rejects.toThrow(/JWT secrets must not use placeholder values/);
+  });
 
-    jest.resetModules();
-    await expect(import('../../src/server/config')).rejects.toThrow(
-      /Invalid JWT configuration for NODE_ENV=production/
-    );
+  it('rejects too-short JWT secrets in production', async () => {
+    await expect(
+      loadConfigAs({
+        ...PROD_BASE,
+        JWT_SECRET: 'strong-access-secret-123',
+        JWT_REFRESH_SECRET: 'strong-refresh-secret-123',
+      })
+    ).rejects.toThrow(/JWT_SECRET must be at least 32 characters/);
   });
 
   it('defaults app topology to "single" when unset', async () => {

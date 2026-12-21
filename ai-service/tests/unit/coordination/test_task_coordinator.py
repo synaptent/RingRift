@@ -1511,6 +1511,32 @@ class TestTaskHeartbeatMonitor:
         monitor.stop()
         assert monitor._running is False
 
+    def test_stop_returns_promptly_with_long_interval(self, registry):
+        """stop() must not wait out check_interval, and the thread must exit."""
+        monitor = TaskHeartbeatMonitor(
+            registry=registry,
+            timeout_seconds=300,
+            check_interval_seconds=60,
+        )
+        # Signal when the loop enters its wait, so no timing guess is needed.
+        in_wait = threading.Event()
+        real_wait = monitor._stop_event.wait
+
+        def _signalling_wait(timeout=None):
+            in_wait.set()
+            return real_wait(timeout)
+
+        monitor._stop_event.wait = _signalling_wait
+        monitor.start()
+        assert in_wait.wait(timeout=5.0), "loop never reached its wait"
+
+        t0 = time.monotonic()
+        monitor.stop()
+        elapsed = time.monotonic() - t0
+
+        assert elapsed < 1.0
+        assert not monitor._thread.is_alive()
+
 
 # ============================================
 # Integration tests

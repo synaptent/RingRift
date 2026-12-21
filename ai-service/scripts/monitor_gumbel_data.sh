@@ -2,6 +2,7 @@
 # Monitor Gumbel data accumulation across Lambda cluster
 # Usage: ./scripts/monitor_gumbel_data.sh [config]
 # Example: ./scripts/monitor_gumbel_data.sh square8_4p
+set -euo pipefail
 
 CONFIG="${1:-square8_4p}"
 NODES="lambda-gh200-1 lambda-gh200-2 lambda-gh200-3 lambda-gh200-5 lambda-gh200-8 lambda-gh200-training"
