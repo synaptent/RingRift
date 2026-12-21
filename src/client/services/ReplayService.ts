@@ -42,6 +42,26 @@ import {
   type SerializedBoardState,
 } from '../../shared/engine/contracts/serialization';
 
+// Allow a full recording to transfer without blocking the sync queue indefinitely.
+const REPLAY_TIMEOUT_MS = 30_000;
+
+async function withReplayDeadline<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Replay request timed out.'));
+      controller.abort();
+    }, REPLAY_TIMEOUT_MS);
+  });
+  try {
+    // Include the body read. Some transports do not settle promptly on abort.
+    return await Promise.race([send(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Sandbox and IndexedDB states are TS order. FastAPI expects the top ring last. */
 function toArchiveState(state: GameState) {
   // Older queued records can already have string keys rather than Map instances.
@@ -284,43 +304,57 @@ export class ReplayService {
       // Return a failed response when not configured (production without AI service URL)
       return { success: false, message: 'ReplayService is not configured' };
     }
-    const response = await fetch(`${this.baseUrl}/games`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      // Keep the complete seat and timing fields. The smaller engine contract
-      // projection drops these. History snapshots are redundant with moves.
-      body: JSON.stringify(
-        {
-          ...request,
-          initialState: toArchiveState(request.initialState),
-          finalState: toArchiveState(request.finalState),
+    const gameId = request.gameId;
+    const moveCount = request.moves.length;
+    const invalidReceipt = 'Replay acknowledgement did not confirm this recording.';
+    const result = await withReplayDeadline<StoreGameResponse>(async (signal) => {
+      const response = await fetch(`${this.baseUrl}/games`, {
+        signal,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
         },
-        (_key, value) => {
-          if (value instanceof Map) return Object.fromEntries(value);
-          if (value instanceof Set) return Array.from(value);
-          return value;
-        }
-      ),
+        // Keep the complete seat and timing fields. The smaller engine contract
+        // projection drops these. History snapshots are redundant with moves.
+        body: JSON.stringify(
+          {
+            ...request,
+            initialState: toArchiveState(request.initialState),
+            finalState: toArchiveState(request.finalState),
+          },
+          (_key, value) => {
+            if (value instanceof Map) return Object.fromEntries(value);
+            if (value instanceof Set) return Array.from(value);
+            return value;
+          }
+        ),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Failed to store game: ${response.status} ${response.statusText}`);
+      }
+
+      try {
+        return await response.json();
+      } catch {
+        throw new Error(invalidReceipt);
+      }
     });
-
-    if (!response.ok) {
-      throw new Error(`Failed to store game: ${response.status} ${response.statusText}`);
-    }
-
-    const result: StoreGameResponse = await response.json();
     // Sync deletes its local copy on success. An old ID-only duplicate
     // response, a different game or an incomplete move count cannot authorize it.
     if (
-      result.success &&
-      (result.success !== true ||
-        !result.gameId ||
-        (request.gameId && result.gameId !== request.gameId) ||
-        result.totalMoves !== request.moves.length ||
-        (result.deduplicated && result.matchedContent !== true))
+      !result ||
+      typeof result !== 'object' ||
+      Array.isArray(result) ||
+      typeof result.success !== 'boolean' ||
+      (result.success &&
+        (typeof result.gameId !== 'string' ||
+          !result.gameId.trim() ||
+          (gameId && result.gameId !== gameId) ||
+          result.totalMoves !== moveCount ||
+          (result.deduplicated && result.matchedContent !== true)))
     )
-      throw new Error('Replay acknowledgement did not confirm this recording.');
+      throw new Error(invalidReceipt);
     return result;
   }
 

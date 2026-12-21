@@ -18,6 +18,99 @@ describe('sandbox recording identity and storage', () => {
     globalThis.fetch = originalFetch;
   });
 
+  describe('stalled uploads and replay receipts', () => {
+    const service = new ReplayService('http://127.0.0.1:8001');
+    const request = () => {
+      const state = newGame().getGameState();
+      return { gameId: state.id, initialState: state, finalState: state, moves: [] };
+    };
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['headers', 'body'])(
+      'stops waiting for stalled %s on the same deadline',
+      async (phase) => {
+        const stalled = new Promise<never>(() => {});
+        const json = jest.fn().mockReturnValue(stalled);
+        const send = jest
+          .fn()
+          .mockImplementation(() =>
+            phase === 'headers'
+              ? stalled
+              : new Promise((resolve) => setTimeout(() => resolve({ ok: true, json }), 12_000))
+          );
+        globalThis.fetch = send;
+        const failed = jest.fn();
+        const done = service.storeGame(request()).catch(failed);
+        await jest.advanceTimersByTimeAsync(29_999);
+        expect(failed).not.toHaveBeenCalled();
+        expect(json).toHaveBeenCalledTimes(phase === 'headers' ? 0 : 1);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringMatching(/timed out/i) })
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][1].signal.aborted).toBe(true);
+        await done;
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it.each([null, 'ok', [], {}, { success: 0 }])(
+      'rejects a malformed receipt %j',
+      async (payload) => {
+        globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => payload });
+        await expect(service.storeGame(request())).rejects.toThrow(/acknowledgement/i);
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it('reports invalid JSON as a missing acknowledgement', async () => {
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: jest.fn().mockRejectedValue(new SyntaxError('invalid JSON')),
+      });
+      await expect(service.storeGame(request())).rejects.toThrow(/acknowledgement/i);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('matches the recording as sent even if the caller reuses its request object', async () => {
+      const recording = request();
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, gameId: 'another-game', totalMoves: 0 }),
+      });
+      const result = service.storeGame(recording);
+      recording.gameId = 'another-game';
+      await expect(result).rejects.toThrow(/acknowledgement/i);
+    });
+
+    it('clears the deadline for a matching deduplicated receipt and explicit failure', async () => {
+      const recording = request();
+      const success = {
+        success: true,
+        gameId: recording.gameId,
+        totalMoves: 0,
+        deduplicated: true,
+        matchedContent: true,
+      };
+      const failure = { success: false, message: 'not saved' };
+      globalThis.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => success })
+        .mockResolvedValueOnce({ ok: true, json: async () => failure })
+        .mockResolvedValueOnce({ ok: false, status: 409, statusText: 'Conflict' });
+      await expect(service.storeGame(recording)).resolves.toEqual(success);
+      await expect(service.storeGame(recording)).resolves.toEqual(failure);
+      await expect(service.storeGame(recording)).rejects.toThrow(/409 Conflict/);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   it('keeps one stable identity per game and never reuses it for the rematch', () => {
     const game = newGame();
     const first = game.getGameState().id;
