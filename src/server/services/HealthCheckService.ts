@@ -211,29 +211,23 @@ async function checkAIService(timeoutMs: number): Promise<DependencyCheckResult>
 
     // Use a simple health check endpoint on the AI service
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
     try {
-      const response = await fetch(`${aiServiceUrl}/health`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
+      const response = await withTimeout(
+        fetch(`${aiServiceUrl}/health`, { method: 'GET', signal: controller.signal }),
+        timeoutMs,
+        'AI service'
+      );
       const latency = Date.now() - start;
-
-      if (response.ok) {
-        return { status: 'healthy', latency };
-      } else {
-        return {
-          status: 'degraded',
-          latency,
-          error: `AI service returned status ${response.status}`,
-        };
-      }
-    } catch (fetchError) {
-      clearTimeout(timeoutId);
-      throw fetchError;
+      if (response.ok) return { status: 'healthy', latency };
+      return {
+        status: 'degraded',
+        latency,
+        error: `AI service returned status ${response.status}`,
+      };
+    } finally {
+      // We need only the status. Release any unread body, and cancel the
+      // transport on timeout without depending on it to reject promptly.
+      controller.abort();
     }
   } catch (error) {
     const latency = Date.now() - start;
