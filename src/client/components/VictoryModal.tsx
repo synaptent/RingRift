@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
 import {
   toVictoryViewModel,
@@ -24,6 +24,7 @@ import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry'
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import type { GameReview } from '../services/gameReview';
+import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -579,26 +580,20 @@ function SandboxMatchSummary({
 /**
  * Hook to calculate countdown time remaining
  */
-function useCountdown(expiresAt?: string): number {
-  const [remaining, setRemaining] = useState(() => {
-    if (!expiresAt) return 0;
-    return Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
-  });
+function useCountdown(deadline: number): number {
+  const [tick, refresh] = useReducer((value: number) => value + 1, 0);
+  const seconds = msToDisplaySeconds(deadline - Date.now()) ?? 0;
 
   useEffect(() => {
-    if (!expiresAt) return;
+    if (!seconds) return;
+    // Align updates with the offer deadline, including a partial last second.
+    const nextChange = deadline - (seconds - 1) * 1000;
+    // A tick also reschedules an early callback that did not change the displayed second.
+    const timer = setTimeout(refresh, Math.max(0, nextChange - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline, seconds, tick]);
 
-    const update = () => {
-      const ms = new Date(expiresAt).getTime() - Date.now();
-      setRemaining(Math.max(0, Math.floor(ms / 1000)));
-    };
-
-    update();
-    const interval = setInterval(update, 1000);
-    return () => clearInterval(interval);
-  }, [expiresAt]);
-
-  return remaining;
+  return seconds;
 }
 
 /**
@@ -617,7 +612,8 @@ function RematchSection({
   onAcceptRematch?: ((requestId: string) => void) | undefined;
   onDeclineRematch?: ((requestId: string) => void) | undefined;
 }) {
-  const countdown = useCountdown(rematchStatus?.expiresAt);
+  const deadline = Date.parse(rematchStatus?.expiresAt ?? '');
+  const countdown = useCountdown(deadline);
 
   // Local/sandbox game: simple rematch button
   if (onRematch && !onRequestRematch) {
@@ -679,14 +675,22 @@ function RematchSection({
           </p>
         </div>
         <div className="flex gap-3">
-          <Button type="button" size="lg" onClick={() => onAcceptRematch?.(requestId)}>
+          <Button
+            type="button"
+            size="lg"
+            onClick={() => {
+              if (Date.now() < deadline) onAcceptRematch?.(requestId);
+            }}
+          >
             Accept
           </Button>
           <Button
             type="button"
             size="lg"
             variant="danger"
-            onClick={() => onDeclineRematch?.(requestId)}
+            onClick={() => {
+              if (Date.now() < deadline) onDeclineRematch?.(requestId);
+            }}
           >
             Decline
           </Button>

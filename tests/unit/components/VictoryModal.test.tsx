@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
@@ -776,6 +776,104 @@ describe('VictoryModal – draw result', () => {
     expect(screen.getByText('🤝 Draw!')).toBeInTheDocument();
     expect(screen.getByText(/ended in a stalemate/i)).toBeInTheDocument();
   });
+});
+
+describe('VictoryModal rematch deadline', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  const respond = jest.fn();
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(now);
+    respond.mockClear();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function offer(expiresAt: string, isRequester = false) {
+    const players = createPlayers();
+    return (
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={createGameState(players)}
+        gameResult={createGameResult(1, 'ring_elimination')}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        onRequestRematch={jest.fn()}
+        onAcceptRematch={respond}
+        onDeclineRematch={respond}
+        rematchStatus={{
+          status: 'pending',
+          isPending: true,
+          isRequester,
+          requestId: 'offer',
+          expiresAt,
+        }}
+      />
+    );
+  }
+
+  it.each([1, 999])('keeps the offer usable for the last %i ms only', (ms) => {
+    render(offer(at(ms)));
+    expect(screen.getByText('1s remaining')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    expect(respond).toHaveBeenCalledWith('offer');
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+    expect(screen.getByText('Rematch offer expired')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Accept|Decline)$/ })).toBeNull();
+  });
+
+  it.each(['not-a-date', '', at(0), at(-1)])('hides controls for deadline %s', (date) => {
+    render(offer(date));
+    expect(screen.getByText('Rematch offer expired')).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Accept|Decline)$/ })).toBeNull();
+  });
+
+  it('updates the requester at second boundaries and forgets a removed deadline', () => {
+    const view = render(offer(at(1500), true));
+    expect(screen.getByText('2s remaining')).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(500);
+    });
+    expect(screen.getByText('1s remaining')).toBeInTheDocument();
+    view.rerender(offer(''));
+    expect(screen.getByText('Rematch offer expired')).toBeInTheDocument();
+  });
+
+  it('uses the replacement deadline on its first render and clears the timer on unmount', () => {
+    const renders: string[] = [];
+    const panel = (ms: number) => (
+      <React.Profiler
+        id="rematch"
+        onRender={() => {
+          renders.push(document.body.textContent ?? '');
+        }}
+      >
+        {offer(at(ms))}
+      </React.Profiler>
+    );
+    const view = render(panel(-1));
+    renders.length = 0;
+    view.rerender(panel(3000));
+    expect(renders[0]).toContain('3s remaining');
+    view.unmount();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it.each(['Accept', 'Decline'])(
+    'checks the wall clock on a late %s before a timer tick',
+    (label) => {
+      render(offer(at(3000)));
+      jest.setSystemTime(now + 3000);
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(respond).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('VictoryModal – rematch states', () => {
