@@ -1,6 +1,95 @@
 import { act, cleanup, fireEvent, renderHook } from '@testing-library/react';
 import { SoundProvider, useSound } from '../../src/client/contexts/SoundContext';
 
+describe('independent sound preferences across tabs', () => {
+  const key = 'ringrift-sound-preferences';
+  const initial = { muted: false, volume: 0.5, turnStartSound: true };
+  const mount = () => renderHook(useSound, { wrapper: SoundProvider });
+  const saved = () => JSON.parse(localStorage.getItem(key) ?? 'null');
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    localStorage.removeItem(key);
+  });
+
+  it.each([null, JSON.stringify(initial)])(
+    'does not rewrite untouched settings on mount (%s)',
+    (raw) => {
+      if (raw) localStorage.setItem(key, raw);
+      const write = jest.spyOn(Storage.prototype, 'setItem');
+      mount();
+      expect(write).not.toHaveBeenCalledWith(key, expect.anything());
+    }
+  );
+
+  it('keeps mute and turn alerts set in another tab when saving volume', () => {
+    const first = mount();
+    const second = mount();
+    act(() => {
+      first.result.current.toggleMute();
+      first.result.current.setPreference('turnStartSound', false);
+      second.result.current.setVolume(0.3);
+    });
+    expect(saved()).toEqual({ muted: true, volume: 0.3, turnStartSound: false });
+    expect(second.result.current).toMatchObject({ ...initial, volume: 0.3 });
+    expect(first.result.current.volume).toBe(0.5);
+  });
+
+  it('retains a newer volume when toggling mute twice in one event', () => {
+    const { result } = mount();
+    localStorage.setItem(key, JSON.stringify({ ...initial, volume: 0.7 }));
+    act(() => {
+      result.current.toggleMute();
+      result.current.toggleMute();
+    });
+    expect(result.current.muted).toBe(false);
+    expect(saved()).toEqual({ ...initial, volume: 0.7 });
+  });
+
+  it('writes turn alert changes even when unmounted in the same event', () => {
+    const { result, unmount } = mount();
+    act(() => {
+      result.current.setPreference('turnStartSound', false);
+      unmount();
+    });
+    expect(saved()).toEqual({ ...initial, turnStartSound: false });
+  });
+
+  it('ignores invalid settings without overwriting newer values', () => {
+    const { result } = mount();
+    localStorage.setItem(key, JSON.stringify({ ...initial, volume: 0.7 }));
+    act(() => result.current.setPreference('volume', NaN));
+    expect(result.current.volume).toBe(0.5);
+    expect(saved()).toEqual({ ...initial, volume: 0.7 });
+  });
+
+  it('uses local values to recover a corrupt record on a deliberate edit', () => {
+    const { result } = mount();
+    act(() => result.current.setVolume(0.25));
+    localStorage.setItem(key, '{');
+    act(() => result.current.setPreference('turnStartSound', false));
+    expect(saved()).toEqual({ ...initial, volume: 0.25, turnStartSound: false });
+  });
+
+  it.each(['getItem', 'setItem'] as const)(
+    'still responds locally when %s is unavailable',
+    (method) => {
+      localStorage.setItem(key, JSON.stringify({ ...initial, volume: 0.7 }));
+      const failure = jest.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new Error('unavailable');
+      });
+      const { result } = mount();
+      act(() => {
+        result.current.toggleMute();
+        result.current.setVolume(0.4);
+      });
+      expect(result.current).toMatchObject({ muted: true, volume: 0.4 });
+      failure.mockRestore();
+      expect(saved()).toEqual({ ...initial, volume: 0.7 });
+    }
+  );
+});
+
 describe('sound playback lifecycle', () => {
   const original = Object.getOwnPropertyDescriptor(window, 'AudioContext');
   const tones = [

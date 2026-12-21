@@ -92,6 +92,15 @@ function normalizePreferences(input: unknown, fallback = DEFAULT_PREFERENCES): S
   };
 }
 
+function parsePreferences(raw: string | null, fallback = DEFAULT_PREFERENCES): SoundPreferences {
+  if (!raw) return fallback;
+  try {
+    return normalizePreferences(JSON.parse(raw), fallback);
+  } catch {
+    return fallback;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Audio Generation (Procedural sounds - no external files needed)
 // ---------------------------------------------------------------------------
@@ -349,13 +358,12 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
   const [preferences, setPreferences] = useState<SoundPreferences>(() => {
     if (typeof window === 'undefined') return DEFAULT_PREFERENCES;
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) return normalizePreferences(JSON.parse(stored));
+      return parsePreferences(localStorage.getItem(STORAGE_KEY));
     } catch {
-      // Ignore parse errors
+      return DEFAULT_PREFERENCES;
     }
-    return DEFAULT_PREFERENCES;
   });
+  const localPreferences = useRef(preferences);
 
   const volume = useRef(0);
   const pending = useRef(new Set<number>());
@@ -411,15 +419,17 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
     };
   }, [cancelTones]);
 
-  // Persist preferences
+  // Repair malformed legacy settings without saving a stale render snapshot.
   useEffect(() => {
-    if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw === null) return;
+      const normalized = JSON.stringify(parsePreferences(raw));
+      if (normalized !== raw) localStorage.setItem(STORAGE_KEY, normalized);
     } catch {
-      // Ignore storage errors
+      // Storage is optional.
     }
-  }, [preferences]);
+  }, []);
 
   const playSound = useCallback((effect: SoundEffect) => {
     const ctx = audioContextRef.current;
@@ -444,19 +454,34 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
     }
   }, []);
 
-  const toggleMute = useCallback(() => {
-    setPreferences((prev) => ({ ...prev, muted: !prev.muted }));
-  }, []);
-
-  const setVolume = useCallback((volume: number) => {
-    setPreferences((prev) => normalizePreferences({ volume }, prev));
-  }, []);
-
   const setPreference = useCallback(
     <K extends keyof SoundPreferences>(key: K, value: SoundPreferences[K]) => {
-      setPreferences((prev) => normalizePreferences({ [key]: value }, prev));
+      // Track sequential edits even before React commits the next render.
+      const change = { [key]: value };
+      const next = normalizePreferences(change, localPreferences.current);
+      localPreferences.current = next;
+      setPreferences(next);
+
+      // Only the control this tab changed should overwrite another tab's settings.
+      try {
+        const stored = parsePreferences(localStorage.getItem(STORAGE_KEY), next);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalizePreferences(change, stored)));
+      } catch {
+        // A failed read must not overwrite preferences with this tab's defaults.
+      }
     },
     []
+  );
+
+  const toggleMute = useCallback(() => {
+    setPreference('muted', !localPreferences.current.muted);
+  }, [setPreference]);
+
+  const setVolume = useCallback(
+    (volume: number) => {
+      setPreference('volume', volume);
+    },
+    [setPreference]
   );
 
   const value = useMemo<SoundContextValue>(
