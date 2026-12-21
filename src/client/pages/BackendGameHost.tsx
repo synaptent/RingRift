@@ -411,20 +411,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     currentPlayerForAnnouncements?.username || `Player ${gameState?.currentPlayer ?? 1}`;
   const playing = gameState?.gameStatus === 'active' && !victoryState;
 
-  // Map victory reason to the type expected by GameAnnouncements
-  const mapVictoryCondition = (
-    reason: string | undefined
-  ): 'elimination' | 'territory' | 'last_player_standing' => {
-    switch (reason) {
-      case 'ring_elimination':
-        return 'elimination';
-      case 'territory_control':
-        return 'territory';
-      default:
-        return 'last_player_standing';
-    }
-  };
-
   const announcements: Omit<GameStateAnnouncementOptions, 'announce' | 'timeRemaining'> = {
     ...(playing && {
       currentPlayerName,
@@ -439,7 +425,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         ? gameState?.players.find((p) => p.playerNumber === victoryState.winner)?.username ||
           `Player ${victoryState.winner}`
         : undefined,
-    victoryCondition: victoryState ? mapVictoryCondition(victoryState.reason) : undefined,
+    victoryCondition: victoryState?.reason,
     isWinner:
       victoryState?.winner !== undefined &&
       gameState?.players.find((p) => p.playerNumber === victoryState.winner)?.id === user?.id,

@@ -644,6 +644,47 @@ describe('useGameStateAnnouncements', () => {
     expect(mockAnnounce).toHaveBeenCalledWith('Warning! 9 seconds remaining!', 'timer_warning');
   });
 
+  describe('game end announcements', () => {
+    it.each([
+      ['ring_elimination', 'by ring elimination'],
+      ['territory_control', 'by territory control'],
+      ['last_player_standing', 'as last player standing'],
+      ['resignation', 'by resignation'],
+      ['timeout', 'on time'],
+      ['abandonment', 'by abandonment'],
+      ['game_completed', 'after a structural stalemate'],
+    ] as const)('describes %s for both perspectives', (reason, phrase) => {
+      expect(GameAnnouncements.victory('Alice', reason, true)).toBe(
+        `Victory! You won the game ${phrase}!`
+      );
+      expect(GameAnnouncements.victory('Alice', reason, false)).toBe(
+        `Game over. Alice won ${phrase}.`
+      );
+    });
+
+    it.each([
+      ['draw', 'Game over. The game ended in a draw.'],
+      ['abandonment', 'Game over. The game was abandoned.'],
+      ['game_completed', 'Game over. The game ended in a structural stalemate.'],
+    ] as const)('announces a winnerless %s only once per game', (victoryCondition, message) => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(
+        (isGameOver: boolean) =>
+          useGameStateAnnouncements({ isGameOver, victoryCondition, announce }),
+        { initialProps: false }
+      );
+      rerender(true);
+      rerender(true);
+      expect(announce.mock.calls).toEqual([[message, 'game_over']]);
+      rerender(false);
+      rerender(true);
+      expect(announce.mock.calls).toEqual([
+        [message, 'game_over'],
+        [message, 'game_over'],
+      ]);
+    });
+  });
+
   it('announces game over', () => {
     const mockAnnounce = jest.fn();
 

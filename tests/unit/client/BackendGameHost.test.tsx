@@ -692,6 +692,21 @@ describe('BackendGameHost (React host behaviour)', () => {
     });
   });
 
+  it('explains a resignation in game end announcements', () => {
+    setBackendHostState({
+      victoryState: {
+        winner: 2,
+        reason: 'resignation',
+        finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+      },
+    });
+    render(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText('Game over. Bob won by resignation.')).toHaveAttribute(
+      'aria-live',
+      'assertive'
+    );
+  });
+
   it('displays last-player-standing victories clearly in VictoryModal', () => {
     const lpsResult: GameResult = {
       winner: 1,

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
+import type { GameResult } from '../../shared/types/game';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -17,6 +18,7 @@ export type AnnouncementPriority = 'high' | 'medium' | 'low';
  */
 export type AnnouncementCategory =
   | 'victory' // Game over announcements - highest priority, assertive
+  | 'game_over' // Draw or another winnerless ending
   | 'defeat' // Player eliminated - high priority, assertive
   | 'your_turn' // It's the player's turn - high priority, polite
   | 'turn_change' // Someone else's turn - medium priority, polite
@@ -42,6 +44,7 @@ interface CategoryConfig {
 
 const CATEGORY_CONFIG: Record<AnnouncementCategory, CategoryConfig> = {
   victory: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
+  game_over: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   defeat: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   your_turn: { priority: 'high', politeness: 'polite', debounceMs: 500 },
   turn_change: { priority: 'medium', politeness: 'polite', debounceMs: 500 },
@@ -95,6 +98,21 @@ export interface ScreenReaderAnnouncerProps {
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
+
+// Keep the two abbreviated labels accepted by earlier callers.
+type VictoryCondition = GameResult['reason'] | 'elimination' | 'territory';
+
+const winPhrases: Record<Exclude<VictoryCondition, 'draw'>, string> = {
+  ring_elimination: 'by ring elimination',
+  elimination: 'by ring elimination',
+  territory_control: 'by territory control',
+  territory: 'by territory control',
+  last_player_standing: 'as last player standing',
+  timeout: 'on time',
+  resignation: 'by resignation',
+  abandonment: 'by abandonment',
+  game_completed: 'after a structural stalemate',
+};
 
 /**
  * Generate announcements for common game events.
@@ -181,17 +199,20 @@ export const GameAnnouncements = {
 
   /** Announce victory */
   victory: (
-    winnerName: string,
-    condition: 'elimination' | 'territory' | 'last_player_standing',
+    winnerName: string | undefined,
+    condition: VictoryCondition,
     isYou: boolean
   ): string => {
-    const conditionText =
-      condition === 'elimination'
-        ? 'by ring elimination'
-        : condition === 'territory'
-          ? 'by territory control'
-          : 'as last player standing';
+    if (condition === 'draw') return 'Game over. The game ended in a draw.';
+    if (!winnerName) {
+      if (condition === 'abandonment') return 'Game over. The game was abandoned.';
+      if (condition === 'game_completed')
+        return 'Game over. The game ended in a structural stalemate.';
+      return 'Game over.';
+    }
 
+    const conditionText = winPhrases[condition];
+    if (typeof conditionText !== 'string') return 'Game over.';
     if (isYou) {
       return `Victory! You won the game ${conditionText}!`;
     }
@@ -542,7 +563,7 @@ export interface GameStateAnnouncementOptions {
   /** Winner name (when game is over) */
   winnerName?: string;
   /** Victory condition */
-  victoryCondition?: 'elimination' | 'territory' | 'last_player_standing';
+  victoryCondition?: VictoryCondition;
   /** Whether the local user is the winner */
   isWinner?: boolean;
   /** Announce function from useGameAnnouncements */
@@ -608,13 +629,13 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
 
   // Announce game over
   useEffect(() => {
-    if (isGameOver && !prevGameOverRef.current && winnerName && victoryCondition !== undefined) {
+    if (isGameOver && !prevGameOverRef.current && victoryCondition !== undefined) {
       announce(
         GameAnnouncements.victory(winnerName, victoryCondition, isWinner ?? false),
-        isWinner ? 'victory' : 'defeat'
+        !winnerName || victoryCondition === 'draw' ? 'game_over' : isWinner ? 'victory' : 'defeat'
       );
     }
-    prevGameOverRef.current = isGameOver;
+    prevGameOverRef.current = isGameOver && victoryCondition !== undefined;
   }, [isGameOver, winnerName, victoryCondition, isWinner, announce]);
 }
 
