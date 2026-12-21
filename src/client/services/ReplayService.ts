@@ -336,22 +336,44 @@ export class ReplayService {
         throw new Error(invalidReceipt);
       }
     });
-    // Sync deletes its local copy on success. An old ID-only duplicate
-    // response, a different game or an incomplete move count cannot authorize it.
     if (
       !result ||
       typeof result !== 'object' ||
       Array.isArray(result) ||
-      typeof result.success !== 'boolean' ||
-      (result.success &&
-        (typeof result.gameId !== 'string' ||
-          !result.gameId.trim() ||
-          (gameId && result.gameId !== gameId) ||
-          result.totalMoves !== moveCount ||
-          (result.deduplicated && result.matchedContent !== true)))
-    )
+      typeof result.success !== 'boolean'
+    ) {
       throw new Error(invalidReceipt);
-    return result;
+    }
+
+    const { message, ...receipt } = result;
+    if (!receipt.success) {
+      // A service error may be structured JSON. Only expose text to the modal.
+      return typeof message === 'string' ? { success: false, message } : { success: false };
+    }
+
+    // Sync deletes its local copy on success. The service sets both duplicate
+    // flags only after matching content. Older fresh saves omit both flags.
+    const {
+      deduplicated = false,
+      matchedContent = false,
+      acceptedForTraining = false,
+      parityStatus,
+    } = receipt;
+    if (
+      typeof receipt.gameId !== 'string' ||
+      !receipt.gameId.trim() ||
+      (gameId && receipt.gameId !== gameId) ||
+      receipt.totalMoves !== moveCount ||
+      typeof deduplicated !== 'boolean' ||
+      typeof matchedContent !== 'boolean' ||
+      deduplicated !== matchedContent ||
+      typeof acceptedForTraining !== 'boolean' ||
+      (parityStatus != null && typeof parityStatus !== 'string') ||
+      (message != null && typeof message !== 'string')
+    ) {
+      throw new Error(invalidReceipt);
+    }
+    return message == null ? receipt : result;
   }
 
   /**

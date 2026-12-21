@@ -69,6 +69,79 @@ describe('sandbox recording identity and storage', () => {
       }
     );
 
+    describe('receipt integrity', () => {
+      it.each([
+        { deduplicated: 'false', matchedContent: true },
+        { deduplicated: 0 },
+        { deduplicated: null },
+        { deduplicated: false, matchedContent: true },
+        { matchedContent: true },
+        { matchedContent: 'false' },
+        { matchedContent: null },
+        { acceptedForTraining: 'false' },
+        { parityStatus: { status: 'pending' } },
+        { parityStatus: 0 },
+        { message: ['saved'] },
+      ])('rejects invalid fields even on a matching success %j', async (fields) => {
+        const upload = request();
+        globalThis.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            success: true,
+            gameId: upload.gameId,
+            totalMoves: 0,
+            ...fields,
+          }),
+        });
+        await expect(service.storeGame(upload)).rejects.toThrow(/acknowledgement/i);
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it.each(
+        [{ detail: 'broken' }, ['retry'], 12, null, undefined].map((message) => ({ message }))
+      )('never passes a non-text failure message to the review panel %j', async ({ message }) => {
+        globalThis.fetch = jest
+          .fn()
+          .mockResolvedValue({ ok: true, json: async () => ({ success: false, message }) });
+        await expect(service.storeGame(request())).resolves.toStrictEqual({ success: false });
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('retains legacy success, fresh save, confirmed retry and explicit failure receipts', async () => {
+        const upload = request();
+        const saved = { gameId: upload.gameId, totalMoves: 0, success: true };
+        const responses = [
+          saved,
+          {
+            ...saved,
+            parityStatus: null,
+            deduplicated: false,
+            matchedContent: false,
+            acceptedForTraining: false,
+          },
+          {
+            ...saved,
+            deduplicated: true,
+            matchedContent: true,
+            message: 'Already saved',
+            parityStatus: 'pending',
+          },
+          { success: false },
+          { success: false, message: 'Rejected' },
+        ];
+        for (const receipt of responses) {
+          globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => receipt });
+          await expect(service.storeGame(upload)).resolves.toStrictEqual(receipt);
+        }
+        globalThis.fetch = jest
+          .fn()
+          .mockResolvedValue({ ok: true, json: async () => ({ ...saved, message: null }) });
+        await expect(service.storeGame(upload)).resolves.toStrictEqual(saved);
+        expect(jest.getTimerCount()).toBe(0);
+      });
+    });
+
     it('reports invalid JSON as a missing acknowledgement', async () => {
       globalThis.fetch = jest.fn().mockResolvedValue({
         ok: true,
@@ -161,12 +234,10 @@ describe('sandbox recording identity and storage', () => {
     state.board.stacks.set(key, { ...stack, rings, stackHeight: 4, capHeight: 2 });
     state.board.collapsedSpaces.set('1,0,-1', 2);
     const service = new ReplayService('http://127.0.0.1:8001');
-    const send = jest
-      .fn()
-      .mockResolvedValue({
-        ok: true,
-        json: async () => ({ gameId: state.id, success: true, totalMoves: 0 }),
-      });
+    const send = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ gameId: state.id, success: true, totalMoves: 0 }),
+    });
     globalThis.fetch = send;
     await service.storeGame({
       gameId: state.id,
@@ -180,12 +251,10 @@ describe('sandbox recording identity and storage', () => {
       expect(wire.board.collapsedSpaces).toEqual({ '1,0,-1': 2 });
     }
     expect(state.board.stacks.get(key)?.rings).toEqual([1, 1, 2, 1]);
-    globalThis.fetch = jest
-      .fn()
-      .mockResolvedValue({
-        ok: true,
-        json: async () => ({ gameState: sent.finalState, moveNumber: 0, totalMoves: 0 }),
-      });
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ gameState: sent.finalState, moveNumber: 0, totalMoves: 0 }),
+    });
     const received = (await service.getStateAtMove(state.id, 0)).gameState;
     expect(received.board.stacks.get(key)).toEqual(state.board.stacks.get(key));
     expect(received.board.collapsedSpaces.get('1,0,-1')).toBe(2);
