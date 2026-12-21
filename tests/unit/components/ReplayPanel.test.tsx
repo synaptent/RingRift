@@ -548,6 +548,101 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     });
   });
 
+  describe('pending replay selection', () => {
+    function select(id = 'game-1') {
+      const list = mockGameListProps.mock.calls.at(-1)?.[0] as {
+        onSelectGame: (gameId: string) => void;
+      };
+      list.onSelectGame(id);
+    }
+    function delayHistory(id = 'game-1') {
+      let finish!: () => void;
+      mockGetGameHistory.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ gameId: id, moves: [] });
+        })
+      );
+      return finish;
+    }
+    beforeEach(async () => {
+      await act(async () => {
+        render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+      });
+    });
+
+    it('refuses two matching responses belonging to a game the player did not select', async () => {
+      // The ordinary fixture supplies a matching pair for game-1.
+      await act(async () => {
+        select('game-2');
+      });
+      expect(screen.getByText(/does not match the selected game/i)).toBeVisible();
+      expect(mockAdaptHistoryToGameRecord).not.toHaveBeenCalled();
+      expect(mockOnReplayModeChange).not.toHaveBeenCalledWith(true);
+      expect(screen.getByTestId('game-list')).toBeVisible();
+      await act(async () => {
+        select();
+      });
+      expect(screen.getByText('Exit Replay')).toBeEnabled();
+    });
+
+    it.each(['cancel', 'collapse'])(
+      'retires a delayed response on %s and permits a new selection',
+      async (method) => {
+        const finish = delayHistory();
+        act(() => {
+          select();
+        });
+        if (method === 'cancel') {
+          expect(screen.getByText(/Preparing replay/)).toBeVisible();
+          fireEvent.click(screen.getByRole('button', { name: 'Cancel loading replay' }));
+        } else {
+          fireEvent.click(screen.getByText('Game Replay'));
+        }
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+        await act(async () => {
+          finish();
+        });
+        if (method === 'collapse') fireEvent.click(screen.getByText('Game Replay'));
+        expect(mockAdaptHistoryToGameRecord).not.toHaveBeenCalled();
+        expect(mockOnReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(screen.getByTestId('game-list')).toBeVisible();
+        await act(async () => {
+          select();
+        });
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+      }
+    );
+
+    it.each([true, false])(
+      'only projects the latest selection when the old reply arrives first = %s',
+      async (oldFirst) => {
+        const earlier = delayHistory('game-2');
+        const latest = delayHistory();
+        mockGetGameDetails.mockResolvedValueOnce({ id: 'game-2' });
+        act(() => {
+          select('game-2');
+          select();
+        });
+        await act(async () => {
+          if (oldFirst) earlier();
+          else latest();
+        });
+        expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledTimes(oldFirst ? 0 : 1);
+        await act(async () => {
+          if (oldFirst) latest();
+          else earlier();
+        });
+        expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledTimes(1);
+        expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledWith(
+          expect.objectContaining({ gameId: 'game-1' }),
+          expect.objectContaining({ id: 'game-1' })
+        );
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+      }
+    );
+  });
+
   describe('replay end controls', () => {
     beforeEach(() => {
       jest.useFakeTimers();

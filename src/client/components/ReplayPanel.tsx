@@ -598,6 +598,9 @@ function AccountReplayPanel({
         ]);
 
         if (request !== loadId.current) return;
+        if (history.gameId !== gameId || details.id !== gameId) {
+          throw new Error('The recording does not match the selected game. Please try again.');
+        }
         const { record: nextRecord, movesForDisplay: nextMoves } = adaptHistoryToGameRecord(
           history,
           details
@@ -639,6 +642,15 @@ function AccountReplayPanel({
       onStateChange,
     ]
   );
+
+  // The API reads can still finish. Retire their shared request before
+  // returning control to the browser so neither reply can open a board.
+  function cancelReplayLoad() {
+    loadId.current += 1;
+    setIsLoadingReplay(false);
+    setSelectedGameId(null);
+    setSelectedGameSource(undefined);
+  }
 
   // Select a game from the list
   const handleSelectGame = useCallback(
@@ -699,7 +711,10 @@ function AccountReplayPanel({
       {/* Header - always visible */}
       <button
         type="button"
-        onClick={() => setIsCollapsed(!isCollapsed)}
+        onClick={() => {
+          if (isLoadingReplay) cancelReplayLoad();
+          setIsCollapsed(!isCollapsed);
+        }}
         className="w-full flex items-center justify-between p-3 hover:bg-slate-800/50 transition-colors"
       >
         <h2 className="font-semibold text-sm flex items-center gap-2">
@@ -733,6 +748,20 @@ function AccountReplayPanel({
       {/* Content - collapsible */}
       {!isCollapsed && (
         <div className="px-3 pb-3 space-y-3">
+          {isLoadingReplay && (
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+              <span role="status">Preparing replay…</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={cancelReplayLoad}
+                aria-label="Cancel loading replay"
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
           {replayError && !isLoadingReplay && (
             <InlineAlert
               variant="error"
@@ -822,13 +851,6 @@ function AccountReplayPanel({
                   </span>
                   <span className="mx-2">|</span>
                   <span>{selectedGameSource ?? 'online_game'}</span>
-                </div>
-              )}
-
-              {/* Replay loading / error state */}
-              {isLoadingReplay && (
-                <div className="text-xs text-slate-400 bg-slate-900/60 rounded px-2 py-1.5">
-                  Preparing replay…
                 </div>
               )}
 
