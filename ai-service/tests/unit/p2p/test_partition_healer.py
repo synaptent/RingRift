@@ -16,6 +16,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+@pytest.fixture
+def fast_gossip_interval(monkeypatch):
+    """Shrink the gossip/convergence poll interval (default 15s) for this test only."""
+    from app.config.coordination_defaults import PartitionHealingDefaults
+
+    monkeypatch.setattr(PartitionHealingDefaults, "CONVERGENCE_CHECK_INTERVAL", 0.05)
+
+
 # =============================================================================
 # Test Data Classes (PartitionInfo, HealingResult)
 # =============================================================================
@@ -349,7 +357,7 @@ class TestConvergenceValidation:
         assert "Convergence achieved" in msg
 
     @pytest.mark.asyncio
-    async def test_timeout_on_slow_convergence(self):
+    async def test_timeout_on_slow_convergence(self, fast_gossip_interval):
         """Should timeout when nodes never converge."""
         from scripts.p2p.partition_healer import PartitionHealer
 
@@ -384,7 +392,7 @@ class TestConvergenceValidation:
         assert "timeout" in msg.lower()
 
     @pytest.mark.asyncio
-    async def test_partial_convergence_handling(self):
+    async def test_partial_convergence_handling(self, fast_gossip_interval):
         """Should handle partial convergence correctly."""
         from scripts.p2p.partition_healer import PartitionHealer
 
@@ -744,7 +752,7 @@ class TestHealingPass:
         assert result.partitions_healed == 0
 
     @pytest.mark.asyncio
-    async def test_run_healing_pass_heals_partitions(self):
+    async def test_run_healing_pass_heals_partitions(self, fast_gossip_interval):
         """Should heal multiple partitions."""
         from scripts.p2p.partition_healer import PartitionHealer, PartitionInfo
 
@@ -778,6 +786,8 @@ class TestHealingPass:
         healer.inject_peer = AsyncMock(return_value=True)
         healer._validate_convergence = AsyncMock(return_value=(True, "Converged"))
         healer._emit_healing_event = MagicMock()
+        # No real network: peers report no view (as unreachable hosts would)
+        healer.get_peer_view = AsyncMock(return_value=None)
 
         result = await healer.run_healing_pass()
 

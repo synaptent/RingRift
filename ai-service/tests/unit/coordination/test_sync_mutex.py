@@ -388,8 +388,14 @@ class TestSyncMutexCrashRecovery:
 class TestSyncMutexThreadSafety:
     """Tests for thread safety."""
 
-    def test_concurrent_acquisition(self, temp_db):
+    def test_concurrent_acquisition(self, temp_db, monkeypatch):
         """Only one thread should acquire lock at a time."""
+        # Losing threads block on the winner's open SQLite transaction until the
+        # connection timeouts expire (30s/10s by default); shorten them for this test.
+        import app.coordination.sync_mutex as sync_mutex_module
+
+        monkeypatch.setattr(sync_mutex_module, "SQLITE_TIMEOUT", 1)
+        monkeypatch.setattr(sync_mutex_module, "SQLITE_BUSY_TIMEOUT_MS", 1000)
         mutex = SyncMutex(temp_db)
         acquired_count = []
         lock = threading.Lock()
