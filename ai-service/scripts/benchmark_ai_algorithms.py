@@ -131,19 +131,10 @@ def create_agent(
     config: BenchmarkConfig,
     game_seed: int,
 ) -> BaseAI:
-    """Create an AI agent for the benchmark."""
+    """Create an AI agent for the benchmark and honor benchmark think_time."""
     rng_seed = (game_seed * 104729 + player_number * 7919) & 0xFFFFFFFF
 
-    ai_config = AIConfig(
-        difficulty=7,
-        think_time=config.think_time_ms,
-        randomness=0.05,
-        rng_seed=rng_seed,
-        nn_model_id=config.nn_model_id,
-        use_neural_net=config.nn_model_id is not None,
-    )
-
-    return AIFactory.create_for_tournament(
+    agent = AIFactory.create_for_tournament(
         agent_id=agent_id,
         player_number=player_number,
         board_type=config.board_type,
@@ -151,6 +142,9 @@ def create_agent(
         rng_seed=rng_seed,
         nn_model_id=config.nn_model_id,
     )
+    if config.think_time_ms is not None and hasattr(agent, "config") and agent.config is not None:
+        agent.config.think_time = config.think_time_ms
+    return agent
 
 
 def play_match(
@@ -158,14 +152,29 @@ def play_match(
     agent2_id: str,
     config: BenchmarkConfig,
     game_seed: int,
+    agent1_seat: int = 1,
 ) -> MatchResult:
-    """Play a single match between two agents."""
+    """Play a single match between two agents (supports 2-4 players).
+
+    For 2-player games, ``agent1_id`` plays ``agent1_seat`` and ``agent2_id``
+    plays the other seat. For 3-4 player games, ``agent1_id`` occupies
+    ``agent1_seat`` and ``agent2_id`` fills all remaining seats so seat
+    rotation across 1..num_players stays fair.
+    """
+    if not 2 <= config.num_players <= 4:
+        raise ValueError(f"num_players must be between 2 and 4, got {config.num_players}")
+    if not 1 <= agent1_seat <= config.num_players:
+        raise ValueError(
+            f"agent1_seat must be between 1 and {config.num_players}, got {agent1_seat}"
+        )
+
     start_time = time.time()
 
-    # Create agents
-    agent1 = create_agent(agent1_id, 1, config, game_seed)
-    agent2 = create_agent(agent2_id, 2, config, game_seed)
-    agents = {1: agent1, 2: agent2}
+    # Create one agent per seat (1..num_players)
+    agents: dict[int, BaseAI] = {}
+    for seat in range(1, config.num_players + 1):
+        seat_agent_id = agent1_id if seat == agent1_seat else agent2_id
+        agents[seat] = create_agent(seat_agent_id, seat, config, game_seed)
 
     # Initialize game using create_initial_state
     board_type = BoardType(config.board_type)
@@ -188,9 +197,9 @@ def play_match(
         game_state = GameEngine.apply_move(game_state, move)
         num_moves += 1
 
-    # Determine winner
+    # Determine winner in matchup terms: 1 = agent1_id won, 2 = agent2_id won, 0 = draw/timeout
     if is_game_over(game_state) and game_state.winner:
-        winner = game_state.winner
+        winner = 1 if game_state.winner == agent1_seat else 2
     else:
         winner = 0  # Draw or timeout
 
@@ -211,19 +220,31 @@ def run_tournament(
     config: BenchmarkConfig,
 ) -> dict[str, AgentStats]:
     """Run round-robin tournament between all agents."""
+    if not 2 <= config.num_players <= 4:
+        raise ValueError(f"num_players must be between 2 and 4, got {config.num_players}")
+
     stats: dict[str, AgentStats] = {
         agent_id: AgentStats(agent_id=agent_id)
         for agent_id in agent_ids
     }
 
-    # Generate all matchups (round-robin)
-    matchups = []
+    # Generate all matchups (round-robin) with seat rotation
+    matchups: list[tuple[str, str, int]] = []
     for i, agent1 in enumerate(agent_ids):
         for agent2 in agent_ids[i + 1:]:
-            # Play both sides
-            for _ in range(config.games_per_matchup // 2):
-                matchups.append((agent1, agent2))
-                matchups.append((agent2, agent1))
+            if config.num_players == 2:
+                # Play both sides
+                for _ in range(max(1, config.games_per_matchup // 2)):
+                    matchups.append((agent1, agent2, 1))
+                    matchups.append((agent2, agent1, 1))
+            else:
+                # Rotate each side through seats 1..num_players fairly
+                for game_idx in range(config.games_per_matchup):
+                    seat = (game_idx % config.num_players) + 1
+                    if game_idx % 2 == 0:
+                        matchups.append((agent1, agent2, seat))
+                    else:
+                        matchups.append((agent2, agent1, seat))
 
     # Shuffle to reduce ordering bias
     random.seed(config.base_seed)
@@ -231,11 +252,17 @@ def run_tournament(
 
     logger.info(f"Running {len(matchups)} games across {len(agent_ids)} agents")
 
-    for idx, (agent1_id, agent2_id) in enumerate(matchups):
+    for idx, (agent1_id, agent2_id, agent1_seat) in enumerate(matchups):
         game_seed = config.base_seed + idx * 1_000_003
 
         try:
-            result = play_match(agent1_id, agent2_id, config, game_seed)
+            result = play_match(
+                agent1_id,
+                agent2_id,
+                config,
+                game_seed,
+                agent1_seat=agent1_seat,
+            )
 
             # Update stats
             stats[agent1_id].games_played += 1

@@ -158,11 +158,60 @@ class TestCreateAI:
                 player_num=1,
                 board_type=BoardType.HEX8,
                 checkpoint="models/canonical_hex8_2p.pth",
+                num_players=3,
             )
 
         assert ai is policy_cls.return_value
-        _, _, kwargs = policy_cls.mock_calls[0]
+        _, args, kwargs = policy_cls.mock_calls[0]
         assert kwargs["board_type"] == BoardType.HEX8
+        assert args[1].num_players == 3
+
+    def test_create_gumbel_mcts_ai_preserves_board_type_and_seats(self) -> None:
+        """Gumbel MCTS evaluation must forward board_type and num_players."""
+        from scripts.evaluate_ai_models import AI_TYPE_GUMBEL_MCTS
+
+        with patch("scripts.evaluate_ai_models.GumbelMCTSAI") as gumbel_cls:
+            ai = create_ai(
+                AI_TYPE_GUMBEL_MCTS,
+                player_num=2,
+                board_type=BoardType.HEX8,
+                checkpoint="models/canonical_hex8_2p.pth",
+                num_players=4,
+            )
+
+        assert ai is gumbel_cls.return_value
+        _, args, kwargs = gumbel_cls.mock_calls[0]
+        assert args[0] == 2
+        assert args[1].num_players == 4
+        assert kwargs["board_type"] == BoardType.HEX8
+
+    def test_non_neural_opponent_does_not_inherit_checkpoint_label(self) -> None:
+        """baseline_heuristic must not be labeled with player1's neural checkpoint."""
+        from scripts.evaluate_ai_models import run_evaluation
+
+        fake_game = GameResult(winner=1, length=10, victory_type="elimination")
+        with (
+            patch("scripts.evaluate_ai_models.create_ai", return_value=object()),
+            patch("scripts.evaluate_ai_models.play_single_game", return_value=fake_game),
+        ):
+            results = run_evaluation(
+                player1_type=AI_TYPE_POLICY_ONLY,
+                player2_type=AI_TYPE_BASELINE_HEURISTIC,
+                num_games=1,
+                board_type=BoardType.HEX8,
+                seed=42,
+                checkpoint_path="models/canonical_hex8_2p.pth",
+                checkpoint_path2=None,
+                cmaes_weights_path=None,
+                minimax_depth=3,
+                max_moves_per_game=50,
+                verbose=False,
+            )
+
+        assert results.config["player1_label"] == "policy_only@canonical_hex8_2p"
+        assert results.config["player1_checkpoint"] == "models/canonical_hex8_2p.pth"
+        assert results.config["player2_label"] == "baseline_heuristic"
+        assert results.config["player2_checkpoint"] is None
 
     def test_create_ai_invalid_type(self) -> None:
         """Test that invalid AI type raises ValueError."""
