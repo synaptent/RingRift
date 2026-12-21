@@ -287,3 +287,255 @@ def test_apply_place_ring_py_matches_game_engine() -> None:
 
     expected_applied = move.placement_count or 1
     assert outcome.applied_count == expected_applied
+
+
+# ---------------------------------------------------------------------------
+# R075: rings in hand but no legal placement -> no_placement_action, not
+# skip_placement. TS mirror: tests/unit/placementBlockedNoPlacementAction.shared.test.ts
+# (same positions).
+# ---------------------------------------------------------------------------
+
+
+def _b050_stack(x: int, y: int, rings: list[int]) -> dict:
+    top = rings[0]
+    cap = 0
+    for r in rings:
+        if r != top:
+            break
+        cap += 1
+    return {
+        "position": {"x": x, "y": y},
+        "rings": rings,
+        "stackHeight": len(rings),
+        "capHeight": cap,
+        "controllingPlayer": top,
+    }
+
+
+def _b050_position(stacks, markers, free, hands=(3, 3)):
+    """square8 where every cell outside `free` is collapsed, owners alternating.
+
+    Ring totals follow R020 (hand + eliminated + on board = rings per player),
+    territorySpaces matches collapsed-space ownership, and the game is not over.
+    """
+    from app.rules.serialization import deserialize_game_state
+
+    free_keys = {f"{x},{y}" for x, y in free}
+    collapsed: dict[str, int] = {}
+    owned = {1: 0, 2: 0}
+    n = 0
+    for x in range(8):
+        for y in range(8):
+            if f"{x},{y}" in free_keys:
+                continue
+            owner = 1 if n % 2 == 0 else 2
+            n += 1
+            collapsed[f"{x},{y}"] = owner
+            owned[owner] += 1
+    from app.models import BoardType
+
+    cap = BOARD_CONFIGS[BoardType.SQUARE8].rings_per_player
+    eliminated = {}
+    for p in (1, 2):
+        on_board = sum(r == p for s in stacks for r in s["rings"])
+        eliminated[p] = cap - hands[p - 1] - on_board
+    state = deserialize_game_state(
+        {
+            "gameId": "b050",
+            "board": {
+                "type": "square8",
+                "size": 8,
+                "stacks": {f"{s['position']['x']},{s['position']['y']}": s for s in stacks},
+                "markers": {
+                    f"{x},{y}": {"position": {"x": x, "y": y}, "player": p, "type": "regular"}
+                    for x, y, p in markers
+                },
+                "collapsedSpaces": collapsed,
+                "eliminatedRings": {str(p): eliminated[p] for p in (1, 2)},
+            },
+            "players": [
+                {
+                    "playerNumber": p,
+                    "ringsInHand": hands[p - 1],
+                    "eliminatedRings": eliminated[p],
+                    "territorySpaces": owned[p],
+                }
+                for p in (1, 2)
+            ],
+            "currentPlayer": 1,
+            "currentPhase": "ring_placement",
+            "turnNumber": 1,
+            "moveHistory": [],
+            "gameStatus": "active",
+            "victoryThreshold": 18,
+            "territoryVictoryThreshold": 33,
+            "totalRingsEliminated": eliminated[1] + eliminated[2],
+        }
+    )
+    # Guard: an illegal fixture must not pass silently.
+    for pl in state.players:
+        on_board = sum(r == pl.player_number for st in state.board.stacks.values() for r in st.rings)
+        assert pl.rings_in_hand + pl.eliminated_rings + on_board == cap
+        assert pl.territory_spaces == sum(o == pl.player_number for o in state.board.collapsed_spaces.values())
+        assert pl.territory_spaces < 33
+    assert state.game_status.value == "active"
+    return state
+
+
+def _b050_blocked_can_move():
+    return _b050_position(
+        [_b050_stack(0, 0, [1, 1, 1]), _b050_stack(7, 7, [2])],
+        [(1, 0, 2), (2, 0, 2), (3, 0, 2)],
+        [(0, 0), (1, 0), (2, 0), (3, 0), (7, 7)],
+    )
+
+
+def _b050_blocked_cannot_move():
+    return _b050_position([_b050_stack(0, 0, [1]), _b050_stack(7, 7, [2])], [], [(0, 0), (7, 7)])
+
+
+def _b050_blocked_recovery():
+    """No stacks, owns a marker, has a ring buried under P2's stack."""
+    return _b050_position([_b050_stack(7, 7, [2, 1])], [(0, 0, 1)], [(0, 0), (7, 7)])
+
+
+def _b050_placement_available():
+    return _b050_position(
+        [_b050_stack(3, 3, [1]), _b050_stack(7, 7, [2])],
+        [],
+        [(x, y) for x in range(8) for y in range(8)],
+    )
+
+
+def _b050_move(move_type):
+    from datetime import datetime
+
+    from app.models import Move
+
+    return Move(
+        id=f"b050-{move_type.value}",
+        type=move_type,
+        player=1,
+        to=Position(x=0, y=0),
+        timestamp=datetime(2026, 1, 1),
+        thinkTime=0,
+        moveNumber=1,
+    )
+
+
+def test_blocked_can_move_offers_only_no_placement_action() -> None:
+    from app.models import MoveType
+    from app.rules.default_engine import DefaultRulesEngine
+
+    state = _b050_blocked_can_move()
+
+    assert [m.type for m in DefaultRulesEngine().get_valid_moves(state, 1)] == [MoveType.NO_PLACEMENT_ACTION]
+    assert GameEngine.get_valid_moves(state, 1) == []
+
+
+def test_blocked_can_move_refuses_skip_and_accepts_no_placement_action() -> None:
+    import pytest
+
+    from app.models import MoveType
+    from app.rules.default_engine import DefaultRulesEngine
+
+    state = _b050_blocked_can_move()
+    result = evaluate_skip_placement_eligibility_py(state, 1)
+    engine = DefaultRulesEngine()
+
+    assert result.eligible is False
+    assert result.code == "NO_LEGAL_PLACEMENT"
+    assert "no_placement_action" in (result.reason or "")
+    assert engine.validate_move(state, _b050_move(MoveType.SKIP_PLACEMENT)) is False
+    assert engine.validate_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION)) is True
+    with pytest.raises(ValueError):
+        GameEngine.apply_move(state, _b050_move(MoveType.SKIP_PLACEMENT))
+
+    after = GameEngine.apply_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION))
+    assert after.current_phase.value == "movement"
+    assert after.current_player == 1
+
+
+def test_blocked_can_move_is_not_anm() -> None:
+    from app.rules import global_actions as ga
+
+    state = _b050_blocked_can_move()
+
+    assert ga.has_global_placement_action(state, 1) is False
+    assert ga.has_phase_local_interactive_move(state, 1) is True
+    assert ga.is_anm_state(state) is False
+
+
+def test_old_skip_placement_record_still_replays_in_recorded_replay() -> None:
+    from app.models import MoveType
+
+    state = _b050_blocked_can_move()
+    legacy = GameEngine.apply_move(
+        state, _b050_move(MoveType.SKIP_PLACEMENT), trace_mode=True, recorded_replay=True
+    )
+    canonical = GameEngine.apply_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION))
+
+    assert legacy.current_phase == canonical.current_phase
+    assert legacy.current_player == canonical.current_player
+    assert legacy.board.stacks.keys() == canonical.board.stacks.keys()
+    assert [p.rings_in_hand for p in legacy.players] == [p.rings_in_hand for p in canonical.players]
+
+
+def test_blocked_cannot_move_offers_only_no_placement_action() -> None:
+    from app.models import MoveType
+    from app.rules.default_engine import DefaultRulesEngine
+
+    state = _b050_blocked_cannot_move()
+
+    assert [m.type for m in DefaultRulesEngine().get_valid_moves(state, 1)] == [MoveType.NO_PLACEMENT_ACTION]
+    assert evaluate_skip_placement_eligibility_py(state, 1).eligible is False
+
+
+def test_placement_available_keeps_skip_and_refuses_no_placement_action() -> None:
+    from app.models import MoveType
+    from app.rules import global_actions as ga
+    from app.rules.default_engine import DefaultRulesEngine
+
+    state = _b050_placement_available()
+    engine = DefaultRulesEngine()
+    types = {m.type for m in GameEngine.get_valid_moves(state, 1)}
+
+    assert MoveType.PLACE_RING in types
+    assert MoveType.SKIP_PLACEMENT in types
+    assert MoveType.NO_PLACEMENT_ACTION not in types
+    assert evaluate_skip_placement_eligibility_py(state, 1).eligible is True
+    assert engine.validate_move(state, _b050_move(MoveType.SKIP_PLACEMENT)) is True
+    assert engine.validate_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION)) is False
+    assert ga.is_anm_state(state) is False
+
+
+def test_recorded_replay_accepts_recovery_blocked_skip_but_live_and_trace_do_not() -> None:
+    import pytest
+
+    from app.models import MoveType
+
+    state = _b050_blocked_recovery()
+    skip = _b050_move(MoveType.SKIP_PLACEMENT)
+    canonical = GameEngine.apply_move(state, _b050_move(MoveType.NO_PLACEMENT_ACTION))
+    replayed = GameEngine.apply_move(state, skip, trace_mode=True, recorded_replay=True)
+
+    assert replayed.current_phase == canonical.current_phase
+    assert replayed.current_player == canonical.current_player
+    with pytest.raises(ValueError):
+        GameEngine.apply_move(state, skip)
+    # trace_mode alone is also used by live AI loops, so it must not accept it.
+    with pytest.raises(ValueError):
+        GameEngine.apply_move(state, skip, trace_mode=True)
+
+
+def test_recorded_replay_refuses_cannot_move_blocked_skip() -> None:
+    """The old rules never accepted this skip, so replay must not either."""
+    import pytest
+
+    from app.models import MoveType
+
+    state = _b050_blocked_cannot_move()
+    with pytest.raises(ValueError):
+        GameEngine.apply_move(
+            state, _b050_move(MoveType.SKIP_PLACEMENT), trace_mode=True, recorded_replay=True
+        )

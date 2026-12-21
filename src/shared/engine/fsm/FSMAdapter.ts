@@ -45,6 +45,7 @@ import { getValidMoves, validateMove } from '../orchestration/turnOrchestrator';
 import { findLinesForPlayer } from '../lineDetection';
 import { enumerateChainCaptureSegments, validateCaptureMove } from '../aggregates/CaptureAggregate';
 import { matchesLineDecision } from '../aggregates/LineAggregate';
+import { isLegacyBlockedSkipPlacement } from '../aggregates/PlacementAggregate';
 import { matchesTerritoryDecision } from '../aggregates/TerritoryAggregate';
 import {
   hasAnyGlobalMovementOrCapture,
@@ -1321,6 +1322,12 @@ export interface FSMValidationOptions {
    * Use only for replay/parity tooling (RR-CANON-R075).
    */
   replayCompatibility?: boolean;
+  /**
+   * Replaying a recorded game (strict or compat): accept an old skip_placement
+   * written where only no_placement_action is legal now (RR-CANON-R075).
+   * Never set for live play.
+   */
+  recordedReplay?: boolean;
 }
 
 export function validateMoveWithFSM(
@@ -1509,6 +1516,7 @@ export function validateMoveWithFSM(
   // supplied a pending target during state derivation (R101, R103).
   if (
     !replayCompatibility &&
+    !(options?.recordedReplay && isLegacyBlockedSkipPlacement(gameState, move)) &&
     (move.type === 'move_stack' ||
       move.type === 'place_ring' ||
       move.type === 'skip_placement' ||

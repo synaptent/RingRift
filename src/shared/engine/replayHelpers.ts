@@ -180,6 +180,8 @@ function applyRecordedMoves(
   }
 
   const replayOptions: ProcessTurnOptions = {
+    // Recorded history: an old blocked skip_placement still replays (R075).
+    recordedReplay: true,
     skipAutoLineProcessing: options.skipAutoLineProcessing ?? true,
     skipSingleTerritoryAutoProcess: options.skipSingleTerritoryAutoProcess ?? true,
     ...(options.breakOnDecisionRequired !== undefined

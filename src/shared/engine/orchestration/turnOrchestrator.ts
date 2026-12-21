@@ -1511,6 +1511,12 @@ export interface ProcessTurnOptions {
    * @see RULES_CANONICAL_SPEC.md RR-CANON-R075 (Every phase transition recorded)
    */
   replayCompatibility?: boolean;
+  /**
+   * The move comes from a recorded game (strict or compat replay). Lets an old
+   * blocked-spot skip_placement replay as no_placement_action (RR-CANON-R075).
+   * Leave unset for live play.
+   */
+  recordedReplay?: boolean;
 }
 
 /**
@@ -1616,7 +1622,12 @@ export function processTurn(
   }
 
   // FSM Validation: FSM is now the canonical validator - always enforce validation.
-  const fsmValidationResult = performFSMValidation(state, move, replayCompatibility);
+  const fsmValidationResult = performFSMValidation(
+    state,
+    move,
+    replayCompatibility,
+    options?.recordedReplay ?? false
+  );
   if (!fsmValidationResult.valid) {
     const reason = fsmValidationResult.reason || `FSM validation rejected ${move.type} move`;
     throw new Error(
@@ -2813,14 +2824,18 @@ function emitFSMValidationEvent(event: FSMValidationEvent): void {
 function performFSMValidation(
   state: GameState,
   move: Move,
-  replayCompatibility = false
+  replayCompatibility = false,
+  recordedReplay = false
 ): FSMValidationInternalResult {
   const startTime = Date.now();
   const moveNumber = state.moveHistory.length + 1;
 
   try {
     // Run FSM validation
-    const fsmResult = validateMoveWithFSM(state, move, false, { replayCompatibility });
+    const fsmResult = validateMoveWithFSM(state, move, false, {
+      replayCompatibility,
+      recordedReplay,
+    });
 
     // Emit structured event for monitoring
     emitFSMValidationEvent({
@@ -3811,12 +3826,11 @@ export function getValidMoves(state: GameState): Move[] {
         });
       }
 
-      // RR-FIX-2026-01-12: When a player has rings in hand but cannot place them
-      // anywhere (all positions blocked or violate no-dead-placement) AND cannot
-      // skip to movement (no stacks to move), return no_placement_action to allow
-      // the turn to advance. Without this, the game stalls with an empty valid
-      // moves array. This can happen when the board is heavily collapsed and the
-      // player has no stacks while another player still does.
+      // R075: when a player has rings in hand but cannot place them anywhere
+      // (all positions blocked or violate no-dead-placement), skip_placement is
+      // not eligible (it needs a legal placement to decline), so the only offer
+      // is no_placement_action, whether or not the player can move afterwards.
+      // Without it the game would stall with an empty valid moves array.
       if (moves.length === 0) {
         return [
           {

@@ -5,11 +5,8 @@ import {
   hasAnyLegalMoveOrCaptureFromOnBoard,
   computeProgressSnapshot,
 } from './core';
-import {
-  enumeratePlacementPositions,
-  evaluateSkipPlacementEligibility,
-  SkipPlacementEligibilityResult,
-} from './aggregates/PlacementAggregate';
+import { enumeratePlacementPositions } from './aggregates/PlacementAggregate';
+import { isEligibleForRecovery } from './playerStateHelpers';
 import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
 import { getChainCaptureContinuationInfo } from './aggregates/CaptureAggregate';
 import { enumerateProcessLineMoves } from './aggregates/LineAggregate';
@@ -208,7 +205,8 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
  *
  * - ring_placement:
  *   - place_ring anywhere that validatePlacementOnBoard accepts, or
- *   - skip_placement when the aggregate reports it as legal.
+ *   - when no placement is legal (or no rings in hand), a movement/capture
+ *     reachable after no_placement_action (or recovery when eligible).
  * - movement:
  *   - at least one legal non-capturing move or overtaking capture from any
  *     controlled stack, or (when recovery-eligible) a legal recovery_slide.
@@ -250,11 +248,12 @@ export function hasPhaseLocalInteractiveMove(state: GameState, player: number): 
       if (hasGlobalPlacementAction(state, player)) {
         return true;
       }
-      const eligibility: SkipPlacementEligibilityResult = evaluateSkipPlacementEligibility(
-        state,
-        player
-      );
-      return eligibility.eligible;
+
+      // Rings in hand but no legal placement: the player records
+      // no_placement_action (R075) and then moves, so judge the position like
+      // ringsInHand === 0. A recovery-eligible player (no stacks) still reaches
+      // recovery in movement, so that also counts as an action.
+      return hasAnyGlobalMovementOrCapture(state, player) || isEligibleForRecovery(state, player);
     }
 
     case 'movement': {

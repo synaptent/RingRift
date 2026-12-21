@@ -400,6 +400,15 @@ export function validateSkipPlacement(
     };
   }
 
+  // R075: skip_placement needs at least one legal placement to decline.
+  if (enumeratePlacementOptions(state, action.playerId).length === 0) {
+    return {
+      valid: false,
+      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
+      code: 'NO_LEGAL_PLACEMENT',
+    };
+  }
+
   const boardView: MovementBoardView = {
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
     isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
@@ -564,11 +573,34 @@ export function enumeratePlacementPositions(state: GameState, player: number): P
 }
 
 /**
+ * Replay-only compatibility (RR-CANON-R075, user decision 21 Dec 2026).
+ *
+ * Records made before R075 was tightened wrote `skip_placement` where the
+ * player held rings but had no legal placement; the canonical record is now
+ * `no_placement_action`. Both are board-neutral and advance to movement for
+ * the same player, so replay paths accept the old record and apply it exactly
+ * like `no_placement_action`. Live play must not use this: there the skip is
+ * refused by evaluateSkipPlacementEligibility.
+ */
+export function isLegacyBlockedSkipPlacement(state: GameState, move: Move): boolean {
+  if (move.type !== 'skip_placement' || state.currentPhase !== 'ring_placement') return false;
+  if (move.player !== state.currentPlayer) return false;
+  const player = state.players.find((p) => p.playerNumber === move.player);
+  if (!player || player.ringsInHand <= 0) return false;
+  if (enumeratePlacementOptions(state, move.player).length > 0) return false;
+  // Only a skip the pre-R075 rules accepted (a stack with a legal move or
+  // capture, or recovery eligibility). Mirrors Python _is_legacy_blocked_skip.
+  return evaluateSkipPlacementEligibility(state, move.player, { requireLegalPlacement: false })
+    .eligible;
+}
+
+/**
  * Evaluate whether skip placement is legal for the specified player.
  */
 export function evaluateSkipPlacementEligibility(
   state: GameState,
-  player: number
+  player: number,
+  options?: { requireLegalPlacement?: boolean }
 ): SkipPlacementEligibilityResult {
   // Phase check
   if (state.currentPhase !== 'ring_placement') {
@@ -605,6 +637,20 @@ export function evaluateSkipPlacementEligibility(
       eligible: false,
       reason: 'Cannot skip placement with no rings in hand',
       code: 'NO_RINGS_IN_HAND',
+    };
+  }
+
+  // R075: skip_placement records a declined choice, so at least one legal
+  // placement must exist. With rings in hand but no legal placement the only
+  // legal record is no_placement_action.
+  if (
+    (options?.requireLegalPlacement ?? true) &&
+    enumeratePlacementOptions(state, player).length === 0
+  ) {
+    return {
+      eligible: false,
+      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
+      code: 'NO_LEGAL_PLACEMENT',
     };
   }
 

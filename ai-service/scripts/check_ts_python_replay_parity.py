@@ -543,7 +543,7 @@ def replay_python_post_move_summaries(
             if not pair.ok or working_state.current_player != move.player:
                 raise ValueError(f"{game_id} at move {idx + 1}: {pair.reason or 'wrong_player'}")
         try:
-            working_state = GameEngine.apply_move(working_state, move, trace_mode=True)
+            working_state = GameEngine.apply_move(working_state, move, trace_mode=True, recorded_replay=True)
         except ValueError as exc:
             raise ValueError(f"{game_id} at move {idx + 1}: {exc}") from exc
 

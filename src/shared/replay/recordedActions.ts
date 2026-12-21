@@ -110,6 +110,7 @@ export function replayRecordedActions(
       if (!Number.isFinite(move.timestamp.getTime())) throw new Error('Invalid timestamp');
       const { nextState } = processTurn(before, move, {
         replayCompatibility: false,
+        recordedReplay: true,
         skipSingleTerritoryAutoProcess: true,
         skipAutoLineProcessing: true,
       });

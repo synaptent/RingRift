@@ -189,7 +189,7 @@ def backfill_game(
 
     for i, move in enumerate(moves):
         try:
-            state = GameEngine.apply_move(state, move, trace_mode=True)
+            state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
         except Exception as e:
             logger.warning(f"Failed to apply move {i} in {game_id}: {e}")
             break

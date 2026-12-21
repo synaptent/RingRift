@@ -290,7 +290,9 @@ class SampleCollector:
 
             # Apply move to get next state
             try:
-                current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                current_state = GameEngine.apply_move(
+                    current_state, move, trace_mode=True, recorded_replay=True
+                )
             except Exception as e:
                 logger.debug(f"Replay failed at move {move_index}: {e}")
                 replay_succeeded = False

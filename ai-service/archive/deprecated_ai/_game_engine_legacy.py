@@ -569,7 +569,9 @@ class GameEngine:
             raise ValueError("Invalid forced elimination payment")
 
     @staticmethod
-    def apply_move(game_state: GameState, move: Move, *, trace_mode: bool = False) -> GameState:
+    def apply_move(
+        game_state: GameState, move: Move, *, trace_mode: bool = False, recorded_replay: bool = False
+    ) -> GameState:
         """
         Apply a move to a game state and return the new state.
 
@@ -580,6 +582,10 @@ class GameEngine:
                 turn rotation, matching TS's traceMode behavior. Use this when
                 replaying recorded games where forced eliminations are explicit
                 moves in the sequence.
+            recorded_replay: True only when replaying a recorded game (parity
+                checker, replay DB, history validation). Lets an old blocked
+                skip_placement replay as no_placement_action (RR-CANON-R075,
+                user decision of 21 Dec 2026). Never set for live play.
         """
         if move.type in (MoveType.RESIGN, MoveType.TIMEOUT):
             from app.rules.recorded_departure import apply_recorded_departure, enabled
@@ -631,7 +637,9 @@ class GameEngine:
         # origin, target, path or landing. Validate before copying or
         # updating any state, including when replaying recorded moves.
         if move.type in (MoveType.PLACE_RING, MoveType.SKIP_PLACEMENT):
-            if not PlacementValidator().validate(game_state, move):
+            if not PlacementValidator().validate(game_state, move) and not (
+                recorded_replay and GameEngine._is_legacy_blocked_skip(game_state, move)
+            ):
                 raise ValueError(f"Invalid placement for player {move.player}")
         elif move.type == MoveType.NO_PLACEMENT_ACTION:
             if GameEngine.get_valid_moves(game_state, move.player):
@@ -2633,6 +2641,27 @@ class GameEngine:
         return False
 
     @staticmethod
+    def _is_legacy_blocked_skip(game_state: GameState, move: Move) -> bool:
+        """Replay compatibility for records made before R075 was tightened.
+
+        Older records wrote skip_placement where the player held rings but had
+        no legal placement; the canonical record is now no_placement_action.
+        Both advance to movement with no board change, so under recorded_replay a
+        recorded skip is still accepted when it would have been eligible
+        before the placement requirement was added (RR-CANON-R075 and the user
+        decision of 21 Dec 2026). Replay only: live apply_move still refuses it.
+        """
+        if move.type != MoveType.SKIP_PLACEMENT or game_state.current_phase != GamePhase.RING_PLACEMENT:
+            return False
+        if GameEngine._has_any_valid_placement_fast(game_state, move.player):
+            return False
+        from app.rules.placement import evaluate_skip_placement_eligibility_py
+
+        return evaluate_skip_placement_eligibility_py(
+            game_state, move.player, require_legal_placement=False
+        ).eligible
+
+    @staticmethod
     def _get_skip_placement_moves(
         game_state: GameState,
         player_number: int,
@@ -2642,7 +2671,7 @@ class GameEngine:
 
         Mirrors TS PlacementAggregate.validateSkipPlacement semantics:
         - Only during RING_PLACEMENT phase.
-        - Player must have rings in hand.
+        - Player must have rings in hand and at least one legal placement.
         - Player must either:
           - control at least one stack with a legal move/capture, OR
           - be recovery-eligible (no stacks, marker(s), buried ring), in which
@@ -2661,6 +2690,12 @@ class GameEngine:
         # Canonical rule: with zero rings in hand, skip_placement is invalid.
         # Players must record an explicit no_placement_action instead.
         if player.rings_in_hand <= 0:
+            return []
+
+        # R075: skip_placement records a declined choice, so at least one legal
+        # placement must exist. With rings in hand but no legal placement the
+        # only legal record is no_placement_action (get_phase_requirement).
+        if not GameEngine._has_any_valid_placement_fast(game_state, player_number):
             return []
 
         board = game_state.board

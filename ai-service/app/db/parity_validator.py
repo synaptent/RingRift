@@ -867,7 +867,7 @@ def validate_game_parity(
                 break
 
             try:
-                state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True)
+                state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True, recorded_replay=True)
             except Exception as exc:
                 py_summary = StateSummary(
                     move_index=py_move_index,

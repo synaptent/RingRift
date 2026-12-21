@@ -21,6 +21,7 @@ import type { GameState, Move, Position, BoardState } from '../types/game';
 import { positionToString } from '../types/game';
 import { hasAnyLegalMoveOrCaptureFromOnBoard, MovementBoardView, calculateCapHeight } from './core';
 import { isValidPosition } from './validators/utils';
+import { enumeratePlacementOptions } from './aggregates/PlacementAggregate';
 
 /**
  * Shared helpers for placement application and skip-placement decisions.
@@ -307,6 +308,15 @@ export function evaluateSkipPlacementEligibility(
       canSkip: false,
       reason: 'Cannot skip placement with no rings in hand; use no_placement_action',
       code: 'NO_RINGS_IN_HAND',
+    };
+  }
+
+  // R075: skip_placement needs at least one legal placement to decline.
+  if (enumeratePlacementOptions(state, player).length === 0) {
+    return {
+      canSkip: false,
+      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
+      code: 'NO_LEGAL_PLACEMENT',
     };
   }
 

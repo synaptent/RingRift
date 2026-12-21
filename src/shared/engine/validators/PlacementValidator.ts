@@ -14,6 +14,7 @@ import {
 } from '../core';
 import { isValidPosition } from './utils';
 import { isEligibleForRecovery } from '../playerStateHelpers';
+import { enumeratePlacementOptions } from '../aggregates/PlacementAggregate';
 
 /**
  * Context required to validate a prospective ring placement independently of
@@ -330,6 +331,19 @@ export function validateSkipPlacement(
       valid: false,
       reason: 'Cannot skip placement with no rings in hand; use no_placement_action',
       code: 'NO_RINGS_IN_HAND',
+    };
+  }
+
+  // R075: skip_placement needs at least one legal placement to decline.
+  const placementOptions = enumeratePlacementOptions(
+    state as unknown as CanonicalGameState,
+    action.playerId
+  );
+  if (placementOptions.length === 0) {
+    return {
+      valid: false,
+      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
+      code: 'NO_LEGAL_PLACEMENT',
     };
   }
 

@@ -389,7 +389,9 @@ def _encode_single_game(
 
             # Now apply the move (AFTER encoding)
             try:
-                current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                current_state = GameEngine.apply_move(
+                    current_state, move, trace_mode=True, recorded_replay=True
+                )
             except (RuntimeError, ValueError):
                 # Track where replay failed but keep samples collected so far
                 replay_error_at_move = move_idx

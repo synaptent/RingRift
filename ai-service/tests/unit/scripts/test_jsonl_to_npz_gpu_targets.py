@@ -25,7 +25,7 @@ def test_gpu_selfplay_multiplayer_targets_use_final_rankings(monkeypatch):
     final_state = _state_with_scores([3, 2, 1])
     replay_states = [intermediate_state, final_state]
 
-    def fake_apply_move(state, move, trace_mode=False):
+    def fake_apply_move(state, move, trace_mode=False, recorded_replay=False):
         assert trace_mode is True
         return replay_states.pop(0)
 
@@ -44,7 +44,7 @@ def test_gpu_selfplay_multiplayer_targets_use_final_rankings(monkeypatch):
 
 
 def test_gpu_selfplay_multiplayer_targets_fall_back_when_replay_fails(monkeypatch):
-    def fake_apply_move(state, move, trace_mode=False):
+    def fake_apply_move(state, move, trace_mode=False, recorded_replay=False):
         raise ValueError("synthetic replay failure")
 
     monkeypatch.setattr(jsonl_to_npz.GameEngine, "apply_move", fake_apply_move)
@@ -62,7 +62,7 @@ def test_gpu_selfplay_multiplayer_targets_fall_back_when_replay_fails(monkeypatc
 
 
 def test_gpu_selfplay_multiplayer_targets_warn_when_replay_falls_back(monkeypatch, caplog):
-    def fake_apply_move(state, move, trace_mode=False):
+    def fake_apply_move(state, move, trace_mode=False, recorded_replay=False):
         raise ValueError("synthetic replay failure")
 
     monkeypatch.setattr(jsonl_to_npz.GameEngine, "apply_move", fake_apply_move)

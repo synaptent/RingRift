@@ -382,7 +382,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Players who are recovery-eligible (who can only perform recovery actions in movement phase).
   - **Recovery-eligible player turn flow:** When a recovery-eligible player receives their turn:
     - **Ring placement phase**:
-      - If `ringsInHand[P] > 0`, P may `place_ring` or voluntarily `skip_placement`.
+      - If `ringsInHand[P] > 0` and at least one legal placement exists, P may `place_ring` or voluntarily `skip_placement`.
       - If placement is impossible (including `ringsInHand[P] == 0` or no legal placements), P records `no_placement_action`.
     - **Movement phase**:
       - If P still controls zero stacks and is recovery-eligible, P may `recovery_slide` (RR-CANON-R110–R114) or `skip_recovery`.
