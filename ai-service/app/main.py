@@ -1776,6 +1776,11 @@ async def _get_ai_move(
             use_gpu_tree=use_gpu_tree,
             gpu_tree_eval_mode=eval_mode,
             num_players=len(request.game_state.players),
+            turn_tactics=(
+                True
+                if ladder_config is not None and ladder_config.turn_tactics
+                else None
+            ),
             **({"gumbel_simulation_budget": gumbel_budget} if gumbel_budget is not None else {}),
         )
         ensemble_applied = False
