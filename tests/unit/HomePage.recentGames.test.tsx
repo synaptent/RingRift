@@ -11,8 +11,8 @@ jest.mock('../../src/client/hooks/useDocumentTitle', () => ({
 jest.mock('../../src/client/hooks/useSiteStats', () => ({
   useSiteStats: () => null,
 }));
-// Stable reference: the page's fetch callback depends on `user`.
-const mockAuth = { user: { id: 'user-1', username: 'TestUser' } };
+const first = { id: 'user-1', username: 'TestUser' };
+const mockAuth: { user: typeof first | null } = { user: first };
 jest.mock('../../src/client/contexts/AuthContext', () => ({
   useAuth: () => mockAuth,
 }));
@@ -38,12 +38,16 @@ function reply(games: unknown[]) {
   return { games, pagination: { total: games.length, limit: 5, offset: 0, hasMore: false } };
 }
 
-function renderPage() {
-  return render(
+function page() {
+  return (
     <MemoryRouter>
       <HomePage />
     </MemoryRouter>
   );
+}
+
+function renderPage() {
+  return render(page());
 }
 
 describe('HomePage recent games and welcome banner', () => {
@@ -51,6 +55,82 @@ describe('HomePage recent games and welcome banner', () => {
     jest.clearAllMocks();
     getUserGames.mockReset();
     localStorage.clear();
+  });
+
+  describe('home history ownership', () => {
+    const second = { id: 'user-2', username: 'Second' };
+    function pending() {
+      let resolve!: (value: ReturnType<typeof reply>) => void;
+      let reject!: (error: Error) => void;
+      getUserGames.mockReturnValueOnce(
+        new Promise<ReturnType<typeof reply>>((yes, no) => {
+          resolve = yes;
+          reject = no;
+        })
+      );
+      return { resolve, reject };
+    }
+
+    afterEach(() => {
+      mockAuth.user = first;
+    });
+
+    it('removes loaded game links immediately when the account changes', async () => {
+      getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
+      const request = pending();
+      const view = renderPage();
+      await screen.findByText('Recent Games');
+      mockAuth.user = second;
+      view.rerender(page());
+      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+      expect(getUserGames).toHaveBeenLastCalledWith(second.id, { limit: 5, status: 'completed' });
+      await act(async () => request.resolve(reply([])));
+      expect(screen.getByLabelText(BANNER)).toBeInTheDocument();
+    });
+
+    it('shows no prior games or welcome banner after a failed replacement request', async () => {
+      getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
+      const request = pending();
+      const view = renderPage();
+      await screen.findByText('Recent Games');
+      mockAuth.user = second;
+      view.rerender(page());
+      await act(async () => request.reject(new Error('offline')));
+      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+      expect(view.container.querySelector('a[href="/game/old"]')).toBeNull();
+    });
+
+    it('does not revive loaded rows when the same account signs back in', async () => {
+      getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
+      const request = pending();
+      const view = renderPage();
+      await screen.findByText('Recent Games');
+      mockAuth.user = null;
+      view.rerender(page());
+      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      mockAuth.user = first;
+      view.rerender(page());
+      expect(view.container.querySelector('a[href="/game/old"]')).toBeNull();
+      await act(async () => request.resolve(reply([makeGame('current')])));
+      expect(view.container.querySelector('a[href="/game/current"]')).toHaveTextContent('W');
+    });
+
+    it('keeps the new account result on late completion and same-account rerender', async () => {
+      const old = pending();
+      getUserGames.mockResolvedValueOnce(reply([{ ...makeGame('current'), winnerId: second.id }]));
+      const view = renderPage();
+      mockAuth.user = second;
+      view.rerender(page());
+      await screen.findByText('Recent Games');
+      await act(async () => old.resolve(reply([])));
+      mockAuth.user = { ...second, username: 'Updated' };
+      view.rerender(page());
+      expect(view.container.querySelector('a[href="/game/current"]')).toHaveTextContent('W');
+      expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
+      expect(getUserGames).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('shows the welcome banner when the request succeeds with no games', async () => {

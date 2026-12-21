@@ -77,33 +77,6 @@ export default function HomePage() {
     'Play RingRift online. Practice against AI, join multiplayer games, or challenge a friend.'
   );
 
-  const [recentGames, setRecentGames] = useState<GameSummary[]>([]);
-  const [gamesLoading, setGamesLoading] = useState(false);
-  const [gamesFailed, setGamesFailed] = useState(false);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    let cancelled = false;
-    setGamesLoading(true);
-    setGamesFailed(false);
-    gameApi
-      .getUserGames(user.id, { limit: 5, status: 'completed' })
-      .then((res) => {
-        if (!cancelled) setRecentGames(res.games);
-      })
-      .catch(() => {
-        // Not critical, but remember the failure so a returning player is not
-        // greeted with the new-player banner.
-        if (!cancelled) setGamesFailed(true);
-      })
-      .finally(() => {
-        if (!cancelled) setGamesLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id]);
-
   return (
     <div className="container mx-auto px-4 py-10 space-y-8">
       <header className="space-y-2">
@@ -290,56 +263,75 @@ export default function HomePage() {
         </Link>
       </section>
 
-      {/* Recent games */}
-      {user && recentGames.length > 0 && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-white">Recent Games</h2>
-            <Link
-              to="/history"
-              className="text-sm text-sky-400 hover:text-sky-300 transition-colors"
-            >
-              View all
-            </Link>
-          </div>
-          <div className="bg-slate-800 rounded-xl border border-slate-700 divide-y divide-slate-700 overflow-hidden">
-            {recentGames.map((game) => {
-              const won = game.winnerId === user.id;
-              const drew = !game.winnerId && game.winnerSeat == null;
-              return (
-                <Link
-                  key={game.id}
-                  to={`/game/${game.id}`}
-                  className="flex items-center justify-between px-5 py-3 hover:bg-slate-700/30 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <span
-                      className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
-                        won
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : drew
-                            ? 'bg-slate-500/20 text-slate-400'
-                            : 'bg-red-500/20 text-red-400'
-                      }`}
-                    >
-                      {won ? 'W' : drew ? 'D' : 'L'}
-                    </span>
-                    <span className="text-sm text-white">
-                      {BOARD_LABELS[game.boardType] || game.boardType}
-                    </span>
-                    <span className="text-xs text-slate-500">{game.moveCount} moves</span>
-                  </div>
-                  <span className="text-xs text-slate-500">
-                    {game.endedAt ? new Date(game.endedAt).toLocaleDateString() : ''}
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {user && !gamesLoading && !gamesFailed && recentGames.length === 0 && <WelcomeBanner />}
+      {user?.id && <RecentGames key={user.id} userId={user.id} />}
     </div>
+  );
+}
+
+function RecentGames({ userId }: { userId: string }) {
+  // Only a successful empty response identifies a new player.
+  const [recentGames, setRecentGames] = useState<GameSummary[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    gameApi
+      .getUserGames(userId, { limit: 5, status: 'completed' })
+      .then((res) => {
+        if (!cancelled) setRecentGames(res.games);
+      })
+      .catch(() => {
+        // History is optional on the home page. Leave it hidden on failure.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  if (!recentGames) return null;
+  if (recentGames.length === 0) return <WelcomeBanner />;
+
+  return (
+    <section className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold text-white">Recent Games</h2>
+        <Link to="/history" className="text-sm text-sky-400 hover:text-sky-300 transition-colors">
+          View all
+        </Link>
+      </div>
+      <div className="bg-slate-800 rounded-xl border border-slate-700 divide-y divide-slate-700 overflow-hidden">
+        {recentGames.map((game) => {
+          const won = game.winnerId === userId;
+          const drew = !game.winnerId && game.winnerSeat == null;
+          return (
+            <Link
+              key={game.id}
+              to={`/game/${game.id}`}
+              className="flex items-center justify-between px-5 py-3 hover:bg-slate-700/30 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
+                    won
+                      ? 'bg-emerald-500/20 text-emerald-400'
+                      : drew
+                        ? 'bg-slate-500/20 text-slate-400'
+                        : 'bg-red-500/20 text-red-400'
+                  }`}
+                >
+                  {won ? 'W' : drew ? 'D' : 'L'}
+                </span>
+                <span className="text-sm text-white">
+                  {BOARD_LABELS[game.boardType] || game.boardType}
+                </span>
+                <span className="text-xs text-slate-500">{game.moveCount} moves</span>
+              </div>
+              <span className="text-xs text-slate-500">
+                {game.endedAt ? new Date(game.endedAt).toLocaleDateString() : ''}
+              </span>
+            </Link>
+          );
+        })}
+      </div>
+    </section>
   );
 }
