@@ -395,7 +395,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         const scenario: LoadableScenario = {
           id: `selfplay-${detail.gameId}`,
           name: `${detail.source || 'Self-Play'} Game (${detail.boardType}, ${detail.numPlayers}P)`,
-          description: `Recorded ${formatDate(detail.createdAt)}. ${detail.totalMoves} moves, ${formatDuration(detail.durationMs)}. ${detail.winner !== null ? `Winner: P${detail.winner}` : 'Draw/Incomplete'}`,
+          description: `Recorded ${formatDate(detail.createdAt)}. ${detail.totalMoves} moves, ${formatDuration(detail.durationMs)}. ${detail.winner != null ? `Winner: P${detail.winner}` : winnerlessOutcome(detail)}`,
           category: 'custom',
           tags: [detail.source || 'selfplay', detail.terminationReason || 'unknown'].filter(
             Boolean
@@ -575,7 +575,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           >
             <option value="all">All</option>
             <option value="true">Has Winner</option>
-            <option value="false">Draw/Incomplete</option>
+            <option value="false">No recorded winner</option>
           </select>
         </div>
       </div>
@@ -661,7 +661,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                   <th className="py-2 px-2">Board</th>
                   <th className="py-2 px-2">Players</th>
                   <th className="py-2 px-2">Moves</th>
-                  <th className="py-2 px-2">Winner</th>
+                  <th className="py-2 px-2">Result</th>
                   <th className="py-2 px-2">Source</th>
                   <th className="py-2 px-2">Date</th>
                   <th className="py-2 px-2"></th>
@@ -674,10 +674,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                     <td className="py-2 px-2 text-white">{game.numPlayers}P</td>
                     <td className="py-2 px-2 text-slate-300">{game.totalMoves}</td>
                     <td className="py-2 px-2">
-                      {game.winner !== null ? (
+                      {game.winner != null ? (
                         <span className="text-emerald-400">P{game.winner}</span>
                       ) : (
-                        <span className="text-slate-500">-</span>
+                        <span className="text-slate-400">{winnerlessOutcome(game)}</span>
                       )}
                     </td>
                     <td className="py-2 px-2 text-slate-400">{game.source || '-'}</td>
@@ -702,6 +702,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     </Dialog>
   );
 };
+
+function winnerlessOutcome(game: SelfPlayGameSummary): string {
+  if (!game.completedAt) return 'Unfinished';
+  const reason =
+    typeof game.terminationReason === 'string'
+      ? game.terminationReason.trim().replace(/_/g, ' ')
+      : '';
+  return reason ? `Completed without a winner (${reason})` : 'Completed without a winner';
+}
 
 function formatDate(isoDate: string): string {
   try {

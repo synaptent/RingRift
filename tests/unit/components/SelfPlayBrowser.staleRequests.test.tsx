@@ -84,6 +84,49 @@ describe('SelfPlayBrowser request ownership', () => {
     global.fetch = originalFetch;
   });
 
+  const finished = '2025-12-01T11:00:00Z';
+  const outcomes = [
+    { record: game('partial'), label: 'Unfinished' },
+    {
+      record: { ...game('no-winner'), completedAt: finished },
+      label: 'Completed without a winner',
+    },
+    {
+      record: { ...game('limited'), completedAt: finished, terminationReason: 'turn_limit' },
+      label: 'Completed without a winner (turn limit)',
+    },
+  ];
+
+  it('distinguishes unfinished recordings from completed results in the archive', async () => {
+    const { latest } = await withList();
+    await latest().reply({
+      success: true,
+      games: [
+        ...outcomes.map(({ record }) => record),
+        { ...game('won'), completedAt: finished, winner: 2 },
+      ],
+    });
+    for (const { label } of outcomes) {
+      expect(screen.getByRole('cell', { name: label })).toBeInTheDocument();
+    }
+    expect(screen.getByRole('cell', { name: 'P2' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'No recorded winner' })).toHaveValue('false');
+  });
+
+  it.each(outcomes)('describes a loaded recording as $label', async ({ record, label }) => {
+    const { latest, select } = await withList();
+    await latest().reply({ success: true, games: [record] });
+    choose(0);
+    await latest().reply({ success: true, game: record });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select.mock.calls[0][0].description).toContain(label);
+    expect(select.mock.calls[0][0].description).not.toMatch(/draw/i);
+    expect(select.mock.calls[0][0].selfPlayMeta).toMatchObject({
+      completed: Boolean(record.completedAt),
+      winner: null,
+    });
+  });
+
   it('ignores a closed session when the browser reopens', async () => {
     const { latest, toggle } = browser();
     const first = latest();
