@@ -241,20 +241,25 @@ export function createBackendEngineFromInitialState(initial: GameState): GameEng
         }) as Player
     );
 
-  const engine = new GameEngine('trace-backend-replay', boardType, players, timeControl, false);
+  // Replay mode: per RULES_CANONICAL_SPEC.md (lines ~339, 343-345) the host
+  // may fill in no-action decisions in live play but must not do so during
+  // replay/trace. A live-mode engine auto-inserts no_line_action /
+  // no_territory_action and runs ahead of the recorded trace.
+  const engine = new GameEngine(
+    'trace-backend-replay',
+    boardType,
+    players,
+    timeControl,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
   const started = engine.startGame();
   if (!started) {
     throw new Error('Failed to start GameEngine for trace replay');
   }
-
-  // For trace/parity harnesses, enable Move-driven decision phases so that
-  // line and territory processing are expressed as explicit canonical Moves
-  // (process_line, choose_line_option, choose_territory_option,
-  // eliminate_rings_from_stack) instead of being resolved purely via
-  // processAutomaticConsequences. This keeps backend behaviour aligned with
-  // the sandbox trace model, which records these decisions as distinct
-  // GameHistoryEntry actions.
-  engine.enableMoveDrivenDecisionPhases();
 
   return engine;
 }

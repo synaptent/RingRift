@@ -5,6 +5,7 @@ import { hashGameState } from '../../src/shared/engine/core';
 import { TimeControl, GameState, Move } from '../../src/shared/types/game';
 import { getDatabaseClient } from '../../src/server/database/connection';
 import { PythonRulesClient } from '../../src/server/services/PythonRulesClient';
+import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { getAIServiceClient } from '../../src/server/services/AIServiceClient';
 
 /**
@@ -35,10 +36,7 @@ const mockedGetAIServiceClient = getAIServiceClient as jest.MockedFunction<
   typeof getAIServiceClient
 >;
 
-// SKIP-REASON: with the stale startTurnTimer/stopTurnTimer spies removed this passes the two-session
-// hash and last-move checks, then fails at ~line 209: the test's prisma mock has no `user`
-// (prisma.user.findUnique is not a function), so aiFallbackMoveCount stays 0. Fix the mock.
-describe.skip('GameSession + AI determinism (per-game rngSeed)', () => {
+describe('GameSession + AI determinism (per-game rngSeed)', () => {
   const gameId = 'ai-determinism-game-1';
 
   it('produces identical AI moves and post-move GameState across sessions', async () => {
@@ -105,12 +103,19 @@ describe.skip('GameSession + AI determinism (per-game rngSeed)', () => {
         create: jest.fn(),
       },
       user: {
+        // getOrCreateAIUser (called when persisting the AI move) looks the AI user up
+        // with findUnique.
+        findUnique: jest.fn(async () => ({ id: 'ai-user-1' })),
         findFirst: jest.fn(),
         create: jest.fn(),
       },
     } as any;
 
     mockedGetDatabaseClient.mockReturnValue(mockPrisma);
+
+    // Saving a turn needs a real transactional database; this test is about move
+    // selection, so accept the save (a failed save would discard the session).
+    jest.spyOn(GamePersistenceService, 'commitTurn').mockResolvedValue(undefined);
 
     // Force AIEngine to hit the local-heuristic fallback path by making
     // the AI service client consistently fail. This ensures that the
@@ -222,8 +227,12 @@ describe.skip('GameSession + AI determinism (per-game rngSeed)', () => {
     expect(status2).not.toBeNull();
 
     if (status1 && status2) {
-      expect(status1.kind).toBe('active_turn');
-      expect(status2.kind).toBe('active_turn');
+      // A one-seat game with a single AI runs its turns back to back until game over,
+      // so the projection settles on 'completed' while the GameState says completed.
+      expect(state1After.gameStatus).toBe('completed');
+      expect(state2After.gameStatus).toBe('completed');
+      expect(status1.kind).toBe('completed');
+      expect(status2.kind).toBe('completed');
       expect(status1.gameId).toBe(gameId);
       expect(status2.gameId).toBe(gameId);
     }
