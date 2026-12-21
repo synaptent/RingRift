@@ -9,14 +9,7 @@ import { Position, Player, BoardType, TimeControl, RingStack } from '../../src/s
  * gate that prevents players from:
  *   - moving a different player's piece while a chain is in progress
  *   - playing any non-overtaking or wrong-origin move during an active chain
- *
- * Note: Some tests in this suite manipulate internal engine state
- * (chainCaptureState, gameState.currentPhase) directly, which is incompatible
- * with the orchestrator adapter. These tests are skipped when
- * ORCHESTRATOR_ADAPTER_ENABLED=true.
  */
-
-const orchestratorEnabled = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
 
 describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
   const boardType: BoardType = 'square8';
@@ -102,84 +95,76 @@ describe('GameEngine chain capture enforcement (TsChainCaptureState)', () => {
     }
   }
 
-  // This test manipulates internal chainCaptureState directly, which the orchestrator ignores
-  (orchestratorEnabled ? test.skip : test)(
-    'rejects moves from a different player while a chain capture is in progress',
-    async () => {
-      const engine = createEngine();
+  test('rejects moves from a different player while a chain capture is in progress', async () => {
+    const engine = createEngine();
 
-      const chainStart: Position = { x: 3, y: 3 };
-      const chainCurrent: Position = { x: 5, y: 5 };
+    const chainStart: Position = { x: 3, y: 3 };
+    const chainCurrent: Position = { x: 5, y: 5 };
 
-      // Force an internal chain state as if player 1 had started a capture.
-      (engine as any).chainCaptureState = {
-        playerNumber: 1,
-        startPosition: chainStart,
-        currentPosition: chainCurrent,
-        segments: [],
-        availableMoves: [],
-        visitedPositions: new Set<string>(['3,3']),
-      };
+    // Force an internal chain state as if player 1 had started a capture.
+    (engine as any).chainCaptureState = {
+      playerNumber: 1,
+      startPosition: chainStart,
+      currentPosition: chainCurrent,
+      segments: [],
+      availableMoves: [],
+      visitedPositions: new Set<string>(['3,3']),
+    };
 
-      const result = await engine.makeMove({
-        // Wrong player attempts to move while chain is active
-        player: 2,
-        type: 'move_stack',
-        from: chainCurrent,
-        to: { x: 6, y: 6 },
-      } as any);
+    const result = await engine.makeMove({
+      // Wrong player attempts to move while chain is active
+      player: 2,
+      type: 'move_stack',
+      from: chainCurrent,
+      to: { x: 6, y: 6 },
+    } as any);
 
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Chain capture in progress: only the capturing player may move');
-    }
-  );
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Chain capture in progress: only the capturing player may move');
+  });
 
-  // This test manipulates internal chainCaptureState directly, which the orchestrator ignores
-  (orchestratorEnabled ? test.skip : test)(
-    'rejects non-overtaking or wrong-origin moves from the capturing player during an active chain',
-    async () => {
-      const engine = createEngine();
+  test('rejects non-overtaking or wrong-origin moves from the capturing player during an active chain', async () => {
+    const engine = createEngine();
 
-      const chainStart: Position = { x: 3, y: 3 };
-      const chainCurrent: Position = { x: 5, y: 5 };
+    const chainStart: Position = { x: 3, y: 3 };
+    const chainCurrent: Position = { x: 5, y: 5 };
 
-      (engine as any).chainCaptureState = {
-        playerNumber: 1,
-        startPosition: chainStart,
-        currentPosition: chainCurrent,
-        segments: [],
-        availableMoves: [],
-        visitedPositions: new Set<string>(['3,3', '5,5']),
-      };
+    (engine as any).chainCaptureState = {
+      playerNumber: 1,
+      startPosition: chainStart,
+      currentPosition: chainCurrent,
+      segments: [],
+      availableMoves: [],
+      visitedPositions: new Set<string>(['3,3', '5,5']),
+    };
 
-      // Case 1: correct player but wrong move type
-      const wrongType = await engine.makeMove({
-        player: 1,
-        type: 'move_stack',
-        from: chainCurrent,
-        to: { x: 6, y: 6 },
-      } as any);
+    // Case 1: correct player but wrong move type
+    const wrongType = await engine.makeMove({
+      player: 1,
+      type: 'move_stack',
+      from: chainCurrent,
+      to: { x: 6, y: 6 },
+    } as any);
 
-      expect(wrongType.success).toBe(false);
-      expect(wrongType.error).toBe(
-        'Chain capture in progress: must continue capturing with the same stack'
-      );
+    expect(wrongType.success).toBe(false);
+    expect(wrongType.error).toBe(
+      'Chain capture in progress: must continue capturing with the same stack'
+    );
 
-      // Case 2: correct player and type, but from a different origin than currentPosition
-      const wrongOrigin = await engine.makeMove({
-        player: 1,
-        type: 'overtaking_capture',
-        from: { x: 4, y: 4 },
-        captureTarget: { x: 6, y: 6 },
-        to: { x: 7, y: 7 },
-      } as any);
+    // Case 2: correct player and type, but from a different origin than currentPosition
+    const wrongOrigin = await engine.makeMove({
+      player: 1,
+      type: 'overtaking_capture',
+      from: { x: 4, y: 4 },
+      captureTarget: { x: 6, y: 6 },
+      to: { x: 7, y: 7 },
+    } as any);
 
-      expect(wrongOrigin.success).toBe(false);
-      expect(wrongOrigin.error).toBe(
-        'Chain capture in progress: must continue capturing with the same stack'
-      );
-    }
-  );
+    expect(wrongOrigin.success).toBe(false);
+    expect(wrongOrigin.error).toBe(
+      'Chain capture in progress: must continue capturing with the same stack'
+    );
+  });
 
   test('performs a full two-step chain capture end-to-end (ported from Rust)', async () => {
     // This scenario mirrors the Rust test_chain_capture setup on an 8x8 board:

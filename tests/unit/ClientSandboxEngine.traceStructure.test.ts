@@ -12,9 +12,6 @@ import {
   PlayerChoiceResponseFor,
 } from '../../src/shared/types/game';
 
-// Skip this test suite when orchestrator adapter is enabled - trace structure expectations differ
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-
 /**
  * Minimal deterministic SandboxInteractionHandler for tests. All choices
  * simply pick the first option so flows are reproducible.
@@ -53,7 +50,7 @@ function extractTrace(engine: ClientSandboxEngine): GameTrace {
   };
 }
 
-(skipWithOrchestrator ? describe.skip : describe)('ClientSandboxEngine trace structure', () => {
+describe('ClientSandboxEngine trace structure', () => {
   it('emits contiguous moveNumbers starting from 1 for simple AI turns', async () => {
     const engine = createTwoPlayerSandbox('square8');
 
@@ -104,6 +101,16 @@ function extractTrace(engine: ClientSandboxEngine): GameTrace {
       thinkTime: 0,
       moveNumber: 1,
     };
+
+    // skip_placement is only valid once the player controls a stack, so give
+    // player 1 a stack first (as if a ring had been placed earlier).
+    (engine as any).gameState.board.stacks.set('3,3', {
+      position: { x: 3, y: 3 },
+      rings: [1],
+      stackHeight: 1,
+      capHeight: 1,
+      controllingPlayer: 1,
+    });
 
     await engine.applyCanonicalMove(skipMove);
 

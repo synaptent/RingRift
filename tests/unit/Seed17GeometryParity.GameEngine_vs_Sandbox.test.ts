@@ -10,16 +10,11 @@ import { runSandboxAITrace, replayTraceOnBackend } from '../utils/traces';
  * moves. It locates the earliest index where geometry diverges and fails
  * with a compact diff describing which components differ.
  *
- * NOTE: Skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * produces different move matching (continue_capture_segment vs overtaking_capture)
- * which is intentional unified behavior (intentional divergence).
+ * The backend is replayed in replay mode (tests/utils/traces.ts), so the
+ * trace's recorded no-action decisions are applied, not auto-inserted.
  */
 
-// Skip this test suite when orchestrator adapter is enabled - move matching differs
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const maybeDescribe = skipWithOrchestrator ? describe.skip : describe;
-
-maybeDescribe('Seed17 geometry parity: square8 / 2p / backend vs sandbox trace', () => {
+describe('Seed17 geometry parity: square8 / 2p / backend vs sandbox trace', () => {
   const boardType: BoardType = 'square8';
   const numPlayers = 2;
   const seed = 17;
