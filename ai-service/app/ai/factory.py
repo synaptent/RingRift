@@ -830,10 +830,10 @@ class AIFactory:
             config: AI configuration
             allow_neural_demo: Override env check for NEURAL_DEMO type.
                                If None, checks AI_ENGINE_NEURAL_DEMO_ENABLED env var.
-            board_type: Board type (string or BoardType). Currently forwarded to
-                        GUMBEL_MCTS only, which otherwise defaults to square8 and
-                        loads the wrong model class on hex boards. None keeps the
-                        constructor default.
+            board_type: Board type (string or BoardType). Forwarded to
+                        GUMBEL_MCTS and POLICY_ONLY only, which otherwise default
+                        to square8 and load the wrong model on other boards. None
+                        keeps the constructor default.
 
         Returns:
             Configured AI instance
@@ -863,6 +863,16 @@ class AIFactory:
                 else _tournament_board_type(str(board_type))
             )
             return ai_class(player_number, config, board_type=bt_enum)
+        if ai_type == AIType.POLICY_ONLY and board_type is not None:
+            # PolicyOnlyAI defaults to SQUARE8; on other boards its network
+            # fails to load/evaluate and it degrades to a uniform policy.
+            from app.models import BoardType as _BT
+
+            bt_enum = (
+                board_type if isinstance(board_type, _BT)
+                else _tournament_board_type(str(board_type))
+            )
+            return ai_class(player_number, config, bt_enum)
         return ai_class(player_number, config)
 
     @classmethod
@@ -1053,6 +1063,7 @@ class AIFactory:
                 nn_model_id=nn_model_id,
                 policy_temperature=temperature,
                 allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
             from app.ai.policy_only_ai import PolicyOnlyAI
             return PolicyOnlyAI(player_number, config, bt)
