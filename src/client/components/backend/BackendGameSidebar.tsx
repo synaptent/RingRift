@@ -633,7 +633,12 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
         {showAdvancedSidebarPanels && (
           <div className="mt-2 space-y-2">
             {/* Full move history panel with expandable details */}
-            <GameHistoryPanel gameId={gameId} defaultCollapsed={true} onError={onHistoryError} />
+            <GameHistoryPanel
+              gameId={gameId}
+              historyRevision={`${moveHistory.length}:${moveHistory[moveHistory.length - 1]?.id ?? ''}:${gameState.gameStatus}:${hasVictoryState}`}
+              defaultCollapsed={true}
+              onError={onHistoryError}
+            />
 
             {/* AI analysis/evaluation panel – enabled for spectators and finished games.
                 When no evaluation data has been streamed yet, the panel renders a

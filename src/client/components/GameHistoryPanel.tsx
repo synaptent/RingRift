@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -18,6 +18,8 @@ import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 export interface GameHistoryPanelProps {
   /** Game ID to fetch history for */
   gameId: string;
+  /** Changes when a live move or the game result changes. */
+  historyRevision?: string;
   /** Whether the panel is initially collapsed */
   defaultCollapsed?: boolean;
   /** Optional class name for additional styling */
@@ -198,6 +200,7 @@ function MoveItem({ move }: MoveItemProps) {
  */
 export function GameHistoryPanel({
   gameId,
+  historyRevision,
   defaultCollapsed = false,
   className = '',
   onError,
@@ -218,6 +221,13 @@ export function GameHistoryPanel({
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
 
+  // A new parent error handler should receive pending failures without
+  // invalidating the history request on every host render.
+  const latestOnError = useRef(onError);
+  useLayoutEffect(() => {
+    latestOnError.current = onError;
+  }, [onError]);
+
   const replayRequest = useRef(0);
   useEffect(() => {
     setHistory(null);
@@ -229,9 +239,9 @@ export function GameHistoryPanel({
     return () => {
       replayRequest.current += 1;
     };
-  }, [gameId, reloadVersion]);
+  }, [gameId, historyRevision, reloadVersion]);
 
-  // Fetch history when panel is expanded or gameId changes
+  // Refresh the expanded panel on a live update, game change or explicit retry.
   useEffect(() => {
     if (collapsed || !gameId) return;
 
@@ -250,7 +260,7 @@ export function GameHistoryPanel({
         if (!cancelled) {
           const errorMessage = err instanceof Error ? err.message : 'Failed to load history';
           setError(errorMessage);
-          onError?.(err instanceof Error ? err : new Error(errorMessage));
+          latestOnError.current?.(err instanceof Error ? err : new Error(errorMessage));
         }
       } finally {
         if (!cancelled) {
@@ -264,7 +274,7 @@ export function GameHistoryPanel({
     return () => {
       cancelled = true;
     };
-  }, [gameId, collapsed, onError, reloadVersion]);
+  }, [gameId, collapsed, historyRevision, reloadVersion]);
 
   // Recompute reconstructed GameState when replay record or index changes.
   useEffect(() => {
@@ -328,7 +338,7 @@ export function GameHistoryPanel({
       const message =
         err instanceof Error ? err.message : 'Failed to load replay metadata for this game';
       setReplayError(message);
-      onError?.(err instanceof Error ? err : new Error(message));
+      latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {
       if (request === replayRequest.current) setReplayLoading(false);
     }

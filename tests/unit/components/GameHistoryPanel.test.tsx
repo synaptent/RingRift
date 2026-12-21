@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import type {
@@ -290,6 +290,119 @@ describe('GameHistoryPanel', () => {
     await waitFor(() => {
       // formatMoveType should fall back to replacing underscores with spaces.
       expect(screen.getByText('custom move type')).toBeInTheDocument();
+    });
+  });
+
+  describe('history request lifetime', () => {
+    beforeEach(() => {
+      mockGetGameHistory.mockReset();
+      mockGetGameDetails.mockReset();
+    });
+
+    const history = (name = 'Player One'): GameHistoryResponse => ({
+      gameId: 'game-1',
+      moves: [createMove({ playerName: name })],
+      totalMoves: 1,
+    });
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: Error) => void;
+      const promise = new Promise<T>((yes, no) => {
+        resolve = yes;
+        reject = no;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('does not refetch loaded rows on twenty unrelated host renders', async () => {
+      mockGetGameHistory.mockResolvedValue(history());
+      const panel = () => <GameHistoryPanel gameId="game-1" onError={() => undefined} />;
+      const view = render(panel());
+      await screen.findByText('Player One');
+      for (let i = 0; i < 20; i++) view.rerender(panel());
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Loading history...')).not.toBeInTheDocument();
+      expect(screen.getByText('Player One')).toBeInTheDocument();
+    });
+
+    it('keeps the pending history read alive when the handler changes', async () => {
+      const read = deferred<GameHistoryResponse>();
+      mockGetGameHistory.mockReturnValue(read.promise);
+      const view = render(<GameHistoryPanel gameId="game-1" onError={jest.fn()} />);
+      view.rerender(<GameHistoryPanel gameId="game-1" onError={jest.fn()} />);
+      await act(async () => read.resolve(history()));
+      expect(screen.getByText('Player One')).toBeInTheDocument();
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports failure to the latest handler without a duplicate fetch', async () => {
+      const read = deferred<GameHistoryResponse>();
+      const old = jest.fn();
+      const latest = jest.fn();
+      mockGetGameHistory.mockReturnValue(read.promise);
+      const view = render(<GameHistoryPanel gameId="game-1" onError={old} />);
+      view.rerender(<GameHistoryPanel gameId="game-1" onError={latest} />);
+      const error = new Error('load failed');
+      await act(async () => read.reject(error));
+      expect(old).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledTimes(1);
+      expect(latest).toHaveBeenCalledWith(error);
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes for new moves and game end and ignores superseded replies', async () => {
+      const pending = deferred<GameHistoryResponse>();
+      mockGetGameHistory
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(history('Latest'))
+        .mockResolvedValueOnce({ ...history('Final'), result: { reason: 'timeout', winner: 2 } });
+      const panel = (revision: string) => (
+        <GameHistoryPanel gameId="game-1" historyRevision={revision} />
+      );
+      const view = render(panel('active-1'));
+      view.rerender(panel('active-2'));
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+      await screen.findByText('Latest');
+      await act(async () => pending.resolve(history('Stale')));
+      expect(screen.queryByText('Stale')).not.toBeInTheDocument();
+      view.rerender(panel('completed-2'));
+      await screen.findByText('Final');
+      expect(screen.getByTestId('open-replay-button')).toBeInTheDocument();
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps a collapsed view lazy through revisions and fetches once on opening', async () => {
+      mockGetGameHistory.mockResolvedValue(history());
+      const panel = (revision: string) => (
+        <GameHistoryPanel gameId="game-1" defaultCollapsed historyRevision={revision} />
+      );
+      const view = render(panel('1'));
+      view.rerender(panel('2'));
+      expect(mockGetGameHistory).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+      await screen.findByText('Player One');
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends replay metadata failures to the current handler', async () => {
+      const pending = deferred<GameDetailsResponse>();
+      const old = jest.fn();
+      const latest = jest.fn();
+      mockGetGameHistory.mockResolvedValue({
+        ...history(),
+        result: { reason: 'timeout', winner: 2 },
+      });
+      mockGetGameDetails.mockReturnValueOnce(pending.promise);
+      const view = render(<GameHistoryPanel gameId="game-1" onError={old} />);
+      fireEvent.click(await screen.findByTestId('open-replay-button'));
+      view.rerender(<GameHistoryPanel gameId="game-1" onError={latest} />);
+      const error = new Error('metadata unavailable');
+      await act(async () => pending.reject(error));
+      expect(old).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledTimes(1);
+      expect(latest).toHaveBeenCalledWith(error);
+      expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
     });
   });
 
