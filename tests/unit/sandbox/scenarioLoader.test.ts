@@ -20,7 +20,7 @@ import {
 const localStorageMock = (() => {
   let store: Record<string, string> = {};
   return {
-    getItem: jest.fn((key: string) => store[key] || null),
+    getItem: jest.fn((key: string) => store[key] ?? null),
     setItem: jest.fn((key: string, value: string) => {
       store[key] = value;
     }),
@@ -460,6 +460,34 @@ describe('scenarioLoader', () => {
       boardType: 'square8',
       playerCount: 2,
       state: {} as any,
+    });
+
+    it.each(['[{"id":"target"', '{"id":"target"}', '"text"', '42', 'null', ''])(
+      'corrupt delete preserves unreadable bytes and retries after recovery (#%#)',
+      (raw) => {
+        const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          localStorageMock.setItem(key, raw);
+          localStorageMock.setItem.mockClear();
+          expect(deleteCustomScenario('target')).toBe(false);
+          expect(localStorageMock.setItem).not.toHaveBeenCalled();
+          expect(localStorageMock.getItem(key)).toBe(raw);
+
+          const keep = createMockScenario('keep');
+          localStorageMock.setItem(key, JSON.stringify([createMockScenario('target'), keep]));
+          expect(deleteCustomScenario('target')).toBe(true);
+          expect(loadCustomScenarios()).toEqual([keep]);
+        } finally {
+          error.mockRestore();
+          warn.mockRestore();
+        }
+      }
+    );
+
+    it('treats a missing list as an idempotent delete', () => {
+      expect(deleteCustomScenario('gone')).toBe(true);
     });
 
     it('reports a scenario deletion failure when the browser refuses to write', () => {

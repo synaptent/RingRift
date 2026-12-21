@@ -210,7 +210,7 @@ export function loadCustomScenarios(): LoadableScenario[] {
   try {
     // Repair only the picker's copy. An unrelated save must not rewrite a
     // position's original metadata or discard an entry we cannot display.
-    return readCustomScenarios()
+    return readCustomScenarios('display')
       .filter(hasScenarioCard)
       .map((s) => ({
         ...s,
@@ -239,20 +239,18 @@ function hasScenarioCard(row: unknown): row is LoadableScenario {
   );
 }
 
-// Display can fall back to an empty list. A writer must stop if it couldn't
-// read the list, or it could replace every saved position with its own edit.
-function readCustomScenarios(): unknown[] {
+// A storage access error must always reach the caller. A fresh save can
+// recover a broken list, but a delete needs to know exactly what it removes.
+function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[] {
   const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
-  if (!stored) return [];
+  if (stored === null) return [];
 
   try {
     const parsed: unknown = JSON.parse(stored);
-    if (!Array.isArray(parsed)) {
-      console.warn('Ignoring custom scenarios in localStorage: stored value is not an array');
-      return [];
-    }
+    if (!Array.isArray(parsed)) throw new Error('Stored scenario list is not an array.');
     return parsed;
   } catch (err) {
+    if (operation === 'delete') throw err;
     console.warn('Failed to parse custom scenarios from localStorage', err);
     return [];
   }
@@ -260,8 +258,8 @@ function readCustomScenarios(): unknown[] {
 
 // A picker action names exactly one position. Count even unreadable cards
 // before dropping the old row so a shared ID cannot destroy both saves.
-function readWithoutScenario(id: string): unknown[] {
-  const existing = readCustomScenarios();
+function readWithoutScenario(id: string, operation: 'save' | 'delete'): unknown[] {
+  const existing = readCustomScenarios(operation);
   const retained = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
   if (existing.length - retained.length > 1) {
     throw new Error('More than one saved position has this scenario ID.');
@@ -278,7 +276,7 @@ function readWithoutScenario(id: string): unknown[] {
  */
 export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
-    const existing = readWithoutScenario(scenario.id);
+    const existing = readWithoutScenario(scenario.id, 'save');
 
     // Count only visible cards toward the limit, keeping unrecognized rows
     // in their original order so they cannot displace a usable position.
@@ -304,7 +302,7 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
  */
 export function deleteCustomScenario(id: string): boolean {
   try {
-    const filtered = readWithoutScenario(id);
+    const filtered = readWithoutScenario(id, 'delete');
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
     return true;
   } catch (err) {

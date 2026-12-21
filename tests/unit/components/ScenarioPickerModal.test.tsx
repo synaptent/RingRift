@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { ScenarioPickerModal } from '../../../src/client/components/ScenarioPickerModal';
 import type { ScenarioPickerModalProps } from '../../../src/client/components/ScenarioPickerModal';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
 import * as scenarioLoader from '../../../src/client/sandbox/scenarioLoader';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
@@ -296,6 +297,37 @@ describe('ScenarioPickerModal', () => {
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
       });
+    });
+
+    it('corrupt delete keeps the real stored card and error until retry succeeds', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const original = JSON.stringify(mockCustomScenarios);
+      const truncated = original.slice(0, -1);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        localStorage.setItem(key, original);
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        await user.click(screen.getByText(/My Scenarios/));
+        localStorage.setItem(key, truncated);
+        await user.click(screen.getByRole('button', { name: /^Delete/ }));
+        expect(localStorage.getItem(key)).toBe(truncated);
+        expect(screen.getByText('My Saved Game')).toBeInTheDocument();
+        expect(screen.getByText(/could not delete/i)).toBeInTheDocument();
+
+        localStorage.setItem(key, original);
+        await user.click(screen.getByRole('button', { name: /^Delete/ }));
+        expect(storage.loadCustomScenarios()).toEqual([]);
+        expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
+        expect(screen.queryByText(/could not delete/i)).not.toBeInTheDocument();
+      } finally {
+        localStorage.removeItem(key);
+        warn.mockRestore();
+      }
     });
 
     it('keeps the row visible after a scenario deletion failure and allows retry', async () => {
