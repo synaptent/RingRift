@@ -81,6 +81,23 @@ describe('GameList', () => {
     });
   });
 
+  describe.each(['boardType', 'terminationReason'] as const)(
+    'unknown replay labels for %s',
+    (field) => {
+      it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'future_format'])(
+        'renders %s as text and keeps the correct row selectable',
+        (label) => {
+          const row = { ...mockGame, [field]: label };
+          render(<GameList {...defaultProps} games={[row]} />);
+          const value = screen.getByText(label);
+          expect(value).toBeVisible();
+          fireEvent.click(value);
+          expect(defaultProps.onSelectGame).toHaveBeenCalledWith(mockGame.gameId);
+        }
+      );
+    }
+  );
+
   describe('board type formatting', () => {
     it('formats square8 as 8×8', () => {
       render(<GameList {...defaultProps} games={[{ ...mockGame, boardType: 'square8' }]} />);

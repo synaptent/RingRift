@@ -33,32 +33,34 @@ export function formatDate(dateStr: string): string {
   });
 }
 
+const BOARD_LABELS = new Map([
+  ['square8', '8×8'],
+  ['square19', '19×19'],
+  ['hex8', 'Hex 8'],
+  ['hexagonal', 'Hex'],
+]);
+
 function formatBoardType(boardType: string): string {
-  const map: Record<string, string> = {
-    square8: '8×8',
-    square19: '19×19',
-    hex8: 'Hex 8',
-    hexagonal: 'Hex',
-  };
-  return map[boardType] ?? boardType;
+  return BOARD_LABELS.get(boardType) ?? boardType;
 }
+
+const ENDING_LABELS = new Map([
+  ['ring_elimination', 'Ring Elim.'],
+  ['territory', 'Territory'],
+  ['territory_control', 'Territory'],
+  ['lps', 'LPS'],
+  ['last_player_standing', 'LPS'],
+  ['timeout', 'Timeout'],
+  ['resignation', 'Resignation'],
+  ['draw', 'Draw'],
+  ['abandonment', 'Abandonment'],
+  ['stalemate', 'Stalemate'],
+  ['game_completed', 'Stalemate'],
+]);
 
 function formatTermination(reason: string | null): string {
   if (!reason) return '—';
-  const map: Record<string, string> = {
-    ring_elimination: 'Ring Elim.',
-    territory: 'Territory',
-    territory_control: 'Territory',
-    lps: 'LPS',
-    last_player_standing: 'LPS',
-    timeout: 'Timeout',
-    resignation: 'Resignation',
-    draw: 'Draw',
-    abandonment: 'Abandonment',
-    stalemate: 'Stalemate',
-    game_completed: 'Stalemate',
-  };
-  return map[reason] ?? reason;
+  return ENDING_LABELS.get(reason) ?? reason;
 }
 
 export function GameList({
