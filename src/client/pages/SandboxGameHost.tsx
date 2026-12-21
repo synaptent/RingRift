@@ -1110,23 +1110,14 @@ export const SandboxGameHost: React.FC = () => {
         setSandboxGameDurationMs(Math.max(0, Date.now() - sandboxGameStartedAtRef.current));
       }
 
-      const trackedPlayerNumber = (() => {
-        if (!sandboxGameState || sandboxGameState.players.length === 0) {
-          return 1;
-        }
-
-        const humanPlayers = sandboxGameState.players.filter((player) => player.type === 'human');
-        if (humanPlayers.length === 1) {
-          return humanPlayers[0].playerNumber;
-        }
-
-        return 1;
-      })();
-
-      if (sandboxVictoryResult.reason !== 'draw' && sandboxVictoryResult.winner !== undefined) {
+      if (
+        humanSeat !== undefined &&
+        sandboxVictoryResult.reason !== 'draw' &&
+        sandboxVictoryResult.winner !== undefined
+      ) {
         setSandboxSessionRecord((previousRecord) => {
           const nextRecord =
-            sandboxVictoryResult.winner === trackedPlayerNumber
+            sandboxVictoryResult.winner === humanSeat
               ? { wins: previousRecord.wins + 1, losses: previousRecord.losses }
               : { wins: previousRecord.wins, losses: previousRecord.losses + 1 };
 
@@ -1151,7 +1142,7 @@ export const SandboxGameHost: React.FC = () => {
     if (!sandboxVictoryResult && prevVictoryRef.current) {
       prevVictoryRef.current = false;
     }
-  }, [sandboxVictoryResult, sandboxGameState, markGameCompleted, lastLoadedScenario]);
+  }, [sandboxVictoryResult, humanSeat, markGameCompleted, lastLoadedScenario]);
 
   // Update replay sharing availability when victory occurs
   useEffect(() => {
@@ -2424,7 +2415,7 @@ export const SandboxGameHost: React.FC = () => {
             isSandbox
             gameDurationMs={effectiveSandboxGameDurationMs}
             aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
-            sessionRecord={sandboxSessionRecord}
+            sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
             onClose={() => {
               setIsSandboxVictoryModalDismissed(true);
             }}

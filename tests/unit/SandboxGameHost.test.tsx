@@ -145,6 +145,89 @@ describe('SandboxGameHost', () => {
       sessionStorage.removeItem('ringrift_sandbox_session_record');
     });
 
+    function finishGame(
+      kinds: readonly ('ai' | 'human')[],
+      currentPlayer: number,
+      winner?: number
+    ) {
+      jest.spyOn(persistence, 'useSandboxPersistence').mockReturnValue({
+        autoSaveGames: false,
+        setAutoSaveGames: jest.fn(),
+        gameSaveStatus: 'idle',
+        pendingLocalGames: 0,
+        syncState: null,
+        initialGameStateRef: { current: null },
+        gameSavedRef: { current: false },
+        cloneInitialGameState: (state) => state,
+      });
+      const sound = jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
+      const announce = jest
+        .spyOn(announcements, 'useGameStateAnnouncements')
+        .mockImplementation(() => {});
+      const players = kinds.map((type, index) => createTestPlayer(index + 1, { type }));
+      const active = createTestGameState({ players, currentPlayer, maxPlayers: players.length });
+      const result = {
+        reason: winner === undefined ? 'draw' : 'ring_elimination',
+        winner,
+        finalScore: {
+          territorySpaces: {},
+          ringsEliminated: winner === undefined ? {} : { [winner]: 18 },
+          ringsRemaining: {},
+        },
+      };
+      const engine = {
+        getGameState: jest.fn(() => active),
+        getGameEndExplanation: () => null,
+        getVictoryResult: jest.fn<typeof result | null, []>(() => null),
+        getValidMoves: () => [],
+        getLpsTrackingState: () => undefined,
+      };
+      sandboxValue.sandboxEngine = engine;
+      sandboxValue.isConfigured = true;
+      const host = () => (
+        <MemoryRouter initialEntries={['/sandbox']}>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      const { rerender, unmount } = render(host());
+      const turnSeat = sound.mock.calls.at(-1)?.[0].myPlayerNumber;
+      const isYourTurn = announce.mock.calls.at(-1)?.[0].isYourTurn;
+      engine.getGameState.mockReturnValue({ ...active, gameStatus: 'completed' });
+      engine.getVictoryResult.mockReturnValue(result);
+      sandboxValue.sandboxStateVersion++;
+      rerender(host());
+      return { sound, announce, turnSeat, isYourTurn, unmount };
+    }
+
+    describe('sandbox session record', () => {
+      const key = 'ringrift_sandbox_session_record';
+      const record = () => JSON.parse(sessionStorage.getItem(key) ?? 'null');
+
+      it.each([
+        ['all AI', ['ai', 'ai'], 1],
+        ['shared keyboard', ['human', 'human'], 2],
+      ] as const)('excludes %s results before the next solo game', (_label, kinds, winner) => {
+        sessionStorage.setItem(key, JSON.stringify({ wins: 2, losses: 1 }));
+        const observed = finishGame(kinds, 1, winner);
+        expect(record()).toEqual({ wins: 2, losses: 1 });
+        expect(screen.queryByText('Session:')).not.toBeInTheDocument();
+        observed.unmount();
+
+        finishGame(['ai', 'human'], 2, 2);
+        expect(record()).toEqual({ wins: 3, losses: 1 });
+        expect(screen.getByText('3W-1L')).toBeInTheDocument();
+      });
+
+      it('counts solo losses in a later seat and ignores draws', () => {
+        const lost = finishGame(['ai', 'ai', 'human'], 1, 1);
+        expect(record()).toEqual({ wins: 0, losses: 1 });
+        lost.unmount();
+        finishGame(['human', 'ai'], 1);
+        expect(record()).toEqual({ wins: 0, losses: 1 });
+        expect(screen.getByText('0W-1L')).toBeInTheDocument();
+      });
+    });
+
     it.each([
       ['second seat wins', ['ai', 'human'], 2, 2, 2],
       ['first seat wins', ['human', 'ai'], 1, 1, 1],
@@ -155,52 +238,7 @@ describe('SandboxGameHost', () => {
     ] as const)(
       'routes turn and victory feedback for %s',
       (_label, kinds, currentPlayer, winner, seat) => {
-        jest.spyOn(persistence, 'useSandboxPersistence').mockReturnValue({
-          autoSaveGames: false,
-          setAutoSaveGames: jest.fn(),
-          gameSaveStatus: 'idle',
-          pendingLocalGames: 0,
-          syncState: null,
-          initialGameStateRef: { current: null },
-          gameSavedRef: { current: false },
-          cloneInitialGameState: (state) => state,
-        });
-        const sound = jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
-        const announce = jest
-          .spyOn(announcements, 'useGameStateAnnouncements')
-          .mockImplementation(() => {});
-        const players = kinds.map((type, index) => createTestPlayer(index + 1, { type }));
-        const active = createTestGameState({ players, currentPlayer, maxPlayers: players.length });
-        const result = {
-          reason: 'ring_elimination',
-          winner,
-          finalScore: {
-            territorySpaces: {},
-            ringsEliminated: { [winner]: 18 },
-            ringsRemaining: {},
-          },
-        };
-        const engine = {
-          getGameState: jest.fn(() => active),
-          getGameEndExplanation: () => null,
-          getVictoryResult: jest.fn<typeof result | null, []>(() => null),
-          getValidMoves: () => [],
-          getLpsTrackingState: () => undefined,
-        };
-        sandboxValue.sandboxEngine = engine;
-        sandboxValue.isConfigured = true;
-        const host = () => (
-          <MemoryRouter initialEntries={['/sandbox']}>
-            <SandboxGameHost />
-          </MemoryRouter>
-        );
-        const { rerender } = render(host());
-        const turnSeat = sound.mock.calls.at(-1)?.[0].myPlayerNumber;
-        const isYourTurn = announce.mock.calls.at(-1)?.[0].isYourTurn;
-        engine.getGameState.mockReturnValue({ ...active, gameStatus: 'completed' });
-        engine.getVictoryResult.mockReturnValue(result);
-        sandboxValue.sandboxStateVersion++;
-        rerender(host());
+        const { sound, announce, turnSeat, isYourTurn } = finishGame(kinds, currentPlayer, winner);
         expect({
           turnSeat,
           isYourTurn,
