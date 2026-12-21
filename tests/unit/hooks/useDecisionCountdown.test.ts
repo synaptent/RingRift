@@ -112,6 +112,71 @@ describe('useDecisionCountdown', () => {
     });
   });
 
+  describe('server cap ticks', () => {
+    const initial: UseDecisionCountdownArgs = {
+      pendingChoice: makeChoice(),
+      timeoutWarning: makeWarning({ remainingMs: 3000 }),
+      baseTimeRemainingMs: 8000,
+    };
+
+    it('counts down as the local deadline approaches without repeating the warning', () => {
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: initial });
+      const samples = [8000, 7000, 6000, 4500].map((baseTimeRemainingMs) => {
+        rerender({ ...initial, baseTimeRemainingMs });
+        expect(result.current.isServerOverrideActive).toBe(true);
+        expect(result.current.isServerCapped).toBe(true);
+        return result.current.effectiveTimeRemainingMs;
+      });
+      expect(samples).toEqual([3000, 2000, 1000, 0]);
+    });
+
+    it('starts from the first available baseline if the warning arrives before the clock', () => {
+      const args: UseDecisionCountdownArgs = { ...initial, baseTimeRemainingMs: null };
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: args });
+      expect(result.current.effectiveTimeRemainingMs).toBe(3000);
+      expect(result.current.isServerCapped).toBe(false);
+      rerender(initial);
+      rerender({ ...initial, baseTimeRemainingMs: 7250 });
+      expect(result.current.effectiveTimeRemainingMs).toBe(2250);
+    });
+
+    it('uses the first finite baseline even with repeated copies of the warning', () => {
+      const args = { ...initial, baseTimeRemainingMs: Infinity };
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: args });
+      expect(result.current.isServerCapped).toBe(false);
+      for (const baseTimeRemainingMs of [8000, 7000]) {
+        rerender({
+          ...initial,
+          timeoutWarning: makeWarning({ remainingMs: 3000 }),
+          baseTimeRemainingMs,
+        });
+      }
+      expect(result.current.effectiveTimeRemainingMs).toBe(2000);
+    });
+
+    it('uses the current baseline for a new warning and does not reset on a duplicate', () => {
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: initial });
+      const next = { ...initial, timeoutWarning: makeWarning({ remainingMs: 1100 }) };
+      rerender({ ...next, baseTimeRemainingMs: 7000 });
+      expect(result.current.effectiveTimeRemainingMs).toBe(1100);
+      rerender({
+        ...next,
+        timeoutWarning: makeWarning({ remainingMs: 1100 }),
+        baseTimeRemainingMs: 6500,
+      });
+      expect(result.current.effectiveTimeRemainingMs).toBe(600);
+    });
+
+    it('keeps a shorter local deadline in control', () => {
+      const { result, rerender } = renderHook(useDecisionCountdown, {
+        initialProps: { ...initial, baseTimeRemainingMs: 2000 },
+      });
+      rerender({ ...initial, baseTimeRemainingMs: 750 });
+      expect(result.current.effectiveTimeRemainingMs).toBe(750);
+      expect(result.current.isServerCapped).toBe(false);
+    });
+  });
+
   it('returns base time when no override is present', () => {
     const choice = makeChoice();
     const { result } = renderHook(() =>

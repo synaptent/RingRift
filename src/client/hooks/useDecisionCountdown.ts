@@ -59,11 +59,14 @@ export interface DecisionCountdownState {
  * the client HUD and related UI.
  */
 function normalizeMs(value: number | null | undefined): number | null {
-  if (typeof value !== 'number' || Number.isNaN(value)) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   return value >= 0 ? value : 0;
 }
 
-type DecisionCap = Pick<PlayerChoice, 'gameId' | 'playerNumber' | 'id'> & { remainingMs: number };
+type DecisionCap = Pick<PlayerChoice, 'gameId' | 'playerNumber' | 'id'> & {
+  remainingMs: number;
+  baseAtWarningMs: number | null;
+};
 
 function belongsTo(cap: DecisionCap, choice: PlayerChoice | null): boolean {
   return (
@@ -84,7 +87,8 @@ export function useDecisionCountdown({
 
   // A replacement choice renders before effects run. Do not briefly display
   // the previous choice's cap or emit a warning based on it.
-  const overrideRemainingMs = cap && belongsTo(cap, pendingChoice) ? cap.remainingMs : null;
+  const activeCap = cap && belongsTo(cap, pendingChoice) ? cap : null;
+  const base = normalizeMs(baseTimeRemainingMs);
 
   useEffect(() => {
     // The server can omit choiceId. GameContext retains the event object,
@@ -92,30 +96,38 @@ export function useDecisionCountdown({
     const data = timeoutWarning?.data;
     const remainingMs = normalizeMs(data?.remainingMs);
     if (
-      !pendingChoice ||
-      !data ||
-      timeoutWarning === lastAppliedWarning.current ||
-      remainingMs === null ||
-      data.playerNumber !== pendingChoice.playerNumber ||
-      (data.gameId && pendingChoice.gameId && data.gameId !== pendingChoice.gameId) ||
-      (data.choiceId && data.choiceId !== pendingChoice.id)
+      pendingChoice &&
+      data &&
+      timeoutWarning !== lastAppliedWarning.current &&
+      remainingMs !== null &&
+      data.playerNumber === pendingChoice.playerNumber &&
+      (!data.gameId || !pendingChoice.gameId || data.gameId === pendingChoice.gameId) &&
+      (!data.choiceId || data.choiceId === pendingChoice.id)
     ) {
-      setCap((current) => (current && belongsTo(current, pendingChoice) ? current : null));
-      return;
+      lastAppliedWarning.current = timeoutWarning;
+      if (activeCap?.remainingMs !== remainingMs) {
+        const { gameId, playerNumber, id } = pendingChoice;
+        setCap({ gameId, playerNumber, id, remainingMs, baseAtWarningMs: base });
+        return;
+      }
     }
 
-    lastAppliedWarning.current = timeoutWarning;
-    const { gameId, playerNumber, id } = pendingChoice;
-    setCap((current) =>
-      current && belongsTo(current, pendingChoice) && current.remainingMs === remainingMs
-        ? current
-        : { gameId, playerNumber, id, remainingMs }
-    );
-  }, [pendingChoice, timeoutWarning]);
+    if (cap && !activeCap) {
+      setCap(null);
+    } else if (activeCap?.baseAtWarningMs === null && base !== null) {
+      // A prompt can arrive one render before its first deadline sample.
+      setCap({ ...activeCap, baseAtWarningMs: base });
+    }
+  }, [pendingChoice, timeoutWarning, base, cap, activeCap]);
 
   const { effectiveTimeRemainingMs, isServerOverrideActive, isServerCapped } = useMemo(() => {
-    const base = normalizeMs(baseTimeRemainingMs);
-    const override = normalizeMs(overrideRemainingMs);
+    // Use the existing deadline ticks so the server sample counts down too.
+    // A larger baseline must not raise the display above the original cap.
+    const elapsed =
+      base !== null && activeCap?.baseAtWarningMs != null
+        ? Math.max(0, activeCap.baseAtWarningMs - base)
+        : 0;
+    const override = activeCap ? Math.max(0, activeCap.remainingMs - elapsed) : null;
 
     let effective: number | null = null;
     if (base != null && override != null) {
@@ -136,7 +148,7 @@ export function useDecisionCountdown({
       isServerOverrideActive: isOverrideActive,
       isServerCapped: isCapped,
     };
-  }, [baseTimeRemainingMs, overrideRemainingMs]);
+  }, [base, activeCap]);
 
   return { effectiveTimeRemainingMs, isServerOverrideActive, isServerCapped };
 }
