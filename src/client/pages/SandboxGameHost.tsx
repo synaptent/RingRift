@@ -123,6 +123,10 @@ interface SandboxAiTimingTotals {
 
 const SANDBOX_SESSION_RECORD_STORAGE_KEY = 'ringrift_sandbox_session_record';
 
+// The navigation entry still reports reload on every route change in this
+// document. Clear the old session only once, before recording new games.
+let resetAfterReload = false;
+
 function loadSandboxSessionRecord(): SandboxSessionRecord {
   if (typeof window === 'undefined') {
     return { wins: 0, losses: 0 };
@@ -134,8 +138,9 @@ function loadSandboxSessionRecord(): SandboxSessionRecord {
       | undefined;
     const navigationEntry = navigationEntries?.[0];
 
-    if (navigationEntry?.type === 'reload') {
+    if (navigationEntry?.type === 'reload' && !resetAfterReload) {
       window.sessionStorage.removeItem(SANDBOX_SESSION_RECORD_STORAGE_KEY);
+      resetAfterReload = true;
       return { wins: 0, losses: 0 };
     }
 

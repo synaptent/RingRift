@@ -218,6 +218,36 @@ describe('SandboxGameHost', () => {
         expect(screen.getByText('3W-1L')).toBeInTheDocument();
       });
 
+      it.each([
+        ['reload', 1, 0],
+        ['navigate', 3, 1],
+      ] as const)('keeps new scores on route changes after %s', (type, wins, losses) => {
+        const original = Object.getOwnPropertyDescriptor(performance, 'getEntriesByType');
+        Object.defineProperty(performance, 'getEntriesByType', {
+          configurable: true,
+          value: (kind: string) => (kind === 'navigation' ? [{ type }] : []),
+        });
+        try {
+          sessionStorage.setItem(key, JSON.stringify({ wins: 2, losses: 1 }));
+          const first = finishGame(['human', 'ai'], 1, 1);
+          expect(record()).toEqual({ wins, losses });
+          first.unmount();
+
+          finishGame(['human', 'ai'], 1, 2);
+          expect(record()).toEqual({ wins, losses: losses + 1 });
+          expect(screen.getByText(`${wins}W-${losses + 1}L`)).toBeInTheDocument();
+        } finally {
+          if (original) Object.defineProperty(performance, 'getEntriesByType', original);
+          else Reflect.deleteProperty(performance, 'getEntriesByType');
+        }
+      });
+
+      it('starts fresh if the session record is unreadable', () => {
+        sessionStorage.setItem(key, '{');
+        finishGame(['ai', 'human'], 2, 2);
+        expect(record()).toEqual({ wins: 1, losses: 0 });
+      });
+
       it('counts solo losses in a later seat and ignores draws', () => {
         const lost = finishGame(['ai', 'ai', 'human'], 1, 1);
         expect(record()).toEqual({ wins: 0, losses: 1 });
