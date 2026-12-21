@@ -273,6 +273,7 @@ class GumbelMCTSAI(BaseAI):
         player_number: int,
         config: AIConfig,
         board_type: BoardType = BoardType.SQUARE8,
+        neural_net: NeuralNetAI | None = None,
     ) -> None:
         """Initialize Gumbel MCTS AI.
 
@@ -280,6 +281,9 @@ class GumbelMCTSAI(BaseAI):
             player_number: The player number this AI controls.
             config: AI configuration including nn_model_id and gumbel parameters.
             board_type: Board type for move encoding.
+            neural_net: Optional preloaded network. When given it becomes
+                ``self.neural_net`` and the eager load (which can raise for a
+                missing per-player-count checkpoint) is skipped.
 
         Raises:
             RuntimeError: If neural network cannot be loaded.
@@ -352,23 +356,26 @@ class GumbelMCTSAI(BaseAI):
 
         # Load neural network (required for Gumbel MCTS)
         self.neural_net: NeuralNetAI | None = None
-        try:
-            # Jan 2026: Pass board_type to enable early model initialization
-            # This ensures the model is loaded with the correct board dimensions
-            # (e.g., hex8 uses board_size=9, hexagonal uses board_size=25)
-            self.neural_net = NeuralNetAI(player_number, config, board_type=board_type)
-            logger.info(
-                f"GumbelMCTSAI(player={player_number}): loaded neural network "
-                f"(model={config.nn_model_id}, m={self.num_sampled_actions}, "
-                f"budget={self.simulation_budget}, gpu_batch={self._gpu_batch_enabled})"
-            )
-        except (RuntimeError, FileNotFoundError, OSError, ValueError) as e:
-            if not config.allow_fresh_weights:
-                raise RuntimeError(
-                    f"GumbelMCTSAI requires a neural network but failed to load: {e}"
-                ) from e
-            logger.warning(f"GumbelMCTSAI: failed to load neural net ({e})")
-            self.neural_net = None
+        if neural_net is not None:
+            self.neural_net = neural_net
+        else:
+            try:
+                # Jan 2026: Pass board_type to enable early model initialization
+                # This ensures the model is loaded with the correct board dimensions
+                # (e.g., hex8 uses board_size=9, hexagonal uses board_size=25)
+                self.neural_net = NeuralNetAI(player_number, config, board_type=board_type)
+                logger.info(
+                    f"GumbelMCTSAI(player={player_number}): loaded neural network "
+                    f"(model={config.nn_model_id}, m={self.num_sampled_actions}, "
+                    f"budget={self.simulation_budget}, gpu_batch={self._gpu_batch_enabled})"
+                )
+            except (RuntimeError, FileNotFoundError, OSError, ValueError) as e:
+                if not config.allow_fresh_weights:
+                    raise RuntimeError(
+                        f"GumbelMCTSAI requires a neural network but failed to load: {e}"
+                    ) from e
+                logger.warning(f"GumbelMCTSAI: failed to load neural net ({e})")
+                self.neural_net = None
 
         # GPU Tree-based Gumbel MCTS (for 10-20x speedup)
         # When enabled, uses fully GPU-accelerated tree search instead of

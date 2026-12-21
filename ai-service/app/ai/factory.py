@@ -1411,7 +1411,9 @@ class AIFactory:
                 allow_fresh_weights=allow_fresh_weights,
                 num_players=max(2, min(4, num_players)),
             )
-            mcts = GumbelMCTSAI(player_number, config, board_type_enum)
+            mcts = GumbelMCTSAI(
+                player_number, config, board_type_enum, neural_net=neural_net
+            )
             if neural_net is not None:
                 mcts.neural_net = neural_net
             return mcts
