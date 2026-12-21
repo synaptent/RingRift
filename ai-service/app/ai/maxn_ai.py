@@ -135,6 +135,18 @@ class MaxNAI(HeuristicAI):
         # Skip search for single-move positions (forced moves)
         self.forced_move_extension: bool = getattr(config, 'forced_move_extension', True)
 
+        # Only adopt a depth iteration's move if every root move was searched at
+        # that depth, and order root moves by the previous depth's scores.
+        # Control: RINGRIFT_MAXN_COMPLETED_DEPTH=1 (default off).
+        self.completed_depth_only: bool = os.environ.get(
+            "RINGRIFT_MAXN_COMPLETED_DEPTH", ""
+        ).lower() in ("1", "true", "yes", "on")
+        self._time_aborted: bool = False
+        # Diagnostics of the last select_move (always recorded, behaviour-neutral);
+        # `_root_trace` (list or None) additionally logs every root move result.
+        self.last_search_stats: dict[str, Any] = {}
+        self._root_trace: list | None = None
+
         logger.debug(
             f"MaxNAI(player={player_number}, difficulty={config.difficulty}, "
             f"gpu_enabled={self._gpu_enabled}, use_neural_net={self.use_neural_net}, "
@@ -550,6 +562,14 @@ class MaxNAI(HeuristicAI):
         best_move = valid_moves[0]
         float('-inf')
 
+        completed_only = self.completed_depth_only
+        self._time_aborted = False
+        have_complete = False
+        prev_scores: dict[int, float] | None = None  # root index -> score, last full depth
+        deepest_complete = 0
+        last_started_depth = 0
+        last_started_searched = 0
+
         # Iterative deepening
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
@@ -558,9 +578,18 @@ class MaxNAI(HeuristicAI):
             current_best_move = None
             current_best_score = float('-inf')
 
-            for move in valid_moves:
+            root_order = list(range(len(valid_moves)))
+            if completed_only and prev_scores is not None:
+                # Stable sort: best previous score first, ties keep original order.
+                root_order.sort(key=lambda i: -prev_scores[i])
+
+            depth_scores: dict[int, float] = {}
+            searched = 0
+            last_started_depth = depth
+            for idx in root_order:
                 if time.time() - self.start_time > self.time_limit:
                     break
+                move = valid_moves[idx]
 
                 undo = mutable_state.make_move(move)
                 score_vector = self._maxn_search(mutable_state, depth - 1)
@@ -568,17 +597,39 @@ class MaxNAI(HeuristicAI):
 
                 # Extract our score from the vector
                 my_score = score_vector[self.player_number]
+                searched += 1
+                depth_scores[idx] = my_score
+                if self._root_trace is not None:
+                    self._root_trace.append(
+                        (depth, idx, my_score, self.nodes_visited, self._time_aborted)
+                    )
 
                 if my_score > current_best_score:
                     current_best_score = my_score
                     current_best_move = move
+            last_started_searched = searched
 
             # Flush any remaining GPU leaf buffer after each depth
             if self._gpu_available:
                 self._flush_leaf_buffer()
 
+            depth_complete = searched == len(valid_moves) and not self._time_aborted
+            if depth_complete:
+                deepest_complete = depth
+                have_complete = True
+                prev_scores = depth_scores
+
             if current_best_move:
-                best_move = current_best_move
+                if not completed_only or depth_complete or not have_complete:
+                    best_move = current_best_move
+
+        self.last_search_stats = {
+            'deepest_complete': deepest_complete,
+            'last_started_depth': last_started_depth,
+            'root_searched_at_last_depth': last_started_searched,
+            'root_total': len(valid_moves),
+            'nodes': self.nodes_visited,
+        }
 
         # Final flush for any remaining leaves
         if self._gpu_available:
@@ -604,6 +655,7 @@ class MaxNAI(HeuristicAI):
 
         # Time check
         if self.nodes_visited % 500 == 0 and time.time() - self.start_time > self.time_limit:
+            self._time_aborted = True
             return self._evaluate_all_players(state)
 
         # Terminal conditions
@@ -652,6 +704,7 @@ class MaxNAI(HeuristicAI):
 
         for move in valid_moves:
             if time.time() - self.start_time > self.time_limit:
+                self._time_aborted = True
                 break
 
             player_before = current_player
@@ -696,7 +749,7 @@ class MaxNAI(HeuristicAI):
         Dec 2025: Handles extremely high branching factor scenarios
         (100,000+ chain capture sequences on large boards).
         """
-        from app.rules.move_types import MoveType
+        from app.models.core import MoveType
 
         # Score moves by type priority
         scored_moves = []
@@ -1121,7 +1174,7 @@ class BRSAI(HeuristicAI):
         Returns:
             Top N moves ordered by priority (captures > attacks > placements)
         """
-        from app.rules.move_types import MoveType
+        from app.models.core import MoveType
 
         # Score moves by type priority
         scored_moves = []
