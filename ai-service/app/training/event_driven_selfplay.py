@@ -302,7 +302,7 @@ class EventDrivenSelfplay:
             board_type_enum = board_type_map.get(self.board_type.lower(), BoardType.SQUARE8)
 
             config = AIConfig(
-                ai_type=AIType.NEURAL_NET,
+                ai_type=AIType.POLICY_ONLY,
                 difficulty=7,
                 use_neural_net=True,
             )
