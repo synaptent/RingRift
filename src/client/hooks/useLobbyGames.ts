@@ -6,7 +6,27 @@ import { gameApi, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
-const LOBBY_LIST_TIMEOUT_MS = 15_000;
+const LOBBY_READ_TIMEOUT_MS = 15_000;
+
+// Abort the transport and also settle the caller if the transport ignores cancellation.
+function lobbyDeadline(controller: AbortController) {
+  const timer = setTimeout(() => controller.abort(), LOBBY_READ_TIMEOUT_MS);
+  const clear = () => clearTimeout(timer);
+  const stopped = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        clear();
+        reject(new Error('Lobby read stopped'));
+      },
+      { once: true }
+    );
+  });
+  return {
+    bounded: <T>(request: Promise<T>) => Promise.race([request, stopped]),
+    clear,
+  };
+}
 
 // A malformed list should not block its siblings. Distinguish an unreadable
 // active list from a real empty one so it cannot erase a player's resume links.
@@ -49,7 +69,11 @@ export function useLobbyGames(userId: string) {
     let closed = false;
     let loading: Set<string> | undefined;
     let lists: AbortController | undefined;
-    const pending = new Map<string, symbol>();
+    const pending = new Map<string, AbortController>();
+    function stopSeatReads() {
+      for (const read of pending.values()) read.abort();
+      pending.clear();
+    }
     setAvailableGames([]);
     setActiveGames([]);
     setLoading(true);
@@ -59,6 +83,7 @@ export function useLobbyGames(userId: string) {
     function replace(id: string, game?: Game) {
       if (closed) return;
       loading?.add(id);
+      pending.get(id)?.abort();
       pending.delete(id);
       setAvailableGames((previous) => {
         const rest = previous.filter((g) => g.id !== id);
@@ -74,22 +99,10 @@ export function useLobbyGames(userId: string) {
       const { signal } = controller;
       const changed = new Set<string>();
       loading = changed;
-      pending.clear();
+      stopSeatReads();
 
-      // One deadline for the batch. Keep the completed lists even if a
-      // transport ignores cancellation or a request is still refreshing auth.
-      const deadline = setTimeout(() => controller.abort(), LOBBY_LIST_TIMEOUT_MS);
-      const stopped = new Promise<never>((_, reject) => {
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(deadline);
-            reject(new Error('Lobby list request timed out'));
-          },
-          { once: true }
-        );
-      });
-      const bounded = <T>(request: Promise<T>) => Promise.race([request, stopped]);
+      // One deadline for the batch. Keep completed lists even if a sibling stalls.
+      const { bounded, clear } = lobbyDeadline(controller);
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
       const [available, own, active] = await Promise.allSettled([
@@ -101,7 +114,7 @@ export function useLobbyGames(userId: string) {
           ? bounded(gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }))
           : Promise.resolve(undefined),
       ]);
-      clearTimeout(deadline);
+      clear();
       if (closed || changed !== loading) return;
       lists = undefined;
       loading = undefined;
@@ -135,15 +148,21 @@ export function useLobbyGames(userId: string) {
     async function refreshSeats({ gameId }: { gameId: string }) {
       if (closed) return;
       // The count alone cannot identify the new host after a departure.
-      const request = Symbol();
+      pending.get(gameId)?.abort();
+      const request = new AbortController();
       pending.set(gameId, request);
+      const { bounded, clear } = lobbyDeadline(request);
+      let game: Game | undefined;
       try {
-        const game = await gameApi.getGame(gameId);
-        if (pending.get(gameId) === request)
-          replace(gameId, game?.id === gameId ? game : undefined);
+        game = await bounded(gameApi.getGame(gameId, request.signal));
       } catch {
-        if (pending.get(gameId) === request) replace(gameId);
+        // The old seat is no longer trustworthy, including on timeout.
+      } finally {
+        clear();
       }
+      if (pending.get(gameId) !== request) return;
+      pending.delete(gameId);
+      replace(gameId, game?.id === gameId ? game : undefined);
     }
 
     actions.current = { refresh, remove: replace };
@@ -191,7 +210,7 @@ export function useLobbyGames(userId: string) {
       closed = true;
       lists?.abort();
       actions.current = null;
-      pending.clear();
+      stopSeatReads();
       stopSocket?.();
     };
   }, [session]);

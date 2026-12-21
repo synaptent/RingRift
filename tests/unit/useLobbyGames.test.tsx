@@ -182,6 +182,87 @@ afterEach(() => {
   }
 });
 
+describe('seat lookup lifetime', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    mockAvailable.mockResolvedValue(listOf([makeGame('A'), makeGame('B')]));
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  async function loaded() {
+    const hook = renderHook(({ id }) => useLobbyGames(id), { initialProps: { id: 'u1' } });
+    await act(async () => {});
+    return hook;
+  }
+
+  function start(gameId = 'A') {
+    const lookup = deferred<Game>();
+    mockGetGame.mockReturnValueOnce(lookup.promise);
+    act(() => socket().fire('lobby:game_joined', { gameId, playerCount: 2 }));
+    const signal = mockGetGame.mock.lastCall?.[1];
+    return { ...lookup, signal };
+  }
+
+  it('retires only the stale room at the deadline even when reads ignore abort', async () => {
+    const { result } = await loaded();
+    const late = start();
+    await act(async () => {
+      jest.advanceTimersByTime(14_999);
+    });
+    expect(ids(result.current.availableGames)).toEqual(['A', 'B']);
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(late.signal?.aborted).toBe(true);
+    await act(async () => late.resolve(makeGame('A')));
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(mockGetGame).toHaveBeenCalledTimes(1);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+  });
+
+  it('only cancels the old read for the same room and clears finished timers', async () => {
+    const { result } = await loaded();
+    const old = start();
+    const other = start('B');
+    const newer = start();
+    expect(old.signal?.aborted).toBe(true);
+    expect(other.signal?.aborted).toBe(false);
+    expect(newer.signal?.aborted).toBe(false);
+    await act(async () => {
+      newer.resolve(makeGame('A', { boardType: 'hex8' }));
+      other.resolve(makeGame('B'));
+      old.reject(new Error('obsolete'));
+    });
+    expect(jest.getTimerCount()).toBe(0);
+    expect(view(result.current.availableGames).sort()).toEqual(['A:hex8', 'B:square8']);
+  });
+
+  it.each(['cancel', 'start', 'remove', 'refresh', 'socket refresh', 'switch', 'unmount'])(
+    'aborts a pending seat read on %s',
+    async (action) => {
+      const { result, unmount, rerender } = await loaded();
+      const late = start();
+      await act(async () => {
+        if (action === 'cancel') socket().fire('lobby:game_cancelled', { gameId: 'A' });
+        if (action === 'start') socket().fire('lobby:game_started', { gameId: 'A' });
+        if (action === 'remove') result.current.removeGame('A');
+        if (action === 'refresh') await result.current.fetchAvailableGames();
+        if (action === 'socket refresh') socket().fire('lobby:my_games_changed');
+        if (action === 'switch') rerender({ id: 'u2' });
+        if (action === 'unmount') unmount();
+      });
+      expect(late.signal?.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+      const before = view(result.current.availableGames);
+      await act(async () => late.resolve(makeGame('A', { boardType: 'hex8' })));
+      expect(view(result.current.availableGames)).toEqual(before);
+    }
+  );
+});
+
 describe('useLobbyGames list deadline', () => {
   beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
@@ -607,7 +688,7 @@ describe('useLobbyGames live events', () => {
     await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
     await flush();
 
-    expect(mockGetGame.mock.calls).toEqual([['B']]);
+    expect(mockGetGame.mock.calls).toEqual([['B', expect.any(AbortSignal)]]);
     expect(view(result.current.availableGames)).toEqual(['B:hex8', 'A:square8']);
   });
 
@@ -887,7 +968,7 @@ describe('useLobbyGames retired socket', () => {
           socket(1).fire('connect');
           socket(1).fire('lobby:game_joined', { gameId: 'current-room', playerCount: 2 });
         });
-        expect(mockGetGame.mock.calls).toEqual([['current-room']]);
+        expect(mockGetGame.mock.calls).toEqual([['current-room', expect.any(AbortSignal)]]);
         expect(socket(1).emit.mock.calls).toEqual([['lobby:subscribe']]);
       }
     }
@@ -938,7 +1019,7 @@ describe('useLobbyGames unmount', () => {
     await fail(lookup, new Error('late lookup'));
 
     expect(errorCalls).toEqual([]);
-    expect(mockGetGame.mock.calls).toEqual([['A']]);
+    expect(mockGetGame.mock.calls).toEqual([['A', expect.any(AbortSignal)]]);
   });
 
   it('ignores a socket event fired after unmount', async () => {
