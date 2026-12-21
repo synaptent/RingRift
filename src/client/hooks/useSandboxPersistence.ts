@@ -108,6 +108,10 @@ function cloneSnapshot(value: unknown): unknown {
   return value;
 }
 
+// The engine outlives the sandbox route. Remember a recording opt-out for
+// that board without retaining the game or overriding a disabled default.
+const recordingDisabled = new WeakSet<ClientSandboxEngine>();
+
 /**
  * Hook for managing sandbox game persistence and sync.
  */
@@ -125,7 +129,15 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const victoryResult = engine?.getVictoryResult() ?? null;
 
   // State
-  const [autoSaveGames, setAutoSaveGames] = useState(defaultAutoSave);
+  const [autoSaveGames, setAutoSaveGames] = useState(
+    () => defaultAutoSave && (!engine || !recordingDisabled.has(engine))
+  );
+  useEffect(() => {
+    if (!engine) return;
+    if (autoSaveGames) recordingDisabled.delete(engine);
+    else recordingDisabled.add(engine);
+  }, [autoSaveGames, engine]);
+
   const [gameSaveStatus, setGameSaveStatus] = useState<GameSaveStatus>('idle');
   const [pendingLocalGames, setPendingLocalGames] = useState(0);
   const [syncState, setSyncState] = useState<SyncState | null>(null);
