@@ -452,6 +452,103 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe('territory dialog ownership', () => {
+    const cell = { x: 2, y: 2 };
+    const other = { x: 5, y: 5 };
+    function setupDialog(mapOnly = false) {
+      const board = createBoardState();
+      const gameState = createGameState({ currentPhase: 'territory_processing', board });
+      const options = ['left', 'right', 'away'].map((regionId, i) => {
+        const position = i === 2 ? other : cell;
+        board.territories.set(regionId, {
+          spaces: [position],
+          controllingPlayer: 1,
+          isDisconnected: true,
+        });
+        return {
+          regionId,
+          size: 1,
+          moveId: regionId,
+          representativePosition: position,
+          ...(!mapOnly && { spaces: [position] }),
+        };
+      });
+      const choice = {
+        id: 'choice',
+        gameId: gameState.id,
+        playerNumber: 1,
+        type: 'region_order' as const,
+        prompt: 'Choose',
+        options,
+      };
+      const respond = jest.fn();
+      const deps = createDeps({ gameState, pendingChoice: choice, onRespondToChoice: respond });
+      const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      const click = (where = cell) => act(() => view.result.current.handleCellClick(where, board));
+      return { ...view, click, respond, deps, choice, options };
+    }
+
+    it.each([false, true])(
+      'retires a replaced prompt and ignores delayed clicks (map only %s)',
+      (mapOnly) => {
+        const h = setupDialog(mapOnly);
+        h.click();
+        const old = h.result.current;
+        expect(old.territoryRegionPrompt?.options).toHaveLength(2);
+        const replacement = {
+          ...h.choice,
+          id: 'next',
+          options: h.options.map((o) => ({ ...o, moveId: 'new-' + o.moveId })),
+        };
+        h.rerender({ ...h.deps, pendingChoice: replacement });
+        expect(h.result.current.territoryRegionPrompt).toBeNull();
+        h.click();
+        act(() => old.handleConfirmTerritoryRegion(h.options[0]));
+        expect(h.respond).not.toHaveBeenCalled();
+        expect(h.result.current.territoryRegionPrompt?.options[0]).toBe(replacement.options[0]);
+        act(() => h.result.current.handleConfirmTerritoryRegion(replacement.options[1]));
+        expect(h.respond).toHaveBeenCalledWith(replacement, replacement.options[1]);
+      }
+    );
+
+    it.each(['cancel', 'reissue', 'leave', 'disconnect'])('retires choices on %s', (event) => {
+      const h = setupDialog();
+      h.click();
+      const confirm = h.result.current.handleConfirmTerritoryRegion;
+      h.rerender({
+        ...h.deps,
+        ...(event === 'cancel' && { pendingChoice: null }),
+        ...(event === 'reissue' && { pendingChoice: { ...h.choice } }),
+        ...(event === 'leave' && { gameState: createGameState({ id: 'new' }) }),
+        ...(event === 'disconnect' && { isConnectionActive: false }),
+      });
+      act(() => confirm(h.options[0]));
+      expect(h.respond).not.toHaveBeenCalled();
+      expect(h.result.current.territoryRegionPrompt).toBeNull();
+    });
+
+    it('only accepts a displayed option, once', () => {
+      const h = setupDialog();
+      h.click();
+      act(() => h.result.current.handleConfirmTerritoryRegion(h.options[2]));
+      expect(h.respond).not.toHaveBeenCalled();
+      h.click();
+      const confirm = h.result.current.handleConfirmTerritoryRegion;
+      act(() => {
+        confirm(h.options[1]);
+        confirm(h.options[0]);
+      });
+      expect(h.respond.mock.calls).toEqual([[h.choice, h.options[1]]]);
+    });
+
+    it('still answers a single matching region immediately', () => {
+      const h = setupDialog();
+      h.click(other);
+      expect(h.respond.mock.calls).toEqual([[h.choice, h.options[2]]]);
+      expect(h.result.current.territoryRegionPrompt).toBeNull();
+    });
+  });
+
   describe('Territory processing phase handling', () => {
     it('submits the canonical territory option containing the clicked cell', () => {
       const submitMoveById = jest.fn();

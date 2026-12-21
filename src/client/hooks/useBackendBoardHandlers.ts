@@ -400,8 +400,37 @@ export function useBackendBoardHandlers(
     useState<RingPlacementPrompt | null>(null);
 
   // Territory region prompt state (for disambiguation when multiple regions overlap)
-  const [territoryRegionPrompt, setTerritoryRegionPrompt] =
-    useState<TerritoryRegionPromptState | null>(null);
+  const [territoryRegionPrompt, setTerritoryRegionPrompt] = useState<
+    (TerritoryRegionPromptState & { choice: PlayerChoice }) | null
+  >(null);
+  const openRegionPrompt = useRef(territoryRegionPrompt);
+  useLayoutEffect(() => {
+    // Reissued choices can reuse an ID. Only the exact choice that supplied
+    // these options may receive the answer.
+    if (
+      territoryRegionPrompt &&
+      (territoryRegionPrompt.choice !== pendingChoice ||
+        pendingChoice?.gameId !== gameState?.id ||
+        !isPlayer ||
+        !isConnectionActive ||
+        !onRespondToChoice)
+    ) {
+      setTerritoryRegionPrompt(null);
+      openRegionPrompt.current = null;
+      return;
+    }
+    openRegionPrompt.current = territoryRegionPrompt;
+    return () => {
+      openRegionPrompt.current = null;
+    };
+  }, [
+    territoryRegionPrompt,
+    pendingChoice,
+    gameState?.id,
+    isPlayer,
+    isConnectionActive,
+    onRespondToChoice,
+  ]);
 
   // Pending ring placement for click-to-increment feature
   // Each click on the same cell increments the count before confirming
@@ -552,24 +581,22 @@ export function useBackendBoardHandlers(
 
   // Close the territory region prompt
   const closeTerritoryRegionPrompt = useCallback(() => {
+    if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
+    openRegionPrompt.current = null;
     setTerritoryRegionPrompt(null);
-  }, []);
+  }, [territoryRegionPrompt]);
 
   // Handle confirming territory region selection from dialog
   const handleConfirmTerritoryRegion = useCallback(
     (selectedOption: TerritoryRegionOption) => {
-      // Use refs to get current values (avoid stale closure)
-      const choice = pendingChoiceRef.current;
-      const respond = onRespondToChoiceRef.current;
-      if (!choice || choice.type !== 'region_order' || !respond) {
-        setTerritoryRegionPrompt(null);
-        return;
+      if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
+      const { choice, options } = territoryRegionPrompt;
+      closeTerritoryRegionPrompt();
+      if (choice.type === 'region_order' && options.includes(selectedOption)) {
+        onRespondToChoiceRef.current?.(choice, selectedOption);
       }
-
-      respond(choice, selectedOption);
-      setTerritoryRegionPrompt(null);
     },
-    [] // No deps needed - uses refs
+    [territoryRegionPrompt, closeTerritoryRegionPrompt]
   );
 
   // Handle cell click
@@ -616,6 +643,7 @@ export function useBackendBoardHandlers(
               } else if (matchingBySpaces.length > 1) {
                 // Multiple regions overlap - show disambiguation dialog
                 setTerritoryRegionPrompt({
+                  choice: currentPendingChoice,
                   options: matchingBySpaces,
                   clickedPosition: pos,
                 });
@@ -647,6 +675,7 @@ export function useBackendBoardHandlers(
               } else if (matchingByRegion.length > 1) {
                 // Multiple regions overlap at this cell - show disambiguation dialog
                 setTerritoryRegionPrompt({
+                  choice: currentPendingChoice,
                   options: matchingByRegion,
                   clickedPosition: pos,
                 });
