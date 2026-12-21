@@ -2,6 +2,7 @@ import type { BoardState, GameState, Move } from '../../shared/types/game';
 import { getGuestGame } from './LocalGameStorage';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import { summarizeBoard } from '../../shared/engine/core';
+import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import {
@@ -26,6 +27,21 @@ export async function loadSandboxReview(
   const incomplete = 'No complete set of snapshots is available for this game.';
   if (!moves.length || game.history.length !== moves.length) throw new Error(incomplete);
 
+  // The review labels and sidebar read moveHistory. Verify each choice against
+  // the recorded action without relying on regenerated IDs or timings.
+  for (const [index, move] of moves.entries()) {
+    const entry = game.history[index];
+    if (
+      !move ||
+      !entry?.action ||
+      entry.actor !== move.player ||
+      entry.action.type !== move.type ||
+      moveMatchKey(entry.action) !== moveMatchKey(move)
+    ) {
+      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
+    }
+  }
+
   // Resolve once. Scrubbing must not ask a reset engine for an earlier game's boards.
   const boards: BoardState[] = [];
   for (let step = 0; step <= moves.length; step++) {
@@ -39,16 +55,19 @@ export async function loadSandboxReview(
       throw new Error(incomplete);
     // Some snapshots are taken before the action is appended to moveHistory.
     // Compare the recorded board instead of inferring the step from that length.
-    const expected =
-      game.history[step]?.boardBeforeSummary ?? game.history[step - 1]?.boardAfterSummary;
-    if (expected) {
+    const before = game.history[step]?.boardBeforeSummary;
+    const after = game.history[step - 1]?.boardAfterSummary;
+    if (before || after) {
       const actual = summarizeBoard(state.board);
-      for (const key of ['stacks', 'markers', 'collapsedSpaces'] as const) {
-        if (
-          actual[key].length !== expected[key].length ||
-          actual[key].some((value, i) => value !== expected[key][i])
-        )
-          throw new Error(incomplete);
+      for (const expected of [before, after]) {
+        if (!expected) continue;
+        for (const key of ['stacks', 'markers', 'collapsedSpaces'] as const) {
+          if (
+            actual[key].length !== expected[key].length ||
+            actual[key].some((value, i) => value !== expected[key][i])
+          )
+            throw new Error(incomplete);
+        }
       }
     }
     boards.push(state.board);

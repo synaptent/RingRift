@@ -55,6 +55,66 @@ describe('completed sandbox review', () => {
       }
     );
 
+    describe('sandbox action agreement', () => {
+      it.each([
+        'player',
+        'actor',
+        'type',
+        'destination',
+        'origin',
+        'count',
+        'earlier summary',
+        'missing action',
+      ])('rejects contradictory %s before displaying a step', async (field) => {
+        const game = engine.getGameState();
+        const index = game.moveHistory.findIndex(
+          (move) => move.type === (field === 'origin' ? 'move_stack' : 'place_ring')
+        );
+        expect(index).toBeGreaterThanOrEqual(0);
+        expect(index + 1).toBeLessThan(game.history.length);
+        const move = { ...game.moveHistory[index] };
+        const entry = { ...game.history[index] };
+        if (field === 'player') move.player = 3 - move.player;
+        if (field === 'actor') entry.actor = 3 - entry.actor;
+        if (field === 'type') move.type = 'skip_placement';
+        if (field === 'destination') move.to = { ...move.to, x: move.to.x + 1 };
+        if (field === 'origin' && move.from) move.from = { ...move.from, y: move.from.y + 1 };
+        if (field === 'count') move.placementCount = (move.placementCount ?? 1) + 1;
+        if (field === 'missing action') Reflect.deleteProperty(entry, 'action');
+        if (field === 'earlier summary') {
+          expect(game.history[index + 1].boardBeforeSummary).toBeDefined();
+          entry.boardAfterSummary = { stacks: ['wrong'], markers: [], collapsedSpaces: [] };
+        }
+        const history = game.history.slice();
+        const moveHistory = game.moveHistory.slice();
+        history[index] = entry;
+        moveHistory[index] = move;
+        await expect(
+          loadSandboxReview({ ...game, history, moveHistory }, (step) =>
+            engine.getStateAtMoveIndex(step)
+          )
+        ).rejects.toThrow(/no complete set of snapshots|cannot replay move/i);
+      });
+
+      it('permits regenerated identifiers and timings and one available board summary', async () => {
+        const game = engine.getGameState();
+        const history = game.history.slice();
+        const entry = { ...history[1] };
+        delete entry.boardBeforeSummary;
+        history[1] = entry;
+        const moveHistory = game.moveHistory.map((move) => ({
+          ...move,
+          id: 'copy-' + move.id,
+          thinkTime: move.thinkTime + 1,
+        }));
+        const review = await loadSandboxReview({ ...game, history, moveHistory }, (step) =>
+          engine.getStateAtMoveIndex(step)
+        );
+        expect(review.moves).toEqual(moveHistory);
+        expect(review.boardAt(1)).toEqual(engine.getStateAtMoveIndex(1)?.board);
+      });
+    });
+
     it('holds a stable sandbox snapshot timeline after the source changes', async () => {
       const game = engine.getGameState();
       const read = jest.fn((step: number) => engine.getStateAtMoveIndex(step));
