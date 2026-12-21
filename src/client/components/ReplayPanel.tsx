@@ -224,6 +224,9 @@ function AccountReplayPanel({
   const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<string | null>(null);
 
+  const [nextBatch, setNextBatch] = useState<{ offset: number; total: number } | null>(null);
+  const [requestedBatch, setRequestedBatch] = useState<number | null>(null);
+
   // Selected game for replay
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [selectedGameSource, setSelectedGameSource] = useState<string | undefined>(undefined);
@@ -262,25 +265,53 @@ function AccountReplayPanel({
   // Loading is an output of this effect. Depending on it cancels the request
   // as soon as the spinner appears. Retry empty or failed reads on reopen.
   const hasGames = userGames.length > 0;
+  const batchOffset = hasGames ? requestedBatch : 0;
   useEffect(() => {
-    if (isCollapsed || !userId || hasGames) return;
+    if (isCollapsed) {
+      setRequestedBatch(null);
+      return;
+    }
+    if (!userId || batchOffset === null) return;
     const account = userId;
+    const offset = batchOffset;
     let cancelled = false;
 
     async function loadUserGames() {
       try {
-        setIsLoadingGames(true);
+        setIsLoadingGames(offset === 0);
         setGamesError(null);
 
         const response = await gameApi.getUserGames(account, {
           limit: 100,
-          offset: 0,
+          offset,
           status: 'completed',
         });
 
-        if (!cancelled) {
-          setUserGames(response.games);
+        if (cancelled) return;
+        const { games, pagination } = response;
+        if (
+          !Array.isArray(games) ||
+          games.some((game) => typeof game?.id !== 'string' || !game.id.trim()) ||
+          pagination.offset !== offset ||
+          !Number.isSafeInteger(pagination.total) ||
+          typeof pagination.hasMore !== 'boolean' ||
+          (pagination.hasMore && !games.length)
+        ) {
+          throw new Error('The game list changed. Please try again.');
         }
+
+        // New results can shift the server offsets between requests. Use
+        // the raw page boundary for the next read, but show each game once.
+        setNextBatch(
+          pagination.hasMore ? { offset: offset + games.length, total: pagination.total } : null
+        );
+        setUserGames((previous) => {
+          const byId = new Map(previous.map((game) => [game.id, game]));
+          for (const game of games) {
+            if (!byId.has(game.id)) byId.set(game.id, game);
+          }
+          return [...byId.values()];
+        });
       } catch (err) {
         if (!cancelled) {
           const message =
@@ -290,6 +321,7 @@ function AccountReplayPanel({
       } finally {
         if (!cancelled) {
           setIsLoadingGames(false);
+          setRequestedBatch(null);
         }
       }
     }
@@ -299,7 +331,7 @@ function AccountReplayPanel({
     return () => {
       cancelled = true;
     };
-  }, [isCollapsed, userId, hasGames]);
+  }, [isCollapsed, userId, batchOffset]);
 
   // Update parent with current GameState when it changes.
   useEffect(() => {
@@ -736,13 +768,35 @@ function AccountReplayPanel({
                     selectedGameId={selectedGameId}
                     onSelectGame={handleSelectGame}
                     isLoading={isLoadingGames}
-                    error={gamesError}
+                    error={hasGames ? null : gamesError}
                     total={totalFiltered}
                     offset={pageOffset}
                     limit={pageLimit}
                     hasMore={hasMore}
                     onPageChange={handlePageChange}
                   />
+                  {nextBatch && (
+                    <div className="space-y-2 text-xs text-slate-400">
+                      <p>
+                        Filters cover {userGames.length} of {nextBatch.total} completed games.
+                      </p>
+                      {gamesError && (
+                        <p role="alert" className="text-red-400">
+                          Could not load older games. Please try again.
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={requestedBatch !== null}
+                        aria-busy={requestedBatch !== null}
+                        onClick={() => setRequestedBatch(nextBatch.offset)}
+                      >
+                        Load older games
+                      </Button>
+                    </div>
+                  )}
                 </>
               )}
             </>

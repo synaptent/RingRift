@@ -50,6 +50,139 @@ describe('completed game browser', () => {
     list.mockReset().mockResolvedValue(rows('first', 'second'));
   });
 
+  describe('older game access', () => {
+    const older = () => screen.getByRole('button', { name: 'Load older games' });
+    const loadMore = async () => {
+      await act(async () => {
+        fireEvent.click(older());
+      });
+    };
+    function batch(offset: number, total = 150) {
+      const count = Math.min(100, total - offset);
+      const result = rows(...Array.from({ length: count }, (_, i) => 'g' + (offset + i)));
+      result.pagination = { offset, total, limit: 100, hasMore: offset + count < total };
+      return result;
+    }
+
+    it('loads 101–150 only on request and keeps active filters even with no matches yet', async () => {
+      const remaining = batch(100);
+      remaining.games[49].boardType = 'square19';
+      list.mockResolvedValueOnce(batch(0)).mockResolvedValueOnce(remaining);
+      await act(async () => {
+        render(panel());
+      });
+      expect(screen.getByText(/100 of 150/)).toBeVisible();
+      fireEvent.change(screen.getByLabelText('Filter by board type'), {
+        target: { value: 'square19' },
+      });
+      expect(screen.queryByText('g0')).toBeNull();
+      expect(list).toHaveBeenCalledTimes(1);
+      await loadMore();
+      expect(list).toHaveBeenNthCalledWith(2, 'player', {
+        limit: 100,
+        offset: 100,
+        status: 'completed',
+      });
+      expect(screen.getByText('g149')).toBeVisible();
+      expect(screen.queryByText('g0')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Load older games' })).toBeNull();
+      fireEvent.change(screen.getByLabelText('Filter by board type'), { target: { value: '' } });
+      expect(screen.getByText('1–10 of 150')).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
+    it('deduplicates overlapping pages but advances by the raw page size', async () => {
+      const overlap = batch(100, 201);
+      overlap.games[0].id = 'g99';
+      list
+        .mockResolvedValueOnce(batch(0, 201))
+        .mockResolvedValueOnce(overlap)
+        .mockResolvedValueOnce(batch(200, 201));
+      await act(async () => {
+        render(panel());
+      });
+      await loadMore();
+      expect(screen.getByText('1–10 of 199')).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(2);
+      await loadMore();
+      expect(list).toHaveBeenLastCalledWith('player', expect.objectContaining({ offset: 200 }));
+      expect(screen.getByText('1–10 of 200')).toBeVisible();
+    });
+
+    it('keeps the list usable after a failed page and retries the same offset once', async () => {
+      list
+        .mockResolvedValueOnce(batch(0))
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(batch(100));
+      await act(async () => {
+        render(panel());
+      });
+      await loadMore();
+      expect(screen.getByRole('alert')).toHaveTextContent(/older games/i);
+      fireEvent.click(screen.getByLabelText('Next page'));
+      expect(screen.getByText('g10')).toBeVisible();
+      await loadMore();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText('11–20 of 150')).toBeVisible();
+      expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+    });
+
+    it.each(['wrong offset', 'empty page', 'unusable rows'])(
+      'retains the previous page on %s',
+      async (defect) => {
+        const bad = batch(100, 201);
+        if (defect === 'wrong offset') bad.pagination.offset = 0;
+        if (defect === 'empty page') bad.games = [];
+        if (defect === 'unusable rows') bad.games = [null] as unknown as UserGamesResponse['games'];
+        list.mockResolvedValueOnce(batch(0, 201)).mockResolvedValueOnce(bad);
+        await act(async () => {
+          render(panel());
+        });
+        await loadMore();
+        expect(screen.getByRole('alert')).toHaveTextContent(/older games/i);
+        expect(screen.getByText('g0')).toBeVisible();
+        expect(older()).toBeEnabled();
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each(['collapse', 'viewer'])(
+      'ignores a cancelled older response after %s',
+      async (reason) => {
+        list.mockResolvedValueOnce(batch(0));
+        const finish = pending();
+        const page = render(panel());
+        await act(async () => {
+          page.rerender(panel());
+        });
+        fireEvent.click(older());
+        expect(older()).toBeDisabled();
+        fireEvent.click(older());
+        expect(list).toHaveBeenCalledTimes(2);
+        if (reason === 'viewer') {
+          mockUserId = 'next';
+          page.rerender(panel());
+        } else {
+          toggle();
+          toggle();
+        }
+        await act(async () => {
+          finish(batch(100));
+        });
+        if (reason === 'viewer') {
+          expect(list).toHaveBeenLastCalledWith('next', expect.objectContaining({ offset: 0 }));
+          expect(screen.getByText('first')).toBeVisible();
+          expect(screen.queryByText('g0')).toBeNull();
+          expect(screen.getByText('1–2 of 2')).toBeVisible();
+        } else {
+          expect(list).toHaveBeenCalledTimes(2);
+          expect(older()).toBeEnabled();
+          expect(screen.getByText('1–10 of 100')).toBeVisible();
+        }
+      }
+    );
+  });
+
   describe('completed game filters', () => {
     it('keeps hex8 separate from the large hex and both square boards', async () => {
       const response = rows('small', 'large', 'square', 'big');
