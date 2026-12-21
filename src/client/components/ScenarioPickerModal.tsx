@@ -41,6 +41,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   }>({ curated: [], vectors: [], custom: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const importSequence = useRef(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<ScenarioCategory | 'all'>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -53,6 +55,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     let cancelled = false;
     const loadCatalog = async () => {
       setLoading(true);
+      setImportError(null);
       setError(null);
       try {
         // Device saves need no network. Preserve any imports or deletions
@@ -101,23 +104,28 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   }, []);
 
   const handleFileChange = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
-
+    input.value = '';
+    const sequence = ++importSequence.current;
+    setImportError(null);
     try {
       const scenario = await importScenarioFromFile(file);
-      // Add to custom scenarios
-      setScenarios((prev) => ({
-        ...prev,
-        custom: [scenario, ...prev.custom.filter((s) => s.id !== scenario.id)],
-      }));
-      setActiveTab('custom');
+      // Leaving the custom tab or closing the picker retires its file input.
+      if (fileInputRef.current !== input) return;
+      const latest = sequence === importSequence.current;
+      setScenarios((prev) => {
+        if (!latest && prev.custom.some((card) => card.id === scenario.id)) return prev;
+        return {
+          ...prev,
+          custom: [scenario, ...prev.custom.filter((card) => card.id !== scenario.id)],
+        };
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to import scenario');
+      if (fileInputRef.current !== input || sequence !== importSequence.current) return;
+      setImportError(err instanceof Error ? err.message : 'Failed to import scenario');
     }
-
-    // Reset file input
-    event.target.value = '';
   }, []);
 
   if (!isOpen) return null;
@@ -232,18 +240,23 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       </div>
 
       {/* Error Message */}
-      {error && (
+      {(importError || error) && (
         <div className="mx-4 mt-3">
           <StatusBanner
             variant="error"
             title="Error"
             actions={
-              <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => (importError ? setImportError(null) : setError(null))}
+              >
                 Dismiss
               </Button>
             }
           >
-            {error}
+            {importError || error}
           </StatusBanner>
         </div>
       )}

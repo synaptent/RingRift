@@ -337,6 +337,109 @@ describe('ScenarioPickerModal', () => {
       });
     });
 
+    async function startImport() {
+      const view = await renderOpenModal({ developerToolsEnabled: true });
+      await view.user.click(screen.getByText(/My Scenarios/));
+      const input = view.baseElement.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error('Missing scenario file input');
+      let finish!: () => void;
+      let fail!: () => void;
+      const pending = new Promise<LoadableScenario>((resolve, reject) => {
+        finish = () => resolve(createMockScenario('previous', 'Earlier file'));
+        fail = () => reject(new Error('Earlier error'));
+      });
+      jest.mocked(statePersistence.importScenarioFromFile).mockReturnValueOnce(pending);
+      const choose = (name: string) =>
+        fireEvent.change(input, { target: { files: [new File(['{}'], name)] } });
+      choose('old.json');
+      return { ...view, finish, fail, choose };
+    }
+
+    it.each(['finish', 'fail'] as const)(
+      'ignores a file from a closed picker (%s)',
+      async (result) => {
+        const view = await startImport();
+        const picker = (isOpen: boolean) => (
+          <ScenarioPickerModal
+            isOpen={isOpen}
+            developerToolsEnabled
+            onClose={mockOnClose}
+            onSelectScenario={mockOnSelectScenario}
+          />
+        );
+        view.rerender(picker(false));
+        view.rerender(picker(true));
+        await view.user.click(screen.getByText(/Test Scenarios/));
+        await act(async () => view[result]());
+        expect(screen.getByText('Capture Test')).toBeVisible();
+        expect(screen.queryByText('Earlier error')).toBeNull();
+        await view.user.click(screen.getByText(/My Scenarios/));
+        expect(screen.queryByText('Earlier file')).toBeNull();
+      }
+    );
+
+    it('does not let a rejected import cover a newer selection', async () => {
+      const { choose, fail } = await startImport();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('current', 'Latest file'));
+      choose('new.json');
+      expect(await screen.findByText('Latest file')).toBeVisible();
+      await act(async () => fail());
+      expect(screen.queryByText('Earlier error')).toBeNull();
+    });
+
+    it('keeps both successful imports when they finish in reverse order', async () => {
+      const { choose, finish } = await startImport();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('latest', 'Latest file'));
+      choose('new.json');
+      expect(await screen.findByText('Latest file')).toBeVisible();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText('Latest file')).toBeVisible();
+    });
+
+    it('keeps a newer version when the earlier file shares its ID', async () => {
+      const { choose, finish } = await startImport();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('previous', 'Revised file'));
+      choose('revised.json');
+      expect(await screen.findByText('Revised file')).toBeVisible();
+      await act(async () => finish());
+      expect(screen.getByText('Revised file')).toBeVisible();
+      expect(screen.queryByText('Earlier file')).toBeNull();
+    });
+
+    it('leaves a different tab selected after a file finishes', async () => {
+      const { user, finish } = await startImport();
+      await user.click(screen.getByText(/Test Scenarios/));
+      await act(async () => finish());
+      expect(screen.getByText('Capture Test')).toBeVisible();
+    });
+
+    it('keeps a catalog warning after an import succeeds', async () => {
+      mockLoadCuratedScenarios.mockRejectedValueOnce(new Error('catalog'));
+      const { finish } = await startImport();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText('Failed to load scenarios')).toBeVisible();
+    });
+
+    it('clears a previous import error on successful retry', async () => {
+      const { choose, fail } = await startImport();
+      await act(async () => fail());
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('corrected', 'Corrected file'));
+      choose('old.json');
+      expect(await screen.findByText('Corrected file')).toBeVisible();
+      expect(screen.queryByText('Earlier error')).toBeNull();
+    });
+
     it('should show Delete button for custom scenarios', async () => {
       const { user } = await renderOpenModal({ developerToolsEnabled: true });
 
