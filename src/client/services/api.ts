@@ -404,7 +404,10 @@ export const gameApi = {
     return response.data.data?.game ?? response.data;
   },
 
-  async getGameByInvite(inviteCode: string): Promise<{
+  async getGameByInvite(
+    inviteCode: string,
+    signal?: AbortSignal
+  ): Promise<{
     id: string;
     inviteCode: string;
     boardType: string;
@@ -416,7 +419,8 @@ export const gameApi = {
     players: { id: string; username: string; rating: number }[];
     createdAt: string;
   }> {
-    const response = await api.get(`/games/invite/${inviteCode}`);
+    const url = `/games/invite/${inviteCode}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data.game;
   },
 

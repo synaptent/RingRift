@@ -123,6 +123,18 @@ describe('Client Game API Service', () => {
     ]);
   });
 
+  it('forwards the invite read deadline signal only on the lookup', async () => {
+    const { signal } = new AbortController();
+    const game = { id: 'game-123' };
+    mockedAxios.get.mockResolvedValueOnce({ data: { data: { game } } });
+    mockedAxios.post.mockResolvedValueOnce({ data: { data: { game } } });
+    await expect(gameApi.getGameByInvite('abcdefgh', signal)).resolves.toEqual(game);
+    expect(mockedAxios.get.mock.calls[0]?.[0]).toBe('/games/invite/abcdefgh');
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.signal === signal).toBe(true);
+    await expect(gameApi.joinByInvite('abcdefgh')).resolves.toEqual(game);
+    expect(mockedAxios.post.mock.calls).toEqual([['/games/invite/abcdefgh/join']]);
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {

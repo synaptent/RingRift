@@ -101,6 +101,80 @@ describe('invite lifecycle', () => {
     });
     return { promise, resolve };
   }
+  describe('invite read deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['initial', 'recovery'])(
+      'ends a stalled %s read and ignores a late seat',
+      async (stage) => {
+        const lookup = pending<Lookup>();
+        if (stage === 'recovery') {
+          read.mockResolvedValueOnce(waiting);
+          submit.mockRejectedValueOnce(new Error('Could not confirm your seat'));
+        }
+        read.mockReturnValueOnce(lookup.promise);
+        await act(async () => {
+          render(visit());
+        });
+        const signal = read.mock.calls[stage === 'initial' ? 0 : 1]?.[1];
+        expect(screen.getByText('Joining game...')).toBeVisible();
+        await act(async () => {
+          jest.advanceTimersByTime(15_000);
+        });
+        expect(screen.getByText('Cannot Join Game')).toBeVisible();
+        expect(
+          screen.getByText(stage === 'initial' ? /reopen the link/i : 'Could not confirm your seat')
+        ).toBeVisible();
+        expect(signal?.aborted).toBe(true);
+        await act(async () => {
+          lookup.resolve({ ...waiting, players: [me] });
+        });
+        expect(screen.queryByText('Board expected')).toBeNull();
+        expect(read).toHaveBeenCalledTimes(stage === 'initial' ? 1 : 2);
+        expect(submit).toHaveBeenCalledTimes(stage === 'initial' ? 0 : 1);
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it('cancels the lookup and its deadline on leaving the page', async () => {
+      const lookup = pending<Lookup>();
+      read.mockReturnValueOnce(lookup.promise);
+      render(visit());
+      fireEvent.click(screen.getByText('Leave'));
+      expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+      await act(async () => {
+        lookup.resolve(waiting);
+      });
+      expect(screen.getByText('Elsewhere')).toBeVisible();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('clears a completed lookup deadline while a single write is pending', async () => {
+      const join = pending<{ id: string }>();
+      read.mockResolvedValueOnce(waiting);
+      submit.mockReturnValueOnce(join.promise);
+      await act(async () => {
+        render(visit());
+      });
+      expect(jest.getTimerCount()).toBe(0);
+      await act(async () => {
+        jest.advanceTimersByTime(16_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        join.resolve({ id: waiting.id });
+      });
+      expect(screen.getByText('Board expected')).toBeVisible();
+    });
+  });
+
   function Visit({ onCommit }: { onCommit: (s: string) => void }) {
     const path = useLocation().pathname;
     useLayoutEffect(() => {

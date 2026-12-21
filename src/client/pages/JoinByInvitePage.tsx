@@ -7,6 +7,8 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import { Button } from '../components/ui/Button';
 import { extractErrorMessage } from '../utils/errorReporting';
 
+const INVITE_READ_TIMEOUT_MS = 15_000;
+
 export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
   const { user } = useAuth();
@@ -46,6 +48,32 @@ function InviteAttempt({
     }
 
     let cancelled = false;
+    // Bound both seat checks. The join itself can commit server-side even
+    // when its response is lost, so a read deadline must never retry it.
+    let cancelLookup: (() => void) | undefined;
+    async function lookup(code: string) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stopped = new Promise<never>((_, reject) => {
+        cancelLookup = () => {
+          clearTimeout(timer);
+          reject(
+            new Error(
+              'The invitation took too long to load. Check your connection and reopen the link.'
+            )
+          );
+          controller.abort();
+        };
+        timer = setTimeout(cancelLookup, INVITE_READ_TIMEOUT_MS);
+      });
+      try {
+        return await Promise.race([gameApi.getGameByInvite(code, controller.signal), stopped]);
+      } finally {
+        clearTimeout(timer);
+        cancelLookup = undefined;
+      }
+    }
+
     function resolveSeat(info: InviteInfo) {
       if (cancelled) return true;
       if (info.inviteCode !== inviteCode) {
@@ -67,7 +95,7 @@ function InviteAttempt({
 
     async function join(code: string) {
       setIsJoining(true);
-      const info = await gameApi.getGameByInvite(code);
+      const info = await lookup(code);
       if (resolveSeat(info)) return;
       try {
         const result = await gameApi.joinByInvite(code);
@@ -78,7 +106,7 @@ function InviteAttempt({
         if (cancelled) return;
         // A different tab may have taken this seat, or the server may have
         // committed the join before losing its reply. Never post a second time.
-        const latest = await gameApi.getGameByInvite(code).catch(() => null);
+        const latest = await lookup(code).catch(() => null);
         if (latest?.id === info.id && resolveSeat(latest)) return;
         throw error;
       }
@@ -91,6 +119,7 @@ function InviteAttempt({
     });
     return () => {
       cancelled = true;
+      cancelLookup?.();
     };
   }, [inviteCode, userId, navigate]);
 
