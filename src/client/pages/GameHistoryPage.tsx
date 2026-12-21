@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { historyDate, historyResult, isCompletedPage } from '../utils/completedGames';
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { readWithDeadline } from '../utils/replayRead';
@@ -24,20 +24,9 @@ function downloadFile(content: string, filename: string, mimeType: string) {
   }
 }
 
-function creationDate(value: GameSummary['createdAt']) {
-  if (typeof value !== 'string' || !value) return null;
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date : null;
-}
-
-function historyResult(game: GameSummary, userId: string) {
-  if (game.winnerId === userId) return 'Win';
-  return game.winnerId || game.winnerSeat != null ? 'Loss' : 'Draw';
-}
-
 function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json') {
   const rows = games.map((g) => ({
-    date: creationDate(g.createdAt)?.toISOString() ?? '',
+    date: historyDate(g.createdAt)?.toISOString() ?? '',
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
     players: g.playerCount ?? g.maxPlayers,
     result: historyResult(g, userId),
@@ -104,30 +93,6 @@ function HistoryDownloads({ games, userId }: { games: GameSummary[]; userId: str
 
 const PAGE_SIZE = 20;
 
-// Reject the whole page before showing or exporting a misleading partial result.
-// Older games can lack dates, player counts or a human winner (AI victories).
-const completedGame = z
-  .object({
-    id: z
-      .string()
-      .regex(/^[A-Za-z0-9._~-]{1,64}$/)
-      .refine((id) => id !== '.' && id !== '..'),
-    boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
-    status: z.literal('completed'),
-    maxPlayers: z.number().int().min(2).max(4),
-    playerCount: z.number().int().positive().nullish(),
-    winnerId: z.string().regex(/^\S+$/).nullish(),
-    winnerSeat: z.number().int().positive().nullish(),
-    moveCount: z.number().int().nonnegative().safe(),
-    isRated: z.boolean().optional(),
-    outcome: z.string().nullish(),
-    resultReason: z.string().nullish(),
-  })
-  .refine(
-    (game) =>
-      (game.playerCount ?? 0) <= game.maxPlayers && (game.winnerSeat ?? 0) <= game.maxPlayers
-  );
-
 const BOARD_LABELS: Record<string, string> = {
   square8: 'Square 8x8',
   square19: 'Square 19x19',
@@ -184,20 +149,10 @@ function AccountHistory({ userId }: { userId: string }) {
             gameApi.getUserGames(userId, { limit: PAGE_SIZE, offset, status: 'completed', signal })
         );
         if (!current) return;
-        const { games: rows, pagination } = data;
-        if (
-          !Array.isArray(rows) ||
-          rows.length > PAGE_SIZE ||
-          !rows.every((row) => completedGame.safeParse(row).success) ||
-          new Set(rows.map((row) => row.id)).size !== rows.length ||
-          pagination?.offset !== offset ||
-          pagination.limit !== PAGE_SIZE ||
-          !Number.isSafeInteger(pagination.total) ||
-          pagination.total < 0 ||
-          (rows.length ? pagination.total < offset + rows.length : pagination.total > offset)
-        ) {
+        if (!isCompletedPage(data, PAGE_SIZE, offset)) {
           throw new Error('Invalid game history page');
         }
+        const { games: rows, pagination } = data;
         // The last page may vanish between reads. Only ever go back to zero.
         if (!rows.length && offset > 0) {
           current = false;
@@ -363,7 +318,7 @@ function AccountHistory({ userId }: { userId: string }) {
                     </div>
                     <div className="flex items-center gap-3 text-xs text-slate-500">
                       <span>
-                        {creationDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
+                        {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
                       </span>
                       <span>{game.moveCount} moves</span>
                       {game.isRated && <span className="text-amber-500/70 font-medium">Rated</span>}
