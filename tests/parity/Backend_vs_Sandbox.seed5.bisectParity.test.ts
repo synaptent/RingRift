@@ -7,7 +7,7 @@ import { diffSnapshots, ComparableSnapshot } from '../utils/stateSnapshots';
  *
  * This test:
  *   1) Generates a sandbox AI trace for square8 / 2p / seed=5.
- *   2) Uses the shared traceReplayer helpers to binary-search for the smallest
+ *   2) Uses the shared traceReplayer helpers to scan in lockstep for the smallest
  *      prefix length at which backend and sandbox snapshots diverge, replaying
  *      canonical moves via the common EngineAdapter model.
  *   3) Logs a concise snapshot/marker diff at the earliest mismatching prefix
@@ -83,10 +83,11 @@ describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', ()
     };
   }
 
-  test('binary search finds earliest backend vs sandbox snapshot divergence for seed=5', async () => {
+  test('lockstep scan finds earliest backend vs sandbox snapshot divergence for seed=5', async () => {
     const {
       moves,
       allEqual,
+      snapshotsCompared,
       firstMismatchIndex,
       backendSnapAtMismatch,
       sandboxSnapAtMismatch,
@@ -148,7 +149,9 @@ describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', ()
     // - Backend and sandbox must remain in full parity for the entire trace.
     // - We expect allEqual === true and firstMismatchIndex === moves.length.
     // - Any divergence at any point in the game is a failure.
+    // - Every snapshot (initial state plus one per move) was compared.
     expect(allEqual).toBe(true);
     expect(firstMismatchIndex).toBe(moves.length);
+    expect(snapshotsCompared).toBe(moves.length + 1);
   });
 });

@@ -21,7 +21,8 @@ export interface EngineHandle {
    * so that the resulting state matches the semantics used during trace
    * generation.
    *
-   * Returns true if the engine state changed as a result of the move.
+   * Returns true if the engine accepted the move (even if the state is
+   * unchanged). Returns false or throws if the move was rejected.
    */
   applyCanonicalMove(move: Move): Promise<boolean> | boolean;
 }
@@ -39,6 +40,8 @@ export interface ReplayResult {
   allEqual: boolean;
   /** Index of first mismatching prefix in [0, moves.length], or moves.length when none. */
   firstMismatchIndex: number;
+  /** Number of snapshot pairs compared (initial state plus one per applied move). */
+  snapshotsCompared: number;
 }
 
 class BackendEngineHandle implements EngineHandle {
@@ -72,7 +75,7 @@ class BackendEngineHandle implements EngineHandle {
         backendCurrentPhase: before.currentPhase,
         backendValidMovesCount: valid.length,
       });
-      return false;
+      throw new Error('no matching backend move');
     }
 
     const { id, timestamp, moveNumber, ...payload } = matching as any;
@@ -85,13 +88,12 @@ class BackendEngineHandle implements EngineHandle {
         backendMoveNumber: (matching as any).moveNumber,
         error: result.error,
       });
-      return false;
+      throw new Error(`makeMove failed: ${result.error}`);
     }
 
     // No auto-stepping of phases: replay hosts must not auto-fill no-action moves (R076).
 
-    const after = this.engine.getGameState();
-    return JSON.stringify(before) !== JSON.stringify(after);
+    return true;
   }
 }
 
@@ -103,10 +105,11 @@ class ReplayEngineHandle implements EngineHandle {
   }
 
   async applyCanonicalMove(move: Move): Promise<boolean> {
-    const before = this.engine.getState();
     const result = await this.engine.applyMove(move);
-    const after = this.engine.getState();
-    return result.success && JSON.stringify(before) !== JSON.stringify(after);
+    if (!result.success) {
+      throw new Error(`applyMove failed: ${(result as any).error ?? 'unknown error'}`);
+    }
+    return true;
   }
 }
 
@@ -195,9 +198,15 @@ export async function compareEnginesAtPrefix(
 }
 
 /**
- * Binary search for the smallest prefix length at which backend and
- * sandbox snapshots diverge when replaying {@code moves} from
- * {@code initial}.
+ * Lockstep comparison: build one fresh engine per adapter, compare the
+ * initial snapshots, then apply move i to both engines and compare the
+ * snapshots after every move. Stops at the first mismatch (full scan, not a
+ * bisect, so a transient divergence that later corrects itself is still
+ * found). If either side rejects a move (throws, or returns false) this
+ * throws an error naming the move index and the side.
+ *
+ * firstMismatchIndex is the number of moves applied when the snapshots first
+ * differ (0 = initial state), or moves.length when none differ.
  */
 export async function findFirstMismatchIndex(
   backend: EngineAdapter,
@@ -205,31 +214,45 @@ export async function findFirstMismatchIndex(
   initial: GameState,
   moves: Move[]
 ): Promise<ReplayResult> {
-  const statesEqualAt = async (k: number): Promise<boolean> => {
-    const { equal } = await compareEnginesAtPrefix(backend, sandbox, initial, moves, k);
-    return equal;
+  const backendEngine = await backend.create(initial);
+  const sandboxEngine = await sandbox.create(initial);
+  let snapshotsCompared = 0;
+
+  const compareNow = (k: number): boolean => {
+    const b = snapshotFromGameState(`backend-prefix-${k}`, backendEngine.getState());
+    const s = snapshotFromGameState(`sandbox-prefix-${k}`, sandboxEngine.getState());
+    snapshotsCompared++;
+    return snapshotsEqual(b, s);
   };
 
-  // Sanity: prefix length 0 must be equal by construction.
-  if (!(await statesEqualAt(0))) {
-    return { allEqual: false, firstMismatchIndex: 0 };
+  if (!compareNow(0)) {
+    return { allEqual: false, firstMismatchIndex: 0, snapshotsCompared };
   }
 
-  let lo = 0;
-  let hi = moves.length;
-
-  while (lo < hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    const equal = await statesEqualAt(mid);
-    if (equal) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
+  for (let i = 0; i < moves.length; i++) {
+    const sides: Array<[string, EngineHandle]> = [
+      [backend.name, backendEngine],
+      [sandbox.name, sandboxEngine],
+    ];
+    for (const [name, engine] of sides) {
+      let accepted: boolean;
+      try {
+        accepted = await engine.applyCanonicalMove(moves[i]);
+      } catch (err) {
+        throw new Error(
+          `${name} rejected move ${i} (type=${moves[i]?.type}): ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+      if (accepted === false) {
+        throw new Error(`${name} rejected move ${i} (type=${moves[i]?.type})`);
+      }
+    }
+    if (!compareNow(i + 1)) {
+      return { allEqual: false, firstMismatchIndex: i + 1, snapshotsCompared };
     }
   }
 
-  const firstMismatchIndex = lo;
-  const allEqual = await statesEqualAt(moves.length);
-
-  return { allEqual, firstMismatchIndex };
+  return { allEqual: true, firstMismatchIndex: moves.length, snapshotsCompared };
 }
