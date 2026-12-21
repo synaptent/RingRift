@@ -1,0 +1,107 @@
+import '@testing-library/jest-dom';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import ChainPuzzlePage from '../../../src/client/pages/ChainPuzzlePage';
+import { compactChainBank } from '../../../src/shared/puzzles/compactChainBank';
+
+jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
+
+const source = readFileSync(
+  resolve(__dirname, '../../../src/shared/puzzles/hex8_2p_chain_capture.json'),
+  'utf8'
+);
+const bank = JSON.parse(compactChainBank(source));
+const good = { ok: true, json: async () => bank };
+const originalFetch = globalThis.fetch;
+const request = jest.fn();
+
+function show() {
+  return render(
+    <MemoryRouter>
+      <ChainPuzzlePage />
+    </MemoryRouter>
+  );
+}
+
+function advance(ms: number) {
+  return act(async () => {
+    await jest.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe('puzzle loading', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    globalThis.fetch = request.mockReset();
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    jest.useRealTimers();
+  });
+
+  it.each(['fetch', 'body'])(
+    'offers Retry after a stalled %s and ignores its late result',
+    async (stage) => {
+      let release!: (value: unknown) => void;
+      const pending = new Promise((resolvePending) => {
+        release = resolvePending;
+      });
+      request
+        .mockImplementationOnce(() =>
+          stage === 'fetch'
+            ? pending
+            : new Promise((done) => setTimeout(() => done({ ok: true, json: () => pending }), 5000))
+        )
+        .mockResolvedValueOnce(good);
+      show();
+      const signal = request.mock.calls[0][1].signal;
+      await advance(7999);
+      expect(screen.getByRole('status')).toHaveTextContent('Loading puzzles');
+      await advance(1);
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not load');
+      expect(screen.queryByText(/Loading puzzles/)).toBeNull();
+      expect(signal.aborted).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await advance(0);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1][1].signal.aborted).toBe(false);
+      expect(screen.getByRole('button', { name: 'Hint' })).toBeVisible();
+      const stale = { ...bank, count: 1, puzzles: bank.puzzles.slice(0, 1) };
+      release(stage === 'fetch' ? { ok: true, json: async () => stale } : stale);
+      await advance(9000);
+      expect(screen.getByText('Hex8 · Puzzle 1 of ' + bank.count)).toBeVisible();
+      expect(screen.queryByRole('alert')).toBeNull();
+    }
+  );
+
+  it('cancels a pending attempt on unmount', async () => {
+    request.mockReturnValueOnce(new Promise(() => {}));
+    const { unmount } = show();
+    unmount();
+    expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    await advance(9000);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the deadline after normal success', async () => {
+    request.mockResolvedValueOnce(good);
+    show();
+    await advance(0);
+    expect(jest.getTimerCount()).toBe(0);
+    await advance(9000);
+    expect(screen.getByRole('button', { name: 'Hint' })).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(request.mock.calls[0][1].signal.aborted).toBe(false);
+  });
+
+  it('shows an immediate failure without waiting for the deadline', async () => {
+    request.mockResolvedValueOnce({ ok: false });
+    show();
+    await advance(0);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});

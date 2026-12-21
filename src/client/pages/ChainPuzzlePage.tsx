@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
@@ -15,6 +15,8 @@ import {
 import type { GameState, Move, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 
+const PUZZLE_LOAD_TIMEOUT_MS = 8_000;
+
 const button =
   'min-h-11 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-emerald-300';
 
@@ -27,16 +29,27 @@ export default function ChainPuzzlePage() {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const controller = new AbortController();
+    // One deadline covers the response and its body. Show Retry even if
+    // the reader never rejects after being aborted.
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      setFailed(true);
+    }, PUZZLE_LOAD_TIMEOUT_MS);
     fetch('/puzzles/hex8_2p_chain_capture.json', { signal: controller.signal })
       .then(async (response) => {
+        if (controller.signal.aborted) return;
         if (!response.ok) throw Error('Missing puzzle file');
-        const entries = readPuzzleBank(await response.json());
-        if (!controller.signal.aborted) setBank(entries);
+        const data: unknown = await response.json();
+        if (!controller.signal.aborted) setBank(readPuzzleBank(data));
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
-      });
-    return () => controller.abort();
+      })
+      .finally(() => window.clearTimeout(deadline));
+    return () => {
+      window.clearTimeout(deadline);
+      controller.abort();
+    };
   }, [attempt]);
   const id = params.get('id');
   const index = id === null ? 0 : bank.findIndex((p) => p.id === id);
