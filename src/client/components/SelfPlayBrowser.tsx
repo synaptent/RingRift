@@ -6,7 +6,7 @@
  */
 
 import { apiPath } from '../utils/apiBase';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import type { BoardType, Move, Position } from '../../shared/types/game';
 import { Dialog } from './ui/Dialog';
@@ -120,13 +120,32 @@ function normalizeRecordedMove(rawMove: Move): Move {
   } as Move;
 }
 
+async function readArchive<T>(
+  path: `/${string}`,
+  label: string,
+  signal: AbortSignal
+): Promise<({ success: true } & T) | { success: false; error?: string }> {
+  const response = await fetch(apiPath(path), { signal });
+  if (response.ok) return response.json();
+  let error = `Failed to load ${label} (HTTP ${response.status})`;
+  try {
+    const data: Record<string, unknown> = await response.json();
+    if (data?.error) error = String(data.error);
+  } catch {
+    // Preserve the status message for non-JSON error bodies.
+  }
+  return { success: false, error };
+}
+
 export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   isOpen,
   onClose,
   onSelectGame,
 }) => {
   const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
-  const [selectedDb, setSelectedDb] = useState<string | null>(null);
+  const [preferredDb, setPreferredDb] = useState<string | null>(null);
+  const selectedDb = databases.find((db) => db.path === preferredDb)?.path ?? databases[0]?.path;
+  const detailRequest = useRef<AbortController | null>(null);
   const [games, setGames] = useState<SelfPlayGameSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingGame, setLoadingGame] = useState<string | null>(null);
@@ -142,55 +161,48 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   // Load available databases
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setDatabases([]);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const loadDatabases = async () => {
       setLoading(true);
       setError(null);
       try {
-        const response = await fetch(apiPath('/selfplay/databases'));
-
-        if (!response.ok) {
-          // Attempt to parse an error payload, but tolerate empty/non‑JSON bodies.
-          let errorMessage = `Failed to load databases (HTTP ${response.status})`;
-          try {
-            const data: Record<string, unknown> = await response.json();
-            if (data && typeof data === 'object' && 'error' in data && data.error) {
-              errorMessage = String(data.error);
-            }
-          } catch {
-            // Ignore JSON parse errors for non‑JSON error bodies.
-          }
-          setError(errorMessage);
-          return;
-        }
-
-        const data = await response.json();
+        const data = await readArchive<{ databases: DatabaseInfo[] }>(
+          '/selfplay/databases',
+          'databases',
+          signal
+        );
+        if (signal.aborted) return;
         if (data.success) {
           setDatabases(data.databases);
-          if (data.databases.length > 0 && !selectedDb) {
-            setSelectedDb(data.databases[0].path);
-          }
         } else {
           setError(data.error || 'Failed to load databases');
         }
       } catch (err) {
+        if (signal.aborted) return;
         setError('Failed to connect to server');
         console.error('Failed to load databases:', err);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     loadDatabases();
-  }, [isOpen, selectedDb]);
+    return () => controller.abort();
+  }, [isOpen]);
 
   // Load games when database selection or filters change
   useEffect(() => {
-    if (!selectedDb) {
-      setGames([]);
-      return;
-    }
+    setGames([]);
+    if (!isOpen || !selectedDb) return;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const loadGames = async () => {
       setLoading(true);
@@ -202,73 +214,57 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         if (sourceFilter !== 'all') params.set('source', sourceFilter);
         if (hasWinnerFilter !== 'all') params.set('hasWinner', String(hasWinnerFilter));
 
-        const response = await fetch(apiPath(`/selfplay/games?${params}`));
-
-        if (!response.ok) {
-          let errorMessage = `Failed to load games (HTTP ${response.status})`;
-          try {
-            const data: Record<string, unknown> = await response.json();
-            if (data && typeof data === 'object' && 'error' in data && data.error) {
-              errorMessage = String(data.error);
-            }
-          } catch {
-            // Ignore JSON parse errors for non‑JSON error bodies.
-          }
-          setError(errorMessage);
-          return;
-        }
-
-        const data = await response.json();
+        const data = await readArchive<{ games: SelfPlayGameSummary[] }>(
+          `/selfplay/games?${params}`,
+          'games',
+          signal
+        );
+        if (signal.aborted) return;
         if (data.success) {
           setGames(data.games);
         } else {
           setError(data.error || 'Failed to load games');
         }
       } catch (err) {
+        if (signal.aborted) return;
         setError('Failed to load games');
         console.error('Failed to load games:', err);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     loadGames();
-  }, [selectedDb, boardTypeFilter, playerCountFilter, sourceFilter, hasWinnerFilter]);
+    return () => controller.abort();
+  }, [isOpen, selectedDb, boardTypeFilter, playerCountFilter, sourceFilter, hasWinnerFilter]);
+
+  // A recording belongs only to the open browser and the result set it came from.
+  useLayoutEffect(() => {
+    setLoadingGame(null);
+    return () => {
+      detailRequest.current?.abort();
+      detailRequest.current = null;
+    };
+  }, [isOpen, selectedDb, boardTypeFilter, playerCountFilter, sourceFilter, hasWinnerFilter]);
 
   const handleLoadGame = useCallback(
     async (game: SelfPlayGameSummary) => {
       if (!selectedDb) return;
 
+      detailRequest.current?.abort();
+      const controller = new AbortController();
+      detailRequest.current = controller;
+      const { signal } = controller;
       setLoadingGame(game.gameId);
       setError(null);
 
       try {
-        const response = await fetch(
-          apiPath(
-            `/selfplay/games/${encodeURIComponent(game.gameId)}?db=${encodeURIComponent(selectedDb)}`
-          )
+        const data = await readArchive<{ game: SelfPlayGameDetail }>(
+          `/selfplay/games/${encodeURIComponent(game.gameId)}?db=${encodeURIComponent(selectedDb)}`,
+          'game',
+          signal
         );
-
-        if (!response.ok) {
-          let errorMessage = `Failed to load game (HTTP ${response.status})`;
-          try {
-            const maybeData: Record<string, unknown> = await response.json();
-            if (
-              maybeData &&
-              typeof maybeData === 'object' &&
-              'error' in maybeData &&
-              maybeData.error
-            ) {
-              errorMessage = String(maybeData.error);
-            }
-          } catch {
-            // Ignore JSON parse errors when the server returned a non‑JSON body.
-          }
-          setError(errorMessage);
-          return;
-        }
-
-        const data = await response.json();
+        if (signal.aborted) return;
 
         if (!data.success) {
           setError(data.error || 'Failed to load game');
@@ -339,10 +335,14 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         onSelectGame(scenario);
         onClose();
       } catch (err) {
+        if (signal.aborted) return;
         setError('Failed to load game details');
         console.error('Failed to load game:', err);
       } finally {
-        setLoadingGame(null);
+        if (!signal.aborted) {
+          detailRequest.current = null;
+          setLoadingGame(null);
+        }
       }
     },
     [selectedDb, onSelectGame, onClose]
@@ -352,7 +352,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   // Extract unique sources from games for filter dropdown
   const uniqueSources = Array.from(
-    new Set(games.map((g) => g.source).filter((s): s is string => Boolean(s)))
+    new Set(
+      [...games.map((g) => g.source), sourceFilter === 'all' ? null : sourceFilter].filter(
+        (s): s is string => Boolean(s)
+      )
+    )
   );
 
   return (
@@ -390,7 +394,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         <select
           ref={databaseSelectRef}
           value={selectedDb || ''}
-          onChange={(e) => setSelectedDb(e.target.value || null)}
+          onChange={(e) => setPreferredDb(e.target.value || null)}
           className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           disabled={databases.length === 0}
         >
