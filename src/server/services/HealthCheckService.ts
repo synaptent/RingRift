@@ -130,13 +130,20 @@ function mapHealthToServiceStatus(status: HealthStatus): ServiceHealthStatus {
   }
 }
 
+// Callers get their own observations. Only a later *published* readiness
+// result can supersede one, and a partial check must not suppress AI status.
+let readinessSequence = 0;
+const lastPublished = new Map<ServiceName, number>();
+
 /**
  * Update the ServiceStatusManager with a health check result.
  */
 function updateServiceStatus(
   serviceName: ServiceName,
-  result: DependencyCheckResult
+  result: DependencyCheckResult,
+  sequence: number
 ): void {
+  if (sequence <= (lastPublished.get(serviceName) ?? 0)) return;
   try {
     const statusManager = getServiceStatusManager();
     statusManager.updateServiceStatus(
@@ -145,6 +152,7 @@ function updateServiceStatus(
       result.error,
       result.latency
     );
+    lastPublished.set(serviceName, sequence);
   } catch (error) {
     // Don't fail health checks if status manager update fails
     logger.debug('Failed to update service status manager', {
@@ -289,40 +297,25 @@ export function getLivenessStatus(): HealthCheckResponse {
 export async function getReadinessStatus(
   options: { timeoutMs?: number; includeAIService?: boolean } = {}
 ): Promise<HealthCheckResponse> {
+  const sequence = ++readinessSequence;
   const timeoutMs = options.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const includeAIService = options.includeAIService ?? true;
 
   // Run checks in parallel for faster response
-  const checkPromises: Promise<[string, DependencyCheckResult]>[] = [
-    checkDatabase(timeoutMs).then((result) => ['database', result] as [string, DependencyCheckResult]),
-    checkRedis(timeoutMs).then((result) => ['redis', result] as [string, DependencyCheckResult]),
+  const checkPromises: Promise<[ServiceName, DependencyCheckResult]>[] = [
+    checkDatabase(timeoutMs).then((result) => ['database', result]),
+    checkRedis(timeoutMs).then((result) => ['redis', result]),
   ];
 
   if (includeAIService) {
-    checkPromises.push(
-      checkAIService(timeoutMs).then((result) => ['aiService', result] as [string, DependencyCheckResult])
-    );
+    checkPromises.push(checkAIService(timeoutMs).then((result) => ['aiService', result]));
   }
 
   const results = await Promise.all(checkPromises);
-
-  const checks: {
-    database?: DependencyCheckResult;
-    redis?: DependencyCheckResult;
-    aiService?: DependencyCheckResult;
-  } = {};
-
+  const checks: NonNullable<HealthCheckResponse['checks']> = {};
   for (const [name, result] of results) {
-    if (name === 'database') {
-      checks.database = result;
-      updateServiceStatus('database', result);
-    } else if (name === 'redis') {
-      checks.redis = result;
-      updateServiceStatus('redis', result);
-    } else if (name === 'aiService') {
-      checks.aiService = result;
-      updateServiceStatus('aiService', result);
-    }
+    checks[name] = result;
+    updateServiceStatus(name, result, sequence);
   }
 
   const status = computeOverallStatus(checks);
