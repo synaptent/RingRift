@@ -127,6 +127,35 @@ describe('SelfPlayBrowser request ownership', () => {
     });
   });
 
+  it.each([
+    { completed: false, completedAt: finished, label: 'Unfinished' },
+    { completed: true, completedAt: null, label: 'Completed without a winner' },
+  ])(
+    'honors explicit completion over timestamps for $label',
+    async ({ completed, completedAt, label }) => {
+      const { latest, select } = await withList();
+      const record = { ...game('status'), completed, completedAt };
+      await latest().reply({ success: true, games: [record] });
+      expect(screen.getByRole('cell', { name: label })).toBeInTheDocument();
+      choose(0);
+      await latest().reply({ success: true, game: record });
+      expect(select.mock.calls[0][0].description).toContain(label);
+      expect(select.mock.calls[0][0].selfPlayMeta.completed).toBe(completed);
+    }
+  );
+
+  it('does not invent an outcome when the archive has no completion fields', async () => {
+    const { latest, select } = await withList();
+    const record = { ...game('legacy'), completed: null };
+    await latest().reply({ success: true, games: [record] });
+    expect(screen.getByRole('cell', { name: 'Completion unknown' })).toBeInTheDocument();
+    choose(0);
+    await latest().reply({ success: true, game: record });
+    expect(select.mock.calls[0][0].description).toContain('Completion unknown');
+    // Missing status must not bypass the strict final-state check.
+    expect(select.mock.calls[0][0].selfPlayMeta.completed).toBe(true);
+  });
+
   it('ignores a closed session when the browser reopens', async () => {
     const { latest, toggle } = browser();
     const first = latest();

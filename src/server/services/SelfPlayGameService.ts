@@ -67,6 +67,8 @@ export interface SelfPlayGameSummary {
   totalTurns: number;
   createdAt: string;
   completedAt: string | null;
+  /** Null means the archive has no completion evidence. Older readers omit this field. */
+  completed?: boolean | null;
   source: string | null;
   terminationReason: string | null;
   durationMs: number | null;
@@ -119,15 +121,41 @@ export interface DatabaseInfo {
 const MAX_PLAYBACK_READERS = 16;
 
 // GameReplayDB writes the last move time into completed_at even for active
-// games. Prefer the explicit status. Older archives may have only a timestamp
-// or neither field, in which case preserve their historical winner buckets.
-function completionExpression(db: Database.Database): string {
+// games. Prefer the explicit status. With neither column a recorded winner
+// still requires terminal verification, but a missing winner is inconclusive.
+function completionSql(db: Database.Database) {
   const columns = db.pragma('table_info(games)') as Array<{ name: string }>;
   const names = new Set(columns.map(({ name }) => name.toLowerCase()));
-  const legacy = names.has('completed_at') ? "NULLIF(completed_at, '') IS NOT NULL" : '1';
-  return names.has('game_status')
+  const legacy = names.has('completed_at')
+    ? "NULLIF(completed_at, '') IS NOT NULL"
+    : 'CASE WHEN winner IS NOT NULL THEN 1 END';
+  const completed = names.has('game_status')
     ? `COALESCE(NULLIF(game_status, '') = 'completed', ${legacy})`
     : legacy;
+  return { completed, timestamp: names.has('completed_at') ? 'completed_at' : 'NULL' };
+}
+
+function summaryColumns(db: Database.Database): string {
+  const { timestamp, completed } = completionSql(db);
+  return `
+        game_id as gameId,
+        board_type as boardType,
+        num_players as numPlayers,
+        winner,
+        total_moves as totalMoves,
+        total_turns as totalTurns,
+        created_at as createdAt,
+        ${timestamp} as completedAt,
+        ${completed} as completed,
+        source,
+        termination_reason as terminationReason,
+        duration_ms as durationMs`;
+}
+
+type SummaryRow = Omit<SelfPlayGameSummary, 'completed'> & { completed: number | null };
+
+function gameSummary(row: SummaryRow): SelfPlayGameSummary {
+  return { ...row, completed: row.completed === null ? null : row.completed === 1 };
 }
 
 /**
@@ -267,17 +295,7 @@ export class SelfPlayGameService {
 
     let sql = `
       SELECT
-        game_id as gameId,
-        board_type as boardType,
-        num_players as numPlayers,
-        winner,
-        total_moves as totalMoves,
-        total_turns as totalTurns,
-        created_at as createdAt,
-        completed_at as completedAt,
-        source,
-        termination_reason as terminationReason,
-        duration_ms as durationMs
+        ${summaryColumns(db)}
       FROM games
       WHERE 1=1
     `;
@@ -319,7 +337,7 @@ export class SelfPlayGameService {
       params.push(options.offset);
     }
 
-    return db.prepare(sql).all(...params) as SelfPlayGameSummary[];
+    return (db.prepare(sql).all(...params) as SummaryRow[]).map(gameSummary);
   }
 
   /**
@@ -333,22 +351,12 @@ export class SelfPlayGameService {
       .prepare(
         `
       SELECT
-        game_id as gameId,
-        board_type as boardType,
-        num_players as numPlayers,
-        winner,
-        total_moves as totalMoves,
-        total_turns as totalTurns,
-        created_at as createdAt,
-        completed_at as completedAt,
-        source,
-        termination_reason as terminationReason,
-        duration_ms as durationMs
+        ${summaryColumns(db)}
       FROM games
       WHERE game_id = ?
     `
       )
-      .get(gameId) as SelfPlayGameSummary | undefined;
+      .get(gameId) as SummaryRow | undefined;
 
     if (!game) return null;
 
@@ -435,7 +443,7 @@ export class SelfPlayGameService {
       .all(gameId) as SelfPlayPlayer[];
 
     return {
-      ...game,
+      ...gameSummary(game),
       initialState,
       moves: parsedMoves,
       players,
@@ -462,7 +470,9 @@ export class SelfPlayGameService {
           ...game,
           rows: game.moves,
           moves: game.moves.map((row) => row.move),
-          completed: !!game.completedAt,
+          // Require a terminal match if the archive cannot establish status.
+          completed:
+            game.completed === undefined ? Boolean(game.completedAt) : game.completed !== false,
         },
         moveNumber
       );
@@ -475,7 +485,8 @@ export class SelfPlayGameService {
   /**
    * Get aggregate statistics for a database. byWinner separates player wins
    * (p1, p2, ...) from completed games with no winner (draw) and recordings
-   * marked unfinished. Only buckets with matching rows are present.
+   * marked unfinished. Archives lacking both completion columns retain the
+   * historical draw bucket for missing winners. Empty buckets are omitted.
    */
   getStats(dbPath: string): {
     totalGames: number;
@@ -515,7 +526,7 @@ export class SelfPlayGameService {
       SELECT
         CASE
           WHEN winner IS NOT NULL THEN 'p' || winner
-          WHEN ${completionExpression(db)} THEN 'draw'
+          WHEN COALESCE(${completionSql(db).completed}, 1) THEN 'draw'
           ELSE 'unfinished'
         END as winner_key,
         COUNT(*) as count

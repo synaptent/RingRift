@@ -23,6 +23,8 @@ interface SelfPlayGameSummary {
   totalTurns: number;
   createdAt: string;
   completedAt: string | null;
+  /** Null means neither status nor timestamp is available in this archive. */
+  completed?: boolean | null;
   source: string | null;
   terminationReason: string | null;
   durationMs: number | null;
@@ -415,7 +417,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               player,
               moveType,
             })),
-            completed: Boolean(detail.completedAt),
+            // With unknown completion require the strict terminal check.
+            completed: recordedCompletion(detail) !== false,
             winner: detail.winner,
             moves: detail.moves.map((m) => normalizeRecordedMove(m.move)),
           },
@@ -703,8 +706,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   );
 };
 
+function recordedCompletion(game: SelfPlayGameSummary): boolean | null {
+  // Older readers expose only the timestamp, which can also be a last move time.
+  return game.completed === undefined ? Boolean(game.completedAt) : game.completed;
+}
+
 function winnerlessOutcome(game: SelfPlayGameSummary): string {
-  if (!game.completedAt) return 'Unfinished';
+  const completed = recordedCompletion(game);
+  if (completed === null) return 'Completion unknown';
+  if (!completed) return 'Unfinished';
   const reason =
     typeof game.terminationReason === 'string'
       ? game.terminationReason.trim().replace(/_/g, ' ')

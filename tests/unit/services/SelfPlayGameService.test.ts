@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { gzipSync } from 'zlib';
 
 import { selfPlayFixture } from '../../utils/selfPlayDetail';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import { verifiedSelfPlayRecord } from '../../../src/server/services/verifiedSelfPlayRecord';
 import {
   SelfPlayGameService,
@@ -305,6 +306,28 @@ describe('SelfPlayGameService', () => {
       expect(stats.totalGames).toBe(7);
     });
 
+    it('reports the same completion flags on list and detail without altering stored times', () => {
+      const db = new Database(archive);
+      try {
+        db.exec(`
+          ALTER TABLE games ADD COLUMN game_status TEXT;
+          UPDATE games SET game_status = 'completed', completed_at = NULL WHERE game_id = 'game-002';
+          UPDATE games SET game_status = 'active', completed_at = '2026-01-01' WHERE game_id = 'game-003';
+        `);
+      } finally {
+        db.close();
+      }
+      const games = service.listGames(archive);
+      for (const row of [
+        { gameId: 'game-001', completed: true },
+        { gameId: 'game-002', completed: true, completedAt: null },
+        { gameId: 'game-003', completed: false, completedAt: '2026-01-01' },
+      ]) {
+        expect(games.find((g) => g.gameId === row.gameId)).toMatchObject(row);
+        expect(service.getGame(archive, row.gameId)).toMatchObject(row);
+      }
+    });
+
     it('keeps aggregate statistics available for old tables with no completion fields', () => {
       const db = new Database(archive);
       try {
@@ -313,6 +336,15 @@ describe('SelfPlayGameService', () => {
         db.close();
       }
       expect(service.getStats(archive).byWinner).toEqual({ p1: 1, draw: 2 });
+      expect(service.listGames(archive)).toHaveLength(3);
+      expect(service.getGame(archive, 'game-003')).toMatchObject({
+        completed: null,
+        completedAt: null,
+      });
+      expect(service.getGame(archive, 'game-001')).toMatchObject({
+        completed: true,
+        completedAt: null,
+      });
     });
 
     describe('playback cache', () => {
@@ -642,6 +674,8 @@ describe('SelfPlayGameService', () => {
       expect(stats.byWinner['p1']).toBe(1);
       expect(stats.byWinner['draw']).toBe(1);
       expect(stats.byWinner['unfinished']).toBe(1);
+      expect(service.getGame(testDbPath, 'game-002')?.completed).toBe(true);
+      expect(service.getGame(testDbPath, 'game-003')?.completed).toBe(false);
       expect(Object.values(stats.byWinner).reduce((total, count) => total + count, 0)).toBe(
         stats.totalGames
       );
@@ -725,6 +759,30 @@ describe('strict self-play import and fixture curation', () => {
       expect(service.getStateAtMove('test', detail.gameId, detail.totalMoves)).toBeNull();
     }
   });
+  it('replays an active midgame suffix but rejects a false terminal result', () => {
+    const service = new SelfPlayGameService();
+    const read = jest.spyOn(service, 'getGame').mockReturnValue(detail);
+    const start = service.getStateAtMove('test', detail.gameId, 1);
+    if (!start) throw new Error('Missing fixture start');
+    const row = detail.moves[1];
+    const suffix = {
+      ...detail,
+      initialState: serializeGameState(start),
+      moves: [{ ...row, moveNumber: 1, move: { ...(row.move as object), moveNumber: 1 } }],
+      totalMoves: 1,
+      winner: null,
+      completed: false,
+    };
+    read.mockReturnValue(suffix);
+    const end = service.getStateAtMove('test', detail.gameId, 1);
+    expect(end?.gameStatus).toBe('active');
+    expect(end?.moveHistory).toHaveLength(1);
+    read.mockReturnValue({ ...suffix, completed: true, completedAt: null });
+    expect(service.getStateAtMove('test', detail.gameId, 1)).toBeNull();
+    read.mockReturnValue({ ...suffix, winner: 1 });
+    expect(service.getStateAtMove('test', detail.gameId, 1)).toBeNull();
+  });
+
   it.each([2, 3, 4])('round trips a real %ip trajectory through the self-play reader', (n) => {
     const { detail } = selfPlayFixture(n);
     const service = new SelfPlayGameService();
