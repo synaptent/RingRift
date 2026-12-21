@@ -565,6 +565,106 @@ describe('useLobbyGames a request fails alone', () => {
   });
 });
 
+describe('optional lobby updates', () => {
+  const unavailable = () => {
+    throw new Error('synthetic private detail');
+  };
+  function expectWarning() {
+    expect(errorCalls).toEqual([['Lobby socket error:', 'Live updates unavailable']]);
+    errorCalls.length = 0;
+  }
+  beforeEach(() => {
+    mockAvailable.mockResolvedValue(listOf([makeGame('public')]));
+    mockOwn.mockResolvedValue(pageOf([makeGame('own')]));
+    mockActive.mockResolvedValue(summariesOf([makeSummary('playing', 'active')]));
+  });
+
+  it.each(['storage', 'socket', 'session', 'registration', 'subscribe'])(
+    'retains lists, refresh and cleanup after %s fails',
+    async (phase) => {
+      const storage = jest.spyOn(Storage.prototype, 'getItem');
+      try {
+        if (phase === 'storage') storage.mockImplementation(unavailable);
+        if (phase === 'socket') mockIo.mockImplementationOnce(unavailable);
+        if (phase === 'session') mockBind.mockImplementationOnce(unavailable);
+        if (phase === 'registration')
+          mockIo.mockImplementationOnce(() => {
+            const partial = new FakeSocket();
+            sockets.push(partial);
+            const register = partial.on.getMockImplementation();
+            partial.on.mockImplementation((name, handler) => {
+              if (name === 'lobby:game_started') return unavailable();
+              return register?.(name, handler) ?? partial;
+            });
+            return partial as unknown as ReturnType<typeof io>;
+          });
+        const { result, unmount } = renderHook(() => useLobbyGames('u1'));
+        if (phase === 'subscribe') {
+          socket().emit.mockImplementationOnce(unavailable);
+          act(() => socket().fire('connect'));
+        }
+        await act(async () => {});
+        expectWarning();
+        expect(result.current.isLoadingGames).toBe(false);
+        expect(ids(result.current.availableGames)).toEqual(['public', 'own']);
+        expect(ids(result.current.activeGames)).toEqual(['playing']);
+        if (phase === 'storage') expect(mockIo).not.toHaveBeenCalled();
+        if (phase === 'session' || phase === 'registration' || phase === 'subscribe') {
+          const retired = socket();
+          expect(retired.disconnect).toHaveBeenCalledTimes(1);
+          for (const [event, handler] of retired.handlers)
+            expect(retired.off).toHaveBeenCalledWith(event, handler);
+          if (phase !== 'session') expect(stopSession).toHaveBeenCalledTimes(1);
+          act(() => {
+            retired.handlers.get('connect')?.();
+            retired.handlers.get('lobby:game_created')?.(makeGame('late'));
+            retired.handlers.get('lobby:game_joined')?.({ gameId: 'late' });
+            retired.handlers.get('lobby:my_games_changed')?.();
+          });
+          expect(mockAvailable).toHaveBeenCalledTimes(1);
+          expect(mockGetGame).not.toHaveBeenCalled();
+          expect(ids(result.current.availableGames)).toEqual(['public', 'own']);
+        }
+
+        mockAvailable.mockResolvedValueOnce(listOf([makeGame('fresh')]));
+        await act(async () => {
+          await result.current.fetchAvailableGames();
+        });
+        expect(ids(result.current.availableGames)).toEqual(['fresh', 'own']);
+        mockAvailable.mockReturnValueOnce(new Promise(() => {}));
+        const pending = result.current.fetchAvailableGames();
+        const signal = mockAvailable.mock.lastCall?.[0]?.signal;
+        expect(signal?.aborted).toBe(false);
+        unmount();
+        expect(signal?.aborted).toBe(true);
+        await pending;
+        if (sockets.length) expect(socket().disconnect).toHaveBeenCalledTimes(1);
+        expect(result.current.fetchAvailableGames()).toBeUndefined();
+      } finally {
+        storage.mockRestore();
+      }
+    }
+  );
+
+  it.each(['session', 'unsubscribe', 'listener', 'disconnect'])(
+    'finishes teardown on a %s exception',
+    async (phase) => {
+      const { unmount } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      const old = socket();
+      if (phase === 'session') stopSession.mockImplementationOnce(unavailable);
+      if (phase === 'unsubscribe') old.emit.mockImplementationOnce(unavailable);
+      if (phase === 'listener') old.off.mockImplementationOnce(unavailable);
+      if (phase === 'disconnect') old.disconnect.mockImplementationOnce(unavailable);
+      expect(unmount).not.toThrow();
+      expectWarning();
+      expect(old.off).toHaveBeenCalledTimes(6);
+      expect(stopSession).toHaveBeenCalledTimes(1);
+      expect(old.disconnect).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
 describe('useLobbyGames socket connection', () => {
   it('creates no socket without a token', async () => {
     localStorage.removeItem('token');

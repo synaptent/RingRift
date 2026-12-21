@@ -175,48 +175,88 @@ export function useLobbyGames(userId: string) {
 
     actions.current = { refresh, remove: replace };
     void refresh();
-    const token = localStorage.getItem('token');
+    // Live updates are optional. A blocked storage read or a partial socket
+    // setup must not strand the list requests or prevent manual refresh.
     let stopSocket: (() => void) | undefined;
-    if (token) {
+    function unavailable() {
+      console.error('Lobby socket error:', 'Live updates unavailable');
+    }
+    function startSocket() {
+      const token = localStorage.getItem('token');
+      if (!token) return;
       const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(getSocketBaseUrl(), {
         transports: ['websocket', 'polling'],
         auth: { token },
       });
       let subscribed = false;
+      let retired = false;
       const connected = () => {
-        if (closed) return;
-        socket.emit('lobby:subscribe');
+        if (retired || closed) return;
+        try {
+          socket.emit('lobby:subscribe');
+        } catch {
+          unavailable();
+          stopSocket?.();
+          return;
+        }
         if (subscribed) void refresh();
         subscribed = true;
       };
+      const changed = () => (retired ? undefined : refresh());
+      const joined = (event: { gameId: string }) => (retired ? undefined : refreshSeats(event));
       const created = (game: Game) => {
-        if (usableRoom(game)) replace(game.id, game);
+        if (!retired && usableRoom(game)) replace(game.id, game);
       };
       const removed = (event: { gameId: string }) => {
-        if (usableRoomId(event?.gameId)) replace(event.gameId);
+        if (!retired && usableRoomId(event?.gameId)) replace(event.gameId);
+      };
+
+      // Install cleanup before attaching the first callback. Each release
+      // runs even when a preceding transport operation fails.
+      const detach: Array<() => void> = [
+        () => socket.off?.('connect', connected),
+        () => socket.off?.('lobby:my_games_changed', changed),
+        () => socket.off?.('lobby:game_created', created),
+        () => socket.off?.('lobby:game_joined', joined),
+        () => socket.off?.('lobby:game_started', removed),
+        () => socket.off?.('lobby:game_cancelled', removed),
+      ];
+      stopSocket = () => {
+        if (retired) return;
+        retired = true;
+        let failed = false;
+        for (const release of [
+          ...detach,
+          () => socket.emit('lobby:unsubscribe'),
+          () => socket.disconnect(),
+        ]) {
+          try {
+            release();
+          } catch {
+            failed = true;
+          }
+        }
+        if (failed) unavailable();
       };
 
       socket.on('connect', connected);
-      const stopSession = bindSocketSession(socket, (err) =>
-        console.error('Lobby socket error:', err)
+      detach.push(
+        bindSocketSession(socket, (err) => {
+          if (!retired) console.error('Lobby socket error:', err);
+        })
       );
-      socket.on('lobby:my_games_changed', refresh);
+      socket.on('lobby:my_games_changed', changed);
       socket.on('lobby:game_created', created);
-      socket.on('lobby:game_joined', refreshSeats);
+      socket.on('lobby:game_joined', joined);
       socket.on('lobby:game_started', removed);
       socket.on('lobby:game_cancelled', removed);
+    }
 
-      stopSocket = () => {
-        socket.off?.('connect', connected);
-        socket.off?.('lobby:my_games_changed', refresh);
-        socket.off?.('lobby:game_created', created);
-        socket.off?.('lobby:game_joined', refreshSeats);
-        socket.off?.('lobby:game_started', removed);
-        socket.off?.('lobby:game_cancelled', removed);
-        stopSession();
-        socket.emit('lobby:unsubscribe');
-        socket.disconnect();
-      };
+    try {
+      startSocket();
+    } catch {
+      unavailable();
+      stopSocket?.();
     }
     return () => {
       closed = true;
