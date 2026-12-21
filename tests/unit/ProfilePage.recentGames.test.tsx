@@ -96,6 +96,87 @@ describe('profile account lifetime', () => {
       (gameApi.getUserGames as jest.Mock).mock.calls[0][1].signal as AbortSignal;
     const advance = async (ms: number) => act(async () => jest.advanceTimersByTimeAsync(ms));
 
+    describe('required profile recovery', () => {
+      const getProfile = authApi.getProfile as jest.Mock;
+      const retry = () => screen.getByRole('button', { name: 'Try again' });
+
+      it('times out once, retries for the same account, and ignores a late response', async () => {
+        const old = delay(getProfile);
+        const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          render(page());
+          await advance(14_999);
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          await advance(1);
+          expect(screen.getByRole('alert')).toHaveTextContent('Failed to load profile data');
+          expect(getProfile).toHaveBeenCalledTimes(1);
+          expect(getProfile.mock.calls[0][0].aborted).toBe(true);
+          const fresh = delay(getProfile);
+          fireEvent.click(retry());
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.queryByText('Try again')).not.toBeInTheDocument();
+          expect(getProfile.mock.calls[1][0].aborted).toBe(false);
+          await act(async () => fresh.resolve(first));
+          await act(async () => old.resolve({ ...first, username: 'Stale' }));
+          expect(screen.getByRole('heading', { name: 'TestUser' })).toBeInTheDocument();
+          expect(getProfile).toHaveBeenCalledTimes(2);
+          expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-user-1');
+          expect(authApi.updateProfile).not.toHaveBeenCalled();
+          expect(jest.getTimerCount()).toBe(0);
+        } finally {
+          errors.mockRestore();
+        }
+      });
+
+      it('keeps a failed or mismatched retry from rendering another account', async () => {
+        const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          getProfile.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(second);
+          render(page());
+          await advance(0);
+          fireEvent.click(retry());
+          await advance(0);
+          expect(screen.getByRole('alert')).toHaveTextContent('Failed to load profile data');
+          expect(screen.queryByText('SecondUser')).not.toBeInTheDocument();
+          fireEvent.click(retry());
+          await advance(0);
+          expect(screen.getByText('TestUser')).toBeInTheDocument();
+        } finally {
+          errors.mockRestore();
+        }
+      });
+
+      it('discards a retry when another account takes its place', async () => {
+        getProfile.mockResolvedValueOnce(second);
+        const view = render(page());
+        await advance(0);
+        const old = delay(getProfile);
+        fireEvent.click(retry());
+        setAccount(second);
+        view.rerender(page());
+        expect(getProfile.mock.calls[1][0].aborted).toBe(true);
+        await act(async () => old.resolve(first));
+        expect(screen.getByRole('heading', { name: 'SecondUser' })).toBeInTheDocument();
+        expect(screen.queryByText('TestUser')).not.toBeInTheDocument();
+      });
+
+      it('retires the pending required request immediately when leaving', async () => {
+        const late = delay(getProfile);
+        const view = render(page());
+        const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          view.unmount();
+          expect(getProfile.mock.calls[0][0]?.aborted).toBe(true);
+          expect(jest.getTimerCount()).toBe(0);
+          await advance(15_000);
+          await act(async () => late.reject(new Error('stale')));
+          expect(errors).not.toHaveBeenCalled();
+        } finally {
+          errors.mockRestore();
+        }
+      });
+    });
+
     it.each(['ratings', 'games', 'both'])('renders the profile when %s stall', async (stalled) => {
       if (stalled !== 'games') delay(userApi.getStats as jest.Mock);
       if (stalled !== 'ratings') delay(gameApi.getUserGames as jest.Mock);

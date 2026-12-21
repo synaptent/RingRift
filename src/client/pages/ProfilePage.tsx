@@ -75,6 +75,7 @@ function AccountProfile({ userId }: { userId: string }) {
   const recentGames = allGames.slice(0, 5);
   const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
   const [boardStats, setBoardStats] = useState<BoardStats[]>([]);
+  const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
@@ -82,16 +83,20 @@ function AccountProfile({ userId }: { userId: string }) {
 
   useEffect(() => {
     let current = true;
+    const account = new AbortController();
     const ratings = new AbortController();
     const games = new AbortController();
-    const cancelOptionalReads = () => {
+    const cancelReads = () => {
+      account.abort();
       ratings.abort();
       games.abort();
     };
     async function fetchProfileData() {
       try {
         const [userData, statsData, userGamesData] = await Promise.all([
-          authApi.getProfile(),
+          readWithDeadline(account, 'Profile request timed out.', (signal) =>
+            authApi.getProfile(signal)
+          ),
           readWithDeadline(ratings, 'Ratings request timed out.', (signal) =>
             userApi.getStats(signal)
           ).catch(() => null),
@@ -150,7 +155,7 @@ function AccountProfile({ userId }: { userId: string }) {
         setEditForm({ username: userData.username ?? '' });
       } catch (err) {
         if (!current) return;
-        cancelOptionalReads();
+        cancelReads();
         console.error('Failed to fetch profile:', err);
         setError('Failed to load profile data');
       } finally {
@@ -160,9 +165,9 @@ function AccountProfile({ userId }: { userId: string }) {
     void fetchProfileData();
     return () => {
       current = false;
-      cancelOptionalReads();
+      cancelReads();
     };
-  }, [userId]);
+  }, [userId, attempt]);
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,7 +192,20 @@ function AccountProfile({ userId }: { userId: string }) {
   if (!profile) {
     return (
       <div className="container mx-auto px-4 py-8 text-center text-red-400">
-        {error || 'Profile not found'}
+        <p role="alert" className="mb-4">
+          {error || 'Profile not found'}
+        </p>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            setIsLoading(true);
+            setError(null);
+            setAttempt((previous) => previous + 1);
+          }}
+        >
+          Try again
+        </Button>
       </div>
     );
   }

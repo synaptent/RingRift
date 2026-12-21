@@ -316,10 +316,12 @@ export const authApi = {
     };
   },
 
-  async getProfile(): Promise<User> {
+  async getProfile(signal?: AbortSignal): Promise<User> {
     // Backend exposes the authenticated user profile under /api/users/profile
     // and wraps it in the standard { success, data: { user } } envelope.
-    const response = await api.get('/users/profile');
+    const response = signal
+      ? await api.get('/users/profile', { signal })
+      : await api.get('/users/profile');
     const { data } = response.data;
     return data.user as User;
   },

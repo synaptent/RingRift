@@ -263,6 +263,15 @@ describe('API Client', () => {
     });
 
     describe('getProfile', () => {
+      it('required profile recovery forwards only the requested signal', async () => {
+        const { signal } = new AbortController();
+        mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: { user: mockUser } } });
+        expect(await authApi.getProfile(signal)).toEqual(mockUser);
+        const [url, config] = mockAxiosInstance.get.mock.calls[0];
+        expect(url).toBe('/users/profile');
+        expect(config?.signal === signal).toBe(true);
+      });
+
       it('should fetch user profile successfully', async () => {
         const mockResponse = {
           data: {
