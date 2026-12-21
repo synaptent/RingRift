@@ -104,6 +104,161 @@ describe('GameSyncService', () => {
       jest.useRealTimers();
     });
 
+    describe('network changes', () => {
+      let online: jest.SpyInstance;
+      const connect = (value: boolean) => {
+        online.mockReturnValue(value);
+        window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+      };
+
+      beforeEach(() => {
+        online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+      });
+
+      afterEach(() => {
+        online.mockRestore();
+      });
+
+      it('keeps a failed upload queued without sending the next game or applying backoff', async () => {
+        pendingUpload('second');
+        const first = deferred<{ success: boolean }>();
+        mockStoreGame.mockReturnValueOnce(first.promise);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        connect(false);
+        first.resolve({ success: false });
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(mockStoreGame).toHaveBeenCalledTimes(1);
+        expect(localGameStorage.markGameSynced).not.toHaveBeenCalled();
+        expect(GameSyncService.getState()).toMatchObject({
+          status: 'offline',
+          pendingCount: 2,
+          consecutiveFailures: 0,
+          lastSuccessfulSync: null,
+        });
+      });
+
+      it('records the durable receipt and updated pending count while staying offline', async () => {
+        pendingUpload('second');
+        localGameStorage.getPendingCount.mockResolvedValueOnce(2).mockResolvedValue(1);
+        const first = deferred<{ success: boolean }>();
+        mockStoreGame.mockReturnValueOnce(first.promise);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        connect(false);
+        first.resolve({ success: true });
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(GameSyncService.getState()).toMatchObject({
+          status: 'offline',
+          pendingCount: 1,
+          consecutiveFailures: 0,
+          lastSuccessfulSync: expect.any(Date),
+        });
+        expect(mockStoreGame).toHaveBeenCalledTimes(1);
+        expect(localGameStorage.markGameSynced.mock.calls).toEqual([['only-copy']]);
+        expect(localGameStorage.deleteGame.mock.calls).toEqual([['only-copy']]);
+      });
+
+      it('resumes once from fresh storage after a fast reconnect and a late receipt', async () => {
+        const games = pendingUpload('second');
+        const first = deferred<{ success: boolean }>();
+        localGameStorage.getUnsyncedGames
+          .mockResolvedValueOnce(games)
+          .mockResolvedValue(games.slice(1));
+        localGameStorage.getPendingCount.mockResolvedValueOnce(2).mockResolvedValue(0);
+        mockStoreGame.mockReturnValueOnce(first.promise);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        connect(false);
+        connect(true);
+        connect(true);
+        const during = GameSyncService.getState().status;
+        expect(localGameStorage.getUnsyncedGames).toHaveBeenCalledTimes(1);
+        first.resolve({ success: true });
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(during).toBe('syncing');
+        expect(localGameStorage.getUnsyncedGames).toHaveBeenCalledTimes(2);
+        expect(localGameStorage.deleteGame.mock.invocationCallOrder[0]).toBeLessThan(
+          localGameStorage.getUnsyncedGames.mock.invocationCallOrder[1]
+        );
+        expect(mockStoreGame.mock.calls.map(([game]) => game.gameId)).toEqual([
+          'only-copy',
+          'second',
+        ]);
+        expect(GameSyncService.getState()).toMatchObject({ status: 'idle', pendingCount: 0 });
+      });
+
+      it('does not dispatch if the network goes down during the initial read', async () => {
+        const games = pendingUpload();
+        const queue = deferred<LocalGameRecord[]>();
+        localGameStorage.getUnsyncedGames.mockReturnValueOnce(queue.promise);
+        GameSyncService.start();
+        connect(false);
+        queue.resolve(games);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(mockStoreGame).not.toHaveBeenCalled();
+        expect(GameSyncService.getState()).toMatchObject({ status: 'offline', pendingCount: 1 });
+      });
+
+      it('keeps the receipt count when the offline recount also fails', async () => {
+        pendingUpload('second');
+        const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const first = deferred<{ success: boolean }>();
+        localGameStorage.getPendingCount
+          .mockResolvedValueOnce(2)
+          .mockRejectedValueOnce(new Error('read failed'));
+        mockStoreGame.mockReturnValueOnce(first.promise);
+        try {
+          GameSyncService.start();
+          await jest.advanceTimersByTimeAsync(0);
+          connect(false);
+          first.resolve({ success: true });
+          await jest.advanceTimersByTimeAsync(0);
+          expect(GameSyncService.getState()).toMatchObject({
+            status: 'offline',
+            pendingCount: 1,
+            consecutiveFailures: 0,
+            lastSuccessfulSync: expect.any(Date),
+          });
+        } finally {
+          log.mockRestore();
+        }
+      });
+
+      it('cancels a deferred reconnect on stop but honors the dispatched receipt', async () => {
+        pendingUpload('second');
+        const first = deferred<{ success: boolean }>();
+        mockStoreGame.mockReturnValueOnce(first.promise);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        connect(false);
+        connect(true);
+        GameSyncService.stop();
+        first.resolve({ success: true });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(localGameStorage.getUnsyncedGames).toHaveBeenCalledTimes(1);
+        expect(localGameStorage.markGameSynced.mock.calls).toEqual([['only-copy']]);
+        expect(mockStoreGame).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not replace offline status with idle after a late recount', async () => {
+        pendingUpload();
+        const count = deferred<number>();
+        localGameStorage.getPendingCount
+          .mockResolvedValueOnce(1)
+          .mockReturnValueOnce(count.promise);
+        GameSyncService.start();
+        await jest.advanceTimersByTimeAsync(0);
+        connect(false);
+        count.resolve(0);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(GameSyncService.getState()).toMatchObject({ status: 'offline', pendingCount: 0 });
+      });
+    });
+
     it('does not start an upload when the queue opens after stop', async () => {
       const games = pendingUpload();
       const read = deferred<LocalGameRecord[]>();
