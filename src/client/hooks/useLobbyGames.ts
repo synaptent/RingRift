@@ -1,12 +1,37 @@
 import { createRef, useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type { Game } from '../../shared/types/game';
+import { BOARD_CONFIGS, type Game } from '../../shared/types/game';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
 import { gameApi, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
 const LOBBY_LIST_TIMEOUT_MS = 15_000;
+
+// A malformed list should not block its siblings. Distinguish an unreadable
+// active list from a real empty one so it cannot erase a player's resume links.
+function lobbyRows<T extends Game | GameSummary>(
+  list: { games: T[] } | undefined,
+  source: 'public' | 'own' | 'active'
+): T[] | undefined {
+  const rows = list?.games;
+  if (!Array.isArray(rows)) {
+    console.error(`Invalid ${source} lobby list`);
+    return;
+  }
+  const valid = rows.filter(
+    (game) =>
+      typeof game?.id === 'string' &&
+      game.id.trim().length > 0 &&
+      typeof game.boardType === 'string' &&
+      Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, game.boardType)
+  );
+  if (valid.length !== rows.length) {
+    console.error(`Invalid rows in ${source} lobby list`);
+    if (!valid.length) return;
+  }
+  return valid;
+}
 
 type LobbyActions = { refresh: () => Promise<void>; remove: (id: string) => void };
 
@@ -80,17 +105,23 @@ export function useLobbyGames(userId: string) {
       if (closed || changed !== loading) return;
       lists = undefined;
       loading = undefined;
-      if (active.status === 'fulfilled')
-        setActiveGames((active.value?.games ?? []).filter((game) => game.status === 'active'));
+      if (userId && active.status === 'fulfilled') {
+        const games = lobbyRows(active.value, 'active');
+        if (games) setActiveGames(games.filter((game) => game.status === 'active'));
+      }
       if (active.status === 'rejected')
         console.error('Failed to fetch active games:', active.reason);
       const byId = new Map<string, Game>();
-      for (const result of [available, own]) {
+      for (const [source, result] of [
+        ['public', available],
+        ['own', own],
+      ] as const) {
+        if (source === 'own' && !userId) continue;
         if (result.status === 'rejected') {
           console.error('Failed to fetch games:', result.reason);
           continue;
         }
-        for (const game of result.value?.games ?? []) {
+        for (const game of lobbyRows(result.value, source) ?? []) {
           if (!changed.has(game.id)) byId.set(game.id, game);
         }
       }

@@ -310,6 +310,92 @@ describe('useLobbyGames initial load', () => {
   });
 });
 
+describe('useLobbyGames malformed lists', () => {
+  function expectListError(source: string) {
+    const errors = errorCalls.splice(0);
+    expect(errors).toEqual([[expect.stringContaining(source)]]);
+  }
+
+  it.each(['public', 'own', 'active'])(
+    'isolates a non-array %s list and preserves live changes',
+    async (source) => {
+      mockActive.mockResolvedValueOnce(summariesOf([makeSummary('prior', 'active')]));
+      const { result } = await mount();
+      // The transport types cannot represent these malformed API responses.
+      const malformed = { games: {} as unknown as Game[] };
+      mockAvailable.mockResolvedValueOnce(
+        source === 'public' ? malformed : listOf([makeGame('A')])
+      );
+      mockOwn.mockResolvedValueOnce(pageOf(source === 'own' ? malformed.games : [makeGame('B')]));
+      mockActive.mockResolvedValueOnce(
+        summariesOf(
+          source === 'active'
+            ? (malformed.games as unknown as GameSummary[])
+            : [makeSummary('C', 'active')]
+        )
+      );
+      await act(async () => {
+        const refresh = result.current.fetchAvailableGames();
+        socket().fire('lobby:game_created', makeGame('live'));
+        await refresh;
+      });
+      expectListError(source);
+      expect(result.current.isLoadingGames).toBe(false);
+      expect(ids(result.current.activeGames)).toEqual([source === 'active' ? 'prior' : 'C']);
+      expect(ids(result.current.availableGames)).toEqual([
+        'live',
+        ...(source === 'public' ? [] : ['A']),
+        ...(source === 'own' ? [] : ['B']),
+      ]);
+    }
+  );
+
+  it.each(['public', 'own', 'active'])(
+    'keeps usable %s rows despite bad neighbors',
+    async (source) => {
+      const { result } = await mount();
+      const invalid = [
+        null,
+        {},
+        { ...makeGame('X'), id: 5 },
+        makeGame(' '),
+        { ...makeGame('Y'), boardType: null },
+      ];
+      mockAvailable.mockResolvedValueOnce(
+        listOf([...(source === 'public' ? (invalid as unknown as Game[]) : []), makeGame('A')])
+      );
+      mockOwn.mockResolvedValueOnce(
+        pageOf([...(source === 'own' ? (invalid as unknown as Game[]) : []), makeGame('B')])
+      );
+      mockActive.mockResolvedValueOnce(
+        summariesOf([
+          ...(source === 'active' ? (invalid as unknown as GameSummary[]) : []),
+          makeSummary('C', 'active'),
+        ])
+      );
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      expectListError(source);
+      expect(ids(result.current.availableGames)).toEqual(['A', 'B']);
+      expect(ids(result.current.activeGames)).toEqual(['C']);
+    }
+  );
+
+  it.each([undefined, null])('retains the active list for an absent body (%s)', async (body) => {
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('previous', 'active')]));
+    const { result } = await mount();
+    mockActive.mockResolvedValueOnce(body as unknown as UserGamesResponse);
+    mockAvailable.mockResolvedValueOnce(listOf([makeGame('A')]));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+    expectListError('active');
+    expect(ids(result.current.availableGames)).toEqual(['A']);
+    expect(ids(result.current.activeGames)).toEqual(['previous']);
+  });
+});
+
 describe('useLobbyGames a request fails alone', () => {
   it('logs a failed public request, still fills own and active lists, and ends loading', async () => {
     const reason = new Error('public down');
