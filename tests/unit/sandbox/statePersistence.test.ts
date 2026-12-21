@@ -463,6 +463,61 @@ describe('statePersistence', () => {
         }
       );
 
+      describe('moves-only fixture history', () => {
+        const action = { type: 'place_ring', player: 1, to: { x: 2, y: 3 } };
+
+        it.each([null, false, 0, 'not a list', { length: 1 }])(
+          'rejects a malformed action list instead of creating a fresh game (#%#)',
+          async (moveHistory) => {
+            await expect(importAndSaveScenarioFromFile(fileFor({ moveHistory }))).rejects.toThrow(
+              /Invalid scenario file:[\s\S]*moveHistory/
+            );
+            expect(mockSaveCustomScenario).not.toHaveBeenCalled();
+          }
+        );
+
+        it.each([
+          null,
+          'place_ring',
+          4,
+          {},
+          { player: 1 },
+          { type: 'skip_placement' },
+          { ...action, type: 'unknown' },
+          { ...action, player: '1' },
+          { ...action, player: 3 },
+          { ...action, moveNumber: 1 },
+          { ...action, moveNumber: null },
+          { ...action, to: null },
+          { ...action, to: { x: 1, y: '2' } },
+        ])('rejects the unreadable second action without saving a prefix (#%#)', async (bad) => {
+          const file = fileFor({ moveHistory: [action, bad] });
+          await expect(importAndSaveScenarioFromFile(file)).rejects.toThrow(/moveHistory\[1\]/);
+          expect(mockSaveCustomScenario).not.toHaveBeenCalled();
+        });
+
+        it('still accepts an omitted list, compact moves and an authoritative snapshot', async () => {
+          const empty = await importScenarioFromFile(fileFor({}));
+          expect(empty.selfPlayMeta).toMatchObject({ totalMoves: 0, moves: [] });
+          const compact = await importScenarioFromFile(fileFor({ moveHistory: [action] }));
+          expect(compact.selfPlayMeta).toMatchObject({ totalMoves: 1 });
+          expect(compact.selfPlayMeta?.moves).toEqual([action]);
+          const snapshot = await importScenarioFromFile(
+            fileFor({ state: validScenarioData.state, moveHistory: [null] })
+          );
+          expect(snapshot.state).toEqual(validScenarioData.state);
+          expect(snapshot.selfPlayMeta?.moves).toBeUndefined();
+        });
+
+        it('does not infer a start from an invalid snapshot history', async () => {
+          const file = fileFor({ state: { ...validScenarioData.state, moveHistory: {} } });
+          await expect(importAndSaveScenarioFromFile(file)).rejects.toThrow(
+            'Invalid scenario file'
+          );
+          expect(mockSaveCustomScenario).not.toHaveBeenCalled();
+        });
+      });
+
       it.each(['12', 1.25, null, 0, 42])(
         'keeps moves-only imports playable with seed %p',
         async (rngSeed) => {

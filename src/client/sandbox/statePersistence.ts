@@ -16,6 +16,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { readStoredMove } from '../../shared/replay/storedMove';
 import { getSerializedState } from './sandboxStateManager';
 import { scenarioPositionError } from './scenarioValidation';
 import { BOARD_CONFIGS } from '../../shared/types/game';
@@ -318,9 +319,23 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       }
       const problem = scenarioPositionError(serializedState, boardType, players.length);
       if (problem) return { valid: false, errors: [problem] };
+    } else if (fixture.moveHistory !== undefined) {
+      if (!Array.isArray(fixture.moveHistory)) {
+        return { valid: false, errors: ['Invalid fixture: moveHistory must be an array.'] };
+      }
+      // Moves-only fixtures start with two seats. Check the stored action shape
+      // before saving, leaving legality and position checks to recorded playback.
+      for (const [index, move] of fixture.moveHistory.entries()) {
+        const number = index + 1;
+        try {
+          readStoredMove({ moveNumber: number, moveType: move?.type, moveData: move }, number, 2);
+        } catch {
+          return { valid: false, errors: [`Invalid fixture action at moveHistory[${index}].`] };
+        }
+      }
     }
 
-    const fixtureMoves: unknown[] = Array.isArray(fixture.moveHistory)
+    const fixtureMoves = Array.isArray(fixture.moveHistory)
       ? fixture.moveHistory
       : Array.isArray(fixtureState?.moveHistory)
         ? fixtureState.moveHistory
@@ -366,7 +381,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
         dbPath: 'sandbox_fixture',
         gameId: baseId,
         totalMoves: fixtureMoves.length,
-        ...(serializedState ? {} : { moves: fixtureMoves as Move[] }),
+        ...(serializedState ? {} : { moves: fixtureMoves }),
       },
     };
 
