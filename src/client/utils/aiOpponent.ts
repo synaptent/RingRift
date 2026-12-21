@@ -143,7 +143,8 @@ export class SandboxOpponents {
 
   constructor(
     private readonly localOnly = false,
-    private readonly movesPlayed: () => number = () => 0
+    private readonly movesPlayed: () => number = () => 0,
+    private readonly seatFor?: (id: string) => number | undefined
   ) {}
 
   localAfterMove(id: string): number | undefined {
@@ -161,10 +162,11 @@ export class SandboxOpponents {
       const reply = await request();
       if (signal.aborted) throw new SandboxTurnCancelled();
       if (reply && !reply.fallbackReason && legal(reply)) return reply;
+      // A swap moves the AI to another seat. Consent still follows its identity.
+      const seat = this.seatFor?.(id);
+      const opponent = seat === undefined ? '' : ` for Player ${seat}`;
       const accepted = await chooseLocalAI(
-        'Level ' +
-          level +
-          ' is unavailable. The turn is paused. Switch this opponent to local heuristics for the rest of the game?',
+        `Level ${level} is unavailable${opponent}. The turn is paused. Switch this opponent to local heuristics for the rest of the game?`,
         'Retry level ' + level,
         signal
       );
