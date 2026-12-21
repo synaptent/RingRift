@@ -8,6 +8,7 @@ import { MoveHistory } from '../MoveHistory';
 import { GameEventLog } from '../GameEventLog';
 import { SandboxDevTools } from '../SandboxDevTools';
 import { SandboxTouchControlsPanel } from '../SandboxTouchControlsPanel';
+import { BOARD_DISPLAY_NAMES } from '../../config/aiQuickPlay';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
@@ -297,17 +298,36 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
     gameState?.players.filter((p) => p.type === 'human').length ??
     config.playerTypes.slice(0, config.numPlayers).filter((t) => t === 'human').length;
   const aiSeatCount = (gameState?.players.length ?? config.numPlayers) - humanSeatCount;
-  const boardDisplayLabel = boardTypeValue;
-
-  const sandboxModeNotes = [
-    `Board: ${boardDisplayLabel}`,
-    `${humanSeatCount} human seat${humanSeatCount === 1 ? '' : 's'} · ${aiSeatCount} AI`,
-    sandboxEngine
-      ? 'Engine parity mode with local AI and choice handler.'
-      : 'Legacy local sandbox fallback (no backend).',
-    'Runs entirely in-browser; use "Change Setup" to switch configurations.',
-    !isLoggedIn ? "You're not logged in; this game runs as a local sandbox only." : null,
-  ].filter(Boolean) as string[];
+  const sandboxModeNotes = isInReplayMode
+    ? ['Viewing a replay. Use the playback controls to step through the game.']
+    : [
+        `${BOARD_DISPLAY_NAMES[boardTypeValue]} · ${humanSeatCount} human seat${humanSeatCount === 1 ? '' : 's'} · ${aiSeatCount} AI`,
+        'The board runs in this browser. Use “Change Setup” to switch games.',
+      ];
+  if (!isInReplayMode) {
+    // A browser-hosted board can use a different opponent for each seat.
+    // Only a live profile confirms that a seat switched to local play.
+    const serviceSeats: string[] = [];
+    for (const player of gameState?.players ?? []) {
+      if (player.type !== 'ai') continue;
+      const seat = `Player ${player.playerNumber}`;
+      if (player.aiProfile?.mode === 'local_heuristic') {
+        sandboxModeNotes.push(`${seat} uses weaker local AI.`);
+      } else {
+        serviceSeats.push(seat);
+      }
+    }
+    if (serviceSeats.length) {
+      sandboxModeNotes.push(
+        `The game may send positions to the AI service for ${serviceSeats.join(', ')}.`
+      );
+    }
+    if (isLoggedIn && (autoSaveGames || pendingLocalGames > 0)) {
+      sandboxModeNotes.push('Recordings may sync to the server.');
+    } else if (!isLoggedIn && autoSaveGames) {
+      sandboxModeNotes.push('Automatic guest recordings stay in this browser.');
+    }
+  }
 
   // Derive AI player info for think time progress
   const currentAiPlayer =

@@ -5,6 +5,7 @@ import {
   type SandboxGameSidebarProps,
   type SyncState,
 } from '../../../src/client/components/sandbox/SandboxGameSidebar';
+import { createTestGameState, createTestPlayer } from '../../utils/fixtures';
 import { GameSyncService } from '../../../src/client/services/GameSyncService';
 
 jest.mock('../../../src/client/components/ReplayPanel', () => ({ ReplayPanel: () => null }));
@@ -23,9 +24,10 @@ jest.mock('../../../src/client/services/ReplayService', () => ({
 function sidebar(
   count: number,
   status: SyncState['status'] = 'idle',
-  nextRetryAt: number | null = null
+  nextRetryAt: number | null = null,
+  overrides: Partial<SandboxGameSidebarProps> = {}
 ) {
-  // Only the recording panel is under test. No board or live game is mounted.
+  // No board or live game is mounted.
   const props: Partial<SandboxGameSidebarProps> = {
     config: {
       boardType: 'square8',
@@ -48,9 +50,94 @@ function sidebar(
     },
     pendingLocalGames: count,
     syncState: { status, nextRetryAt },
+    ...overrides,
   };
   return <SandboxGameSidebar {...(props as SandboxGameSidebarProps)} />;
 }
+
+describe('sandbox notes', () => {
+  const human = createTestPlayer(1);
+  const service = createTestPlayer(2, {
+    type: 'ai',
+    aiProfile: { difficulty: 7, mode: 'service' },
+  });
+  const local = createTestPlayer(3, {
+    type: 'ai',
+    aiProfile: { difficulty: 8, mode: 'local_heuristic' },
+  });
+  const notes = () => screen.getByRole('heading', { name: 'Sandbox Notes' }).parentElement;
+  const guest = {
+    isLoggedIn: false,
+    showAdvancedSidebarPanels: false,
+    gameSaveStatus: 'idle' as const,
+  };
+  const live = (players: (typeof human)[]) =>
+    sidebar(0, 'idle', null, { ...guest, gameState: createTestGameState({ players }) });
+
+  it('distinguishes the board, the AI service and guest recording storage', () => {
+    render(live([human, service]));
+    expect(notes()).toHaveTextContent('1 human seat · 1 AI');
+    expect(notes()).toHaveTextContent(/may send positions to the AI service for Player 2/i);
+    expect(notes()).toHaveTextContent(/Automatic guest recordings stay in this browser/i);
+    expect(notes()).not.toHaveTextContent(
+      /local sandbox only|entirely in-browser|local AI|no backend/i
+    );
+  });
+
+  it('follows the seats when an opponent switches to local play', () => {
+    const { rerender } = render(live([human, service, local]));
+    expect(notes()).toHaveTextContent(/AI service for Player 2/);
+    expect(notes()).toHaveTextContent(/Player 3 uses weaker local AI/);
+    rerender(live([human, { ...local, playerNumber: 2, id: service.id }, local]));
+    expect(notes()).toHaveTextContent(/Player 2 uses weaker local AI/);
+    expect(notes()).not.toHaveTextContent(/AI service/);
+  });
+
+  it('allows for a service call on older AI seats without a mode', () => {
+    render(live([human, createTestPlayer(2, { type: 'ai' })]));
+    expect(notes()).toHaveTextContent(/may send positions to the AI service/);
+    expect(notes()).not.toHaveTextContent(/local AI/);
+  });
+
+  it('avoids inferring a local opponent before the engine is ready', () => {
+    render(
+      sidebar(0, 'idle', null, {
+        ...guest,
+        config: {
+          boardType: 'square8',
+          numPlayers: 2,
+          aiDifficulties: [4, 7],
+          playerTypes: ['human', 'ai'],
+        },
+      })
+    );
+    expect(notes()).toHaveTextContent('1 human seat · 1 AI');
+    expect(notes()).not.toHaveTextContent(/parity|fallback|entirely|local AI|local sandbox only/i);
+  });
+
+  it('explains possible server sync independently of AI seats or an upload receipt', () => {
+    const { rerender } = render(sidebar(0));
+    expect(notes()).toHaveTextContent('Square 8×8 · 2 human seats · 0 AI');
+    expect(notes()).toHaveTextContent(/recordings may sync to the server/i);
+    expect(notes()).not.toHaveTextContent(/entirely|AI service|local AI|saved to server/i);
+    rerender(sidebar(1, 'offline', null, { autoSaveGames: false }));
+    expect(notes()).toHaveTextContent(/recordings may sync to the server/i);
+    rerender(sidebar(0, 'idle', null, { autoSaveGames: false }));
+    expect(notes()).not.toHaveTextContent(/sync to the server/);
+    expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
+  });
+
+  it('does not describe an active opponent or game recording during replay', () => {
+    render(
+      sidebar(0, 'idle', null, {
+        gameState: createTestGameState({ players: [human, service] }),
+        isInReplayMode: true,
+      })
+    );
+    expect(notes()).toHaveTextContent(/replay/i);
+    expect(notes()).not.toHaveTextContent(/AI service|local AI|recordings|entirely/i);
+  });
+});
 
 describe('recording sync availability', () => {
   beforeEach(() => {
