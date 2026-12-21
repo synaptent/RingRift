@@ -119,6 +119,25 @@ export async function loadOnlineReview(game: GameState): Promise<GameReview> {
     throw new Error('No completed move record is available for this game.');
   }
   const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+  if (record.numPlayers !== game.players.length)
+    throw new Error('The recorded player count differs from this game.');
+
+  // A resignation can leave the same board after different actions. When
+  // the host supplied a timeline, check it as well as the final position.
+  if (game.moveHistory.length && game.moveHistory.length !== movesForDisplay.length)
+    throw new Error('The recorded history length differs from this game.');
+  for (const [index, live] of game.moveHistory.entries()) {
+    const saved = movesForDisplay[index];
+    if (
+      !live ||
+      live.moveNumber !== saved.moveNumber ||
+      live.type !== saved.type ||
+      moveMatchKey(live) !== moveMatchKey(saved)
+    ) {
+      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
+    }
+  }
+
   const boards: BoardState[] = [];
   const final = reconstructStateAtMoveWithOptions(record, record.totalMoves, {
     onBeforeMove: (state) => {

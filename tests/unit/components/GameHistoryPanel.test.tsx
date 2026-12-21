@@ -68,6 +68,74 @@ describe('GameHistoryPanel', () => {
     };
   }
 
+  describe('hosted action history', () => {
+    async function fixture() {
+      const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+      const { createTestGameState, addStack, pos } = await import('../../utils/fixtures');
+      const state = createTestGameState({ id: 'game-1', gameStatus: 'completed', winner: 1 });
+      addStack(state.board, pos(3, 3), 1, 1);
+      const placed = {
+        id: 'live-id',
+        type: 'place_ring' as const,
+        moveNumber: 1,
+        player: 1,
+        to: pos(3, 3),
+        placementCount: 1,
+        thinkTime: 500,
+        timestamp: new Date(0),
+      };
+      state.moveHistory = [placed];
+      mockGetGameHistory.mockResolvedValue({
+        gameId: state.id,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 1, reason: 'resignation' },
+      });
+      mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+      return { state, placed, load: () => loadOnlineReview(state) };
+    }
+
+    it('accepts a regenerated ID, different timing and implicit single placement', async () => {
+      const { load } = await fixture();
+      const review = await load();
+      expect(review.moves).toHaveLength(1);
+      expect(review.moves[0]).toMatchObject({ player: 1, type: 'place_ring', to: { x: 3, y: 3 } });
+      expect(review.boardAt(1)?.stacks.get('3,3')?.rings).toEqual([1]);
+    });
+
+    it.each([
+      ['actor', { player: 2 }],
+      ['action', { type: 'skip_placement' as const }],
+      ['square', { to: { x: 4, y: 3 } }],
+      ['quantity', { placementCount: 2 }],
+      ['sequence', { moveNumber: 2 }],
+    ] as const)(
+      'rejects a different live %s even when winner and final board match',
+      async (_label, patch) => {
+        const { load, state, placed } = await fixture();
+        state.moveHistory = [{ ...placed, ...patch }];
+        await expect(load()).rejects.toThrow(/Cannot replay move 1/);
+      }
+    );
+
+    it('rejects a missing last action even when it would leave the board unchanged', async () => {
+      const { load, state, placed } = await fixture();
+      state.moveHistory.push({
+        ...placed,
+        id: 'live-2',
+        moveNumber: 2,
+        type: 'no_movement_action',
+      });
+      await expect(load()).rejects.toThrow(/recorded.*length/i);
+    });
+
+    it('rejects a recording for a different player count', async () => {
+      const { load } = await fixture();
+      mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1, maxPlayers: 3 }));
+      await expect(load()).rejects.toThrow(/recorded.*player count/i);
+    });
+  });
+
   it('verifies finished online replays against the host and keeps ring order', async () => {
     const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
     const { createTestGameState, addStack, pos } = await import('../../utils/fixtures');
