@@ -38,10 +38,10 @@ it('ignores a stale read after the guest becomes host', async () => {
         resolve = done;
       })
     )
-    .mockResolvedValueOnce({ ...details, player1Id: 'B', inviteCode: 'fresh-b' });
+    .mockResolvedValueOnce({ ...details, player1Id: 'B', inviteCode: 'fresh-b_' });
   const { rerender } = render(view([host, guest], 'B'));
   rerender(view([{ ...guest, playerNumber: 1 }], 'B'));
-  expect(await screen.findByText(/join\/fresh-b/)).toBeVisible();
+  expect(await screen.findByText(/join\/fresh-b_/)).toBeVisible();
   await act(async () => resolve(details));
   expect(screen.queryByText(/invite-a/)).toBeNull();
   expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
@@ -74,6 +74,58 @@ it('a failed waiting-room departure never retries as an active resignation', asy
   await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
   expect(leave.mock.calls).toEqual([['room', 'waiting']]);
   expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+});
+
+describe('waiting detail integrity', () => {
+  it.each([
+    ...['seven77', 'longer123', 'bad/code', 'bad code', 42].map((inviteCode) => ({ inviteCode })),
+    ...[1, 5, 2.5, NaN, '3'].map((maxPlayers) => ({ maxPlayers })),
+    { allowSpectators: 'false' },
+    { allowSpectators: null },
+  ])(
+    'keeps the live seats and offers a retry instead of an unusable link (case %#)',
+    async (invalid) => {
+      get.mockResolvedValueOnce({ ...details, ...invalid } as unknown as Game);
+      render(view([host, guest]));
+      await act(async () => {});
+      expect(screen.queryByText(/join\//)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
+      expect(screen.getAllByRole('listitem')).toHaveLength(2);
+      expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not display a capacity smaller than the live roster', async () => {
+    get.mockResolvedValueOnce({ ...details, maxPlayers: 2 });
+    render(view([host, guest, { ...guest, id: 'C', playerNumber: 3 }]));
+    await act(async () => {});
+    expect(screen.queryByText(/3 of 2/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  });
+
+  it('withholds an invalid replacement until the room is confirmed again', async () => {
+    const { rerender } = render(view([host]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    get.mockResolvedValueOnce({ ...details, inviteCode: 'bad' });
+    rerender(view([host, guest]));
+    await act(async () => {});
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  });
+
+  it('still shows room details for a legacy room without an invite', async () => {
+    const legacy = { ...details };
+    delete legacy.inviteCode;
+    get.mockResolvedValueOnce(legacy);
+    render(view([host]));
+    expect(await screen.findByText(/1 of 3 seats filled/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText(/join\//)).toBeNull();
+  });
 });
 
 describe('waiting detail deadline', () => {

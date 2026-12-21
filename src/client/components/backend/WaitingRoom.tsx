@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
+import { InviteCodeSchema } from '../../../shared/validation/schemas';
 import { gameApi } from '../../services/api';
 import { extractErrorMessage } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
@@ -59,6 +60,11 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
         if (
           game?.id !== gameId ||
           game.status !== 'waiting' ||
+          !Number.isInteger(game.maxPlayers) ||
+          game.maxPlayers < Math.max(2, players.length) ||
+          game.maxPlayers > 4 ||
+          typeof game.allowSpectators !== 'boolean' ||
+          (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) ||
           (game.player1Id ?? game.player1?.id) !== hostId
         ) {
           setDetails(undefined);
@@ -78,7 +84,9 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   }, [gameId, hostId, players.length, retry]);
 
   const current =
-    details?.id === gameId && (details.player1Id ?? details.player1?.id) === hostId
+    details?.id === gameId &&
+    details.maxPlayers >= players.length &&
+    (details.player1Id ?? details.player1?.id) === hostId
       ? details
       : undefined;
   const invite =
