@@ -363,7 +363,12 @@ function SortControls({
   return (
     <div className="flex items-center gap-2">
       <span className="text-sm text-slate-400">Sort by:</span>
-      <Select value={sortBy} onChange={(e) => onSortChange(e.target.value as SortOption)} size="sm">
+      <Select
+        value={sortBy}
+        onChange={(e) => onSortChange(e.target.value as SortOption)}
+        size="sm"
+        aria-label="Sort games by"
+      >
         <option value="created">Newest First</option>
         <option value="players">Most Players</option>
         <option value="board_type">Board Type</option>
