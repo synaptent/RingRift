@@ -291,6 +291,10 @@ class GumbelMCTSAI(BaseAI):
         self._mp_value_ref: float = 0.0
         self._leaf_memo: dict | None = None
         self._leaf_memo_stats: list[int] = [0, 0]  # lookups, hits (cumulative)
+        # Per-decision memo of tree keys: id(move) -> (move, key). The move is
+        # held so its id cannot be reused while the memo lives. None outside
+        # select_move.
+        self._move_key_memo = None
 
         # Gumbel MCTS parameters
         self.num_sampled_actions = config.gumbel_num_sampled_actions or 16
@@ -635,6 +639,27 @@ class GumbelMCTSAI(BaseAI):
 
     # Per-decision memo of single-state network evaluations (see _nn_eval_one).
     _LEAF_MEMO_MAX_ENTRIES: ClassVar[int] = 50_000
+    _MOVE_KEY_MEMO_MAX_ENTRIES: ClassVar[int] = 100_000
+    _move_key_memo: dict | None = None  # instance value set per decision
+
+    def _tree_key(self, move: Move) -> str:
+        """``_tree_move_key(move)``, computed once per move object per decision.
+
+        Move is a frozen pydantic model, so the key of an object cannot change
+        after it is first taken; the memo returns exactly what
+        ``_tree_move_key`` would. Outside a decision, or past the size cap, it
+        just calls ``_tree_move_key``.
+        """
+        memo = self._move_key_memo
+        if memo is None:
+            return _tree_move_key(move)
+        hit = memo.get(id(move))
+        if hit is not None:
+            return hit[1]
+        key = _tree_move_key(move)
+        if len(memo) < self._MOVE_KEY_MEMO_MAX_ENTRIES:
+            memo[id(move)] = (move, key)
+        return key
 
     def _nn_eval_one(
         self, state: GameState, value_head: int | None
@@ -811,9 +836,11 @@ class GumbelMCTSAI(BaseAI):
             if sims_this_move is None:
                 sims_this_move = self._get_adaptive_budget(game_state)
             self._leaf_memo = {}
+            self._move_key_memo = {}
             best_move = self._gumbel_mcts_search(game_state, valid_moves)
         finally:
             self._leaf_memo = None
+            self._move_key_memo = None
             self.simulation_budget = configured_budget
         if self._use_gpu_tree and self._last_search_stats is not None:
             # Reply mode may exhaust legal continuations or stop at the last
@@ -1938,7 +1965,7 @@ class GumbelMCTSAI(BaseAI):
                 break
 
             # Check if node is fully expanded
-            unexpanded = [m for m in valid_moves if _tree_move_key(m) not in node.children]
+            unexpanded = [m for m in valid_moves if self._tree_key(m) not in node.children]
 
             if unexpanded:
                 # Expansion - add new child
@@ -1951,7 +1978,7 @@ class GumbelMCTSAI(BaseAI):
                     prior=1.0 / len(valid_moves),
                     to_move_is_root=(mstate.current_player == self.player_number),
                 )
-                node.children[_tree_move_key(move)] = child
+                node.children[self._tree_key(move)] = child
                 path.append((child, undo))
                 node = child
                 break
@@ -1960,7 +1987,7 @@ class GumbelMCTSAI(BaseAI):
                 best_move = self._select_puct_move(node, valid_moves, root_frame=True)
                 undo = mstate.make_move(best_move)
 
-                child = node.children.get(_tree_move_key(best_move))
+                child = node.children.get(self._tree_key(best_move))
                 if child is None:
                     # Shouldn't happen but handle gracefully
                     break
@@ -2017,7 +2044,7 @@ class GumbelMCTSAI(BaseAI):
         total_visits = node.visit_count + 1
 
         def puct_score(move: Move) -> float:
-            child = node.children.get(_tree_move_key(move))
+            child = node.children.get(self._tree_key(move))
             if child is None:
                 return float("inf")  # Prefer unexplored
 
