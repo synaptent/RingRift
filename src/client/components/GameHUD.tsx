@@ -10,7 +10,7 @@ import {
 import { ConnectionStatus } from '../contexts/GameContext';
 import { Button } from './ui/Button';
 import { Tooltip } from './ui/Tooltip';
-import { getCountdownSeverity } from '../utils/countdown';
+import { formatDecisionCountdown, getCountdownSeverity } from '../utils/countdown';
 import { getTurnProgress } from '../adapters/gameViewModels';
 import type {
   HUDViewModel,
@@ -51,16 +51,8 @@ import {
 function DecisionPhaseBanner({ vm }: { vm: HUDDecisionPhaseViewModel }) {
   const { label, description, timeRemainingMs, showCountdown, isServerCapped } = vm;
 
-  let countdownLabel: string | null = null;
-  if (showCountdown && timeRemainingMs !== null) {
-    const totalSeconds = Math.max(0, Math.floor(timeRemainingMs / 1000));
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    countdownLabel = `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  }
-
-  const severity =
-    showCountdown && timeRemainingMs !== null ? getCountdownSeverity(timeRemainingMs) : null;
+  const countdownLabel = showCountdown ? formatDecisionCountdown(timeRemainingMs) : null;
+  const severity = countdownLabel === null ? null : getCountdownSeverity(timeRemainingMs);
 
   const pillBgClass =
     severity === 'critical'
@@ -1684,10 +1676,11 @@ function GameHUDFromViewModel({
         ? 'text-amber-300'
         : 'text-rose-300';
 
+  const decisionTime = decisionPhase?.showCountdown
+    ? formatDecisionCountdown(decisionPhase.timeRemainingMs)
+    : null;
   const decisionSeverity =
-    decisionPhase && decisionPhase.showCountdown && decisionPhase.timeRemainingMs !== null
-      ? getCountdownSeverity(decisionPhase.timeRemainingMs)
-      : null;
+    decisionTime === null ? null : getCountdownSeverity(decisionPhase?.timeRemainingMs);
 
   const { currentTopic, isOpen, showTopic, hideTopic } = useTeachingOverlay();
 
@@ -2001,13 +1994,6 @@ function GameHUDFromViewModel({
     }
   }, [isOpen]);
 
-  function formatMsAsClock(ms: number): string {
-    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  }
-
   return (
     <div className="w-full max-w-4xl mx-auto mb-4" data-testid="game-hud">
       {/* Local sandbox-only banner: surfaced by SandboxGameHost when backend
@@ -2198,10 +2184,8 @@ function GameHUDFromViewModel({
               </span>
               <span className="truncate">
                 {decisionPhase.isLocalActor
-                  ? `Your decision timer: ${formatMsAsClock(decisionPhase.timeRemainingMs ?? 0)}`
-                  : `Time left for ${decisionPhase.actingPlayerName}'s decision: ${formatMsAsClock(
-                      decisionPhase.timeRemainingMs ?? 0
-                    )}`}
+                  ? `Your decision timer: ${decisionTime}`
+                  : `Time left for ${decisionPhase.actingPlayerName}'s decision: ${decisionTime}`}
               </span>
             </span>
           </div>

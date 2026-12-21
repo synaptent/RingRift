@@ -835,7 +835,8 @@ describe('GameHUD', () => {
       const chip = screen.getByTestId('hud-decision-time-pressure');
       expect(chip).toBeInTheDocument();
       expect(chip).toHaveAttribute('data-severity', 'critical');
-      expect(chip).toHaveTextContent('Your decision timer: 0:02');
+      // 2,500 ms is three displayed seconds, still inside the critical threshold.
+      expect(chip).toHaveTextContent('Your decision timer: 0:03');
     });
 
     it('renders spectator-oriented decision banner when user is not acting player', () => {

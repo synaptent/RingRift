@@ -21,7 +21,7 @@ import type {
   HUDWeirdStateViewModel,
 } from '../adapters/gameViewModels';
 import type { TimeControl, BoardType } from '../../shared/types/game';
-import { getCountdownSeverity } from '../utils/countdown';
+import { formatDecisionCountdown, getCountdownSeverity } from '../utils/countdown';
 import { Tooltip } from './ui/Tooltip';
 import { TeachingOverlay, useTeachingOverlay, type TeachingTopic } from './TeachingOverlay';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
@@ -419,10 +419,8 @@ function MobileDecisionTimer({
   timeRemainingMs: number;
   isServerCapped?: boolean;
 }) {
-  const totalSeconds = Math.max(0, Math.floor(timeRemainingMs / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  const timeLabel = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+  const timeLabel = formatDecisionCountdown(timeRemainingMs);
+  if (timeLabel === null) return null;
 
   const severity = getCountdownSeverity(timeRemainingMs);
 
