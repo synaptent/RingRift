@@ -79,6 +79,9 @@ export interface DatabaseInfo {
   createdAt: string | null;
 }
 
+// Keep recent archive switches fast without retaining one file descriptor per recording database.
+const MAX_PLAYBACK_READERS = 16;
+
 /**
  * Service for querying self-play game databases.
  */
@@ -96,14 +99,31 @@ export class SelfPlayGameService {
       // Discard an unreachable reader before reporting the missing archive.
     }
     if (cached) {
-      if (file && file.dev === cached.dev && file.ino === cached.ino) return cached.db;
+      if (file && file.dev === cached.dev && file.ino === cached.ino) {
+        // Map insertion order tracks playback visits only, never discovery scans.
+        if (cache) {
+          this.dbCache.delete(dbPath);
+          this.dbCache.set(dbPath, cached);
+        }
+        return cached.db;
+      }
       this.dbCache.delete(dbPath);
       cached.db.close();
     }
     if (!file) throw new Error(`Database not found: ${dbPath}`);
 
     const db = new Database(dbPath, { readonly: true });
-    if (cache) this.dbCache.set(dbPath, { db, dev: file.dev, ino: file.ino });
+    if (cache) {
+      this.dbCache.set(dbPath, { db, dev: file.dev, ino: file.ino });
+      if (this.dbCache.size > MAX_PLAYBACK_READERS) {
+        const oldest = this.dbCache.entries().next();
+        if (!oldest.done) {
+          const [key, reader] = oldest.value;
+          this.dbCache.delete(key);
+          reader.db.close();
+        }
+      }
+    }
     return db;
   }
 

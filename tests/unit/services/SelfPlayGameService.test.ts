@@ -232,6 +232,52 @@ describe('SelfPlayGameService', () => {
       fs.rmSync(root, { recursive: true, force: true });
     });
 
+    describe('playback cache', () => {
+      function copies(count: number) {
+        return Array.from({ length: count }, (_, i) => {
+          const copy = path.join(path.dirname(archive), `game-${i}.db`);
+          fs.copyFileSync(archive, copy);
+          return copy;
+        });
+      }
+
+      it('bounds open playback readers and reopens evicted archives transparently', () => {
+        const paths = copies(20);
+        const games = service.listGames(archive);
+        const oldest = service['dbCache'].get(archive)?.db;
+        const readers = paths.map((file) => {
+          expect(service.getStats(file).totalGames).toBe(3);
+          return service['dbCache'].get(file)?.db;
+        });
+        expect(service['dbCache'].size).toBe(16);
+        expect(readers.filter((reader) => reader?.open)).toHaveLength(16);
+        expect(oldest?.open).toBe(false);
+        expect(service.listGames(archive)).toEqual(games);
+        expect(service['dbCache'].get(archive)?.db).not.toBe(oldest);
+        expect(service['dbCache'].size).toBe(16);
+        service.closeAll();
+        expect(readers.some((reader) => reader?.open)).toBe(false);
+        expect(service['dbCache'].size).toBe(0);
+      });
+
+      it('protects recently viewed recordings and ignores discovery for eviction order', () => {
+        const files = copies(16);
+        service.listGames(archive);
+        for (const file of files.slice(0, 15)) service.listGames(file);
+        const cache = service['dbCache'];
+        const hot = cache.get(archive)?.db;
+        const cold = cache.get(files[0])?.db;
+        expect(service.getGame(archive, 'game-002')?.gameId).toBe('game-002');
+        const order = [...cache.keys()];
+        expect(service.listDatabases(root)).toHaveLength(17);
+        expect([...cache.keys()]).toEqual(order);
+        service.listGames(files[15]);
+        expect(hot?.open).toBe(true);
+        expect(cold?.open).toBe(false);
+        expect(cache.size).toBe(16);
+      });
+    });
+
     describe('archive replacement', () => {
       function replace() {
         const next = path.join(root, 'replacement.db');
