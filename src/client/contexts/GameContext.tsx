@@ -230,13 +230,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const connectionRef = useRef<GameConnection | null>(null);
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
-  // Ref to track current gameId without causing connectToGame to re-create on gameId changes
-  const gameIdRef = useRef<string | null>(null);
-
-  // Keep gameIdRef in sync with state (for use in callbacks without deps)
-  useEffect(() => {
-    gameIdRef.current = gameId;
-  }, [gameId]);
+  // A join starts before the server supplies the first board. Track the
+  // request separately from the displayed game, including same-room retries.
+  const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
 
   const getConnection = useCallback((): GameConnection => {
     if (connectionRef.current) {
@@ -246,7 +242,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
-        if (!data?.gameId || !data.gameState) return;
+        if (!data?.gameId || data.gameId !== requestedGame.current?.gameId || !data.gameState)
+          return;
 
         setGameId(data.gameId);
         setGameState(hydrateGameState(data.gameState));
@@ -268,7 +265,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onGameOver: (payload: GameOverMessage) => {
         const { data } = payload || ({} as GameOverMessage);
-        if (!data?.gameId) return;
+        if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
 
         setGameId(data.gameId);
         if (data.gameState) {
@@ -346,7 +343,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
             type: 'game_socket_error',
             code: typeof asRecord?.code === 'string' ? asRecord.code : undefined,
             event: typeof asRecord?.event === 'string' ? asRecord.event : undefined,
-            gameId: gameIdRef.current,
+            gameId: requestedGame.current?.gameId ?? null,
             message,
           });
         }
@@ -357,7 +354,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
             type: 'socket_disconnect',
-            gameId: gameIdRef.current,
+            gameId: requestedGame.current?.gameId ?? null,
             reason,
           });
         }
@@ -433,7 +430,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onPositionEvaluation: (payload: PositionEvaluationPayload) => {
         const { data } = payload || ({} as PositionEvaluationPayload);
-        if (!data?.gameId) return;
+        if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
         setEvaluationHistory((prev) => [...prev, data]);
       },
       onPlayerDisconnected: (payload: PlayerDisconnectedPayload) => {
@@ -476,6 +473,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const disconnect = useCallback(() => {
+    requestedGame.current = null;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
     }
@@ -506,13 +504,14 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     async (targetGameId: string) => {
       const connection = getConnection();
 
-      // Use ref instead of state to avoid re-creating this callback when gameId changes
-      if (gameIdRef.current === targetGameId && connection.status !== 'disconnected') {
-        return;
-      }
+      const previous = requestedGame.current;
+      const sameGame = previous?.gameId === targetGameId;
+      if (sameGame && !previous.failed && connection.status !== 'disconnected') return;
 
       // A retry for this game preserves chat, the board and evaluation history.
-      if (gameIdRef.current !== targetGameId) disconnect();
+      if (!sameGame) disconnect();
+      const request = { gameId: targetGameId, failed: false };
+      requestedGame.current = request;
 
       setIsConnecting(true);
       setError(null);
@@ -521,6 +520,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       try {
         await connection.connect(targetGameId);
       } catch (error: unknown) {
+        if (requestedGame.current !== request) return;
+        // Setup can throw before the transport resets its own status.
+        request.failed = true;
         // Any connection errors should also surface via onError, but we
         // defensively set local state here as well.
 
@@ -535,6 +537,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      requestedGame.current = null;
       if (connectionRef.current) {
         connectionRef.current.disconnect();
       }

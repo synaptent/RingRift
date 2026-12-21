@@ -32,6 +32,7 @@ const mockRequestRematch = jest.fn();
 const mockRespondToRematch = jest.fn();
 
 let capturedHandlers: GameEventHandlers | null = null;
+let mockConnectionStatus: ConnectionStatus = 'disconnected';
 
 // Mock SocketGameConnection
 jest.mock('../../src/client/services/GameConnection', () => ({
@@ -47,7 +48,9 @@ jest.mock('../../src/client/services/GameConnection', () => ({
       requestRematch: mockRequestRematch,
       respondToRematch: mockRespondToRematch,
       gameId: null,
-      status: 'disconnected' as ConnectionStatus,
+      get status() {
+        return mockConnectionStatus;
+      },
     };
   }),
 }));
@@ -428,6 +431,147 @@ describe('GameContext', () => {
       await waitFor(() => {
         expect(result.current.gameState?.moveHistory).toHaveLength(5);
       });
+    });
+  });
+
+  describe('requested game lifecycle', () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const snapshot = (gameId: string) =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+        timestamp,
+      });
+    const evaluation = (gameId: string) =>
+      capturedHandlers?.onPositionEvaluation?.({
+        type: 'position_evaluation',
+        data: {
+          gameId,
+          moveNumber: 1,
+          boardType: 'square8',
+          perPlayer: {},
+          engineProfile: 'test',
+          evaluationScale: 'zero_sum_margin',
+        },
+        timestamp,
+      });
+
+    afterEach(() => {
+      mockConnectionStatus = 'disconnected';
+    });
+
+    it.each(['connecting', 'reconnecting', 'connected'] as const)(
+      'keeps the first join while %s before a snapshot',
+      async (status) => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        mockConnectionStatus = status;
+        mockDisconnect.mockClear();
+        await act(async () => result.current.connectToGame('a'));
+        expect(mockConnect).toHaveBeenCalledTimes(1);
+        expect(mockDisconnect).not.toHaveBeenCalled();
+        expect(result.current.gameId).toBeNull();
+      }
+    );
+
+    it('ignores the old snapshot while waiting for the replacement board', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => snapshot('a'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => snapshot('a'));
+      expect(result.current.gameId).toBeNull();
+      expect(result.current.gameState).toBeNull();
+      expect(result.current.isConnecting).toBe(true);
+      act(() => snapshot('b'));
+      expect(result.current.gameState?.id).toBe('b');
+    });
+
+    it('keeps an old result off the current board', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => snapshot('b'));
+      act(() =>
+        capturedHandlers?.onGameOver({
+          type: 'game_over',
+          timestamp,
+          data: {
+            gameId: 'a',
+            gameState: createMockGameState({ id: 'a' }),
+            gameResult: {
+              winner: 2,
+              reason: 'resignation',
+              finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+            },
+          },
+        })
+      );
+      expect(result.current.victoryState).toBeNull();
+      expect(result.current.gameId).toBe('b');
+      expect(result.current.gameState?.id).toBe('b');
+    });
+
+    it('keeps only current evaluations on a legitimate same-game retry', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => {
+        snapshot('b');
+        evaluation('b');
+        evaluation('a');
+        capturedHandlers?.onChatMessage({ sender: 'player', text: 'hello', timestamp });
+      });
+      mockDisconnect.mockClear();
+      mockConnectionStatus = 'disconnected';
+      await act(async () => result.current.connectToGame('b'));
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(result.current.gameState?.id).toBe('b');
+      expect(result.current.chatMessages).toHaveLength(1);
+      expect(result.current.evaluationHistory.map((item) => item.gameId)).toEqual(['b']);
+    });
+
+    it('permits retry after setup rejects before the transport updates its status', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      mockConnectionStatus = 'connecting';
+      mockConnect.mockRejectedValueOnce(new Error('setup failed'));
+      await act(async () => result.current.connectToGame('a'));
+      expect(result.current.error).toBe('setup failed');
+      await act(async () => result.current.connectToGame('a'));
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(result.current.error).toBeNull();
+    });
+
+    it('does not restore a board after leaving the game', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => result.current.disconnect());
+      act(() => snapshot('a'));
+      expect(result.current.gameId).toBeNull();
+      expect(result.current.connectionStatus).toBe('disconnected');
+    });
+
+    it.each(['a', 'b'])('ignores a superseded join rejection after joining %s', async (target) => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      let rejectFirst!: (reason: Error) => void;
+      mockConnect.mockReturnValueOnce(
+        new Promise<void>((_, reject) => {
+          rejectFirst = reject;
+        })
+      );
+      let first!: Promise<void>;
+      act(() => {
+        first = result.current.connectToGame('a');
+      });
+      await act(async () => result.current.connectToGame(target));
+      act(() => snapshot(target));
+      await act(async () => {
+        rejectFirst(new Error('old connection failed'));
+        await first;
+      });
+      expect(result.current.error).toBeNull();
+      expect(result.current.connectionStatus).toBe('connected');
     });
   });
 
