@@ -893,6 +893,72 @@ describe('GameContext', () => {
       });
     });
 
+    describe('chat chronology', () => {
+      const msg = (id: string, seconds: number) => ({
+        ...line,
+        id,
+        message: id,
+        createdAt: new Date(Date.parse(timestamp) + seconds * 1000).toISOString(),
+      });
+      const [a, b, c, d] = [
+        msg('first', 1),
+        msg('second', 2),
+        msg('third', 3),
+        msg('fourth', 4),
+      ] as const;
+      const history = (...messages: (typeof line)[]) =>
+        capturedHandlers?.onChatHistory?.({ gameId: 'b', messages });
+      const live = (item: typeof line) => capturedHandlers?.onChatMessagePersisted?.(item);
+      const display = (...messages: (typeof line)[]) =>
+        messages.map(({ username, message }) => ({ sender: username, text: message }));
+
+      it.each([
+        { seen: 'some', initial: [a, b] },
+        { seen: 'latest', initial: [d] },
+        { seen: 'first and latest', initial: [a, d] },
+        { seen: 'no', initial: [] },
+      ])('merges repeated history after seeing $seen live messages', async ({ initial }) => {
+        const result = await changeRoom();
+        act(() => initial.forEach(live));
+        act(() => {
+          history(a, b, c, d);
+          history(a, b, c, d);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b, c, d));
+      });
+
+      it('orders late persisted messages around a live legacy line', async () => {
+        const result = await changeRoom();
+        act(() => {
+          live(d);
+          capturedHandlers?.onChatMessage({
+            sender: b.username,
+            text: b.message,
+            timestamp: b.createdAt,
+          });
+          history(c, d);
+          live(a);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b, c, d));
+      });
+
+      it('retains arrival order on ties and clears ordering data on room change', async () => {
+        const result = await changeRoom();
+        const tied = msg('another', 2);
+        act(() => {
+          live(b);
+          history(b, tied);
+        });
+        expect(result.current.chatMessages).toEqual(display(b, tied));
+        await act(async () => result.current.connectToGame('c'));
+        act(() => {
+          history(a, b, c);
+          live({ ...a, gameId: 'c' });
+        });
+        expect(result.current.chatMessages).toEqual(display(a));
+      });
+    });
+
     describe('rematch across rooms', () => {
       it('ignores Play Again from a previous game during and after the switch', async () => {
         const result = await changeRoom();

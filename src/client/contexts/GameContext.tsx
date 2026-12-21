@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { toast } from 'react-hot-toast';
 import {
   reportClientError,
@@ -134,6 +142,11 @@ interface GameContextType {
 
 const GameContext = createContext<GameContextType | null>(null);
 
+function chatEntry(timestamp: string, sender: string, text: string) {
+  const time = Date.parse(timestamp);
+  return { time: Number.isFinite(time) ? time : Infinity, message: { sender, text } };
+}
+
 // Hydrate a BoardState coming over the wire, where Maps have been
 // serialized to plain objects.
 function hydrateBoardState(rawBoard: Record<string, unknown> | null | undefined): BoardState {
@@ -222,7 +235,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [victoryState, setVictoryState] = useState<GameResult | null>(null);
   const receivedChat = useRef(new Set<string>());
   const legacyMirror = useRef<ChatMessagePersisted | null>(null);
-  const [chatMessages, setChatMessages] = useState<{ sender: string; text: string }[]>([]);
+  const [chatEntries, setChatEntries] = useState<ReturnType<typeof chatEntry>[]>([]);
+  // Reconnect history can overlap both older messages and live arrivals.
+  // Stable sorting keeps the received order when timestamps tie.
+  const chatMessages = useMemo(
+    () => [...chatEntries].sort((a, b) => a.time - b.time).map((entry) => entry.message),
+    [chatEntries]
+  );
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number | null>(null);
   const [decisionAutoResolved, setDecisionAutoResolved] = useState<DecisionAutoResolvedMeta | null>(
@@ -374,7 +393,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           // Pre-ID servers mirror a persisted line immediately with the exact same timestamp.
           return;
         }
-        setChatMessages((prev) => [...prev, { sender: payload.sender, text: payload.text }]);
+        const entry = chatEntry(payload.timestamp, payload.sender, payload.text);
+        setChatEntries((prev) => [...prev, entry]);
       },
       onError: (payload: WebSocketErrorPayload | unknown) => {
         let message: string;
@@ -470,7 +490,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         legacyMirror.current = payload;
         if (receivedChat.current.has(payload.id)) return;
         receivedChat.current.add(payload.id);
-        setChatMessages((prev) => [...prev, { sender: payload.username, text: payload.message }]);
+        const entry = chatEntry(payload.createdAt, payload.username, payload.message);
+        setChatEntries((prev) => [...prev, entry]);
       },
       onChatHistory: (payload: ChatHistoryPayload) => {
         if (!isCurrentGame(payload?.gameId)) return;
@@ -480,8 +501,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
             receivedChat.current.add(m.id);
             return true;
           })
-          .map((m) => ({ sender: m.username, text: m.message }));
-        if (fresh.length) setChatMessages((prev) => [...fresh, ...prev]);
+          .map((m) => chatEntry(m.createdAt, m.username, m.message));
+        if (fresh.length) setChatEntries((prev) => [...prev, ...fresh]);
       },
       onRematchRequested: (payload: RematchRequestPayload) => {
         if (
@@ -575,7 +596,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setVictoryState(null);
     receivedChat.current.clear();
     legacyMirror.current = null;
-    setChatMessages([]);
+    setChatEntries([]);
     setConnectionStatus('disconnected');
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
