@@ -194,7 +194,7 @@ A player who controls **zero stacks**, has **at least one marker**, and has **at
    - **(b) Fallback-class recovery:** If no line-forming slide exists anywhere on the board for you, one of the following adjacent recovery actions is permitted:
      - **(b1) Fallback repositioning:** Slide to an adjacent empty cell (including slides that cause territory disconnection).
      - **(b2) Stack-strike:** Slide onto an adjacent stack, sacrificing the marker to eliminate that stack's top ring (credited to you).
-3. **Skip option:** You may skip recovery entirely, preserving buried rings for later.
+3. **Skip option:** If a recovery slide is legal, you may skip recovery entirely, preserving buried rings for later. With no legal slide you record `no_movement_action` instead.
 4. **Line recovery (condition a):** If the line exceeds `lineLength`:
    - **Option 1:** Collapse all markers and pay self-elimination (one buried ring extraction).
    - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice **without** paying self-elimination.
@@ -204,7 +204,7 @@ A player who controls **zero stacks**, has **at least one marker**, and has **at
    - Stack height decreases by 1; control determined by new top ring.
 7. **Cascade processing (territory disconnection):** If the recovery slide (line or fallback) results in disconnected territory regions, process normally. Each territory's self-elimination cost requires extracting another buried ring from a stack **outside** that region. If no buried rings remain outside claimable regions, those territories cannot be claimed.
 
-Move types: `recovery_slide` (with `recoveryMode: 'line' | 'fallback' | 'stack_strike'`), `skip_recovery`.
+Move types: `recovery_slide` (with `recoveryMode: 'line' | 'fallback' | 'stack_strike'`), `skip_recovery` (only when a slide is legal; otherwise `no_movement_action`).
 
 ---
 

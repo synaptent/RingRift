@@ -650,6 +650,17 @@ class GameEngine:
         elif move.type == MoveType.NO_MOVEMENT_ACTION:
             if GameEngine.get_valid_moves(game_state, move.player):
                 raise ValueError("Cannot skip movement when legal actions exist")
+        elif move.type == MoveType.SKIP_RECOVERY and game_state.current_phase == GamePhase.MOVEMENT:
+            # R075: skip_recovery needs at least one legal slide to decline.
+            if not any(
+                m.type == MoveType.SKIP_RECOVERY
+                for m in get_expanded_recovery_moves(game_state, move.player)
+            ) and not (
+                recorded_replay and GameEngine._is_legacy_no_slide_skip_recovery(game_state, move)
+            ):
+                raise ValueError(
+                    "Cannot skip recovery when no recovery slide exists; use no_movement_action"
+                )
         if move.type in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT):
             if not CaptureValidator().validate(game_state, move):
                 raise ValueError(f"Invalid capture segment for player {move.player}")
@@ -2660,6 +2671,30 @@ class GameEngine:
         return evaluate_skip_placement_eligibility_py(
             game_state, move.player, require_legal_placement=False
         ).eligible
+
+    @staticmethod
+    def _is_legacy_no_slide_skip_recovery(game_state: GameState, move: Move) -> bool:
+        """Replay compatibility for records made before R075 was tightened.
+
+        Older records wrote skip_recovery where the recovery-eligible player had
+        no legal slide; the canonical record is now no_movement_action. Both
+        advance to line_processing with no board change, so under
+        recorded_replay the old record is accepted and applied exactly like
+        no_movement_action (RR-CANON-R075 and the user decision of 21 Dec 2026).
+        Replay only: live apply_move still refuses it.
+        """
+        if move.type != MoveType.SKIP_RECOVERY or game_state.current_phase != GamePhase.MOVEMENT:
+            return False
+        if move.player != game_state.current_player:
+            return False
+        from app.rules.core import is_eligible_for_recovery
+
+        if not is_eligible_for_recovery(game_state, move.player):
+            return False
+        return not any(
+            m.type == MoveType.RECOVERY_SLIDE
+            for m in get_expanded_recovery_moves(game_state, move.player)
+        )
 
     @staticmethod
     def _get_skip_placement_moves(

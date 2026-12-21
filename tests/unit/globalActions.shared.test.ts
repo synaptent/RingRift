@@ -674,9 +674,11 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
     it('movement with an isolated marker offers no recovery slide', () => {
       const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: [3, 3] });
 
-      // Only skip_recovery remains here. Whether that alone counts as a legal
-      // action (R200 lists it) is an open rules question, so ANM is not asserted.
+      // R075 (21 Dec 2026): skip_recovery needs a slide, so with none the player
+      // records no_movement_action and counts as having no action (ANM).
       expect(getValidMoves(state).some((m) => m.type === 'recovery_slide')).toBe(false);
+      expect(getValidMoves(state).map((m) => m.type)).toEqual(['no_movement_action']);
+      expect(isANMState(state)).toBe(true);
     });
 
     it('movement for a player who is not recovery-eligible is ANM (positive control)', () => {

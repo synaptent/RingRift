@@ -216,7 +216,7 @@ The scenarios below capture concrete shapes that have historically exercised the
     2. Buried ring extraction as self-elimination cost.
     3. Potential territory cascade processing.
   - After recovery, P may still control zero stacks and have `ringsInHand[P] == 0`. Recovery is a survival / scoring mechanism; it does not “restore” rings to hand. P remains in turn rotation as long as they are not permanently eliminated.
-  - Turn rotation does **not** depend on whether a recovery slide is currently available; if P is not permanently eliminated but has no legal recovery action, their turns are forced no‑ops recorded via bookkeeping moves rather than being skipped.
+  - Turn rotation does **not** depend on whether a recovery slide is currently available; if P is not permanently eliminated but has no legal recovery action, their turns are forced no‑ops recorded via bookkeeping moves rather than being skipped. In `movement` that record is `no_movement_action`, never `skip_recovery` (which needs at least one legal slide).
 - **Key constraints:**
   - Line-forming recovery requires completing a line of **at least** `lineLength` markers; overlength lines qualify and introduce the Option 1 / Option 2 choice.
   - Marker slide uses Moore adjacency (8 directions) for square boards, hex-adjacency for hexagonal.

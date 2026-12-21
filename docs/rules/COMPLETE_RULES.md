@@ -597,7 +597,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 - **(a) Line formation:** The slide completes a line of **at least** `lineLength` consecutive markers of the player's colour. (For `lineLength`, use the same threshold as for normal line processing: 4 for 8×8/hex8 2-player, 3 for 8×8/hex8 3–4 player, 4 for 19×19 and Hex.)
 - **(b) Fallback repositioning:** If no slide satisfies condition (a), any adjacent slide is permitted, including slides that cause territory disconnection.
 
-• **Skip Option:** The player may elect to skip recovery entirely, preserving buried rings for a future turn.
+• **Skip Option:** If at least one recovery slide is legal, the player may elect to skip recovery entirely, preserving buried rings for a future turn. If no slide is legal, there is nothing to decline: the player records `no_movement_action`.
 
 • **Line Recovery (Condition a):** If the completed line is longer than the minimum required length, the player chooses between:
 
@@ -625,7 +625,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 
 • **Victory Check:** After all processing, check victory conditions as normal. A well-positioned recovery action can trigger dramatic comebacks, potentially winning the game through ring elimination or territory thresholds.
 
-• **Phase and Recording:** Recovery action is recorded as move type `recovery_slide` with the marker's original position, destination, the stack from which the buried ring was extracted, and `recoveryMode` indicating which criterion was met ('line', 'fallback', or 'stack_strike'). Skip recovery is recorded as `skip_recovery`.
+• **Phase and Recording:** Recovery action is recorded as move type `recovery_slide` with the marker's original position, destination, the stack from which the buried ring was extracted, and `recoveryMode` indicating which criterion was met ('line', 'fallback', or 'stack_strike'). Skip recovery is recorded as `skip_recovery` (only when a recovery slide was available); with no legal slide the turn is recorded as `no_movement_action`.
 
 • **Strategic Note:** Recovery actions transform temporarily eliminated players from passive spectators into latent threats. Buried rings become a strategic resource, and marker placement during active play gains importance even in losing positions.
 

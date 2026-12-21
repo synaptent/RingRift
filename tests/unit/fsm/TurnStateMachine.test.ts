@@ -951,13 +951,14 @@ describe('TurnStateMachine', () => {
       }
     });
 
-    it('should allow SKIP_RECOVERY for recovery-eligible player', () => {
+    it('should allow SKIP_RECOVERY for recovery-eligible player with a slide available', () => {
+      // R075: skip_recovery declines a choice, so a legal slide must exist.
       const state: MovementState = {
         phase: 'movement',
         player: 1,
         canMove: true,
         recoveryEligible: true,
-        recoveryMovesAvailable: false,
+        recoveryMovesAvailable: true,
         placedRingAt: null,
       };
 
@@ -968,6 +969,26 @@ describe('TurnStateMachine', () => {
       if (result.ok) {
         expect(result.state.phase).toBe('line_processing');
       }
+    });
+
+    it('should refuse SKIP_RECOVERY when no recovery slide exists (R075)', () => {
+      const state: MovementState = {
+        phase: 'movement',
+        player: 1,
+        canMove: false,
+        recoveryEligible: true,
+        recoveryMovesAvailable: false,
+        placedRingAt: null,
+      };
+
+      const result = transition(state, { type: 'SKIP_RECOVERY' }, context);
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.message).toMatch(/no_movement_action/);
+      }
+      // The forced no-op is what the player records instead.
+      expect(transition(state, { type: 'NO_MOVEMENT_ACTION' }, context).ok).toBe(true);
     });
 
     it('should transition to game_over on TIMEOUT from movement phase', () => {

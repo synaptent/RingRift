@@ -222,7 +222,9 @@ you may skip placement and take recovery instead:
    - **(b) Fallback-class recovery:** If no line-forming slide exists, one of the following adjacent recovery actions is permitted:
      - **(b1) Fallback repositioning:** Slide to an adjacent empty cell (including slides that cause territory disconnection).
      - **(b2) Stack-strike:** Slide onto an adjacent stack; your marker is removed and the stack's top ring is eliminated and credited to you.
-3. **Skip option:** You may skip recovery entirely to save your buried rings.
+3. **Skip option:** You may skip recovery entirely to save your buried rings,
+   but only when at least one legal recovery slide exists. With no legal slide
+   there is nothing to skip: you record "no movement" instead.
 4. **Line recovery (a):** Overlength lines follow standard Option 1 / Option 2 semantics:
    - **Option 1:** Collapse all markers; pay one buried ring extraction.
    - **Option 2:** Collapse exactly `lineLength` markers of your choice; pay nothing.

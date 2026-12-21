@@ -50,6 +50,7 @@ import {
   enumerateForcedEliminationOptions,
   playerHasAnyRings,
   hasAnyGlobalMovementOrCapture,
+  enumerateCapturePhaseCaptures,
 } from '../globalActions';
 
 import type {
@@ -3920,19 +3921,12 @@ export function getValidMoves(state: GameState): Move[] {
       // Only captures from the last moved stack are valid (not all stacks).
       const lastMove =
         state.moveHistory.length > 0 ? state.moveHistory[state.moveHistory.length - 1] : null;
-      const attackerPos = lastMove?.to;
-
-      if (!attackerPos) {
+      if (!lastMove?.to) {
         // No last move position, can't determine attacker - return empty
         return [];
       }
 
-      // Get all captures and filter to only those from the attacker position
-      const allCaptures = enumerateAllCaptureMoves(state, player);
-      const attackerKey = positionToString(attackerPos);
-      const captures = allCaptures.filter(
-        (m) => m.from && positionToString(m.from) === attackerKey
-      );
+      const captures = enumerateCapturePhaseCaptures(state, player);
 
       const moves: Move[] = [...captures];
 

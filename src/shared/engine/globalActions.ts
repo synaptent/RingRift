@@ -8,7 +8,10 @@ import {
 import { enumeratePlacementPositions } from './aggregates/PlacementAggregate';
 import { isEligibleForRecovery } from './playerStateHelpers';
 import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
-import { getChainCaptureContinuationInfo } from './aggregates/CaptureAggregate';
+import {
+  enumerateAllCaptureMoves,
+  getChainCaptureContinuationInfo,
+} from './aggregates/CaptureAggregate';
 import { enumerateProcessLineMoves } from './aggregates/LineAggregate';
 import {
   enumerateProcessTerritoryRegionMoves,
@@ -200,6 +203,24 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
 }
 
 /**
+ * The overtaking captures offered in the capture phase (R070 section 4.3,
+ * R200): only captures from the last move's landing, never from other
+ * stacks. Shared by getValidMoves and the ANM check so they cannot drift.
+ */
+export function enumerateCapturePhaseCaptures(state: GameState, player: number): Move[] {
+  const lastMove =
+    state.moveHistory.length > 0 ? state.moveHistory[state.moveHistory.length - 1] : null;
+  const attackerPos = lastMove?.to;
+  if (!attackerPos) {
+    return [];
+  }
+  const attackerKey = positionToString(attackerPos);
+  return enumerateAllCaptureMoves(state, player).filter(
+    (m) => m.from && positionToString(m.from) === attackerKey
+  );
+}
+
+/**
  * True when the **active** player has at least one phase-local interactive
  * move in the current phase (R200, R204):
  *
@@ -211,8 +232,8 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
  *   - at least one legal non-capturing move or overtaking capture from any
  *     controlled stack, or (when recovery-eligible) a legal recovery_slide.
  * - capture:
- *   - at least one legal non-capturing move or overtaking capture from any
- *     controlled stack (pending a rules decision on skip_capture).
+ *   - at least one legal overtaking capture from the last move's landing
+ *     (R200). skip_capture alone does not count.
  * - chain_capture:
  *   - at least one legal continuation from the chain position.
  * - line_processing:
@@ -263,8 +284,9 @@ export function hasPhaseLocalInteractiveMove(state: GameState, player: number): 
     }
 
     case 'capture': {
-      // Pending a rules decision on whether skip_capture alone counts as an action; unchanged.
-      return hasAnyGlobalMovementOrCapture(state, player);
+      // R200: only a legal overtaking capture from the landing counts, the same
+      // set getValidMoves offers. skip_capture alone is not an action.
+      return enumerateCapturePhaseCaptures(state, player).length > 0;
     }
 
     case 'chain_capture': {

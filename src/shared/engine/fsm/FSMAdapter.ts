@@ -46,6 +46,7 @@ import { findLinesForPlayer } from '../lineDetection';
 import { enumerateChainCaptureSegments, validateCaptureMove } from '../aggregates/CaptureAggregate';
 import { matchesLineDecision } from '../aggregates/LineAggregate';
 import { isLegacyBlockedSkipPlacement } from '../aggregates/PlacementAggregate';
+import { isLegacyNoSlideSkipRecovery } from '../aggregates/RecoveryAggregate';
 import { matchesTerritoryDecision } from '../aggregates/TerritoryAggregate';
 import {
   hasAnyGlobalMovementOrCapture,
@@ -595,8 +596,7 @@ function deriveMovementState(state: GameState, player: number, moveHint?: Move):
     (moveHint.type === 'move_stack' ||
       moveHint.type === 'overtaking_capture' ||
       moveHint.type === 'continue_capture_segment' ||
-      moveHint.type === 'recovery_slide' ||
-      moveHint.type === 'skip_recovery');
+      moveHint.type === 'recovery_slide');
 
   let canMove: boolean;
   const recoveryEligible = isEligibleForRecovery(state, player);
@@ -625,8 +625,7 @@ function deriveMovementState(state: GameState, player: number, moveHint?: Move):
           (m.type === 'move_stack' ||
             m.type === 'overtaking_capture' ||
             m.type === 'continue_capture_segment' ||
-            m.type === 'recovery_slide' ||
-            m.type === 'skip_recovery')
+            m.type === 'recovery_slide')
       );
       canMove = movementLike.length > 0;
       recoveryMovesAvailable = validMoves.some(
@@ -1337,6 +1336,18 @@ export function validateMoveWithFSM(
   options?: FSMValidationOptions
 ): FSMValidationResult {
   const replayCompatibility = options?.replayCompatibility ?? false;
+
+  // R075 (21 Dec 2026): an old skip_recovery recorded with no legal slide
+  // replays exactly as the no_movement_action that is canonical now.
+  if (options?.recordedReplay && isLegacyNoSlideSkipRecovery(gameState, move)) {
+    return validateMoveWithFSM(
+      gameState,
+      { ...move, type: 'no_movement_action' },
+      includeDebugContext,
+      { ...options, recordedReplay: false }
+    );
+  }
+
   const moveForValidation = replayCompatibility ? normalizeLegacyMove(move) : move;
 
   // Derive FSM state and context from game state

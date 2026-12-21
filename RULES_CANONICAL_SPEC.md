@@ -362,8 +362,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - A legal **ring placement** move for P, as defined by RR-CANON-R080–R082, on the current board type. This is evaluated using the hypothetical effect of `place_ring` on `state` (respecting `ringsInHand[P]`, `ringsPerPlayer`, and the no-dead-placement rule), and does **not** depend on `currentPhase`; placements are considered globally available whenever they would be legal when P next enters `ring_placement`.
     - A legal **interactive move** for P in the current phase:
       - In `ring_placement`: any legal `place_ring` or explicit `skip_placement` move.
-      - In `movement`: any legal non-capture movement, overtaking capture segment/chain under RR-CANON-R090–R103, and (when recovery-eligible) any legal `recovery_slide` / `skip_recovery` under RR-CANON-R110–R115.
-      - In `capture` or `chain_capture`: any legal overtaking capture segment/chain under RR-CANON-R090–R103.
+      - In `movement`: any legal non-capture movement, overtaking capture segment/chain under RR-CANON-R090–R103, and (when recovery-eligible) any legal `recovery_slide` under RR-CANON-R110–R115. `skip_recovery` is offered only when at least one legal `recovery_slide` exists, so it is never the only choice and a recovery-eligible player with no slide has no action here.
+      - In `capture` or `chain_capture`: any legal overtaking capture segment/chain under RR-CANON-R090–R103. The `capture` phase is entered only when the landing stack has a legal overtaking capture (RR-CANON-R073, R093), so it is never entered without a capture and there is no "no action" move for it; only a capture from the landing counts, not a move or capture from another stack, and `skip_capture` alone is not an action.
       - In `line_processing`: any legal `process_line` or `choose_line_option` decision for P under RR-CANON-R120–R122.
       - In `territory_processing`: any legal `choose_territory_option` or `eliminate_rings_from_stack` decision for P under RR-CANON-R140–R145.
     - A legal **forced-elimination** action for P under RR-CANON-R100 (see RR-CANON-R205).
@@ -385,8 +385,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       - If `ringsInHand[P] > 0` and at least one legal placement exists, P may `place_ring` or voluntarily `skip_placement`.
       - If placement is impossible (including `ringsInHand[P] == 0` or no legal placements), P records `no_placement_action`.
     - **Movement phase**:
-      - If P still controls zero stacks and is recovery-eligible, P may `recovery_slide` (RR-CANON-R110–R114) or `skip_recovery`.
-      - If no legal movement actions exist, P records `no_movement_action`.
+      - If P still controls zero stacks and is recovery-eligible and at least one legal `recovery_slide` exists, P may `recovery_slide` (RR-CANON-R110–R114) or `skip_recovery`. `skip_recovery` is available only when at least one legal slide exists.
+      - If no legal movement actions exist (including a recovery-eligible P with no legal slide), P records `no_movement_action`.
     - **Post-movement processing**:
       - Line processing for `recovery_slide` in `recoveryMode == 'line'` is bundled into the move effect per RR-CANON-R115.
       - If the recovery slide (line or fallback) causes territory disconnection, the resulting `territory_processing` uses the recovery self-elimination rule (buried ring extraction) per RR-CANON-R114–R115.
@@ -690,8 +690,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - **Fallback repositioning (b1):** Slide any marker to an adjacent empty cell (including slides that cause territory disconnection).
     - **Stack-strike (b2):** Slide any marker onto an adjacent stack, sacrificing the marker to eliminate that stack's top ring.
     - In both cases, P pays the recovery fallback cost (one buried ring extraction) and no line processing occurs.
-  - **Skip option:** P may elect to skip recovery entirely, preserving buried rings for a future turn.
-  - If no slide satisfies (a) or (b), and P does not skip, P has no legal recovery action and remains temporarily eliminated.
+  - **Skip option:** When at least one slide satisfies (a) or (b), P may elect to skip recovery entirely, preserving buried rings for a future turn.
+  - If no slide satisfies (a) or (b), P has no legal recovery action, cannot skip, records `no_movement_action` (RR-CANON-R075), and remains temporarily eliminated.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §4.5.3.
 
 - **[RR-CANON-R113] Recovery action buried ring extraction.**
@@ -732,7 +732,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       }
       ```
 
-    - The `skip_recovery` move allows P to pass without performing a recovery slide:
+    - The `skip_recovery` move allows P to pass without performing a recovery slide, and is available only when at least one legal recovery slide exists. With no legal slide P records `no_movement_action` instead (RR-CANON-R075). Older records that wrote `skip_recovery` with no legal slide still replay, as `no_movement_action`:
 
       ```json
       {
