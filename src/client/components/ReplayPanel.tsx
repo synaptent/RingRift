@@ -189,16 +189,21 @@ function getAnimationTypeFromMove(move: Move): MoveAnimationData['type'] {
  * The panel is read-only: it never submits moves, only drives the board via
  * onStateChange callbacks as the user scrubs through recorded moves.
  */
-export function ReplayPanel({
+export function ReplayPanel(props: ReplayPanelProps) {
+  const userId = useAuth().user?.id;
+  // The list, selected history and playback position belong to this account.
+  return <AccountReplayPanel key={userId ?? null} {...props} userId={userId} />;
+}
+
+function AccountReplayPanel({
+  userId,
   onStateChange,
   onReplayModeChange,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
   className = '',
-}: ReplayPanelProps) {
-  const { user } = useAuth();
-
+}: ReplayPanelProps & { userId: string | undefined }) {
   // UI state
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
 
@@ -208,7 +213,7 @@ export function ReplayPanel({
     offset: 0,
   });
   const [userGames, setUserGames] = useState<GameSummary[]>([]);
-  const [isLoadingGames, setIsLoadingGames] = useState(false);
+  const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<string | null>(null);
 
   // Selected game for replay
@@ -246,13 +251,12 @@ export function ReplayPanel({
   // Data loading
   // ═══════════════════════════════════════════════════════════════════════════
 
-  // Load user's completed games when panel is expanded.
+  // Loading is an output of this effect. Depending on it cancels the request
+  // as soon as the spinner appears. Retry empty or failed reads on reopen.
+  const hasGames = userGames.length > 0;
   useEffect(() => {
-    if (isCollapsed) return;
-    if (!user) return;
-    if (userGames.length > 0 || isLoadingGames) return;
-
-    const userId = user.id;
+    if (isCollapsed || !userId || hasGames) return;
+    const account = userId;
     let cancelled = false;
 
     async function loadUserGames() {
@@ -260,7 +264,7 @@ export function ReplayPanel({
         setIsLoadingGames(true);
         setGamesError(null);
 
-        const response = await gameApi.getUserGames(userId, {
+        const response = await gameApi.getUserGames(account, {
           limit: 100,
           offset: 0,
           status: 'completed',
@@ -287,7 +291,7 @@ export function ReplayPanel({
     return () => {
       cancelled = true;
     };
-  }, [isCollapsed, user, userGames.length, isLoadingGames]);
+  }, [isCollapsed, userId, hasGames]);
 
   // Update parent with current GameState when it changes.
   useEffect(() => {
@@ -721,7 +725,7 @@ export function ReplayPanel({
                 records.
               </p>
 
-              {!user ? (
+              {!userId ? (
                 <div className="text-xs text-slate-400 bg-slate-800/60 rounded px-2 py-2">
                   Log in to view and replay your completed games.
                 </div>
