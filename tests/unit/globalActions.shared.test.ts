@@ -689,6 +689,113 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
   });
 });
 
+describe('isANMState – chain_capture continuations and the legacy territory alias', () => {
+  // Square8, two players, 18 rings each (R020). Each player has one ring on the
+  // board, none in hand and 17 eliminated, so the game is live (threshold 18).
+  function buildLiveState(opts: {
+    phase: GamePhase;
+    p1Stack: [number, number];
+    p2Stack: [number, number];
+    collapsedForP1?: [number, number];
+    chainAt?: [number, number];
+    moveHistory?: GameState['moveHistory'];
+  }): GameState {
+    const board = createTestBoard('square8');
+    addStack(board, pos(opts.p1Stack[0], opts.p1Stack[1]), 1, 1);
+    addStack(board, pos(opts.p2Stack[0], opts.p2Stack[1]), 2, 1);
+    if (opts.collapsedForP1) {
+      addCollapsedSpace(board, pos(opts.collapsedForP1[0], opts.collapsedForP1[1]), 1);
+    }
+    board.eliminatedRings = { 1: 17, 2: 17 };
+    const state = createTestGameState({
+      board,
+      currentPlayer: 1,
+      currentPhase: opts.phase,
+      gameStatus: 'active',
+      victoryThreshold: 18,
+      territoryVictoryThreshold: 33,
+      totalRingsEliminated: 34,
+      moveHistory: opts.moveHistory ?? [],
+      chainCapturePosition: opts.chainAt ? pos(opts.chainAt[0], opts.chainAt[1]) : undefined,
+      players: [
+        createTestPlayer(1, {
+          ringsInHand: 0,
+          eliminatedRings: 17,
+          territorySpaces: opts.collapsedForP1 ? 1 : 0,
+        }),
+        createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 17, territorySpaces: 0 }),
+      ],
+    });
+    const cap = BOARD_CONFIGS.square8.ringsPerPlayer;
+    for (const p of state.players) {
+      let onBoard = 0;
+      for (const st of board.stacks.values()) {
+        onBoard += st.rings.filter((r) => r === p.playerNumber).length;
+      }
+      expect(p.ringsInHand + p.eliminatedRings + onBoard).toBe(cap);
+    }
+    expect(evaluateVictory(state).isGameOver).toBe(false);
+    return state;
+  }
+
+  function territoryMove(type: 'process_territory_region' | 'choose_territory_option') {
+    return {
+      id: 'm-terr',
+      type,
+      player: 1,
+      to: pos(0, 0),
+      disconnectedRegions: [{ spaces: [pos(0, 0)], controllingPlayer: 1, isDisconnected: true }],
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as unknown as GameState['moveHistory'][number];
+  }
+
+  it('chain_capture with no continuation is ANM even though the stack can move (fails on HEAD)', () => {
+    const state = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [0, 7],
+      chainAt: [3, 3],
+    });
+    expect(getValidMoves(state)).toHaveLength(0);
+    expect(isANMState(state)).toBe(true);
+  });
+
+  it('chain_capture with a legal continuation is not ANM', () => {
+    const state = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [3, 5],
+      chainAt: [3, 3],
+    });
+    expect(getValidMoves(state).length).toBeGreaterThan(0);
+    expect(isANMState(state)).toBe(false);
+  });
+
+  it('territory: a pending payment after the legacy process_territory_region alias is not ANM (fails on HEAD)', () => {
+    const state = buildLiveState({
+      phase: 'territory_processing',
+      p1Stack: [5, 5],
+      p2Stack: [0, 7],
+      collapsedForP1: [0, 0],
+      moveHistory: [territoryMove('process_territory_region')],
+    });
+    expect(isANMState(state)).toBe(false);
+  });
+
+  it('territory: the same position with choose_territory_option is not ANM (control)', () => {
+    const state = buildLiveState({
+      phase: 'territory_processing',
+      p1Stack: [5, 5],
+      p2Stack: [0, 7],
+      collapsedForP1: [0, 0],
+      moveHistory: [territoryMove('choose_territory_option')],
+    });
+    expect(isANMState(state)).toBe(false);
+  });
+});
+
 describe('globalActions – forced elimination property-based ordering', () => {
   it('enumerateForcedEliminationOptions matches stacks and applyForcedEliminationForPlayer selects a smallest-cap stack', () => {
     fc.assert(

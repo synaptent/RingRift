@@ -11,6 +11,7 @@ import {
   SkipPlacementEligibilityResult,
 } from './aggregates/PlacementAggregate';
 import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
+import { getChainCaptureContinuationInfo } from './aggregates/CaptureAggregate';
 import { enumerateProcessLineMoves } from './aggregates/LineAggregate';
 import {
   enumerateProcessTerritoryRegionMoves,
@@ -208,9 +209,14 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
  * - ring_placement:
  *   - place_ring anywhere that validatePlacementOnBoard accepts, or
  *   - skip_placement when the aggregate reports it as legal.
- * - movement / capture / chain_capture:
+ * - movement:
  *   - at least one legal non-capturing move or overtaking capture from any
- *     controlled stack.
+ *     controlled stack, or (when recovery-eligible) a legal recovery_slide.
+ * - capture:
+ *   - at least one legal non-capturing move or overtaking capture from any
+ *     controlled stack (pending a rules decision on skip_capture).
+ * - chain_capture:
+ *   - at least one legal continuation from the chain position.
  * - line_processing:
  *   - at least one process_line or choose_line_option decision.
  * - territory_processing:
@@ -257,10 +263,20 @@ export function hasPhaseLocalInteractiveMove(state: GameState, player: number): 
       return hasAnyGlobalMovementOrCapture(state, player) || hasAnyRecoveryMove(state, player);
     }
 
-    case 'capture':
-    case 'chain_capture': {
-      // Only overtaking captures count here; recovery does not (R200).
+    case 'capture': {
+      // Pending a rules decision on whether skip_capture alone counts as an action; unchanged.
       return hasAnyGlobalMovementOrCapture(state, player);
+    }
+
+    case 'chain_capture': {
+      // R200: only a legal continuation from the chain position counts, the same
+      // set getValidMoves offers (chainCapturePosition, else the last move's landing).
+      const chainPos =
+        state.chainCapturePosition ?? state.moveHistory[state.moveHistory.length - 1]?.to;
+      if (!chainPos) {
+        return false;
+      }
+      return getChainCaptureContinuationInfo(state, player, chainPos).mustContinue;
     }
 
     case 'line_processing': {
