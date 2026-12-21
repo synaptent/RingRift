@@ -571,6 +571,55 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
     });
 
+    describe('recorded result label', () => {
+      it.each([
+        ['game_completed', 2, 'P2 won · Stalemate'],
+        ['game_completed', null, 'Stalemate'],
+        ['draw', null, 'draw'],
+        ['draw', 2, 'P2 won'],
+        ['timeout', 2, 'P2 won · timeout'],
+        [undefined, null, 'Result unavailable'],
+      ] as const)(
+        'displays %s with winner %s using the hosted adapter',
+        async (reason, winner, label) => {
+          const { adaptHistoryToGameRecord } = jest.requireActual<
+            typeof import('../../../src/client/services/ReplayService')
+          >('../../../src/client/services/ReplayService');
+          mockAdaptHistoryToGameRecord.mockImplementationOnce(adaptHistoryToGameRecord);
+          mockGetGameHistory.mockResolvedValueOnce({
+            gameId: 'game-1',
+            moves: [],
+            totalMoves: 0,
+            result: reason ? { reason, winner } : undefined,
+          });
+          const timestamp = '2025-01-01T00:00:00Z';
+          mockGetGameDetails.mockResolvedValueOnce({
+            id: 'game-1',
+            status: 'completed',
+            boardType: 'square8',
+            maxPlayers: 2,
+            isRated: false,
+            allowSpectators: true,
+            players: [
+              { id: 'p1', username: 'P1', rating: 1200 },
+              { id: 'p2', username: 'P2', rating: 1200 },
+            ],
+            winner: null,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            startedAt: timestamp,
+            endedAt: timestamp,
+            moveCount: 0,
+          });
+          await act(async () => {
+            select();
+          });
+          expect(screen.getByText(label)).toBeVisible();
+          expect(screen.queryByText(/won.*draw/i)).toBeNull();
+        }
+      );
+    });
+
     describe('replay read lifetime', () => {
       beforeEach(() => {
         jest.useFakeTimers();

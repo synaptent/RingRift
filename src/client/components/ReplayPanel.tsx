@@ -92,6 +92,18 @@ function recordedReason(game: GameSummary) {
   return game.outcome ?? game.resultReason ?? null;
 }
 
+function replayResultLabel(record: GameRecord, result: GameHistoryResponse['result']): string {
+  if (record.metadata?.tags?.includes('result_unavailable')) return 'Result unavailable';
+
+  const winner = record.winner ? `P${record.winner} won` : '';
+  // The replay adapter groups structural stalemates under draw, even with a winner.
+  if (result?.reason === 'game_completed') return winner ? `${winner} · Stalemate` : 'Stalemate';
+  if (winner && record.outcome === 'draw') return winner;
+  return (
+    [winner, record.outcome?.replace(/_/g, ' ')].filter(Boolean).join(' · ') || 'Result unavailable'
+  );
+}
+
 // Normalize only for matching. The saved outcome stays intact for replay.
 function outcomeFilter(reason: string | null) {
   if (reason === 'territory_control') return 'territory';
@@ -248,7 +260,8 @@ function AccountReplayPanel({
   const [selectedGameSource, setSelectedGameSource] = useState<string | undefined>(undefined);
 
   // Backend replay state (canonical record + local reconstruction)
-  const [record, setRecord] = useState<GameRecord | null>(null);
+  const [replay, setReplay] = useState<{ record: GameRecord; resultLabel: string } | null>(null);
+  const record = replay?.record ?? null;
   const [movesForDisplay, setMovesForDisplay] = useState<Move[]>([]);
   const [replayMoves, setReplayMoves] = useState<ReplayMoveRecord[]>([]);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
@@ -387,7 +400,7 @@ function AccountReplayPanel({
     retireRead();
     clearPlaybackTimer();
 
-    setRecord(null);
+    setReplay(null);
     setMovesForDisplay([]);
     setReplayMoves([]);
     setCurrentMoveIndex(0);
@@ -632,7 +645,10 @@ function AccountReplayPanel({
         const initialIndex = nextRecord.moves.length;
         if (!updateStateForIndex(nextRecord, initialIndex)) return;
 
-        setRecord(nextRecord);
+        setReplay({
+          record: nextRecord,
+          resultLabel: replayResultLabel(nextRecord, history.result),
+        });
         setMovesForDisplay(nextMoves);
         setReplayMoves(replayMoveRecords);
 
@@ -646,7 +662,7 @@ function AccountReplayPanel({
         const message =
           err instanceof Error ? err.message : 'Failed to load replay data for this game.';
         setReplayError(message);
-        setRecord(null);
+        setReplay(null);
         setMovesForDisplay([]);
         setReplayMoves([]);
         setCurrentState(null);
@@ -879,16 +895,7 @@ function AccountReplayPanel({
                     {record.boardType} • {record.numPlayers}p
                   </span>
                   <span className="mx-2">|</span>
-                  <span>
-                    {record.metadata?.tags?.includes('result_unavailable')
-                      ? 'Result unavailable'
-                      : [
-                          record.winner ? `P${record.winner} won` : '',
-                          record.outcome?.replace(/_/g, ' '),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || 'Result unavailable'}
-                  </span>
+                  <span>{replay?.resultLabel}</span>
                   <span className="mx-2">|</span>
                   <span>{selectedGameSource ?? 'online_game'}</span>
                 </div>
