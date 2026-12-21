@@ -315,6 +315,76 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
     }
   );
 
+  describe('safe recording retention', () => {
+    function seed(id: string, createdAt: unknown) {
+      storeData.set(id, {
+        id,
+        initialState: state,
+        finalState: state,
+        metadata,
+        moves: [],
+        synced: true,
+        createdAt: createdAt as string,
+      });
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: new Date('2026-01-15T12:00:00Z'), doNotFake: ['setTimeout'] });
+      seed('old', '2026-01-08T11:59:59.999Z');
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('preserves ambiguous, corrupt and impossible dates while removing verified old rows', async () => {
+      const ambiguous = [
+        '',
+        'not-a-date',
+        null,
+        undefined,
+        0,
+        ['2001'],
+        '2026-01-08',
+        '2020-01-01T00:00:00',
+        '2025-02-29T01:00:00Z',
+        '2025-01-01T24:00:00Z',
+      ];
+      ambiguous.forEach((value, index) => seed(String(index), value));
+      expect(await cleanupSyncedGames()).toBe(1);
+      expect([...storeData.keys()]).toEqual(ambiguous.map((_, index) => String(index)));
+    });
+
+    it('compares real instants across offsets and retains the exact cutoff', async () => {
+      seed('early', '2026-01-08T13:00:00+02:00');
+      seed('late', '2026-01-08T10:00:00-03:00');
+      seed('same', '2026-01-08T04:00:00-08:00');
+      seed('cutoff', '2026-01-08T12:00:00.000Z');
+      expect(await cleanupSyncedGames()).toBe(2);
+      expect([...storeData.keys()]).toEqual(['late', 'same', 'cutoff']);
+    });
+
+    it.each([-1, 0.5, NaN, Infinity, '0', null])(
+      'ignores an invalid day count of %p before opening storage',
+      async (days) => {
+        const open = jest.spyOn(indexedDB, 'open');
+        try {
+          expect(await cleanupSyncedGames(days as number)).toBe(0);
+          expect(open).not.toHaveBeenCalled();
+          expect(storeData.has('old')).toBe(true);
+        } finally {
+          open.mockRestore();
+        }
+      }
+    );
+
+    it('allows zero days but retains a recording made at the cutoff', async () => {
+      seed('now', '2026-01-15T12:00:00.000Z');
+      expect(await cleanupSyncedGames(0)).toBe(1);
+      expect([...storeData.keys()]).toEqual(['now']);
+    });
+  });
+
   describe('unknown sync policy', () => {
     function seed(raw: unknown) {
       const id = 'old';

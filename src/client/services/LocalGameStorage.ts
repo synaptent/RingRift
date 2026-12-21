@@ -242,14 +242,38 @@ export async function getPendingCount(): Promise<number> {
   return (await getUnsyncedGames()).length;
 }
 
+// IndexedDB can contain older or corrupt rows. Never infer an age from a
+// partial date, an implicit local timezone or a value coerced to a string.
+function isOlderThan(createdAt: unknown, cutoff: number): boolean {
+  if (
+    typeof createdAt !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      createdAt
+    )
+  )
+    return false;
+
+  // Date.parse can normalize an impossible date like February 30 into March.
+  // Check the calendar day before applying the timestamp's zone offset.
+  const day = createdAt.slice(0, 10);
+  const calendar = new Date(day);
+  return (
+    Number.isFinite(calendar.getTime()) &&
+    calendar.toISOString().startsWith(day) &&
+    Date.parse(createdAt) < cutoff
+  );
+}
+
 /**
- * Clear all synced games older than the specified number of days.
+ * Clear synced games older than a nonnegative whole number of calendar days.
  */
 export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
+  if (!Number.isSafeInteger(daysOld) || daysOld < 0) return 0;
+
   try {
     const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - daysOld);
-    const cutoffIso = cutoffDate.toISOString();
+    const cutoff = cutoffDate.setDate(cutoffDate.getDate() - daysOld);
+    if (!Number.isFinite(cutoff)) return 0;
 
     return await withStore('readwrite', (store) => {
       const request = store.openCursor();
@@ -263,7 +287,7 @@ export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
           if (
             record.synced === true &&
             allowsSync(record.metadata) &&
-            record.createdAt < cutoffIso
+            isOlderThan(record.createdAt, cutoff)
           ) {
             cursor.delete();
             deletedCount++;
