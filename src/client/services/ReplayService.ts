@@ -62,6 +62,19 @@ async function withReplayDeadline<T>(send: (signal: AbortSignal) => Promise<T>):
   }
 }
 
+function readReplay<T>(url: string, action: string, gameId?: string): Promise<T> {
+  return withReplayDeadline(async (signal) => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) {
+      if (response.status === 404 && gameId !== undefined) {
+        throw new Error(`Game ${gameId} not found`);
+      }
+      throw new Error(`Failed to ${action}: ${response.status} ${response.statusText}`);
+    }
+    return response.json();
+  });
+}
+
 /** Sandbox and IndexedDB states are TS order. FastAPI expects the top ring last. */
 function toArchiveState(state: GameState) {
   // Older queued records can already have string keys rather than Map instances.
@@ -148,13 +161,7 @@ export class ReplayService {
     });
 
     const url = `${this.baseUrl}/games${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`Failed to list games: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
+    return readReplay(url, 'list games');
   }
 
   /**
@@ -164,16 +171,7 @@ export class ReplayService {
     if (!this.baseUrl) {
       throw new Error('ReplayService is not configured');
     }
-    const response = await fetch(`${this.baseUrl}/games/${encodeURIComponent(gameId)}`);
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get game: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
+    return readReplay(`${this.baseUrl}/games/${encodeURIComponent(gameId)}`, 'get game', gameId);
   }
 
   /**
@@ -187,18 +185,11 @@ export class ReplayService {
       throw new Error('ReplayService is not configured');
     }
     const params = new URLSearchParams({ move_number: String(moveNumber) });
-    const response = await fetch(
-      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/state?${params.toString()}`
+    const reply = await readReplay<ReplayStateResponse>(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/state?${params.toString()}`,
+      'get state',
+      gameId
     );
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get state: ${response.status} ${response.statusText}`);
-    }
-
-    const reply: ReplayStateResponse = await response.json();
     const state = reply.gameState;
     const board = state.board as unknown as SerializedBoardState;
     return {
@@ -242,18 +233,11 @@ export class ReplayService {
       params.set('end', String(end));
     }
 
-    const response = await fetch(
-      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/moves?${params.toString()}`
+    return readReplay(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/moves?${params.toString()}`,
+      'get moves',
+      gameId
     );
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get moves: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
   }
 
   /**
@@ -264,18 +248,11 @@ export class ReplayService {
       throw new Error('ReplayService is not configured');
     }
     const params = new URLSearchParams({ move_number: String(moveNumber) });
-    const response = await fetch(
-      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/choices?${params.toString()}`
+    return readReplay(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/choices?${params.toString()}`,
+      'get choices',
+      gameId
     );
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get choices: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
   }
 
   /**
@@ -285,13 +262,7 @@ export class ReplayService {
     if (!this.baseUrl) {
       return { totalGames: 0, totalMoves: 0, boardTypes: {}, playerCounts: {} };
     }
-    const response = await fetch(`${this.baseUrl}/stats`);
-
-    if (!response.ok) {
-      throw new Error(`Failed to get stats: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
+    return readReplay(`${this.baseUrl}/stats`, 'get stats');
   }
 
   /**
