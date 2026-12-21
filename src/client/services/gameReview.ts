@@ -1,6 +1,7 @@
 import type { BoardState, GameState, Move } from '../../shared/types/game';
 import { getGuestGame } from './LocalGameStorage';
 import { readStoredMove } from '../../shared/replay/storedMove';
+import { summarizeBoard } from '../../shared/engine/core';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import {
@@ -21,16 +22,41 @@ export async function loadSandboxReview(
   snapshot: (step: number) => GameState | null
 ): Promise<GameReview> {
   // Scenarios may start partway through a game. Never invent their opening.
-  const moves = game.moveHistory;
-  if (!moves.length || game.history.length !== moves.length || !snapshot(0)) {
-    throw new Error('No complete set of snapshots is available for this game.');
+  const moves = game.moveHistory.slice();
+  const incomplete = 'No complete set of snapshots is available for this game.';
+  if (!moves.length || game.history.length !== moves.length) throw new Error(incomplete);
+
+  // Resolve once. Scrubbing must not ask a reset engine for an earlier game's boards.
+  const boards: BoardState[] = [];
+  for (let step = 0; step <= moves.length; step++) {
+    const state = snapshot(step);
+    if (
+      !state ||
+      state.id !== game.id ||
+      state.board.type !== game.boardType ||
+      state.board.size !== game.board.size
+    )
+      throw new Error(incomplete);
+    // Some snapshots are taken before the action is appended to moveHistory.
+    // Compare the recorded board instead of inferring the step from that length.
+    const expected =
+      game.history[step]?.boardBeforeSummary ?? game.history[step - 1]?.boardAfterSummary;
+    if (expected) {
+      const actual = summarizeBoard(state.board);
+      for (const key of ['stacks', 'markers', 'collapsedSpaces'] as const) {
+        if (
+          actual[key].length !== expected[key].length ||
+          actual[key].some((value, i) => value !== expected[key][i])
+        )
+          throw new Error(incomplete);
+      }
+    }
+    boards.push(state.board);
   }
+  if (!sameBoard(game.board, boards[moves.length])) throw new Error(incomplete);
   return {
     moves,
-    boardAt: (step) =>
-      Number.isInteger(step) && step >= 0 && step <= moves.length
-        ? (snapshot(step)?.board ?? null)
-        : null,
+    boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
   };
 }
 

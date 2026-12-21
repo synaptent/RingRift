@@ -6,10 +6,10 @@ import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
 
 describe('completed sandbox review', () => {
-  it.each(['square8', 'hex8'] as const)(
-    'shows every recorded position from a real %s game',
-    async (boardType) => {
-      const engine = new ClientSandboxEngine({
+  describe.each(['square8', 'hex8'] as const)('real %s game', (boardType) => {
+    let engine: ClientSandboxEngine;
+    beforeAll(async () => {
+      engine = new ClientSandboxEngine({
         config: { boardType, numPlayers: 2, playerKinds: ['human', 'human'] },
         interactionHandler: {
           requestChoice: async (c: any) =>
@@ -29,8 +29,44 @@ describe('completed sandbox review', () => {
         expect(moves.length).toBeGreaterThan(0);
         await engine.applyCanonicalMove(moves[(i * 31 + 11) % moves.length]);
       }
+      expect(engine.getGameState().gameStatus).toBe('completed');
+    });
+
+    it.each(['missing middle', 'missing final', 'wrong game', 'wrong step', 'wrong final'])(
+      'rejects a broken sandbox snapshot before showing the opening (%s)',
+      async (defect) => {
+        const game = engine.getGameState();
+        const last = game.moveHistory.length;
+        const read = (step: number) => engine.getStateAtMoveIndex(step);
+        await expect(
+          loadSandboxReview(game, (step) => {
+            if (step === 1) {
+              if (defect === 'missing middle') return null;
+              if (defect === 'wrong step') return read(0);
+            }
+            if (step === last) {
+              if (defect === 'wrong game') return { ...game, id: 'different' };
+              if (defect === 'missing final') return null;
+              if (defect === 'wrong final') return read(0);
+            }
+            return read(step);
+          })
+        ).rejects.toThrow(/no complete set of snapshots/i);
+      }
+    );
+
+    it('holds a stable sandbox snapshot timeline after the source changes', async () => {
       const game = engine.getGameState();
-      expect(game.gameStatus).toBe('completed');
+      const read = jest.fn((step: number) => engine.getStateAtMoveIndex(step));
+      const review = await loadSandboxReview(game, read);
+      read.mockReturnValue(null);
+      expect(review.boardAt(1)).toEqual(engine.getStateAtMoveIndex(1)?.board);
+      expect(review.boardAt(0.5)).toBeNull();
+      expect(read).toHaveBeenCalledTimes(game.moveHistory.length + 1);
+    });
+
+    it('shows every recorded position', async () => {
+      const game = engine.getGameState();
       const review = await loadSandboxReview(game, (step) => engine.getStateAtMoveIndex(step));
       const moves = game.moveHistory.map((m) => moveToMoveRecord(m));
       const record = {
@@ -51,6 +87,6 @@ describe('completed sandbox review', () => {
       expect(summarizeBoard(review.boardAt(moves.length)!)).toEqual(summarizeBoard(last.board));
       expect(review.boardAt(-1)).toBeNull();
       expect(review.boardAt(moves.length + 1)).toBeNull();
-    }
-  );
+    });
+  });
 });
