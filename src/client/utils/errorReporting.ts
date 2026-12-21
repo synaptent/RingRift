@@ -62,18 +62,27 @@ function normalizeError(error: unknown): NormalizedError {
     };
   }
 
-  try {
-    const serialized = JSON.stringify(error);
-    return {
-      name: 'Error',
-      message: serialized,
-    };
-  } catch {
-    return {
-      name: 'Error',
-      message: String(error),
-    };
+  // Unhandled rejections can contain the entire request or board. Read only
+  // own string data properties, without invoking getters or JSON serializers.
+  const kind = error === null ? 'null' : typeof error;
+  const fallback = `Non-Error rejection (${kind})`;
+  if (error === null || typeof error !== 'object') {
+    return { name: 'Error', message: fallback };
   }
+
+  function field(key: string, limit: number): string {
+    const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
+    return typeof value === 'string' ? value.slice(0, limit) : '';
+  }
+
+  // Match the receiver's name and message limits. Leave room for the message
+  // even if a producer uses a long code.
+  const code = field('code', 100);
+  const message = field('message', 500) || fallback;
+  return {
+    name: field('name', 200) || 'Error',
+    message: code ? `[${code}] ${message}`.slice(0, 500) : message,
+  };
 }
 
 function buildPayload(error: unknown, context?: ClientErrorContext): ClientErrorPayload {
