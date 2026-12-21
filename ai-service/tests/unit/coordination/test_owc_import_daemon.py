@@ -47,6 +47,20 @@ def allow_import_cycle(daemon: OWCImportDaemon):
 
 
 @pytest.fixture(autouse=True)
+def pin_remote_owc_host(monkeypatch):
+    """Treat this machine as a remote node, not the OWC host.
+
+    _is_running_on_owc_host compares socket.gethostname() to the OWC host, so on
+    the machine that owns the drive these tests would get local file access and no
+    _ssh_client. They intend the remote (SSH) path.
+    """
+    monkeypatch.setattr(
+        "app.coordination.owc_import_daemon._is_running_on_owc_host",
+        lambda owc_host: False,
+    )
+
+
+@pytest.fixture(autouse=True)
 def allow_owc_import_policy(monkeypatch, tmp_path):
     """Keep legacy OWC import tests focused on transfer behavior."""
     policy_path = tmp_path / "sync_policy.yaml"

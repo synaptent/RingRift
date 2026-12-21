@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -9,10 +10,25 @@ SCRIPT_PATH = AI_SERVICE_ROOT / "scripts" / "deploy_training_service.sh"
 P2P_SERVICE_PATH = AI_SERVICE_ROOT / "config" / "systemd" / "ringrift-p2p.service"
 
 
-def test_dry_run_is_role_aware() -> None:
+def test_dry_run_is_role_aware(tmp_path: Path) -> None:
+    # config/distributed_hosts.yaml is gitignored (cluster inventory), so run a
+    # copy of the script against a fixture inventory that matches only some of
+    # the nodes in config/node_roles.yaml.
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "config").mkdir()
+    shutil.copy(SCRIPT_PATH, tmp_path / "scripts" / SCRIPT_PATH.name)
+    shutil.copy(AI_SERVICE_ROOT / "config" / "node_roles.yaml", tmp_path / "config" / "node_roles.yaml")
+    (tmp_path / "config" / "distributed_hosts.yaml").write_text(
+        "hosts:\n"
+        "  gh200-8: {tailscale_ip: 100.64.0.8}\n"
+        "  gh200-10: {tailscale_ip: 100.64.0.10}\n"
+        "  gh200-11: {tailscale_ip: 100.64.0.11}\n"
+        "  vultr-a100-20gb: {tailscale_ip: 100.64.0.20}\n"
+    )
+
     result = subprocess.run(
-        ["bash", str(SCRIPT_PATH), "--dry-run"],
-        cwd=AI_SERVICE_ROOT,
+        ["bash", str(tmp_path / "scripts" / SCRIPT_PATH.name), "--dry-run"],
+        cwd=tmp_path,
         check=False,
         capture_output=True,
         text=True,

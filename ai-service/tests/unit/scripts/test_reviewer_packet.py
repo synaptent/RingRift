@@ -19,7 +19,10 @@ def test_includes_all_checked_in_evidence_and_original_snapshot_date(tmp_path, m
     evidence = json.loads((ROOT / "docs/data/results_evidence_manifest.json").read_text())
     for item in evidence["checked_in_sources"]:
         assert (files / item).read_bytes() == (ROOT / item).read_bytes()
-    assert evidence["as_of"] in (tmp_path / "PACKET_INDEX.md").read_text()
+    # The index must show the original training-results date (not a refresh date).
+    # evidence["as_of"] is the manifest review date; training_as_of is the snapshot date.
+    index = (tmp_path / "PACKET_INDEX.md").read_text()
+    assert f"Training results as of `{evidence['training_as_of']}`" in index
 
 
 def test_missing_or_unsafe_source_fails_before_clean(tmp_path, monkeypatch):
