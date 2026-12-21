@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -6,59 +6,95 @@ import { useSiteStats } from '../hooks/useSiteStats';
 import { gameApi, GameSummary } from '../services/api';
 import { WelcomeBanner } from '../components/WelcomeBanner';
 
-function ChallengeLink() {
-  const [copied, setCopied] = useState(false);
+function copyWithSelection(url: string) {
+  const textarea = document.createElement('textarea');
+  textarea.value = url;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  try {
+    document.body.appendChild(textarea);
+    textarea.select();
+    return document.execCommand('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
 
-  const handleCopy = useCallback(async () => {
+function ChallengeLink() {
+  const latest = useRef(0);
+  const [feedback, setFeedback] = useState<{ copied: boolean; url: string } | null>(null);
+  useEffect(
+    () => () => {
+      latest.current++;
+    },
+    []
+  );
+  useEffect(() => {
+    if (!feedback?.copied) return;
+    const timer = window.setTimeout(() => setFeedback(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function handleCopy() {
     const url = `${window.location.origin}/sandbox?preset=sq8-1h-1ai`;
+    const request = ++latest.current;
+    setFeedback(null);
     try {
       await navigator.clipboard.writeText(url);
+      if (request === latest.current) setFeedback({ copied: true, url });
     } catch {
-      // Fallback for older browsers
-      const textarea = document.createElement('textarea');
-      textarea.value = url;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
+      if (request === latest.current) setFeedback({ copied: copyWithSelection(url), url });
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }, []);
+  }
 
   return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      className="group rounded-2xl border border-sky-500/40 bg-slate-900/70 px-5 py-6 hover:border-sky-400/70 hover:bg-slate-900 hover:shadow-lg hover:scale-[1.01] transition-all duration-200 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 text-left w-full"
-    >
-      <h2 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
-        <svg
-          className="w-5 h-5 text-sky-400/70"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={1.5}
-          aria-hidden="true"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"
-          />
-        </svg>
-        Challenge a Friend
-      </h2>
-      <p className="mt-1 text-sm text-slate-300">
-        {copied ? (
-          <span className="text-sky-400 font-medium">Link copied! Send it to a friend.</span>
-        ) : (
-          'Copy a game link and send it to anyone. No account needed to play.'
-        )}
-      </p>
-    </button>
+    <div className="flex flex-col gap-2">
+      <button
+        type="button"
+        onClick={handleCopy}
+        className="group flex-1 rounded-2xl border border-sky-500/40 bg-slate-900/70 px-5 py-6 hover:border-sky-400/70 hover:bg-slate-900 hover:shadow-lg hover:scale-[1.01] transition-all duration-200 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 text-left w-full"
+      >
+        <h2 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
+          <svg
+            className="w-5 h-5 text-sky-400/70"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z"
+            />
+          </svg>
+          Challenge a Friend
+        </h2>
+        <p className="mt-1 text-sm text-slate-300">
+          {feedback?.copied ? (
+            <span className="text-sky-400 font-medium">Link copied! Send it to a friend.</span>
+          ) : (
+            'Copy a game link and send it to anyone. No account needed to play.'
+          )}
+        </p>
+      </button>
+      {feedback?.copied === false && (
+        <div role="status" className="text-sm text-slate-200">
+          <label>
+            Select and copy this link
+            <input
+              className="w-full min-w-0 rounded bg-slate-900 p-2"
+              value={feedback.url}
+              readOnly
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </label>
+        </div>
+      )}
+    </div>
   );
 }
 
