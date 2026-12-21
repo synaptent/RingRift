@@ -399,6 +399,43 @@ describe('sandboxAI', () => {
       }
     );
 
+    describe('stall isolation', () => {
+      function mockEngine(rebuildHooks: boolean) {
+        const { hooks, state } = fixture('movement', 'no_movement_action');
+        state.id = 'reused-scenario';
+        const engine = {};
+        async function step() {
+          // The client builds a new hooks bag on each turn. The mock deliberately
+          // leaves the position unchanged to exercise the existing no-op limit.
+          const turnHooks = rebuildHooks ? { ...hooks, stallOwner: engine } : hooks;
+          const turn = maybeRunAITurnSandbox(turnHooks, createMockRng());
+          await jest.advanceTimersByTimeAsync(0);
+          await turn;
+        }
+        return { hooks, step };
+      }
+
+      it.each([true, false])(
+        'keeps the stop local to one engine (fresh hooks: %s)',
+        async (fresh) => {
+          const first = mockEngine(fresh);
+          const other = mockEngine(fresh);
+          for (let n = 0; n < 10; n++) await first.step();
+          await first.step();
+          expect(first.hooks.applyCanonicalMove).toHaveBeenCalledTimes(10);
+          await other.step();
+          expect(other.hooks.applyCanonicalMove).toHaveBeenCalledTimes(1);
+          await first.step();
+          expect(first.hooks.applyCanonicalMove).toHaveBeenCalledTimes(10);
+
+          resetSandboxAIStallCounters();
+          await first.step();
+          expect(first.hooks.applyCanonicalMove).toHaveBeenCalledTimes(11);
+          expect(globalThis.fetch).not.toHaveBeenCalled();
+        }
+      );
+    });
+
     it('preserves genuine network warnings across a mandatory step before the next poll', async () => {
       const { run, state } = fixture('movement', 'no_movement_action');
       const { result } = renderHook(useSandboxAIServiceStatus);
@@ -901,7 +938,7 @@ describe('sandboxAI', () => {
         );
       });
 
-      it('does nothing when no decision candidates available', async () => {
+      it('records the required no_line_action when no decisions are available', async () => {
         const gameState = createTestGameState({
           currentPlayer: 1,
           currentPhase: 'line_processing',
@@ -917,7 +954,11 @@ describe('sandboxAI', () => {
 
         await maybeRunAITurnSandbox(hooks, rng);
 
-        expect(hooks.applyCanonicalMove).not.toHaveBeenCalled();
+        // RR-CANON-R075 still requires a record for an empty line phase.
+        expect(hooks.applyCanonicalMove).toHaveBeenCalledTimes(1);
+        expect(hooks.applyCanonicalMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'no_line_action', player: 1, moveNumber: 1 })
+        );
       });
     });
 

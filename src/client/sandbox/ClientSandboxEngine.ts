@@ -1411,6 +1411,7 @@ export class ClientSandboxEngine {
     const effectiveRng = rng ?? (() => this.rng.next());
 
     const hooks: SandboxAIHooks = {
+      stallOwner: this,
       opponents: () => this.opponents,
       getPlayerStacks: (playerNumber: number, board: BoardState) =>
         this.getPlayerStacks(playerNumber, board),
