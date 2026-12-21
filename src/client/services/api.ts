@@ -598,8 +598,11 @@ export interface UserStatsResponse {
 }
 
 export const userApi = {
-  async getLeaderboard(params?: LeaderboardParams): Promise<LeaderboardResponse> {
-    const response = await api.get('/users/leaderboard', { params });
+  async getLeaderboard(
+    params?: LeaderboardParams,
+    signal?: AbortSignal
+  ): Promise<LeaderboardResponse> {
+    const response = await api.get('/users/leaderboard', { params, ...(signal && { signal }) });
     return response.data.data as LeaderboardResponse;
   },
 
@@ -612,7 +615,8 @@ export const userApi = {
 
   async searchUsers(
     q: string,
-    limit?: number
+    limit?: number,
+    signal?: AbortSignal
   ): Promise<{
     users: Array<{
       id: string;
@@ -624,7 +628,7 @@ export const userApi = {
   }> {
     const params: Record<string, string | number> = { q };
     if (limit) params.limit = limit;
-    const response = await api.get('/users/search', { params });
+    const response = await api.get('/users/search', { params, ...(signal && { signal }) });
     return response.data.data;
   },
 

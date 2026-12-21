@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { readWithDeadline } from '../utils/replayRead';
 import { type LeaderboardEntry, userApi } from '../services/api';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { LeaderboardSkeleton } from '../components/Skeleton';
@@ -40,21 +41,31 @@ export default function LeaderboardPage() {
   const [searchFailed, setSearchFailed] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchVersion = useRef(0);
+  const searchRequest = useRef<AbortController | null>(null);
 
   const loadVersion = useRef(0);
+  const loadRequest = useRef<AbortController | null>(null);
   const fetchLeaderboard = useCallback(async () => {
     const version = ++loadVersion.current;
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
     setError(null);
     setIsLoading(true);
     try {
-      const response = await userApi.getLeaderboard({ limit: 50 });
+      const response = await readWithDeadline(controller, 'Leaderboard timed out.', (signal) =>
+        userApi.getLeaderboard({ limit: 50 }, signal)
+      );
       if (version === loadVersion.current) setUsers(leaderboardUsersFromResponse(response));
     } catch (err) {
       if (version !== loadVersion.current) return;
       console.error('Failed to fetch leaderboard:', err);
       setError('Failed to load leaderboard data');
     } finally {
-      if (version === loadVersion.current) setIsLoading(false);
+      if (version === loadVersion.current) {
+        loadRequest.current = null;
+        setIsLoading(false);
+      }
     }
   }, []);
 
@@ -62,12 +73,15 @@ export default function LeaderboardPage() {
     void fetchLeaderboard();
     return () => {
       loadVersion.current++;
+      loadRequest.current?.abort();
     };
   }, [fetchLeaderboard]);
 
   const handleSearch = useCallback((query: string) => {
     // An earlier search may already be in flight when the query changes.
     const version = ++searchVersion.current;
+    searchRequest.current?.abort();
+    searchRequest.current = null;
     setSearchQuery(query);
     setSearchResults(null);
     setSearchFailed(false);
@@ -83,14 +97,21 @@ export default function LeaderboardPage() {
 
     setIsSearching(true);
     searchTimerRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      searchRequest.current = controller;
       try {
-        const result = await userApi.searchUsers(query, 10);
+        const result = await readWithDeadline(controller, 'Player search timed out.', (signal) =>
+          userApi.searchUsers(query, 10, signal)
+        );
         if (version === searchVersion.current) setSearchResults(result.users);
       } catch {
         // Leaderboard stays visible; the status line says the search failed
         if (version === searchVersion.current) setSearchFailed(true);
       } finally {
-        if (version === searchVersion.current) setIsSearching(false);
+        if (version === searchVersion.current) {
+          searchRequest.current = null;
+          setIsSearching(false);
+        }
       }
     }, 300);
   }, []);
@@ -99,6 +120,7 @@ export default function LeaderboardPage() {
   useEffect(() => {
     return () => {
       searchVersion.current++;
+      searchRequest.current?.abort();
       if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     };
   }, []);

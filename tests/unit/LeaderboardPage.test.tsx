@@ -207,6 +207,60 @@ describe('LeaderboardPage', () => {
       };
     };
 
+    it('offers retry after a stalled load and ignores its late result', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+      try {
+        const old = pendingLoad();
+        render(
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(document.querySelector('.animate-pulse')).toBeInTheDocument();
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(screen.getByText('Failed to load leaderboard data')).toBeInTheDocument();
+        expect(mockGetLeaderboard.mock.calls[0][1].aborted).toBe(true);
+        mockGetLeaderboard.mockResolvedValueOnce({ users: mockUsers.slice(1) });
+        await act(async () => {
+          fireEvent.click(retry());
+        });
+        expect(mockGetLeaderboard.mock.calls[1][1].aborted).toBe(false);
+        await act(async () => {
+          old.success();
+        });
+        expect(screen.getByText('SecondBest')).toBeInTheDocument();
+        expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('aborts only retired loads on StrictMode cleanup and unmount', async () => {
+      pendingLoad();
+      pendingLoad();
+      const view = render(
+        <React.StrictMode>
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        </React.StrictMode>
+      );
+      expect(mockGetLeaderboard.mock.calls.map(([, signal]) => signal?.aborted)).toEqual([
+        true,
+        false,
+      ]);
+      await act(async () => {
+        view.unmount();
+      });
+      expect(mockGetLeaderboard.mock.calls[1][1].aborted).toBe(true);
+      expect(console.error).not.toHaveBeenCalledWith(
+        'Failed to fetch leaderboard:',
+        expect.anything()
+      );
+    });
+
     const overlappingLoads = () => {
       const discarded = pendingLoad();
       const current = pendingLoad();
@@ -331,7 +385,7 @@ describe('LeaderboardPage', () => {
     );
 
     await waitFor(() => {
-      expect(mockGetLeaderboard).toHaveBeenCalledWith({ limit: 50 });
+      expect(mockGetLeaderboard).toHaveBeenCalledWith({ limit: 50 }, expect.any(AbortSignal));
     });
   });
 
@@ -434,6 +488,54 @@ describe('LeaderboardPage', () => {
         });
       };
 
+      it('bounds the actual search after the debounce and lets the viewer search again', async () => {
+        mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+        const input = await renderAndType('first');
+        await advanceSearch();
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument();
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(screen.getByRole('alert')).toHaveTextContent('Search failed. Please try again.');
+        expect(mockSearchUsers.mock.calls[0][2].aborted).toBe(true);
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+        mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+        fireEvent.change(input, { target: { value: 'second' } });
+        await advanceSearch();
+        expect(screen.getByText('1 player found')).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      it.each(['second', 'a', ''])(
+        'cancels an active search immediately on change to "%s"',
+        async (value) => {
+          mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+          const input = await renderAndType('first');
+          await advanceSearch();
+          const signal = mockSearchUsers.mock.calls[0][2];
+          expect(signal?.aborted).toBe(false);
+          await act(async () => {
+            fireEvent.change(input, { target: { value } });
+          });
+          expect(signal.aborted).toBe(true);
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        }
+      );
+
+      it('cancels the current search when leaving the page', async () => {
+        mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+        mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+        const view = render(
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        const input = await screen.findByPlaceholderText('Search players...');
+        fireEvent.change(input, { target: { value: 'first' } });
+        await advanceSearch();
+        view.unmount();
+        expect(mockSearchUsers.mock.calls[0][2]?.aborted).toBe(true);
+      });
+
       const startSearch = async () => {
         let resolve!: (result: { users: typeof mockUsers }) => void;
         let reject!: (reason: Error) => void;
@@ -444,7 +546,7 @@ describe('LeaderboardPage', () => {
         mockSearchUsers.mockReturnValueOnce(pending);
         const input = await renderAndType('first');
         await advanceSearch();
-        expect(mockSearchUsers).toHaveBeenCalledWith('first', 10);
+        expect(mockSearchUsers).toHaveBeenCalledWith('first', 10, expect.any(AbortSignal));
         return {
           change: (value: string) => fireEvent.change(input, { target: { value } }),
           succeed: () => resolve({ users: [{ ...mockUsers[0], username: 'OldMatch' }] }),
