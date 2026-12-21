@@ -41,22 +41,29 @@ export default function LeaderboardPage() {
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchVersion = useRef(0);
 
-  useEffect(() => {
-    fetchLeaderboard();
-  }, []);
-
-  const fetchLeaderboard = async () => {
+  const loadVersion = useRef(0);
+  const fetchLeaderboard = useCallback(async () => {
+    const version = ++loadVersion.current;
+    setError(null);
+    setIsLoading(true);
     try {
-      setIsLoading(true);
       const response = await userApi.getLeaderboard({ limit: 50 });
-      setUsers(leaderboardUsersFromResponse(response));
+      if (version === loadVersion.current) setUsers(leaderboardUsersFromResponse(response));
     } catch (err) {
+      if (version !== loadVersion.current) return;
       console.error('Failed to fetch leaderboard:', err);
       setError('Failed to load leaderboard data');
     } finally {
-      setIsLoading(false);
+      if (version === loadVersion.current) setIsLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void fetchLeaderboard();
+    return () => {
+      loadVersion.current++;
+    };
+  }, [fetchLeaderboard]);
 
   const handleSearch = useCallback((query: string) => {
     // An earlier search may already be in flight when the query changes.

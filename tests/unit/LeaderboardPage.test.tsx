@@ -153,6 +153,118 @@ describe('LeaderboardPage', () => {
     consoleSpy.mockRestore();
   });
 
+  describe('leaderboard load recovery', () => {
+    beforeEach(() => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    const retry = () => screen.getByRole('button', { name: 'Try Again' });
+    const expectLoaded = () => {
+      expect(screen.queryByText('Failed to load leaderboard data')).not.toBeInTheDocument();
+      expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+    };
+
+    it.each([1, 2])(
+      'shows the rankings after %i failed attempts and a successful retry',
+      async (attempts) => {
+        for (let i = 0; i < attempts; i++) {
+          mockGetLeaderboard.mockRejectedValueOnce(new Error('unavailable'));
+        }
+        mockGetLeaderboard.mockResolvedValueOnce({ users: mockUsers });
+        await act(async () => {
+          render(
+            <MemoryRouter>
+              <LeaderboardPage />
+            </MemoryRouter>
+          );
+        });
+        for (let i = 0; i < attempts; i++) {
+          expect(screen.getByText('Failed to load leaderboard data')).toBeInTheDocument();
+          await act(async () => {
+            fireEvent.click(retry());
+          });
+        }
+        expect(mockGetLeaderboard).toHaveBeenCalledTimes(attempts + 1);
+        expectLoaded();
+      }
+    );
+
+    const pendingLoad = () => {
+      let resolve!: (result: { users: typeof mockUsers }) => void;
+      let reject!: (reason: Error) => void;
+      mockGetLeaderboard.mockReturnValueOnce(
+        new Promise<{ users: typeof mockUsers }>((ok, fail) => {
+          resolve = ok;
+          reject = fail;
+        })
+      );
+      return {
+        success: () => resolve({ users: mockUsers }),
+        failure: () => reject(new Error('server unavailable')),
+      };
+    };
+
+    const overlappingLoads = () => {
+      const discarded = pendingLoad();
+      const current = pendingLoad();
+      render(
+        <React.StrictMode>
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        </React.StrictMode>
+      );
+      expect(mockGetLeaderboard).toHaveBeenCalledTimes(2);
+      return { discarded, current };
+    };
+
+    it.each(['success', 'failure'] as const)(
+      'keeps loading when the discarded request finishes first (%s)',
+      async (outcome) => {
+        const { discarded, current } = overlappingLoads();
+        await act(async () => {
+          discarded[outcome]();
+        });
+        expect(document.querySelector('.animate-pulse')).toBeInTheDocument();
+        await act(async () => {
+          current.success();
+        });
+        expectLoaded();
+      }
+    );
+
+    it('ignores a discarded failure after the current load succeeds', async () => {
+      const { discarded, current } = overlappingLoads();
+      await act(async () => {
+        current.success();
+      });
+      expectLoaded();
+      await act(async () => {
+        discarded.failure();
+      });
+      expectLoaded();
+      expect(console.error).not.toHaveBeenCalledWith(
+        'Failed to fetch leaderboard:',
+        expect.anything()
+      );
+    });
+
+    it('keeps retry available when an old success follows the current failure', async () => {
+      const { discarded, current } = overlappingLoads();
+      await act(async () => {
+        current.failure();
+      });
+      await act(async () => {
+        discarded.success();
+      });
+      expect(retry()).toBeInTheDocument();
+      expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
+    });
+  });
+
   it('renders page header with title', async () => {
     mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
 
