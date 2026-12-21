@@ -93,6 +93,92 @@ describe('GameHistoryPage', () => {
     );
   }
 
+  describe('recoverable history downloads', () => {
+    it('exports valid rows with blank dates for unavailable timestamps', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([
+          makeGame('ok'),
+          makeGame('bad', { createdAt: 'not-a-date' }),
+          makeGame('empty', { createdAt: '' }),
+          makeGame('none', { createdAt: null }),
+        ])
+      );
+      renderPage();
+      await screen.findByText('JSON');
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json).map((row: { date: string }) => row.date)).toEqual([
+        '2026-01-01T00:00:00.000Z',
+        '',
+        '',
+        '',
+      ]);
+      expect(
+        csv
+          .split('\n')
+          .slice(1)
+          .map((row) => row.split(',')[0])
+      ).toEqual(['"2026-01-01T00:00:00.000Z"', '""', '""', '""']);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('does not show invalid or epoch dates for missing timestamps', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([makeGame('bad', { createdAt: 'not-a-date' }), makeGame('none', { createdAt: null })])
+      );
+      renderPage();
+      await screen.findByText('CSV');
+      expect(screen.getAllByText('Date unavailable')).toHaveLength(2);
+    });
+
+    it.each([
+      ['CSV', 'url'],
+      ['JSON', 'url'],
+      ['CSV', 'click'],
+      ['JSON', 'click'],
+    ])('cleans up and retries %s after a failed %s', async (format, failure) => {
+      getUserGames.mockResolvedValueOnce(reply([makeGame('ok')]));
+      renderPage();
+      const button = await screen.findByRole('button', { name: format });
+      const { createObjectURL, revokeObjectURL } = URL;
+      const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      const create = jest.fn().mockReturnValue('blob:retry');
+      const blocked = () => {
+        throw new Error('blocked');
+      };
+      if (failure === 'url') create.mockImplementationOnce(blocked);
+      else {
+        create.mockReturnValueOnce('blob:blocked');
+        click.mockImplementationOnce(blocked);
+      }
+      URL.createObjectURL = create;
+      URL.revokeObjectURL = jest.fn();
+      const expected = failure === 'click' ? 1 : 0;
+      try {
+        fireEvent.click(button);
+        expect(document.querySelector('a[download]')).toBeNull();
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(expected);
+        if (expected) expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:blocked');
+        expect(screen.getByRole('alert')).toHaveTextContent(format);
+        expect(screen.getByText('JSON')).toBeEnabled();
+        expect(screen.getByText('CSV')).toBeEnabled();
+        fireEvent.click(button);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(document.querySelector('a[download]')).toBeNull();
+        expect(click).toHaveBeenCalledTimes(expected + 1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(expected + 1);
+        expect(URL.revokeObjectURL).toHaveBeenLastCalledWith('blob:retry');
+        expect(getUserGames).toHaveBeenCalledTimes(1);
+      } finally {
+        document.querySelectorAll('a[download]').forEach((link) => link.remove());
+        click.mockRestore();
+        if (createObjectURL) URL.createObjectURL = createObjectURL;
+        else Reflect.deleteProperty(URL, 'createObjectURL');
+        if (revokeObjectURL) URL.revokeObjectURL = revokeObjectURL;
+        else Reflect.deleteProperty(URL, 'revokeObjectURL');
+      }
+    });
+  });
+
   describe('filtered history pagination', () => {
     const mixed = [
       makeGame('square'),

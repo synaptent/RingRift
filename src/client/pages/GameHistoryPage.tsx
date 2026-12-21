@@ -9,19 +9,28 @@ import type { BoardType, GameResult } from '../../shared/types/game';
 
 function downloadFile(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(blob);
+  try {
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
+function creationDate(value: GameSummary['createdAt']) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
 }
 
 function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json') {
   const rows = games.map((g) => ({
-    date: new Date(g.createdAt).toISOString(),
+    date: creationDate(g.createdAt)?.toISOString() ?? '',
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
     players: g.playerCount ?? g.maxPlayers,
     result: g.winnerId === userId ? 'Win' : !g.winnerId && g.winnerSeat == null ? 'Draw' : 'Loss',
@@ -45,6 +54,45 @@ function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json
     ].join('\n');
     downloadFile(csv, 'ringrift-games.csv', 'text/csv');
   }
+}
+
+function HistoryDownloads({ games, userId }: { games: GameSummary[]; userId: string }) {
+  const [error, setError] = useState<string | null>(null);
+
+  function onDownload(format: 'csv' | 'json') {
+    try {
+      exportGames(games, userId, format);
+      setError(null);
+    } catch {
+      setError(`Could not start the ${format.toUpperCase()} download. Try again.`);
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => onDownload('csv')}
+          className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
+        >
+          CSV
+        </button>
+        <button
+          type="button"
+          onClick={() => onDownload('json')}
+          className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
+        >
+          JSON
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 const PAGE_SIZE = 20;
@@ -147,22 +195,7 @@ function AccountHistory({ userId }: { userId: string }) {
         <h1 className="text-2xl font-bold text-white">Game History</h1>
         <div className="flex items-center gap-3">
           {!error && filtered.length > 0 && (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => exportGames(filtered, userId, 'csv')}
-                className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
-              >
-                CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => exportGames(filtered, userId, 'json')}
-                className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
-              >
-                JSON
-              </button>
-            </div>
+            <HistoryDownloads key={boardFilter + resultFilter} games={filtered} userId={userId} />
           )}
           <Link
             to="/profile"
@@ -267,7 +300,9 @@ function AccountHistory({ userId }: { userId: string }) {
                       )}
                     </div>
                     <div className="flex items-center gap-3 text-xs text-slate-500">
-                      <span>{new Date(game.createdAt).toLocaleDateString()}</span>
+                      <span>
+                        {creationDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
+                      </span>
                       <span>{game.moveCount} moves</span>
                       {game.isRated && <span className="text-amber-500/70 font-medium">Rated</span>}
                     </div>
