@@ -577,11 +577,26 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
     // Player 1 controls no stacks, has one ring in hand, one marker and one ring
     // buried under player 2's stack at (0,0). Every other cell is collapsed, so
     // there is no empty cell. With the marker at (1,1) the only recovery slide
-    // is a stack-strike onto (0,0); with the marker at (3,3) there is no slide.
+    // is a stack-strike onto (0,0); with the marker at (3,3) there is no slide;
+    // with no marker player 1 is not recovery-eligible at all.
     // Counts obey R020: 1 buried + 1 in hand + 16 eliminated = 18 (square8).
+    // The only slide is a stack-strike, so pin the (default-on) v1 flag.
+    const STACK_STRIKE_FLAG = 'RINGRIFT_RECOVERY_STACK_STRIKE_V1';
+    const prevStackStrike = process.env[STACK_STRIKE_FLAG];
+    beforeAll(() => {
+      process.env[STACK_STRIKE_FLAG] = '1';
+    });
+    afterAll(() => {
+      if (prevStackStrike === undefined) {
+        delete process.env[STACK_STRIKE_FLAG];
+      } else {
+        process.env[STACK_STRIKE_FLAG] = prevStackStrike;
+      }
+    });
+
     function buildRecoveryOnlyState(opts: {
       phase: GamePhase;
-      markerAt: [number, number];
+      markerAt: [number, number] | null;
     }): GameState {
       const board = createTestBoard('square8');
       board.stacks.set('0,0', {
@@ -591,19 +606,23 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
         capHeight: 1,
         controllingPlayer: 2,
       });
-      const markerKey = `${opts.markerAt[0]},${opts.markerAt[1]}`;
-      addMarker(board, pos(opts.markerAt[0], opts.markerAt[1]), 1);
-      // Collapsed cells alternate owners (31 each), so neither player has
-      // reached the 33-cell territory threshold and the game is still live.
+      const markerKey = opts.markerAt ? `${opts.markerAt[0]},${opts.markerAt[1]}` : null;
+      if (opts.markerAt) addMarker(board, pos(opts.markerAt[0], opts.markerAt[1]), 1);
+      // Collapsed cells alternate owners (31 or 32 each), so neither player
+      // has reached the 33-cell territory threshold and the game is still live.
       let collapsed = 0;
+      const owned: Record<number, number> = { 1: 0, 2: 0 };
       for (let x = 0; x < 8; x++) {
         for (let y = 0; y < 8; y++) {
           const key = `${x},${y}`;
           if (key === '0,0' || key === markerKey) continue;
-          addCollapsedSpace(board, pos(x, y), collapsed % 2 === 0 ? 1 : 2);
+          const owner = collapsed % 2 === 0 ? 1 : 2;
+          addCollapsedSpace(board, pos(x, y), owner);
+          owned[owner]++;
           collapsed++;
         }
       }
+      board.eliminatedRings = { 1: 16, 2: 17 };
       const state = createTestGameState({
         board,
         currentPlayer: 1,
@@ -613,9 +632,10 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
         // player 1's 16 eliminated rings an elimination win).
         victoryThreshold: 18,
         territoryVictoryThreshold: 33,
+        totalRingsEliminated: 33,
         players: [
-          createTestPlayer(1, { ringsInHand: 1, eliminatedRings: 16 }),
-          createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 17 }),
+          createTestPlayer(1, { ringsInHand: 1, eliminatedRings: 16, territorySpaces: owned[1] }),
+          createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 17, territorySpaces: owned[2] }),
         ],
       });
 
@@ -650,10 +670,19 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
       expect(isANMState(state)).toBe(true);
     });
 
-    it('movement with no slide possible is ANM (positive control)', () => {
+    it('movement with an isolated marker offers no recovery slide', () => {
       const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: [3, 3] });
 
+      // Only skip_recovery remains here. Whether that alone counts as a legal
+      // action (R200 lists it) is an open rules question, so ANM is not asserted.
       expect(getValidMoves(state).some((m) => m.type === 'recovery_slide')).toBe(false);
+    });
+
+    it('movement for a player who is not recovery-eligible is ANM (positive control)', () => {
+      const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: null });
+
+      expect(getValidMoves(state).some((m) => m.type.includes('recovery'))).toBe(false);
+      expect(hasGlobalPlacementAction(state, 1)).toBe(false);
       expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(false);
       expect(isANMState(state)).toBe(true);
     });
