@@ -64,6 +64,48 @@ const DEFAULT_PREFERENCES: AccessibilityPreferences = {
   largeText: false,
 };
 
+// Keep valid settings even when an older or damaged record has a bad field.
+// A storage access failure must reach the caller so it can skip the write.
+function readPreferences() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw === null) return { value: DEFAULT_PREFERENCES, repair: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { value: DEFAULT_PREFERENCES, repair: true };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    return { value: DEFAULT_PREFERENCES, repair: true };
+
+  const stored = parsed as Partial<AccessibilityPreferences>;
+  const value = { ...DEFAULT_PREFERENCES };
+  let repair = false;
+  for (const key of ['largeText', 'highContrastMode', 'reducedMotion'] as const) {
+    const toggle = stored[key];
+    if (typeof toggle === 'boolean') value[key] = toggle;
+    else if (toggle !== undefined) repair = true;
+  }
+  const mode = stored.colorVisionMode;
+  if (
+    typeof mode === 'string' &&
+    Object.prototype.hasOwnProperty.call(PLAYER_COLOR_PALETTES, mode)
+  ) {
+    value.colorVisionMode = mode;
+  } else if (mode !== undefined) repair = true;
+  return { value, repair };
+}
+
+function saveChanges(changes: Partial<AccessibilityPreferences>) {
+  try {
+    // Merge just this edit into the latest record, including changes from other tabs.
+    const { value } = readPreferences();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...value, ...changes }));
+  } catch {
+    // Controls still work locally when storage is unavailable.
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Context
 // ---------------------------------------------------------------------------
@@ -97,15 +139,10 @@ export function AccessibilityProvider({
   const [preferences, setPreferences] = useState<AccessibilityPreferences>(() => {
     if (typeof window === 'undefined') return DEFAULT_PREFERENCES;
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored) as Partial<AccessibilityPreferences>;
-        return { ...DEFAULT_PREFERENCES, ...parsed };
-      }
+      return readPreferences().value;
     } catch {
-      // Ignore parse errors
+      return DEFAULT_PREFERENCES;
     }
-    return DEFAULT_PREFERENCES;
   });
 
   // Track system preference for reduced motion
@@ -130,15 +167,15 @@ export function AccessibilityProvider({
     return () => mediaQuery.removeListener(handler);
   }, []);
 
-  // Persist preferences to localStorage
+  // Re-read before repairing. Another tab may have saved since render.
   useEffect(() => {
-    if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+      const { value, repair } = readPreferences();
+      if (repair) localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
     } catch {
-      // Ignore storage errors
+      // Storage is optional.
     }
-  }, [preferences]);
+  }, []);
 
   // Apply CSS class to document root for global styling
   useEffect(() => {
@@ -163,12 +200,14 @@ export function AccessibilityProvider({
   const setPreference = useCallback(
     <K extends keyof AccessibilityPreferences>(key: K, value: AccessibilityPreferences[K]) => {
       setPreferences((prev) => ({ ...prev, [key]: value }));
+      saveChanges({ [key]: value });
     },
     []
   );
 
   const resetPreferences = useCallback(() => {
     setPreferences(DEFAULT_PREFERENCES);
+    saveChanges(DEFAULT_PREFERENCES);
   }, []);
 
   const effectiveReducedMotion = preferences.reducedMotion || systemPrefersReducedMotion;
