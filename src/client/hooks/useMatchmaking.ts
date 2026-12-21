@@ -11,7 +11,7 @@
  * - Auto-navigate to game when match is found
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
 import type {
@@ -21,6 +21,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '../../shared/types/websocket';
+import { useAuth } from '../contexts/AuthContext';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
 /**
@@ -62,6 +63,17 @@ export interface MatchmakingActions {
  */
 export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
 
+const IDLE: MatchmakingState = {
+  inQueue: false,
+  estimatedWaitTime: null,
+  queuePosition: null,
+  searchCriteria: null,
+  matchFound: false,
+  matchedGameId: null,
+  error: null,
+  isConnecting: false,
+};
+
 /**
  * Hook for managing matchmaking queue state
  *
@@ -71,16 +83,12 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
   const navigate = useNavigate();
   const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
 
-  const [state, setState] = useState<MatchmakingState>({
-    inQueue: false,
-    estimatedWaitTime: null,
-    queuePosition: null,
-    searchCriteria: null,
-    matchFound: false,
-    matchedGameId: null,
-    error: null,
-    isConnecting: false,
-  });
+  // Refreshing a token keeps the search. Returning to an earlier account
+  // starts a new session, even if the same socket instance is reused.
+  const userId = useAuth().user?.id;
+  const owner = useMemo(() => Symbol(userId), [userId]);
+  const activeOwner = useRef<symbol | null>(null);
+  const [{ owner: stateOwner, ...state }, setState] = useState({ ...IDLE, owner });
 
   // A socket owns one search. Keep it across status updates and invalidate
   // callbacks before disconnect, including during an unfinished handshake.
@@ -91,11 +99,18 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
     if (leave && socket.connected) socket.emit('matchmaking:leave');
     socket.disconnect();
   }, []);
-  useEffect(() => () => closeSearch(true), [closeSearch]);
+  useLayoutEffect(() => {
+    activeOwner.current = owner;
+    setState((previous) => (previous.owner === owner ? previous : { ...IDLE, owner }));
+    return () => {
+      activeOwner.current = null;
+      closeSearch(true);
+    };
+  }, [owner, closeSearch]);
 
   const joinQueue = useCallback(
     (preferences: MatchmakingPreferences) => {
-      if (socketRef.current) return;
+      if (!userId || activeOwner.current !== owner || socketRef.current) return;
       setState((prev) => ({
         ...prev,
         isConnecting: true,
@@ -113,7 +128,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         reconnection: false,
       }) as Socket<ServerToClientEvents, ClientToServerEvents>;
       socketRef.current = socket;
-      const active = () => socketRef.current === socket;
+      const active = () => activeOwner.current === owner && socketRef.current === socket;
       const ended = (error: string | null) => {
         if (!active()) return;
         closeSearch(false);
@@ -167,10 +182,11 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
       });
       socket.emit('matchmaking:join', { preferences });
     },
-    [autoNavigate, navigate, closeSearch]
+    [autoNavigate, navigate, closeSearch, userId, owner]
   );
 
   const leaveQueue = useCallback(() => {
+    if (activeOwner.current !== owner) return;
     closeSearch(true);
     setState((prev) => ({
       ...prev,
@@ -180,14 +196,15 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
       queuePosition: null,
       searchCriteria: null,
     }));
-  }, [closeSearch]);
+  }, [closeSearch, owner]);
 
   const clearError = useCallback(() => {
+    if (activeOwner.current !== owner) return;
     setState((prev) => ({ ...prev, error: null }));
-  }, []);
+  }, [owner]);
 
   return {
-    ...state,
+    ...(stateOwner === owner ? state : IDLE),
     joinQueue,
     leaveQueue,
     clearError,

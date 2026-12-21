@@ -11,6 +11,11 @@ import { renderHook, act } from '@testing-library/react';
 import { useMatchmaking } from '@/client/hooks/useMatchmaking';
 import type { MatchmakingPreferences } from '@/shared/types/websocket';
 
+let mockViewer: string | null;
+jest.mock('@/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: mockViewer ? { id: mockViewer } : null }),
+}));
+
 // Mock react-router-dom
 const mockNavigate = jest.fn();
 jest.mock('react-router-dom', () => ({
@@ -44,6 +49,7 @@ jest.mock('@/shared/utils/envFlags', () => ({
 describe('useMatchmaking', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockViewer = 'first';
     mockSocket.connected = true;
     Object.keys(eventHandlers).forEach((key) => delete eventHandlers[key]);
     localStorage.clear();
@@ -159,6 +165,97 @@ describe('useMatchmaking', () => {
       });
 
       expect(result.current.error).toBeNull();
+    });
+  });
+
+  describe('viewer changes', () => {
+    it.each(['second', null])('retires an active search before showing it to %s', (viewer) => {
+      localStorage.setItem('token', 'first-session');
+      const renders: Array<boolean> = [];
+      const { result, rerender } = renderHook(() => {
+        const queue = useMatchmaking();
+        renders.push(queue.inQueue);
+        return queue;
+      });
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() =>
+        eventHandlers['matchmaking-status']({
+          inQueue: true,
+          queuePosition: 4,
+          estimatedWaitTime: 100,
+          searchCriteria: createPreferences(),
+        })
+      );
+      expect(result.current.inQueue).toBe(true);
+      renders.length = 0;
+      mockViewer = viewer;
+      if (viewer) localStorage.setItem('token', 'other-session');
+      else localStorage.removeItem('token');
+      rerender();
+      act(() => {
+        eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 1 });
+        eventHandlers['match-found']({ gameId: 'old' });
+      });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(renders).not.toContain(true);
+      expect(result.current).toMatchObject({
+        matchFound: false,
+        matchedGameId: null,
+        inQueue: false,
+        isConnecting: false,
+        queuePosition: null,
+        estimatedWaitTime: null,
+        searchCriteria: null,
+        error: null,
+      });
+      expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:leave');
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('prevents old actions and handshake callbacks from controlling a new session for the same account', () => {
+      mockSocket.connected = false;
+      const { result, rerender } = renderHook(() => useMatchmaking());
+      const old = result.current;
+      act(() => old.joinQueue(createPreferences()));
+      const late = { ...eventHandlers };
+      mockViewer = 'second';
+      rerender();
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockSocket.emit).not.toHaveBeenCalledWith('matchmaking:leave');
+      mockViewer = 'first';
+      rerender();
+      act(() => old.joinQueue(createPreferences()));
+      expect(result.current.isConnecting).toBe(false);
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() => {
+        old.leaveQueue();
+        late['match-found']({ gameId: 'stale' });
+        late.connect_error(new Error('stale'));
+      });
+      expect(result.current.isConnecting).toBe(true);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      act(() => eventHandlers.connect_error(new Error('new')));
+      act(() => old.clearError());
+      expect(result.current.error).toContain('new');
+    });
+
+    it('keeps a refreshed viewer, clears a finished match on switch and ignores callbacks after unmount', () => {
+      localStorage.setItem('token', 'initial');
+      const { result, rerender, unmount } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      localStorage.setItem('token', 'refreshed');
+      rerender();
+      expect(mockSocket.disconnect).not.toHaveBeenCalled();
+      act(() => eventHandlers['match-found']({ gameId: 'current' }));
+      expect(mockNavigate).toHaveBeenCalledWith('/game/current');
+      mockViewer = 'second';
+      rerender();
+      expect(result.current.matchFound).toBe(false);
+      expect(result.current.matchedGameId).toBeNull();
+      const stale = result.current;
+      unmount();
+      act(() => stale.joinQueue(createPreferences()));
+      expect(jest.requireMock('socket.io-client').io).toHaveBeenCalledTimes(1);
     });
   });
 
