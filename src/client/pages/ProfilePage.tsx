@@ -176,6 +176,11 @@ function AccountProfile({ userId }: { userId: string }) {
   }
 
   const totalAchievements = ACHIEVEMENT_DEFS.length;
+  const partialHistory = hasKnownTotal || pagination?.hasMore;
+  const remaining = ACHIEVEMENT_DEFS.filter((def) => !achievements.some((a) => a.id === def.id));
+  const unconfirmed = partialHistory ? remaining.filter((def) => def.requiresGameHistory) : [];
+  const locked = remaining.filter((def) => !unconfirmed.includes(def));
+  const progressKnown = !gamesLoadFailed && unconfirmed.length === 0;
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
@@ -294,7 +299,7 @@ function AccountProfile({ userId }: { userId: string }) {
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
             <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
-            {(hasKnownTotal || pagination?.hasMore) && (
+            {partialHistory && (
               <p className="text-sm text-slate-400 mb-4">
                 {hasKnownTotal
                   ? `Based on your most recent ${allGames.length} of ${pagination.total} completed games.`
@@ -334,7 +339,7 @@ function AccountProfile({ userId }: { userId: string }) {
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-bold text-white">Achievements</h2>
-            {!gamesLoadFailed && (
+            {progressKnown && (
               <span className="text-sm text-slate-400">
                 {achievements.length}/{totalAchievements}
               </span>
@@ -342,7 +347,7 @@ function AccountProfile({ userId }: { userId: string }) {
           </div>
 
           {/* Progress bar */}
-          {!gamesLoadFailed && (
+          {progressKnown && (
             <div className="w-full bg-slate-900 rounded-full h-2 mb-5">
               <div
                 className="bg-emerald-500 h-2 rounded-full transition-all duration-500"
@@ -357,8 +362,14 @@ function AccountProfile({ userId }: { userId: string }) {
             </p>
           )}
 
+          {unconfirmed.length > 0 && (
+            <p className="text-sm text-slate-400 mb-3">
+              Older games may confirm {unconfirmed.map((def) => def.name).join(' and ')}.
+            </p>
+          )}
+
           {achievements.length === 0 ? (
-            gamesLoadFailed ? null : (
+            progressKnown && (
               <p className="text-slate-500 text-sm text-center py-4">
                 Play games to unlock achievements!
               </p>
@@ -385,28 +396,24 @@ function AccountProfile({ userId }: { userId: string }) {
           )}
 
           {/* Locked achievements preview */}
-          {!gamesLoadFailed && achievements.length < totalAchievements && (
+          {!gamesLoadFailed && locked.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-700">
               <p className="text-xs text-slate-500 mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
-                {ACHIEVEMENT_DEFS.filter((def) => !achievements.some((a) => a.id === def.id))
-                  .slice(0, 6)
-                  .map((def) => (
-                    <div
-                      key={def.id}
-                      className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30 opacity-50"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-base grayscale">{def.icon}</span>
-                        <span className="text-xs text-slate-500">{def.name}</span>
-                      </div>
+                {locked.slice(0, 6).map((def) => (
+                  <div
+                    key={def.id}
+                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30 opacity-50"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base grayscale">{def.icon}</span>
+                      <span className="text-xs text-slate-500">{def.name}</span>
                     </div>
-                  ))}
-                {totalAchievements - achievements.length > 6 && (
+                  </div>
+                ))}
+                {locked.length > 6 && (
                   <div className="px-3 py-2 flex items-center">
-                    <span className="text-xs text-slate-600">
-                      +{totalAchievements - achievements.length - 6} more
-                    </span>
+                    <span className="text-xs text-slate-600">+{locked.length - 6} more</span>
                   </div>
                 )}
               </div>

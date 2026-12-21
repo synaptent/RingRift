@@ -289,6 +289,68 @@ describe('ProfilePage games request outcomes', () => {
     expect(screen.queryByText('Could not load games')).not.toBeInTheDocument();
   });
 
+  describe('achievement coverage', () => {
+    it.each([{ total: 101, hasMore: false }, { hasMore: true }])(
+      'does not lock unknown history achievements on partial data %j',
+      async (pagination) => {
+        (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+          games: [createMockGame()],
+          pagination,
+        });
+        renderPage();
+
+        const locked = (await screen.findByText('Locked')).parentElement;
+        expect(locked).toHaveTextContent('Veteran');
+        expect(locked).not.toHaveTextContent(/Board Explorer|Crowd Pleaser/);
+        expect(
+          screen.getByText('Older games may confirm Board Explorer and Crowd Pleaser.')
+        ).toBeInTheDocument();
+        expect(screen.getByRole('img', { name: 'First Victory' })).toBeInTheDocument();
+        expect(screen.queryByText(/^\d+\/\d+$/)).not.toBeInTheDocument();
+        expect(document.querySelector('.bg-emerald-500.h-2')).toBeNull();
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('keeps achievements proven by the recent page', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame({ maxPlayers: 4 })],
+        pagination: { total: 110, hasMore: true },
+      });
+      renderPage();
+      expect(await screen.findByRole('img', { name: 'Crowd Pleaser' })).toBeInTheDocument();
+      expect(screen.getByText('Older games may confirm Board Explorer.')).toBeInTheDocument();
+      expect(screen.queryByText(/^\d+\/\d+$/)).not.toBeInTheDocument();
+    });
+
+    it('shows definitive progress if both game-based achievements are already proven', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: ['square8', 'square19', 'hex8', 'hexagonal'].map((boardType) =>
+          createMockGame({ id: boardType, boardType, maxPlayers: 4 })
+        ),
+        pagination: { total: 110, hasMore: true },
+      });
+      renderPage();
+      expect(await screen.findByRole('img', { name: 'Board Explorer' })).toBeInTheDocument();
+      expect(screen.getByRole('img', { name: 'Crowd Pleaser' })).toBeInTheDocument();
+      expect(screen.getByText(/^\d+\/\d+$/)).toBeInTheDocument();
+      expect(screen.queryByText(/Older games may confirm/)).not.toBeInTheDocument();
+    });
+
+    it('keeps missing achievements locked with a complete response', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame()],
+        pagination: { total: 1, hasMore: false },
+      });
+      renderPage();
+      const locked = (await screen.findByText('Locked')).parentElement;
+      expect(locked).toHaveTextContent('Board Explorer');
+      expect(locked).toHaveTextContent('Crowd Pleaser');
+      expect(screen.getByText(/^\d+\/\d+$/)).toBeInTheDocument();
+      expect(screen.queryByText(/Older games may confirm/)).not.toBeInTheDocument();
+    });
+  });
+
   describe('per-board results', () => {
     it('agrees with recent results and divides wins by all games, including draws', async () => {
       const games = [
