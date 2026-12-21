@@ -1,6 +1,7 @@
 import { WebSocketServer } from '../../src/server/websocket/server';
 import { GameSession } from '../../src/server/game/GameSession';
 import { WebSocketInteractionHandler } from '../../src/server/game/WebSocketInteractionHandler';
+import { markConnected } from '../../src/shared/stateMachines/connection';
 import type { PlayerChoice } from '../../src/shared/types/game';
 import { getAIServiceClient } from '../../src/server/services/AIServiceClient';
 
@@ -299,6 +300,39 @@ describe('WebSocketServer.terminateUserSessions', () => {
     );
   });
 
+  it('disconnects a spectator without cancelling the watched game or a former room', () => {
+    const socket = Object.assign(createMockSocket('s1', 'user-1'), { gameId: 'watching' });
+    mockSockets.set(socket.id, socket);
+    wsServer['userSockets'].set(socket.userId, socket.id);
+    const connections = wsServer['playerConnectionStates'];
+    connections.set('former:user-1', markConnected('former', 'user-1', 1, undefined));
+    connections.set('playing:user-1', markConnected('playing', 'user-1', 1, undefined));
+
+    const room = (playerId: string, spectators: string[]) => ({
+      getGameState: () => ({
+        gameStatus: 'active',
+        players: [{ id: playerId, type: 'human', playerNumber: 1 }],
+        spectators,
+      }),
+      terminate: jest.fn(),
+    });
+    const watching = room('user-2', ['user-1']);
+    const former = room('user-3', []);
+    const playing = room('user-1', []);
+    const rooms = new Map([
+      ['watching', watching],
+      ['former', former],
+      ['playing', playing],
+    ]);
+    mockGetSession.mockImplementation((gameId: string) => rooms.get(gameId));
+
+    expect(wsServer.terminateUserSessions('user-1', 'Account deleted')).toBe(1);
+    expect(socket.disconnect).toHaveBeenCalledWith(true);
+    expect(playing.terminate).toHaveBeenCalledTimes(1);
+    expect(watching.terminate).not.toHaveBeenCalled();
+    expect(former.terminate).not.toHaveBeenCalled();
+  });
+
   it('invokes GameSession.terminate when terminating user sessions (session-level cleanup)', async () => {
     const mockSocket = createMockSocket('socket-1', 'user-1');
     // Simulate the socket currently being in a game room so that
@@ -338,7 +372,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
         currentPlayer: 1,
         currentPhase: 'ring_placement',
         boardType: 'square8',
-        players: [],
+        players: [{ id: 'user-1', playerNumber: 1, type: 'human' }],
         spectators: [],
         moveHistory: [],
       })),
@@ -405,7 +439,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
         currentPlayer: 1,
         currentPhase: 'line_processing',
         boardType: 'square8',
-        players: [],
+        players: [{ id: 'user-1', playerNumber: 1, type: 'human' }],
         spectators: [],
         moveHistory: [],
       })),
@@ -497,6 +531,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
             eliminatedRings: 0,
             territorySpaces: 0,
           },
+          { id: 'user-1', playerNumber: 2, type: 'human' },
         ],
         spectators: [],
         currentPlayer: 1,
@@ -616,6 +651,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
     );
 
     const session: any = {
+      getGameState: () => ({ players: [{ id: 'user-1', playerNumber: 1, type: 'human' }] }),
       terminate: jest.fn(() => {
         // On termination, cancel all pending choices for Player 1 so that any
         // outstanding decision is resolved without emitting new choices.
@@ -720,6 +756,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
     );
 
     const session: any = {
+      getGameState: () => ({ players: [{ id: 'user-1', playerNumber: 1, type: 'human' }] }),
       terminate: jest.fn(() => {
         wsHandler.cancelAllChoicesForPlayer(1);
       }),
@@ -825,6 +862,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
     );
 
     const session: any = {
+      getGameState: () => ({ players: [{ id: 'user-1', playerNumber: 1, type: 'human' }] }),
       terminate: jest.fn(() => {
         wsHandler.cancelAllChoicesForPlayer(1);
       }),
@@ -935,6 +973,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
     );
 
     const session: any = {
+      getGameState: () => ({ players: [{ id: 'user-1', playerNumber: 1, type: 'human' }] }),
       terminate: jest.fn(() => {
         wsHandler.cancelAllChoicesForPlayer(1);
       }),

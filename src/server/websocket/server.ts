@@ -1865,20 +1865,19 @@ export class WebSocketServer {
 
       for (const gameId of gameIds) {
         const session = this.sessionManager.getSession(gameId);
-        // Check if session has terminate method (not part of public interface)
-        const sessionWithTerminate = session as typeof session & {
-          terminate?: (reason: string) => void;
-        };
-        if (sessionWithTerminate && typeof sessionWithTerminate.terminate === 'function') {
-          try {
-            sessionWithTerminate.terminate('session_cleanup');
-          } catch (err) {
-            logger.warn('Failed to terminate GameSession during WebSocket session termination', {
-              userId,
-              gameId,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
+        if (!session) continue;
+        try {
+          // A room or diagnostic entry can also belong to a spectator or former
+          // player. Cancelling a session stops decisions and AI for every seat.
+          const { players } = session.getGameState();
+          if (!players.some((player) => player.id === userId && player.type === 'human')) continue;
+          session.terminate('session_cleanup');
+        } catch (err) {
+          logger.warn('Failed to terminate GameSession during WebSocket session termination', {
+            userId,
+            gameId,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     };
