@@ -4,6 +4,10 @@ import {
   stringToPosition,
   type BoardType,
 } from '../../shared/types/game';
+import {
+  deserializeGameState,
+  type SerializedGameState,
+} from '../../shared/engine/contracts/serialization';
 import { validateSerializedGameState } from '../../shared/engine/contracts/validators';
 import { calculateCapHeight } from '../../shared/engine/core';
 import { isValidPosition } from '../../shared/engine/validators/utils';
@@ -83,5 +87,15 @@ export function scenarioPositionError(
     )
   )
     return 'Invalid move history.';
+  // The schema strips protocol fields. Let the same reader used on load
+  // check the original evidence before the importer saves the position.
+  const snapshot = state as SerializedGameState;
+  if (snapshot.turnEvidence !== undefined || snapshot.rulesOptions !== undefined) {
+    try {
+      deserializeGameState(snapshot);
+    } catch {
+      return 'Cannot load the saved turn evidence. Check the position and rules settings.';
+    }
+  }
   return undefined;
 }

@@ -11,7 +11,12 @@ import {
   MAX_CUSTOM_SCENARIOS,
 } from '../../../src/client/sandbox/scenarioTypes';
 import { createTestGameState } from '../../utils/fixtures';
-import { games } from '../../utils/differentialRecords';
+import { games, toRecord } from '../../utils/differentialRecords';
+import { reconstructStateAtMove } from '../../../src/shared/engine/replayHelpers';
+import {
+  deserializeGameState,
+  serializeGameState,
+} from '../../../src/shared/engine/contracts/serialization';
 import { prepareRecordedPlayback } from '../../../src/client/sandbox/recordedPlayback';
 
 describe('file-only scenario export', () => {
@@ -156,6 +161,48 @@ describe('file-only scenario export', () => {
         expect(localStorage.getItem(key)).toBeNull();
       }
     );
+
+    describe.each(['fixture', 'scenario'])('%s turn evidence', (format) => {
+      const record = games.find((g) => g.players === 2 && g.board === 'square8');
+      if (!record) throw new Error('Missing synthetic recording');
+      const legacy = toRecord(record);
+      const explicit = serializeGameState(
+        reconstructStateAtMove(
+          { ...legacy, rulesOptions: { ...legacy.rulesOptions, turnProtocol: 'explicit-v2' } },
+          1
+        )
+      );
+      const asFile = (state: typeof explicit) =>
+        file(
+          format === 'fixture'
+            ? { kind: 'ringrift_sandbox_fixture_v1', state }
+            : { id: 'turn', name: 'Turn', boardType: 'square8', state }
+        );
+
+      it.each(['missing', 'malformed', 'unversioned'])(
+        'refuses %s evidence before writing to storage',
+        async (problem) => {
+          const state = { ...explicit };
+          if (problem === 'missing') delete state.turnEvidence;
+          if (problem === 'malformed') state.turnEvidence = [[3, 3, 3, 0, -1, -1]];
+          if (problem === 'unversioned') delete state.rulesOptions;
+          expect(() => deserializeGameState(state)).toThrow('Invalid turn evidence');
+          const write = jest.spyOn(Storage.prototype, 'setItem');
+          await expect(importAndSaveScenarioFromFile(asFile(state))).rejects.toThrow(
+            /turn evidence/i
+          );
+          expect(write).not.toHaveBeenCalled();
+        }
+      );
+
+      it('preserves readable explicit and legacy positions', async () => {
+        for (const state of [explicit, serializeGameState(reconstructStateAtMove(legacy, 1))]) {
+          const loaded = await importScenarioFromFile(asFile(state));
+          expect(loaded.state).toEqual(JSON.parse(JSON.stringify(state)));
+          expect(() => deserializeGameState(loaded.state)).not.toThrow();
+        }
+      });
+    });
 
     it('keeps snapshots distinct from an ordinary position and never applies their prefix twice', async () => {
       const start = await importScenarioFromFile(
