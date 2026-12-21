@@ -127,7 +127,31 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
     }
 
     const bundle: CuratedScenarioBundle = await response.json();
-    return bundle.scenarios;
+    if (!Array.isArray(bundle?.scenarios)) {
+      console.warn('Curated scenario list is missing or invalid');
+      return [];
+    }
+
+    const cards = bundle.scenarios.filter(hasScenarioCard);
+    const skipped = bundle.scenarios.length - cards.length;
+    if (skipped) console.warn(`Skipped ${skipped} invalid curated scenario cards`);
+
+    return cards.map(({ rulesSnippet, ...scenario }) => {
+      const display = scenarioDisplayMetadata(scenario);
+      // Shipped cards include extra text categories such as ai_battle.
+      // Keep those labels, but never read an inherited category as JSX.
+      const category = scenario.category;
+      return {
+        ...scenario,
+        ...display,
+        name: typeof scenario.name === 'string' ? scenario.name : scenario.id,
+        category:
+          typeof category === 'string' && !(category in Object.prototype)
+            ? category
+            : display.category,
+        ...(typeof rulesSnippet === 'string' ? { rulesSnippet } : {}),
+      };
+    });
   } catch (err) {
     console.warn('Failed to load curated scenarios', err);
     return [];
