@@ -441,15 +441,15 @@ function AccountReplayPanel({
    * animations without depending on the AI replay database.
    */
   const triggerAnimationForIndex = useCallback(
-    (targetIndex: number) => {
+    (moves: readonly Move[], targetIndex: number) => {
       if (!onAnimationChange) return;
 
-      if (targetIndex <= 0 || targetIndex > movesForDisplay.length) {
+      const move = moves[targetIndex - 1];
+      if (!move) {
         onAnimationChange(null);
         return;
       }
 
-      const move = movesForDisplay[targetIndex - 1] as Move;
       const from = move.from;
       const to = move.to;
 
@@ -468,7 +468,7 @@ function AccountReplayPanel({
 
       onAnimationChange(animation);
     },
-    [movesForDisplay, onAnimationChange]
+    [onAnimationChange]
   );
 
   /**
@@ -481,10 +481,10 @@ function AccountReplayPanel({
       const clamped = Math.max(0, Math.min(target, record.moves.length));
       if (!updateStateForIndex(record, clamped)) return false;
       setCurrentMoveIndex(clamped);
-      triggerAnimationForIndex(clamped);
+      triggerAnimationForIndex(movesForDisplay, clamped);
       return true;
     },
-    [record, updateStateForIndex, triggerAnimationForIndex]
+    [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
   );
 
   const stepBack = useCallback(() => {
@@ -646,7 +646,8 @@ function AccountReplayPanel({
         setReplayMoves(replayMoveRecords);
 
         setCurrentMoveIndex(initialIndex);
-        triggerAnimationForIndex(initialIndex);
+        // The new move list is not in React state until the next render.
+        triggerAnimationForIndex(nextMoves, initialIndex);
         setIsPlaying(false);
 
         onReplayModeChange(true);

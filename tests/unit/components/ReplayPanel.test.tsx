@@ -799,6 +799,58 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       expect(list).toHaveAttribute('data-current-index', '1');
     });
 
+    describe('initial replay animation', () => {
+      it('shows the final placement on open just as when stepping back and forward', async () => {
+        await act(async () => {
+          select();
+        });
+        const last = { id: 'backend-replay-2', type: 'place', to: { x: 1, y: 0 }, playerNumber: 2 };
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith(last);
+        fireEvent.click(screen.getByTestId('move-0'));
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'backend-replay-1', playerNumber: 1 })
+        );
+        fireEvent.click(screen.getByTestId('move-1'));
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith(last);
+      });
+
+      it('uses the origin and destination from a final capture', async () => {
+        const fixture = mockAdaptHistoryToGameRecord();
+        const [first, second] = fixture.movesForDisplay;
+        const from = { x: 1, y: 3 };
+        mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+          ...fixture,
+          movesForDisplay: [first, { ...second, type: 'overtaking_capture', from }],
+        });
+        await act(async () => {
+          select();
+        });
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith({
+          id: 'backend-replay-2',
+          type: 'capture',
+          from,
+          to: second.to,
+          playerNumber: 2,
+        });
+      });
+
+      it.each([{ type: 'no_movement_action' }, { to: undefined }])(
+        'clears a final action without a board target %j',
+        async (change) => {
+          const fixture = mockAdaptHistoryToGameRecord();
+          const [first, second] = fixture.movesForDisplay;
+          mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+            ...fixture,
+            movesForDisplay: [first, { ...second, ...change }],
+          });
+          await act(async () => {
+            select();
+          });
+          expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+        }
+      );
+    });
+
     it('suppresses a positionless animation when selecting a recorded pass', async () => {
       const fixture = mockAdaptHistoryToGameRecord();
       const [first, second] = fixture.movesForDisplay;
@@ -876,10 +928,12 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           else latest();
         });
         expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledTimes(oldFirst ? 0 : 1);
+        expect(mockOnAnimationChange).toHaveBeenCalledTimes(oldFirst ? 0 : 1);
         await act(async () => {
           if (oldFirst) latest();
           else earlier();
         });
+        expect(mockOnAnimationChange).toHaveBeenCalledTimes(1);
         expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledTimes(1);
         expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledWith(
           expect.objectContaining({ gameId: 'game-1' }),
