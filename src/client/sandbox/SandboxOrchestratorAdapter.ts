@@ -952,10 +952,11 @@ export class SandboxOrchestratorAdapter {
               },
               signal
             );
+          const opponentId =
+            stateForService.players.find((p) => p.playerNumber === decision.player)?.id ?? playerId;
           const serviceResult = policy
             ? await policy.request(
-                stateForService.players.find((p) => p.playerNumber === decision.player)?.id ??
-                  playerId,
+                opponentId,
                 difficulty,
                 request,
                 (reply) => !!matchServiceMove(reply.move, decision.options)
@@ -986,8 +987,9 @@ export class SandboxOrchestratorAdapter {
               numPlayers: stateForService.players.length,
               playerNumber: decision.player,
               requestedDifficulty: difficulty,
-              source: 'unavailable',
-              error: 'service_unavailable',
+              ...(policy?.localAfterMove(opponentId) !== undefined
+                ? { source: 'local' as const }
+                : { source: 'unavailable' as const, error: 'service_unavailable' }),
             });
           }
 

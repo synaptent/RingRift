@@ -422,6 +422,39 @@ describe('sandboxAI', () => {
       expect(getSandboxAiDiagnostics()[1]).toBe(prior);
     });
 
+    it.each([true, false])(
+      'reports a local opponent without claiming an outage (local at setup %s)',
+      async (localOnly) => {
+        const { run, hooks, state } = fixture('ring_placement', 'place_ring');
+        const policy = new SandboxOpponents(localOnly, () => 4);
+        hooks.opponents = () => policy;
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+        globalThis.fetch = jest.fn().mockResolvedValue({ ok: false });
+        try {
+          const { result } = renderHook(useSandboxAIServiceStatus);
+          await act(async () => {
+            await run();
+            await jest.advanceTimersByTimeAsync(500);
+          });
+          expect(policy.localAfterMove(state.players[0].id)).toBe(localOnly ? 0 : 4);
+          expect(globalThis.fetch).toHaveBeenCalledTimes(localOnly ? 0 : 1);
+          expect(confirm).toHaveBeenCalledTimes(localOnly ? 0 : 1);
+          const diagnostic = getSandboxAiDiagnostics()[1];
+          expect(diagnostic?.source).toBe('local');
+          expect(diagnostic?.error).toBeUndefined();
+          expect(result.current.state).toMatchObject({
+            status: 'degraded',
+            failureCount: 0,
+            lastFailureAt: null,
+            lastSuccessAt: null,
+          });
+          expect(result.current.state.message).toMatch(/Player 1: .*local AI/i);
+        } finally {
+          confirm.mockRestore();
+        }
+      }
+    );
+
     it('does not report a cancelled service request as a local move', async () => {
       const { run, hooks, policy } = fixture('ring_placement', 'place_ring');
       globalThis.fetch = jest.fn().mockImplementation(() => {

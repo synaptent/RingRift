@@ -181,6 +181,15 @@ describe('AI engine downgrade warning', () => {
       expect(result.current.state.message).toContain('neural network');
     });
 
+    it('does not let a local decision hide an unrelated outage', () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      poll({ ...move(3), source: 'unavailable' });
+      poll({ ...move(2), source: 'local' });
+      expect(result.current.state).toMatchObject({ status: 'fallback', failureCount: 1 });
+      act(() => result.current.actions.recordSuccess());
+      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+    });
+
     it('uses the latest service result when local and service moves are reported together', () => {
       const { result } = renderHook(useSandboxAIServiceStatus);
       poll({ ...move(3), source: 'local' }, { ...move(2, weak), timestamp: Date.now() + 1 });
@@ -309,6 +318,39 @@ describe('AI engine downgrade warning', () => {
       expect(result.current.state.status).toBe('fallback');
       expect(result.current.state.failureCount).toBe(1);
       expect(result.current.state.lastFailureAt).toEqual(expect.any(Number));
+    });
+
+    it('keeps a local opponent visible across health checks and other seats until that seat returns', async () => {
+      const { result } = renderHook(useSandboxAIServiceStatus);
+      const report = (playerNumber: number, source: 'local' | 'service') =>
+        act(() => {
+          recordSandboxAiDiagnostics(entry({ numPlayers: 3, playerNumber, source }));
+          jest.advanceTimersByTime(500);
+        });
+      report(2, 'local');
+      const { finish } = pendingHealth();
+      const retry = result.current.actions.retryConnection();
+      await act(async () => {
+        finish({ ok: true });
+        expect(await retry).toBe(true);
+      });
+      expect(result.current.state.status).toBe('degraded');
+      report(3, 'service');
+      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      act(() => result.current.actions.dismissMessage());
+      report(2, 'local');
+      expect(result.current.state).toMatchObject({
+        status: 'degraded',
+        message: null,
+        failureCount: 0,
+      });
+      report(2, 'service');
+      expect(result.current.state).toMatchObject({ status: 'connected', message: null });
+      report(2, 'local');
+      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      act(() => result.current.actions.resetForNewGame());
+      report(3, 'service');
+      expect(result.current.state).toMatchObject({ status: 'connected', message: null });
     });
 
     it('keeps a successful retry for the current game', async () => {

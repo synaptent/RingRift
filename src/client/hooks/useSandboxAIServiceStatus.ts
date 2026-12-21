@@ -134,7 +134,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
   // Connectivity is shared, but a successful response says nothing about
   // whether a different seat has recovered its full engine.
   const weakerSeats = useRef(new Map<number, { warning: string; dismissed: boolean }>());
-  const serviceResponded = useCallback((timestamp: number) => {
+  const refreshSeatWarnings = useCallback((serviceSuccessAt?: number) => {
     const active = weakerSeats.current;
     const warnings: string[] = [];
     for (const [player, seat] of active) {
@@ -143,8 +143,10 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     const nextStatus = active.size ? 'degraded' : 'connected';
     setStatus(nextStatus);
     setMessage(warnings.join(' ') || null);
-    setFailureCount(0);
-    setLastSuccessAt(timestamp);
+    if (serviceSuccessAt !== undefined) {
+      setFailureCount(0);
+      setLastSuccessAt(serviceSuccessAt);
+    }
     return nextStatus;
   }, []);
 
@@ -174,16 +176,24 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
           lastDiagnostics.current[playerNum] = entry;
           statusVersion.current += 1;
 
-          if (entry.source === 'service') {
-            const warning = describeSandboxAiFallback(entry);
+          if (entry.source === 'service' || entry.source === 'local') {
+            const warning =
+              entry.source === 'local'
+                ? 'Playing with weaker local AI.'
+                : describeSandboxAiFallback(entry);
             const active = weakerSeats.current;
             if (!warning) {
               active.delete(playerNum);
             } else if (warning !== active.get(playerNum)?.warning) {
               active.set(playerNum, { warning, dismissed: false });
             }
-            currentStatus = serviceResponded(entry.timestamp);
-          } else if (entry.source === 'unavailable' || entry.source === 'local') {
+            // A local decision neither confirms nor restores service connectivity.
+            if (entry.source === 'service') {
+              currentStatus = refreshSeatWarnings(entry.timestamp);
+            } else if (currentStatus !== 'fallback') {
+              currentStatus = refreshSeatWarnings();
+            }
+          } else if (entry.source === 'unavailable') {
             weakerSeats.current.delete(playerNum);
             // Service was unavailable - record failure
             setFailureCount((prev) => prev + 1);
@@ -205,12 +215,12 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     return () => {
       window.clearInterval(pollInterval);
     };
-  }, [isServiceConfigured, status, serviceResponded]);
+  }, [isServiceConfigured, status, refreshSeatWarnings]);
 
   const recordSuccess = useCallback(() => {
     statusVersion.current += 1;
-    serviceResponded(Date.now());
-  }, [serviceResponded]);
+    refreshSeatWarnings(Date.now());
+  }, [refreshSeatWarnings]);
 
   const recordFailure = useCallback(
     (reason?: string) => {

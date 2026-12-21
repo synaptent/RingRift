@@ -805,6 +805,9 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
         debugAiDecisionSource = 'mismatch';
         debugServiceError = 'service_move_not_in_candidates';
+      } else if (policy?.localAfterMove(current.id) !== undefined) {
+        // A consented local opponent can play without a service request.
+        debugAiDecisionSource = 'local';
       } else {
         debugAiDecisionSource = 'unavailable';
         debugServiceError = 'service_unavailable';
