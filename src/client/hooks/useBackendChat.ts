@@ -14,6 +14,8 @@
 
 import { useState, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { FormEvent } from 'react';
+import { toast } from 'react-hot-toast';
+import { ChatMessagePayloadSchema } from '../../shared/validation/websocketSchemas';
 
 /**
  * Chat message structure.
@@ -81,33 +83,37 @@ export function useBackendChat(
     [owner]
   );
 
-  // Handle form submission
+  const trySend = useCallback(
+    (text: string) => {
+      if (active.current !== owner) return false;
+      const message = text.trim();
+      if (!message) return false;
+      const checked = ChatMessagePayloadSchema.shape.text.safeParse(message);
+      if (!checked.success) {
+        toast.error(checked.error.issues[0]?.message ?? 'Check the message and try again.', {
+          id: 'chat-validation',
+        });
+        return false;
+      }
+      // Keep refused messages editable for retry. Legacy callbacks return void.
+      return sendChatMessage(checked.data) !== false;
+    },
+    [sendChatMessage, owner]
+  );
+
   const handleSubmit = useCallback(
     (e: FormEvent) => {
       e.preventDefault();
-      if (active.current !== owner || !chatInput.trim()) return;
-
-      // A disconnected transport refuses the message. Keep it editable for
-      // explicit retry. Legacy callbacks return void on submission.
-      if (sendChatMessage(chatInput) !== false) setChatInput('');
+      if (trySend(chatInput)) setChatInput('');
     },
-    [chatInput, sendChatMessage, owner, setChatInput]
-  );
-
-  // Send message wrapper (for direct calls without form)
-  const sendMessage = useCallback(
-    (text: string) => {
-      if (active.current !== owner || !text.trim()) return;
-      sendChatMessage(text);
-    },
-    [sendChatMessage, owner]
+    [chatInput, trySend, setChatInput]
   );
 
   return {
     chatInput,
     setChatInput,
     messages: backendChatMessages,
-    sendMessage,
+    sendMessage: trySend,
     handleSubmit,
   };
 }

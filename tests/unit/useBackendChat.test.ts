@@ -11,9 +11,13 @@
  * @jest-environment jsdom
  */
 
+import { toast } from 'react-hot-toast';
+import { ChatMessagePayloadSchema } from '../../src/shared/validation/websocketSchemas';
 import { renderHook, act } from '@testing-library/react';
 import { useBackendChat } from '../../src/client/hooks/useBackendChat';
 import type { ChatMessage } from '../../src/client/hooks/useBackendChat';
+
+jest.mock('react-hot-toast', () => ({ toast: { error: jest.fn() } }));
 
 describe('useBackendChat', () => {
   // Helper to create mock messages
@@ -74,6 +78,60 @@ describe('useBackendChat', () => {
       });
 
       expect(result.current.chatInput).toBe('');
+    });
+  });
+
+  describe('chat length', () => {
+    const submit = () => ({ preventDefault: jest.fn() }) as unknown as React.FormEvent;
+    const accepts = (text: string) =>
+      ChatMessagePayloadSchema.safeParse({ gameId: 'a', text }).success;
+    beforeEach(() => jest.clearAllMocks());
+
+    it.each([
+      ['ASCII', 'x'.repeat(500)],
+      ['emoji', '🙂'.repeat(500)],
+    ])('keeps the entire over-limit %s draft and sends the correction', (_, limit) => {
+      const send = jest.fn();
+      const { result } = renderHook(() => useBackendChat([], send));
+      const draft = '  ' + limit + 'x  ';
+      expect(accepts(draft.trim())).toBe(false);
+      act(() => result.current.setChatInput(draft));
+      act(() => result.current.handleSubmit(submit()));
+      expect(result.current.chatInput).toBe(draft);
+      expect(send).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('500'), expect.anything());
+
+      expect(accepts(limit)).toBe(true);
+      act(() => result.current.setChatInput(limit));
+      act(() => result.current.handleSubmit(submit()));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(limit);
+      expect(result.current.chatInput).toBe('');
+    });
+
+    it('measures and sends only the trimmed text', () => {
+      const send = jest.fn();
+      const { result } = renderHook(() => useBackendChat([], send));
+      const text = 'x'.repeat(498);
+      const draft = text + '     ';
+      expect(accepts(draft)).toBe(false);
+      expect(accepts(text)).toBe(true);
+      act(() => result.current.setChatInput(draft));
+      act(() => result.current.handleSubmit(submit()));
+      expect(send).toHaveBeenCalledWith(text);
+      expect(result.current.chatInput).toBe('');
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('applies the same limit to direct sends without changing the draft', () => {
+      const send = jest.fn();
+      const { result } = renderHook(() => useBackendChat([], send));
+      act(() => result.current.setChatInput('separate draft'));
+      act(() => result.current.sendMessage('x'.repeat(501)));
+      expect(send).not.toHaveBeenCalled();
+      act(() => result.current.sendMessage('  ok  '));
+      expect(send).toHaveBeenCalledWith('ok');
+      expect(result.current.chatInput).toBe('separate draft');
     });
   });
 
