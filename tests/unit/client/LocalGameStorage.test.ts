@@ -605,6 +605,76 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
       }
     );
 
+    describe('guest review flags', () => {
+      it.each([
+        { localOnly: true, syncPolicy: 'sync_when_available' },
+        { localOnly: false, syncPolicy: 'local_only' },
+        { skipServerSync: false, localOnly: true },
+        { skipServerSync: false, syncPolicy: 'local_only' },
+        { localOnly: true, syncPolicy: 'unknown' },
+        { localOnly: 1, syncPolicy: 'local_only' },
+        { localOnly: true, skipServerSync: 'true' },
+        { localOnly: true, syncPolicy: null },
+        { localOnly: 'true' },
+        { skipServerSync: true },
+      ])('excludes %j from both guest reads without uploading or deleting', async (flags) => {
+        const { listGuestGames, getGuestGame } =
+          await import('../../../src/client/services/LocalGameStorage');
+        const id = seed({ ...metadata, ...flags });
+        const row = storeData.get(id);
+        if (!row) throw new Error('missing fixture');
+        const before = JSON.stringify(row);
+        const page = await listGuestGames();
+        const found = await getGuestGame(id);
+        expect(await getUnsyncedGames()).toEqual([]);
+        expect(await cleanupSyncedGames(0)).toBe(0);
+        expect(JSON.stringify(storeData.get(id))).toBe(before);
+        expect({ page, found }).toEqual({ page: [], found: null });
+      });
+
+      it.each(
+        [undefined, null, 'broken', Object.assign([], { localOnly: true })].map((value) => ({
+          value,
+        }))
+      )('refuses invalid metadata case %#', async ({ value }) => {
+        const { listGuestGames, getGuestGame } =
+          await import('../../../src/client/services/LocalGameStorage');
+        const id = seed(value);
+        expect([await listGuestGames(), await getGuestGame(id)]).toEqual([[], null]);
+      });
+
+      it.each([
+        { localOnly: true },
+        { syncPolicy: 'local_only' },
+        { localOnly: true, skipServerSync: true, syncPolicy: 'local_only' },
+      ])('preserves guest access to legacy saves with %j', async (flags) => {
+        const { listGuestGames, getGuestGame } =
+          await import('../../../src/client/services/LocalGameStorage');
+        const id = seed({ ...metadata, ...flags });
+        const row = storeData.get(id);
+        if (!row) throw new Error('missing fixture');
+        row.synced = true;
+        expect(await listGuestGames()).toEqual([expect.objectContaining({ id })]);
+        expect(await getGuestGame(id)).toEqual(row);
+        expect(await cleanupSyncedGames(0)).toBe(0);
+      });
+
+      it('counts only guest rows when resuming a page', async () => {
+        const { listGuestGames } = await import('../../../src/client/services/LocalGameStorage');
+        const id = seed({ ...metadata, localOnly: true });
+        const row = storeData.get(id);
+        if (!row) throw new Error('missing fixture');
+        storeData.set('middle', {
+          ...row,
+          id: 'middle',
+          createdAt: '2001-01-01',
+          metadata: { ...metadata, localOnly: true, skipServerSync: false },
+        });
+        storeData.set('new', { ...row, id: 'new', createdAt: '2002-01-01' });
+        expect((await listGuestGames(1)).map((item) => item.id)).toEqual([id]);
+      });
+    });
+
     it('preserves guest review and explicit deletion for a local-only save', async () => {
       const { listGuestGames, getGuestGame } =
         await import('../../../src/client/services/LocalGameStorage');

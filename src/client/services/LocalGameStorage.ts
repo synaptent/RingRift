@@ -165,7 +165,17 @@ export type GuestGameSummary = Pick<LocalGameRecord, 'id' | 'createdAt'> & {
 
 function guestSave(record: LocalGameRecord): boolean {
   const data = record.metadata;
-  return !!data && (data.localOnly === true || data.syncPolicy === 'local_only');
+  // Older guest recordings may have only one marker. A conflicting or
+  // unknown setting leaves ownership ambiguous, even when sync is blocked.
+  return (
+    !!data &&
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    (data.localOnly === true || data.syncPolicy === 'local_only') &&
+    (data.localOnly === undefined || data.localOnly === true) &&
+    (data.syncPolicy === undefined || data.syncPolicy === 'local_only') &&
+    (data.skipServerSync === undefined || data.skipServerSync === true)
+  );
 }
 
 // Read one page of summaries on explicit request only. Never expose a queued
