@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
 import { z } from 'zod';
 import { readWithDeadline } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
@@ -278,14 +278,30 @@ export function GameHistoryPanel({
   }, [onError]);
 
   const replayRequest = useRef<AbortController | null>(null);
-  useEffect(() => {
-    setHistory(null);
+  const resetReplay = useEffectEvent(() => {
     setReplayOpen(false);
     setReplayLoading(false);
     setReplayError(null);
     setReplayRecord(null);
     setReplayMoves([]);
+    setReplayGameState(null);
+    setCurrentMoveIndex(0);
+    setIsViewingHistory(false);
+  });
+
+  useEffect(() => {
+    setHistory(null);
+    resetReplay();
   }, [gameId, historyRevision, reloadVersion]);
+
+  const acceptHistory = useEffectEvent((data: GameHistoryResponse) => {
+    // Reopening refetches the JSON even without a new live revision. Retain a
+    // scrubbed replay only for an identical response, including rules and result.
+    if ((replayRecord || replayError) && JSON.stringify(history) !== JSON.stringify(data)) {
+      resetReplay();
+    }
+    setHistory(data);
+  });
 
   // Refresh the expanded panel on a live update, game change or explicit retry.
   useEffect(() => {
@@ -312,7 +328,7 @@ export function GameHistoryPanel({
         if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
           throw new Error('The move history is incomplete or invalid.');
         }
-        setHistory(data);
+        acceptHistory(data);
       } catch (err) {
         if (!cancelled) {
           const errorMessage = err instanceof Error ? err.message : 'Failed to load history';
@@ -451,7 +467,11 @@ export function GameHistoryPanel({
       {/* Header */}
       <button
         className="w-full px-4 py-3 flex items-center justify-between bg-slate-800/50 hover:bg-slate-800/70 transition-colors"
-        onClick={() => setCollapsed(!collapsed)}
+        onClick={() => {
+          // Keep the previous board off screen until the refresh is accepted.
+          if (collapsed && gameId) setLoading(true);
+          setCollapsed(!collapsed);
+        }}
         aria-expanded={!collapsed}
         aria-controls="game-history-content"
       >

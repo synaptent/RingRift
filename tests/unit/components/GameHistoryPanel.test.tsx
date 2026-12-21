@@ -527,6 +527,79 @@ describe('GameHistoryPanel', () => {
       return { promise, resolve, reject };
     }
 
+    describe('refreshed recording identity', () => {
+      const timeline = (x = 3): GameHistoryResponse => ({
+        ...history(),
+        moves: [createMove({ moveData: { type: 'place_ring', player: 1, to: { x, y: 3 } } })],
+        result: { reason: 'resignation', winner: 1 },
+      });
+      const click = async (button: HTMLElement) => {
+        await act(async () => {
+          fireEvent.click(button);
+        });
+      };
+      const toggle = () => click(screen.getByRole('button', { name: /Move History/i }));
+      const play = () => click(screen.getByTestId('open-replay-button'));
+      async function open() {
+        mockGetGameHistory.mockResolvedValueOnce(timeline());
+        mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+        const view = render(<GameHistoryPanel gameId="game-1" />);
+        await playAfterLoad();
+        return view;
+      }
+      async function playAfterLoad() {
+        await click(await screen.findByTestId('open-replay-button'));
+        expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+      }
+      it.each(['open', 'hidden'])(
+        'retires the %s cached board when only the recorded destination changes',
+        async (mode) => {
+          await open();
+          const original = screen.getByTestId('move-history').textContent;
+          if (mode === 'hidden') await play();
+          await toggle();
+          mockGetGameHistory.mockResolvedValueOnce(timeline(4));
+          await toggle();
+          expect(screen.queryByTestId('backend-replay-panel')).toBeNull();
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+          await play();
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+          expect(screen.getByTestId('move-history').textContent).not.toEqual(original);
+        }
+      );
+      it('discards old replay errors when the accepted list changes', async () => {
+        mockGetGameHistory.mockResolvedValueOnce(timeline()).mockResolvedValueOnce(timeline(4));
+        mockGetGameDetails.mockRejectedValueOnce(new Error('stale replay'));
+        render(<GameHistoryPanel gameId="game-1" />);
+        await click(await screen.findByTestId('open-replay-button'));
+        expect(screen.getByText(/stale replay/)).toBeVisible();
+        await toggle();
+        await toggle();
+        expect(screen.queryByText(/stale replay/)).toBeNull();
+        expect(screen.getByTestId('open-replay-button')).toHaveTextContent(/^Replay$/);
+      });
+      it('preserves a scrubbed position when the server sends an identical copy', async () => {
+        await open();
+        await click(screen.getByLabelText('Jump to start'));
+        await toggle();
+        mockGetGameHistory.mockResolvedValueOnce(timeline());
+        await toggle();
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+        expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+      });
+      it('does not reuse a previous room on a collapsed game change', async () => {
+        const view = await open();
+        await toggle();
+        view.rerender(<GameHistoryPanel gameId="other" />);
+        mockGetGameHistory.mockResolvedValueOnce({ ...timeline(), gameId: 'other' });
+        await toggle();
+        expect(screen.queryByTestId('backend-replay-panel')).toBeNull();
+        expect(screen.getByTestId('open-replay-button')).toHaveTextContent(/^Replay$/);
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+      });
+    });
+
     describe('sidebar recording requests', () => {
       beforeEach(() => {
         jest.useFakeTimers();
