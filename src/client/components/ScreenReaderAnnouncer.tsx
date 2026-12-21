@@ -53,7 +53,7 @@ const CATEGORY_CONFIG: Record<AnnouncementCategory, CategoryConfig> = {
   capture: { priority: 'medium', politeness: 'polite', debounceMs: 200 },
   line_formed: { priority: 'medium', politeness: 'polite', debounceMs: 300 },
   territory: { priority: 'medium', politeness: 'polite', debounceMs: 300 },
-  timer_warning: { priority: 'high', politeness: 'assertive', debounceMs: 5000 },
+  timer_warning: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   selection: { priority: 'low', politeness: 'polite', debounceMs: 100 },
   error: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   info: { priority: 'low', politeness: 'polite', debounceMs: 200 },
@@ -506,16 +506,17 @@ export function useGameAnnouncements() {
 
     // A turn describes the current owner. A fast handover must replace a
     // pending prompt even when both turns belong to opponents.
-    const replacesTurn =
-      category === 'turn_change' ||
-      category === 'your_turn' ||
-      category === 'game_over' ||
-      category === 'victory' ||
-      category === 'defeat';
+    const endsGame = category === 'game_over' || category === 'victory' || category === 'defeat';
+    const replacesTurn = endsGame || category === 'turn_change' || category === 'your_turn';
+    // The countdown already emits at most once per threshold. Keep the
+    // latest warning even if the server shortens the decision window.
+    const replacesWarning = endsGame || category === 'timer_warning';
     setQueue((prev) => {
-      const pending = replacesTurn
-        ? prev.filter((item) => item.category !== 'turn_change' && item.category !== 'your_turn')
-        : prev;
+      const pending = prev.filter((item) => {
+        if (replacesTurn && (item.category === 'turn_change' || item.category === 'your_turn'))
+          return false;
+        return !(replacesWarning && item.category === 'timer_warning');
+      });
       return [...pending, announcement];
     });
   }, []);
@@ -625,9 +626,13 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
 
   // Announce timer warnings
   useEffect(() => {
-    if (timeRemaining === null || timeRemaining === undefined) return;
+    if (isGameOver || timeRemaining == null || timeRemaining > 60_000) {
+      prevTimeWarningRef.current = null;
+      return;
+    }
 
-    const seconds = Math.floor(timeRemaining / 1000);
+    // Match ChoiceDialog's visible countdown, including fractional seconds.
+    const seconds = Math.ceil(Math.max(0, timeRemaining) / 1000);
     const warningThresholds = [60, 30, 10, 5];
 
     for (const threshold of warningThresholds) {
@@ -637,7 +642,7 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
         break;
       }
     }
-  }, [timeRemaining, announce]);
+  }, [isGameOver, timeRemaining, announce]);
 
   // Announce game over
   useEffect(() => {

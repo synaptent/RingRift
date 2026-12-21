@@ -666,6 +666,93 @@ describe('useGameStateAnnouncements', () => {
     expect(mockAnnounce).toHaveBeenCalledWith('movement. Move your pieces', 'phase_transition');
   });
 
+  describe('countdown announcements', () => {
+    it.each([null, undefined, 90000])('rearms the next countdown after %s', (reset) => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(
+        (timeRemaining: number | null | undefined) =>
+          useGameStateAnnouncements({
+            ...(timeRemaining !== undefined && { timeRemaining }),
+            announce,
+          }),
+        { initialProps: 5000 as number | null | undefined }
+      );
+      announce.mockClear();
+      rerender(reset);
+      for (const ms of [60000, 59800, 30000, 22000, 10000, 9200, 5000, 1000]) rerender(ms);
+      expect(announce.mock.calls.map(([text]) => text)).toEqual([
+        '60 seconds remaining.',
+        '30 seconds remaining.',
+        'Warning! 10 seconds remaining!',
+        'Warning! 5 seconds remaining!',
+      ]);
+    });
+
+    it('matches the displayed seconds at fractional boundaries without repeating', () => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(
+        (timeRemaining: number) => useGameStateAnnouncements({ timeRemaining, announce }),
+        { initialProps: 10100 }
+      );
+      expect(announce.mock.calls).toEqual([['11 seconds remaining.', 'timer_warning']]);
+      rerender(9900);
+      rerender(9300);
+      rerender(5200);
+      expect(announce).toHaveBeenLastCalledWith('Warning! 10 seconds remaining!', 'timer_warning');
+      expect(announce).toHaveBeenCalledTimes(2);
+      rerender(4999);
+      expect(announce).toHaveBeenLastCalledWith('Warning! 5 seconds remaining!', 'timer_warning');
+    });
+
+    it('replaces the eight-second warning with the urgent five-second warning', () => {
+      const { result, rerender } = renderHook(
+        (timeRemaining: number) => {
+          const { queue, announce } = useGameAnnouncements();
+          useGameStateAnnouncements({ timeRemaining, announce });
+          return queue;
+        },
+        { initialProps: 8000 }
+      );
+      expect(result.current.map((item) => item.message)).toEqual(['Warning! 8 seconds remaining!']);
+      act(() => jest.advanceTimersByTime(3000));
+      rerender(5000);
+      expect(result.current.map((item) => item.message)).toEqual(['Warning! 5 seconds remaining!']);
+    });
+
+    it.each([
+      ['draw', false, 'game_over'],
+      ['territory', true, 'victory'],
+      ['elimination', false, 'defeat'],
+    ] as const)('retires pending warnings on %s', (victoryCondition, isWinner, category) => {
+      const { result, rerender } = renderHook(
+        (isGameOver: boolean) => {
+          const { queue, announce } = useGameAnnouncements();
+          useGameStateAnnouncements({
+            isGameOver,
+            victoryCondition,
+            isWinner,
+            winnerName: 'Alice',
+            timeRemaining: isGameOver ? 5000 : 30000,
+            announce,
+          });
+          return queue;
+        },
+        { initialProps: false }
+      );
+      expect(result.current.map((item) => item.category)).toEqual(['timer_warning']);
+      rerender(true);
+      expect(result.current.map((item) => item.category)).toEqual([category]);
+    });
+
+    it('does not issue a warning for a terminal snapshot', () => {
+      const announce = jest.fn();
+      renderHook(() =>
+        useGameStateAnnouncements({ timeRemaining: 5000, isGameOver: true, announce })
+      );
+      expect(announce).not.toHaveBeenCalled();
+    });
+  });
+
   it('announces timer warnings at thresholds', () => {
     const mockAnnounce = jest.fn();
 
