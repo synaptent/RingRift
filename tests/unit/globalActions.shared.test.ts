@@ -11,6 +11,7 @@ import {
   isANMState,
   computeSMetric,
   computeTMetric,
+  evaluateVictory,
 } from '../../src/shared/engine';
 import {
   createTestBoard,
@@ -18,7 +19,12 @@ import {
   createTestPlayer,
   addStack,
   pos,
+  addMarker,
+  addCollapsedSpace,
 } from '../utils/fixtures';
+import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { BOARD_CONFIGS } from '../../src/shared/types/game';
+import type { GameState, GamePhase } from '../../src/shared/types/game';
 
 describe('globalActions – R200/R2xx global legal actions and ANM semantics', () => {
   describe('hasTurnMaterial', () => {
@@ -563,6 +569,92 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
       expect(summary.hasForcedEliminationAction).toBe(false);
 
       // INV-ACTIVE-NO-MOVES: ANM(state) holds for this synthetic candidate.
+      expect(isANMState(state)).toBe(true);
+    });
+  });
+
+  describe('isANMState – recovery-only player (R200, ANM-SCEN-09)', () => {
+    // Player 1 controls no stacks, has one ring in hand, one marker and one ring
+    // buried under player 2's stack at (0,0). Every other cell is collapsed, so
+    // there is no empty cell. With the marker at (1,1) the only recovery slide
+    // is a stack-strike onto (0,0); with the marker at (3,3) there is no slide.
+    // Counts obey R020: 1 buried + 1 in hand + 16 eliminated = 18 (square8).
+    function buildRecoveryOnlyState(opts: {
+      phase: GamePhase;
+      markerAt: [number, number];
+    }): GameState {
+      const board = createTestBoard('square8');
+      board.stacks.set('0,0', {
+        position: pos(0, 0),
+        rings: [2, 1],
+        stackHeight: 2,
+        capHeight: 1,
+        controllingPlayer: 2,
+      });
+      const markerKey = `${opts.markerAt[0]},${opts.markerAt[1]}`;
+      addMarker(board, pos(opts.markerAt[0], opts.markerAt[1]), 1);
+      // Collapsed cells alternate owners (31 each), so neither player has
+      // reached the 33-cell territory threshold and the game is still live.
+      let collapsed = 0;
+      for (let x = 0; x < 8; x++) {
+        for (let y = 0; y < 8; y++) {
+          const key = `${x},${y}`;
+          if (key === '0,0' || key === markerKey) continue;
+          addCollapsedSpace(board, pos(x, y), collapsed % 2 === 0 ? 1 : 2);
+          collapsed++;
+        }
+      }
+      const state = createTestGameState({
+        board,
+        currentPlayer: 1,
+        currentPhase: opts.phase,
+        gameStatus: 'active',
+        // Real 2-player square8 thresholds (the fixture defaults would make
+        // player 1's 16 eliminated rings an elimination win).
+        victoryThreshold: 18,
+        territoryVictoryThreshold: 33,
+        players: [
+          createTestPlayer(1, { ringsInHand: 1, eliminatedRings: 16 }),
+          createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 17 }),
+        ],
+      });
+
+      // Guard: an illegal fixture must not pass silently (R020 ring totals).
+      const cap = BOARD_CONFIGS.square8.ringsPerPlayer;
+      for (const p of state.players) {
+        let onBoard = 0;
+        for (const st of board.stacks.values()) {
+          onBoard += st.rings.filter((r) => r === p.playerNumber).length;
+        }
+        expect(p.ringsInHand + p.eliminatedRings + onBoard).toBe(cap);
+      }
+      // Guard: the position must be a live game, not an already-decided one.
+      expect(evaluateVictory(state).isGameOver).toBe(false);
+      return state;
+    }
+
+    it('movement: a legal recovery slide means not ANM (fails on HEAD)', () => {
+      const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: [1, 1] });
+
+      expect(getValidMoves(state).some((m) => m.type === 'recovery_slide')).toBe(true);
+
+      expect(hasGlobalPlacementAction(state, 1)).toBe(false);
+      expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(true);
+      expect(isANMState(state)).toBe(false);
+    });
+
+    it('capture: recovery does not count', () => {
+      const state = buildRecoveryOnlyState({ phase: 'capture', markerAt: [1, 1] });
+
+      expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(false);
+      expect(isANMState(state)).toBe(true);
+    });
+
+    it('movement with no slide possible is ANM (positive control)', () => {
+      const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: [3, 3] });
+
+      expect(getValidMoves(state).some((m) => m.type === 'recovery_slide')).toBe(false);
+      expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(false);
       expect(isANMState(state)).toBe(true);
     });
   });

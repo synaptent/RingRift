@@ -10,6 +10,7 @@ import {
   evaluateSkipPlacementEligibility,
   SkipPlacementEligibilityResult,
 } from './aggregates/PlacementAggregate';
+import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
 import { enumerateProcessLineMoves } from './aggregates/LineAggregate';
 import {
   enumerateProcessTerritoryRegionMoves,
@@ -250,9 +251,15 @@ export function hasPhaseLocalInteractiveMove(state: GameState, player: number): 
       return eligibility.eligible;
     }
 
-    case 'movement':
+    case 'movement': {
+      // RR-CANON-R200: in movement a recovery-eligible player's legal
+      // recovery_slide counts, matching Python's global_actions.py.
+      return hasAnyGlobalMovementOrCapture(state, player) || hasAnyRecoveryMove(state, player);
+    }
+
     case 'capture':
     case 'chain_capture': {
+      // Only overtaking captures count here; recovery does not (R200).
       return hasAnyGlobalMovementOrCapture(state, player);
     }
 
