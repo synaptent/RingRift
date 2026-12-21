@@ -193,6 +193,7 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     outcome !== 'territory_control' &&
     outcome !== 'last_player_standing' &&
     outcome !== 'timeout' &&
+    outcome !== 'game_completed' &&
     outcome !== 'draw'
   ) {
     throw new Error('The recorded result is unavailable for review.');
