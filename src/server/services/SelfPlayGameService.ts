@@ -21,6 +21,42 @@ import type { BoardType as DomainBoardType, GameState } from '../../shared/types
 import { verifiedSelfPlayRecord } from './verifiedSelfPlayRecord';
 import type { RecordSource } from '../../shared/types/gameRecord';
 import { replayRecordedActions } from '../../shared/replay/recordedActions';
+
+type RecordingPart = 'initial state' | 'move';
+
+export class SelfPlayRecordDamagedError extends Error {
+  constructor(
+    readonly gameId: string,
+    readonly part: RecordingPart
+  ) {
+    super('This recording is damaged and cannot be opened.');
+    this.name = 'SelfPlayRecordDamagedError';
+  }
+}
+
+function parseRecordingJson(
+  gameId: string,
+  part: RecordingPart,
+  data: string | Buffer,
+  compressed = false
+): unknown {
+  try {
+    const json = compressed && Buffer.isBuffer(data) ? gunzipSync(data) : data;
+    return JSON.parse(typeof json === 'string' ? json : json.toString('utf8'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      error instanceof SyntaxError ||
+      code === 'Z_DATA_ERROR' ||
+      code === 'Z_BUF_ERROR' ||
+      code === 'Z_NEED_DICT'
+    ) {
+      throw new SelfPlayRecordDamagedError(gameId, part);
+    }
+    throw error;
+  }
+}
+
 // Types for game data
 export interface SelfPlayGameSummary {
   gameId: string;
@@ -317,12 +353,11 @@ export class SelfPlayGameService {
 
     let initialState: unknown = null;
     if (stateRow) {
-      let stateJson = stateRow.initial_state_json;
-      if (stateRow.compressed && Buffer.isBuffer(stateJson)) {
-        stateJson = gunzipSync(stateJson).toString('utf-8');
-      }
-      const raw = JSON.parse(
-        typeof stateJson === 'string' ? stateJson : stateJson.toString()
+      const raw = parseRecordingJson(
+        gameId,
+        'initial state',
+        stateRow.initial_state_json,
+        Boolean(stateRow.compressed)
       ) as SerializedGameState;
       if (raw?.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
       initialState = raw;
@@ -363,7 +398,7 @@ export class SelfPlayGameService {
       player: m.player,
       phase: m.phase,
       moveType: m.moveType,
-      move: JSON.parse(m.moveJson),
+      move: parseRecordingJson(gameId, 'move', m.moveJson),
       thinkTimeMs: m.thinkTimeMs,
       engineEval: m.engineEval,
     }));

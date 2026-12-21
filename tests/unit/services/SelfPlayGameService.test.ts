@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import Database from 'better-sqlite3';
 import { tmpdir } from 'os';
+import { gzipSync } from 'zlib';
 
 import { selfPlayFixture } from '../../utils/selfPlayDetail';
 import { verifiedSelfPlayRecord } from '../../../src/server/services/verifiedSelfPlayRecord';
@@ -230,6 +231,55 @@ describe('SelfPlayGameService', () => {
     afterEach(() => {
       service.closeAll();
       fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it.each([
+      [
+        'move',
+        "UPDATE game_moves SET move_json = ? WHERE game_id = 'game-001' AND move_number = 2",
+        '{"broken":',
+      ],
+      [
+        'initial state',
+        "UPDATE game_initial_state SET initial_state_json = ? WHERE game_id = 'game-001'",
+        '{"board":',
+      ],
+      [
+        'initial state',
+        "UPDATE game_initial_state SET initial_state_json = ?, compressed = 1 WHERE game_id = 'game-001'",
+        gzipSync('{}').subarray(0, 5),
+      ],
+    ] as const)(
+      'reports unreadable %s data without losing the rest of the archive (case %#)',
+      (part, sql, data) => {
+        const db = new Database(archive);
+        try {
+          expect(db.prepare(sql).run(data).changes).toBe(1);
+        } finally {
+          db.close();
+        }
+
+        const failure = expect.objectContaining({
+          name: 'SelfPlayRecordDamagedError',
+          gameId: 'game-001',
+          part,
+        });
+        expect(() => service.getGame(archive, 'game-001')).toThrow(failure);
+        expect(() => service.getStateAtMove(archive, 'game-001', 1)).toThrow(failure);
+        expect(service.getGame(archive, 'game-002')?.gameId).toBe('game-002');
+      }
+    );
+
+    it('still opens an intact compressed recording', () => {
+      const db = new Database(archive);
+      try {
+        db.prepare(
+          "UPDATE game_initial_state SET initial_state_json = ?, compressed = 1 WHERE game_id = 'game-001'"
+        ).run(gzipSync(JSON.stringify({ boardType: 'square8' })));
+      } finally {
+        db.close();
+      }
+      expect(service.getGame(archive, 'game-001')?.initialState).toEqual({ boardType: 'square8' });
     });
 
     describe('playback cache', () => {
