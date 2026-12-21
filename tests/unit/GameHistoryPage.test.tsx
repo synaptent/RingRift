@@ -204,6 +204,7 @@ describe('GameHistoryPage', () => {
         offset: 20,
         limit: 20,
         status: 'completed',
+        signal: expect.any(AbortSignal),
       });
       expect(screen.getAllByText('View')).toHaveLength(2);
       expect(screen.getAllByRole('combobox')[0]).toHaveValue('hex8');
@@ -286,6 +287,69 @@ describe('GameHistoryPage', () => {
 
     afterEach(() => {
       mockAuth.user = first;
+    });
+
+    describe('bounded history reads', () => {
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('makes a stalled page retryable even when cancellation is ignored', async () => {
+        getUserGames.mockResolvedValueOnce(reply([makeGame('first')], 22));
+        const stalled = pending();
+        getUserGames.mockResolvedValueOnce(reply([makeGame('fresh')], 22));
+        const view = renderPage();
+        await act(async () => jest.advanceTimersByTimeAsync(0));
+        fireEvent.click(screen.getByText('Next'));
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(screen.queryByText('Try Again')).not.toBeInTheDocument();
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        const retry = screen.getByText('Try Again');
+        expect(getUserGames.mock.calls[1][1].signal.aborted).toBe(true);
+        expect(screen.queryAllByText(/^(CSV|JSON|View)$/)).toHaveLength(0);
+        expect(getUserGames).toHaveBeenCalledTimes(2);
+
+        fireEvent.click(retry);
+        await act(async () => stalled.resolve(reply([makeGame('stale')], 50)));
+        expect(getUserGames.mock.calls[2][1].offset).toBe(20);
+        expect(getUserGames.mock.calls[2][1].signal.aborted).toBe(false);
+        expect(screen.getByText('View')).toHaveAttribute('href', '/game/fresh');
+        expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
+        expect(screen.getByText('CSV')).toBeEnabled();
+        view.unmount();
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it('aborts both replaced and unmounted reads without showing an error', async () => {
+        pending();
+        pending();
+        const view = renderPage();
+        mockAuth.user = second;
+        view.rerender(page());
+        const signals = getUserGames.mock.calls.map(([, options]) => options.signal?.aborted);
+        expect(signals).toEqual([true, false]);
+        view.unmount();
+        expect(getUserGames.mock.calls[1][1].signal.aborted).toBe(true);
+        expect(jest.getTimerCount()).toBe(0);
+        await act(async () => jest.advanceTimersByTimeAsync(15_000));
+        expect(consoleError).not.toHaveBeenCalledWith(
+          'Failed to fetch game history:',
+          expect.anything()
+        );
+      });
+
+      it('retires the deadline on success without aborting a completed read', async () => {
+        getUserGames.mockResolvedValueOnce(current);
+        renderPage();
+        await act(async () => jest.advanceTimersByTimeAsync(15_001));
+        expect(screen.getByText('3 total games')).toBeInTheDocument();
+        expect(getUserGames.mock.calls[0][1].signal?.aborted).toBe(false);
+        expect(screen.queryByText('Try Again')).not.toBeInTheDocument();
+      });
     });
 
     it('keeps the current list and count after a late response for another user', async () => {

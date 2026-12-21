@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { readWithDeadline } from '../utils/replayRead';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { gameApi, type GameSummary } from '../services/api';
@@ -141,15 +142,17 @@ function AccountHistory({ userId }: { userId: string }) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     async function load() {
       setIsLoading(true);
       setError(null);
       try {
-        const data = await gameApi.getUserGames(userId, {
-          limit: PAGE_SIZE,
-          offset,
-          status: 'completed',
-        });
+        const data = await readWithDeadline(
+          controller,
+          'Game history request timed out.',
+          (signal) =>
+            gameApi.getUserGames(userId, { limit: PAGE_SIZE, offset, status: 'completed', signal })
+        );
         if (!current) return;
         setGames(data.games);
         setTotal(data.pagination.total);
@@ -164,6 +167,7 @@ function AccountHistory({ userId }: { userId: string }) {
     void load();
     return () => {
       current = false;
+      controller.abort();
     };
   }, [userId, offset, attempt]);
 
