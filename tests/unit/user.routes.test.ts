@@ -87,6 +87,7 @@ jest.mock('../../src/server/services/RatingService', () => ({
 
 // Import after mocks
 import userRoutes from '../../src/server/routes/user';
+import { httpLogger } from '../../src/server/utils/logger';
 import { authenticate } from '../../src/server/middleware/auth';
 import { withQueryTimeoutStrict } from '../../src/server/database/connection';
 
@@ -130,6 +131,46 @@ describe('User HTTP routes', () => {
   describe('public recent games', () => {
     const id = '11111111-1111-4111-8111-111111111111';
     const url = '/api/users/' + id + '/public-profile';
+
+    it('keeps public stats when the optional game lookup rejects', async () => {
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockRejectedValueOnce(new Error('private database failure'));
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data).toMatchObject({
+        user: { id, gamesPlayed: mockUser.gamesPlayed, gamesWon: mockUser.gamesWon },
+        recentGamesAvailable: false,
+        recentGames: [],
+      });
+      expect(res.body.data.ratingHistory).toHaveLength(1);
+      expect(res.text).not.toContain('private database failure');
+      expect(httpLogger.warn).toHaveBeenCalledTimes(1);
+      expect(httpLogger.warn).toHaveBeenCalledWith(
+        expect.anything(),
+        'Public recent games unavailable'
+      );
+    });
+
+    it('keeps the timeout response for the required account', async () => {
+      (withQueryTimeoutStrict as jest.Mock).mockResolvedValueOnce({
+        success: false,
+        reason: 'timeout',
+      });
+      await request(createTestApp()).get(url).expect(504);
+      expect(mockFindMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps the missing account response', async () => {
+      mockFindUnique.mockResolvedValueOnce(null);
+      await request(createTestApp()).get(url).expect(404);
+      expect(mockFindMany).not.toHaveBeenCalled();
+    });
+
+    it('still fails the request when the required account lookup rejects', async () => {
+      mockFindUnique.mockRejectedValueOnce(new Error('account unavailable'));
+      const res = await request(createTestApp()).get(url).expect(500);
+      expect(res.body.success).toBe(false);
+      expect(mockFindMany).not.toHaveBeenCalled();
+    });
 
     it('keeps stats available when the recent games lookup times out', async () => {
       (withQueryTimeoutStrict as jest.Mock)

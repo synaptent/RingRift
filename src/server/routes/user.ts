@@ -1132,8 +1132,9 @@ router.get(
  *     description: |
  *       Returns public profile information for a user, including stats,
  *       recent public games, and rating history. No private data is exposed.
- *       If the recent games query times out, recentGamesAvailable is false
+ *       If the recent games query times out or fails, recentGamesAvailable is false
  *       and recentGames is empty. Otherwise recentGamesAvailable is true.
+ *       A game whose outcome cannot be determined has outcomeAvailable set to false.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -1216,7 +1217,10 @@ router.get(
           player4: { select: { id: true, username: true } },
         },
       })
-    );
+    ).catch(() => {
+      httpLogger.warn(req, 'Public recent games unavailable');
+      return { success: false } as const;
+    });
 
     // Rating history (last 30 entries)
     let ratingHistory: Array<{ date: Date; rating: number; change: number }> = [];
