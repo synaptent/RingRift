@@ -298,6 +298,54 @@ describe('LobbyPage', () => {
     });
   });
 
+  it.each([false, true])(
+    'cancels an unconfirmed search with transport connected=%s',
+    async (connected) => {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Find Match' }));
+      (io as jest.Mock).mockReturnValueOnce({ ...mockSocket, connected });
+      fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+      const listener = (event: string) =>
+        [...mockSocket.on.mock.calls].reverse().find(([name]) => name === event)?.[1];
+      const found = listener('match-found');
+      const status = listener('matchmaking-status');
+
+      expect(screen.getByTestId('guided-intro-button')).toBeDisabled();
+      expect(screen.queryByText(/Queue Position|Est. Wait|Finding Opponent/)).toBeNull();
+      const cancel = screen.getByRole('button', { name: 'Cancel search' });
+      expect(cancel).toBeVisible();
+      expect(screen.getByText(/waiting for matchmaking confirmation/i)).toHaveAttribute(
+        'role',
+        'status'
+      );
+      fireEvent.click(cancel);
+      expect(
+        mockSocket.emit.mock.calls.filter(([event]) => event === 'matchmaking:leave')
+      ).toHaveLength(connected ? 1 : 0);
+      expect(screen.queryByText(/waiting for matchmaking confirmation/i)).toBeNull();
+      expect(mockSocket.disconnect).toHaveBeenCalled();
+      expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
+      act(() => {
+        status({ inQueue: true });
+        found({ gameId: 'late-game' });
+      });
+      expect(screen.queryByText(/Finding Opponent/)).toBeNull();
+      expect(mockNavigate).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Find Match' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+      act(() => listener('matchmaking-status')({ inQueue: true }));
+      expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    }
+  );
+
   describe('Game Display', () => {
     it('should display available games', async () => {
       const games = [
