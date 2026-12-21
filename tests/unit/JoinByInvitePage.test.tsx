@@ -183,6 +183,66 @@ describe('invite lifecycle', () => {
       }
     );
 
+    describe('fresh room details after a failed join', () => {
+      it.each(['offline', 'timeout', 'room', 'code'])(
+        'hides the initial seat count when recovery cannot confirm the invitation (%s)',
+        async (problem) => {
+          read.mockResolvedValueOnce(waiting);
+          const late = pending<Lookup>();
+          if (problem === 'offline') read.mockRejectedValueOnce(new Error('Offline'));
+          else if (problem === 'timeout') read.mockReturnValueOnce(late.promise);
+          else
+            read.mockResolvedValueOnce({
+              ...waiting,
+              ...(problem === 'room' ? { id: 'other' } : { inviteCode: 'ijklmnop' }),
+              status: 'active',
+              allowSpectators: true,
+              playerCount: 2,
+            });
+          submit.mockRejectedValueOnce(new Error('Game full'));
+          await act(async () => {
+            render(visit());
+          });
+          if (problem === 'timeout') {
+            await act(async () => {
+              jest.advanceTimersByTime(15_000);
+            });
+            await act(async () => {
+              late.resolve({ ...waiting, players: [me] });
+            });
+          }
+          expect(
+            screen.getByText(problem === 'code' ? /invitation changed/i : 'Game full')
+          ).toBeVisible();
+          expect(screen.queryByText(/Board:|Players:/)).toBeNull();
+          expect(screen.queryByRole('button', { name: 'Spectate' })).toBeNull();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(submit).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it.each(['active', 'waiting'])(
+        'keeps the verified %s count and permission',
+        async (status) => {
+          read.mockResolvedValueOnce(waiting).mockResolvedValueOnce({
+            ...waiting,
+            status,
+            allowSpectators: true,
+            playerCount: 2,
+          });
+          submit.mockRejectedValueOnce(new Error('Game full'));
+          await act(async () => {
+            render(visit());
+          });
+          expect(screen.getByText(/Board: hex8/)).toHaveTextContent('Players: 2/2');
+          expect(Boolean(screen.queryByRole('button', { name: 'Spectate' }))).toBe(
+            status === 'active'
+          );
+          expect(submit).toHaveBeenCalledTimes(1);
+        }
+      );
+    });
+
     it('cancels the lookup and its deadline on leaving the page', async () => {
       const lookup = pending<Lookup>();
       read.mockReturnValueOnce(lookup.promise);

@@ -142,6 +142,8 @@ function InviteAttempt({
         if (cancelled) return;
         // A different tab may have taken this seat, or the server may have
         // committed the join before losing its reply. Never post a second time.
+        // Only a verified recovery read can describe the seats after a join.
+        setGameInfo(null);
         const latest = await lookup(code).catch(() => null);
         if (latest?.id === info.id && resolveSeat(latest)) return;
         throw error;
