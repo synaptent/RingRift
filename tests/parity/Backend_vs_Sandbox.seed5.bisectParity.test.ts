@@ -1,5 +1,6 @@
 import { BoardType, Move } from '../../src/shared/types/game';
 import { runBackendVsSandboxBisect } from '../utils/bisectParity';
+import { backendAdapter, sandboxAdapter, replayPrefixOnEngine } from '../utils/traceReplayer';
 import { diffSnapshots, ComparableSnapshot } from '../utils/stateSnapshots';
 
 /**
@@ -95,6 +96,7 @@ describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', ()
       sandboxSAtMismatch,
       backendHashAtMismatch,
       sandboxHashAtMismatch,
+      initialState,
     } = await runBackendVsSandboxBisect({
       boardType,
       numPlayers,
@@ -102,7 +104,15 @@ describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', ()
       maxSteps: MAX_STEPS,
     });
 
-    expect(moves.length).toBeGreaterThan(0);
+    // Fixed regression: the trace must reach the known seed-5 decisions, so a
+    // shortened or drifted trace cannot pass by comparing fewer moves.
+    const EXPECTED_MOVE_COUNT = 66;
+    expect(moves.length).toBe(EXPECTED_MOVE_COUNT);
+    expect(moves[38].type).toBe('choose_territory_option'); // p1 territory decision
+    expect(moves[39].type).toBe('eliminate_rings_from_stack');
+    expect(moves[45].type).toBe('choose_territory_option'); // p2 territory decision
+    expect(moves[46].type).toBe('eliminate_rings_from_stack');
+    expect(moves[EXPECTED_MOVE_COUNT - 1].type).toBe('overtaking_capture');
 
     if (!allEqual) {
       if (!backendSnapAtMismatch || !sandboxSnapAtMismatch) {
@@ -153,5 +163,15 @@ describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', ()
     expect(allEqual).toBe(true);
     expect(firstMismatchIndex).toBe(moves.length);
     expect(snapshotsCompared).toBe(moves.length + 1);
+    expect(snapshotsCompared).toBe(EXPECTED_MOVE_COUNT + 1);
+
+    // Both engines end the full replay in the same live position: player 2 to
+    // process lines after the final capture, game still active.
+    for (const adapter of [backendAdapter, sandboxAdapter]) {
+      const { finalState } = await replayPrefixOnEngine(adapter, initialState, moves, moves.length);
+      expect(finalState.gameStatus).toBe('active');
+      expect(finalState.currentPhase).toBe('line_processing');
+      expect(finalState.currentPlayer).toBe(2);
+    }
   });
 });
