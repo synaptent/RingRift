@@ -443,7 +443,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (payload.status === 'accepted' && payload.newGameId) {
           setRematchGameId(payload.newGameId);
           setRematchLastStatus('accepted');
-          toast.success('Rematch accepted! Redirecting to new game...');
+          toast.success('Rematch accepted!');
         } else if (payload.status === 'declined') {
           setRematchLastStatus('declined');
           toast('Rematch declined', { icon: '❌' });

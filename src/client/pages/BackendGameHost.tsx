@@ -601,15 +601,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
   }, [routeGameId, setFatalGameError]);
 
-  // When a rematch has been accepted and the server provides a new gameId,
-  // navigate to the fresh backend game route. The GameProvider connection
-  // shell will tear down the old WebSocket and establish a new one based
-  // on the updated :gameId route param.
+  // Rematch events go to the whole room, including spectators. Only a
+  // seated player still viewing the original game should follow the offer.
+  const canRematch = !!user?.id && isPlayer && gameId === routeGameId;
   useEffect(() => {
-    if (rematchGameId) {
+    if (canRematch && rematchGameId && rematchGameId !== routeGameId) {
       navigate(`/game/${rematchGameId}`);
     }
-  }, [rematchGameId, navigate]);
+  }, [canRematch, rematchGameId, routeGameId, navigate]);
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
@@ -1351,17 +1350,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           }
           onClose={dismissVictoryModal}
           onReturnToLobby={() => navigate('/lobby')}
-          onRequestRematch={() => {
-            requestRematch();
-          }}
-          onAcceptRematch={(requestId) => {
-            acceptRematch(requestId);
-          }}
-          onDeclineRematch={(requestId) => {
-            declineRematch(requestId);
-          }}
-          rematchStatus={rematchStatus}
-          currentUserId={user?.id}
+          {...(canRematch && {
+            onRequestRematch: requestRematch,
+            onAcceptRematch: acceptRematch,
+            onDeclineRematch: declineRematch,
+          })}
+          {...(canRematch && rematchStatus && { rematchStatus })}
+          {...(user?.id && { currentUserId: user.id })}
         />
 
         <main className="flex flex-col lg:flex-row lg:gap-2 gap-4">

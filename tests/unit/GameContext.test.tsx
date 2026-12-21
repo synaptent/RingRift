@@ -764,6 +764,19 @@ describe('GameContext', () => {
       });
     });
 
+    it('uses a neutral spectator rematch notice in the shared room', async () => {
+      await changeRoom();
+      act(() =>
+        capturedHandlers?.onRematchResponse?.({
+          gameId: 'b',
+          requestId: request.id,
+          status: 'accepted',
+          newGameId: 'new-game',
+        })
+      );
+      expect(mockToast.success).toHaveBeenCalledWith('Rematch accepted!');
+    });
+
     it('offers only rematches from the requested game', async () => {
       const result = await changeRoom();
       act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'a' }));

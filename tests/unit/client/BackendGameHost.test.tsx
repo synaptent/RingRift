@@ -69,16 +69,19 @@ jest.mock('@/client/contexts/AuthContext', () => ({
   }),
 }));
 
-// GameContext hook (useGame) is used by BackendGameHost for rematch wiring.
-// In these host tests we only need a minimal, no-op implementation so that
-// the component can render without being wrapped in a real GameProvider.
+const mockRequestRematch = jest.fn();
+const mockAcceptRematch = jest.fn();
+const mockDeclineRematch = jest.fn();
+let mockRematchGameId: string | null = null;
+let mockRematchOffer: import('../../../src/shared/types/websocket').RematchRequestPayload | null =
+  null;
 jest.mock('@/client/contexts/GameContext', () => ({
   useGame: () => ({
-    pendingRematchRequest: null,
-    requestRematch: jest.fn(),
-    acceptRematch: jest.fn(),
-    declineRematch: jest.fn(),
-    rematchGameId: null,
+    pendingRematchRequest: mockRematchOffer,
+    requestRematch: mockRequestRematch,
+    acceptRematch: mockAcceptRematch,
+    declineRematch: mockDeclineRematch,
+    rematchGameId: mockRematchGameId,
     rematchLastStatus: null,
   }),
 }));
@@ -353,6 +356,8 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     setIsMobile(false);
 
+    mockRematchGameId = null;
+    mockRematchOffer = null;
     mockGameState = null;
     mockValidMoves = null;
     mockVictoryState = null;
@@ -580,6 +585,70 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.queryByText('Return to Lobby')).not.toBeInTheDocument();
     // Text comes from getGameOverBannerText; assert the specific banner text for clarity.
     expect(screen.getByText(/Victory! Territory dominance achieved\./i)).toBeInTheDocument();
+  });
+
+  describe('spectator rematch', () => {
+    function finished(seated: boolean) {
+      const game = createGameState();
+      if (!seated) game.players = game.players.map((p) => ({ ...p, id: 'other-' + p.id }));
+      mockGameState = { ...game, gameStatus: 'completed' };
+      mockPlayers = game.players;
+      mockCurrentPlayer = game.players[0];
+      mockVictoryState = {
+        winner: 1,
+        reason: 'last_player_standing',
+        finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+      };
+    }
+    function offer() {
+      mockRematchOffer = {
+        id: 'offer',
+        requesterId: 'user-2',
+        requesterUsername: 'Opponent',
+        gameId: 'game-123',
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      };
+    }
+    it.each([true, false])(
+      'leaves the result visible with no spectator actions (pending %s)',
+      (pending) => {
+        finished(false);
+        if (pending) offer();
+        render(<BackendGameHost gameId="game-123" />);
+        expect(screen.getByRole('dialog')).toHaveTextContent(/last player standing/i);
+        expect(
+          screen.queryAllByText(/Play Again\?|wants a rematch|^Accept$|^Decline$/i)
+        ).toHaveLength(0);
+      }
+    );
+    it('keeps the spectator on the original game when players accept', () => {
+      finished(false);
+      mockRematchGameId = 'new-game';
+      render(<BackendGameHost gameId="game-123" />);
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+    it('ignores an acceptance from the previous route while the board is catching up', () => {
+      finished(true);
+      mockRematchGameId = 'new-game';
+      render(<BackendGameHost gameId="another" />);
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+    it('keeps the request and response actions and redirect for seated players', () => {
+      finished(true);
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('Play Again?'));
+      expect(mockRequestRematch).toHaveBeenCalledTimes(1);
+      offer();
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('Accept'));
+      expect(mockAcceptRematch).toHaveBeenCalledWith('offer');
+      fireEvent.click(screen.getByText('Decline'));
+      expect(mockDeclineRematch).toHaveBeenCalledWith('offer');
+      mockRematchOffer = null;
+      mockRematchGameId = 'new-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(mockNavigate).toHaveBeenCalledWith('/game/new-game');
+    });
   });
 
   it('displays last-player-standing victories clearly in VictoryModal', () => {
