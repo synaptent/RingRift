@@ -131,6 +131,16 @@ let resetAfterReload = false;
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
 const untimedGames = new WeakSet<ClientSandboxEngine>();
+// Wall time in the result summary includes time away during an active game.
+// The player clock and recorded move times have separate lifecycles.
+const matchTimes = new WeakMap<
+  ClientSandboxEngine,
+  {
+    gameId: string;
+    startedAt: number;
+    durationMs: number | null;
+  }
+>();
 
 // The diagnostics store retains only the latest sample per seat. Accumulate
 // observations alongside the board, outside React's replayable state updaters.
@@ -319,8 +329,6 @@ export const SandboxGameHost: React.FC = () => {
   >({});
   const [sandboxSessionRecord, setSandboxSessionRecord] =
     useState<SandboxSessionRecord>(loadSandboxSessionRecord);
-  const sandboxActiveGameIdRef = useRef<string | null>(null);
-  const sandboxGameStartedAtRef = useRef<number | null>(null);
 
   // getGameState clones the board. A clock tick or a change in selection
   // must not re-trigger effects that react to changes in the actual game.
@@ -1015,12 +1023,6 @@ export const SandboxGameHost: React.FC = () => {
       .filter(([, stats]) => stats.moveCount > 0)
       .map(([playerNumber, stats]) => [Number(playerNumber), stats.totalMs / stats.moveCount])
   );
-  const effectiveSandboxGameDurationMs =
-    sandboxGameDurationMs ??
-    (sandboxVictoryResult && sandboxGameStartedAtRef.current !== null
-      ? Math.max(0, Date.now() - sandboxGameStartedAtRef.current)
-      : null);
-
   // Derive current player info for announcements
   const currentPlayerForAnnouncements = sandboxGameState?.players.find(
     (p) => p.playerNumber === sandboxGameState.currentPlayer
@@ -1076,26 +1078,26 @@ export const SandboxGameHost: React.FC = () => {
   });
 
   useEffect(() => {
-    if (!isConfigured || !sandboxEngine) {
-      sandboxActiveGameIdRef.current = null;
-      sandboxGameStartedAtRef.current = null;
+    if (!isConfigured || !sandboxEngine || !sandboxGameState) {
       setSandboxGameDurationMs(null);
-    }
-  }, [isConfigured, sandboxEngine]);
-
-  useEffect(() => {
-    if (!sandboxGameState || sandboxGameState.gameStatus !== 'active') {
       return;
     }
-
-    if (sandboxActiveGameIdRef.current === sandboxGameState.id) {
-      return;
+    const gameId = sandboxGameState.id;
+    let timing = matchTimes.get(sandboxEngine);
+    if (!timing || timing.gameId !== gameId) {
+      // A loaded terminal position has no observed start.
+      if (sandboxGameState.gameStatus !== 'active' || sandboxVictoryResult) {
+        setSandboxGameDurationMs(null);
+        return;
+      }
+      timing = { gameId, startedAt: Date.now(), durationMs: null };
+      matchTimes.set(sandboxEngine, timing);
     }
-
-    sandboxActiveGameIdRef.current = sandboxGameState.id;
-    sandboxGameStartedAtRef.current = Date.now();
-    setSandboxGameDurationMs(null);
-  }, [sandboxGameState?.gameStatus, sandboxGameState?.id]);
+    if (sandboxVictoryResult && timing.durationMs === null) {
+      timing.durationMs = Math.max(0, Date.now() - timing.startedAt);
+    }
+    setSandboxGameDurationMs(timing.durationMs);
+  }, [isConfigured, sandboxEngine, sandboxGameState, sandboxVictoryResult]);
 
   useEffect(() => {
     if (!sandboxEngine || !sandboxGameState) {
@@ -1139,10 +1141,6 @@ export const SandboxGameHost: React.FC = () => {
   useEffect(() => {
     if (sandboxEngine && sandboxVictoryResult && !recordedCompletions.has(sandboxEngine)) {
       recordedCompletions.add(sandboxEngine);
-
-      if (sandboxGameStartedAtRef.current !== null) {
-        setSandboxGameDurationMs(Math.max(0, Date.now() - sandboxGameStartedAtRef.current));
-      }
 
       if (
         humanSeat !== undefined &&
@@ -2435,7 +2433,7 @@ export const SandboxGameHost: React.FC = () => {
             }
             gameEndExplanation={sandboxGameEndExplanation}
             isSandbox
-            gameDurationMs={effectiveSandboxGameDurationMs}
+            gameDurationMs={sandboxGameDurationMs}
             aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
             sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
             onClose={() => {

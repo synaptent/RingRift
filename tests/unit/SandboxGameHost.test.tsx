@@ -225,7 +225,7 @@ describe('SandboxGameHost', () => {
       };
     }
 
-    describe('AI timing totals', () => {
+    describe('match timing', () => {
       const original = window.__RINGRIFT_SANDBOX_AI_META__;
       beforeEach(() => {
         jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
@@ -237,13 +237,17 @@ describe('SandboxGameHost', () => {
         else delete window.__RINGRIFT_SANDBOX_AI_META__;
       });
 
-      function timedBoard(strict = false) {
+      function timedBoard(strict = false, completed = false) {
         const players = [
           createTestPlayer(1, { type: 'human' }),
           createTestPlayer(2, { type: 'ai' }),
         ];
-        let state = createTestGameState({ players, currentPlayer: 1 });
-        let done = false;
+        let state = createTestGameState({
+          players,
+          currentPlayer: 1,
+          gameStatus: completed ? 'completed' : 'active',
+        });
+        let done = completed;
         const result = {
           winner: 2,
           reason: 'ring_elimination',
@@ -306,8 +310,9 @@ describe('SandboxGameHost', () => {
             };
             refresh();
           },
-          returnToBoard() {
+          returnToBoard(awayMs = 0) {
             view.unmount();
+            if (awayMs) jest.setSystemTime(Date.now() + awayMs);
             view = render(host());
           },
           replace(id: string) {
@@ -322,6 +327,58 @@ describe('SandboxGameHost', () => {
           },
         };
       }
+
+      describe('wall-clock duration', () => {
+        beforeEach(() => {
+          jest.useFakeTimers({ now: 1_000_000 });
+        });
+        afterEach(() => {
+          jest.useRealTimers();
+        });
+        const duration = () =>
+          screen.queryByText('Game duration:')?.nextElementSibling?.textContent;
+        it.each([false, true])(
+          'retains the active start across navigation (strict %s)',
+          (strict) => {
+            const board = timedBoard(strict);
+            jest.setSystemTime(Date.now() + 60_000);
+            board.returnToBoard(30_000);
+            board.finish();
+            expect(duration()).toBe('1m 30s');
+          }
+        );
+        it('retains the finish on later visits without counting time after victory', () => {
+          const board = timedBoard();
+          jest.setSystemTime(Date.now() + 80_000);
+          board.finish();
+          expect(duration()).toBe('1m 20s');
+          board.returnToBoard(900_000);
+          expect(duration()).toBe('1m 20s');
+          board.returnToBoard(5_000);
+          expect(duration()).toBe('1m 20s');
+        });
+        it.each(['new-id', 'test-game-123'])(
+          'starts a new duration for a replacement engine with ID %s',
+          (id) => {
+            const board = timedBoard();
+            jest.setSystemTime(Date.now() + 60_000);
+            board.replace(id);
+            jest.setSystemTime(Date.now() + 2_000);
+            board.finish();
+            expect(duration()).toBe('2s');
+          }
+        );
+        it('omits the duration when a board was already finished on first visit', () => {
+          timedBoard(false, true);
+          expect(screen.queryByText('Game duration:')).toBeNull();
+        });
+        it('never shows negative elapsed time after a system clock adjustment', () => {
+          const board = timedBoard();
+          jest.setSystemTime(Date.now() - 15_000);
+          board.finish();
+          expect(duration()).toBe('0s');
+        });
+      });
 
       const displayedAverage = () =>
         screen.queryByText('AI avg think time:')?.nextElementSibling?.textContent;
