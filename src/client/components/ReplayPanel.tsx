@@ -891,7 +891,7 @@ function AccountReplayPanel({
                     <MoveHistory
                       moves={movesForHistory}
                       boardType={record.boardType as BoardType}
-                      currentMoveIndex={currentMoveIndex > 0 ? currentMoveIndex - 1 : undefined}
+                      currentMoveIndex={currentMoveIndex - 1}
                       onMoveClick={(index) => jumpToMove(index + 1)}
                       maxHeight="max-h-32"
                     />

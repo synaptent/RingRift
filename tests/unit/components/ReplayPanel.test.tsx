@@ -76,12 +76,13 @@ jest.mock('../../../src/shared/engine/replayHelpers', () => ({
 jest.mock('../../../src/client/components/MoveHistory', () => ({
   MoveHistory: function MockMoveHistory(props: {
     moves: any[];
+    currentMoveIndex?: number;
     onMoveClick?: (index: number) => void;
   }) {
     const React = require('react');
     return React.createElement(
       'div',
-      { 'data-testid': 'move-history' },
+      { 'data-testid': 'move-history', 'data-current-index': props.currentMoveIndex },
       props.moves.map((_: any, i: number) =>
         React.createElement(
           'button',
@@ -568,6 +569,20 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       await act(async () => {
         render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
       });
+    });
+
+    it('passes an explicit opening highlight index before the first move', async () => {
+      await act(async () => {
+        select();
+      });
+      const list = screen.getByTestId('move-history');
+      expect(list).toHaveAttribute('data-current-index', '1');
+      fireEvent.keyDown(window, { key: 'Home' });
+      expect(list).toHaveAttribute('data-current-index', '-1');
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      expect(list).toHaveAttribute('data-current-index', '0');
+      fireEvent.keyDown(window, { key: 'End' });
+      expect(list).toHaveAttribute('data-current-index', '1');
     });
 
     it('suppresses a positionless animation when selecting a recorded pass', async () => {

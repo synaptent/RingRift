@@ -373,12 +373,9 @@ export function GameHistoryPanel({
 
   const hasReplaySnapshots = !!replayRecord && !!replayGameState;
 
-  const activeMoveIndex =
-    isViewingHistory && currentMoveIndex > 0 && replayRecord
-      ? currentMoveIndex - 1
-      : replayRecord
-        ? replayRecord.moves.length - 1
-        : undefined;
+  // At step zero no move has been played. MoveHistory reserves undefined
+  // for following the most recent move, so the opening uses index -1.
+  const activeMoveIndex = isViewingHistory ? currentMoveIndex - 1 : undefined;
 
   return (
     <div

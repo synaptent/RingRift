@@ -604,7 +604,7 @@ describe('GameHistoryPanel', () => {
     });
   });
 
-  it('opens backend replay for a finished game and allows scrubbing through moves', async () => {
+  async function openTwoMoveReplay() {
     const move1 = createMove({
       moveNumber: 1,
       moveData: {
@@ -680,7 +680,26 @@ describe('GameHistoryPanel', () => {
 
     // Initial label should show that we are at the end of the game (move 2 / 2)
     expect(screen.getByText('Move 2 / 2')).toBeInTheDocument();
+  }
 
+  it('clears the opening highlight and follows steps back to the final action', async () => {
+    await openTwoMoveReplay();
+    const list = screen.getByTestId('move-history');
+    const rows = list.querySelectorAll('button');
+    const active = () => Array.from(list.querySelectorAll('[aria-current="true"]'));
+    expect(rows).toHaveLength(2);
+    expect(active()).toEqual([rows[1]]);
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+    expect(active()).toEqual([]);
+    fireEvent.click(screen.getByLabelText('Step forward'));
+    expect(active()).toEqual([rows[0]]);
+    fireEvent.click(screen.getByText('Return to Live'));
+    expect(active()).toEqual([rows[1]]);
+  });
+
+  it('opens backend replay for a finished game and allows scrubbing through moves', async () => {
+    await openTwoMoveReplay();
     // Scrub back to an earlier move and verify the indicator updates
     const scrubber = screen.getByLabelText('Move scrubber') as HTMLInputElement;
     fireEvent.change(scrubber, { target: { value: '1' } });
