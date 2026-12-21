@@ -16,6 +16,7 @@ import React, {
   useContext,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useState,
   useMemo,
   useRef,
@@ -216,9 +217,12 @@ function createNoiseSound(ctx: AudioContext, duration: number, volume: number = 
 /**
  * Play a specific sound effect using Web Audio API.
  */
-function playSoundEffect(ctx: AudioContext, effect: SoundEffect, masterVolume: number): void {
-  const vol = masterVolume;
-
+function playSoundEffect(
+  ctx: AudioContext,
+  effect: SoundEffect,
+  vol: number,
+  schedule: (delay: number, play: (level: number) => void) => void
+): void {
   switch (effect) {
     case 'move':
       // Soft pop sound
@@ -239,11 +243,7 @@ function playSoundEffect(ctx: AudioContext, effect: SoundEffect, masterVolume: n
     case 'chain_capture':
       // Quick double-tap for chain
       createOscillatorSound(ctx, 500, 0.08, 'square', vol * 0.25);
-      setTimeout(() => {
-        if (ctx.state === 'running') {
-          createOscillatorSound(ctx, 600, 0.08, 'square', vol * 0.25);
-        }
-      }, 100);
+      schedule(100, (level) => createOscillatorSound(ctx, 600, 0.08, 'square', level * 0.25));
       break;
 
     case 'invalid':
@@ -270,11 +270,7 @@ function playSoundEffect(ctx: AudioContext, effect: SoundEffect, masterVolume: n
     case 'turn_start':
       // Attention-getting double tone
       createOscillatorSound(ctx, 523, 0.15, 'sine', vol * 0.4); // C5
-      setTimeout(() => {
-        if (ctx.state === 'running') {
-          createOscillatorSound(ctx, 659, 0.2, 'sine', vol * 0.4); // E5
-        }
-      }, 150);
+      schedule(150, (level) => createOscillatorSound(ctx, 659, 0.2, 'sine', level * 0.4));
       break;
 
     case 'victory':
@@ -295,11 +291,7 @@ function playSoundEffect(ctx: AudioContext, effect: SoundEffect, masterVolume: n
     case 'line_formed':
       // Ascending success sound
       createSweepSound(ctx, 400, 800, 0.25, 'sine', vol * 0.35);
-      setTimeout(() => {
-        if (ctx.state === 'running') {
-          createOscillatorSound(ctx, 1000, 0.15, 'sine', vol * 0.3);
-        }
-      }, 200);
+      schedule(200, (level) => createOscillatorSound(ctx, 1000, 0.15, 'sine', level * 0.3));
       break;
 
     case 'territory_claimed':
@@ -335,6 +327,16 @@ const SoundContext = createContext<SoundContextValue | null>(null);
 // Provider
 // ---------------------------------------------------------------------------
 
+// Unsupported operations can throw synchronously on partial Web Audio
+// implementations. Browsers can also reject the returned promise.
+async function updateAudioContext(ctx: AudioContext, action: 'close' | 'resume') {
+  try {
+    await ctx[action]();
+  } catch {
+    // Optional sound must not interrupt game input or provider cleanup.
+  }
+}
+
 interface SoundProviderProps {
   children: React.ReactNode;
 }
@@ -354,6 +356,19 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
     }
     return DEFAULT_PREFERENCES;
   });
+
+  const volume = useRef(0);
+  const pending = useRef(new Set<number>());
+  const cancelTones = useCallback(() => {
+    pending.current.forEach((timer) => window.clearTimeout(timer));
+    pending.current.clear();
+  }, []);
+
+  // An already scheduled note must never reappear after a quick mute/unmute.
+  useLayoutEffect(() => {
+    volume.current = preferences.muted ? 0 : preferences.volume;
+    if (!volume.current) cancelTones();
+  }, [preferences.muted, preferences.volume, cancelTones]);
 
   // Initialize AudioContext on first user interaction (required by browsers)
   useEffect(() => {
@@ -381,7 +396,7 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
       initAudio();
       // Resume if suspended (browser autoplay policy)
       if (audioContextRef.current?.state === 'suspended') {
-        audioContextRef.current.resume();
+        void updateAudioContext(audioContextRef.current, 'resume');
       }
     };
 
@@ -389,8 +404,12 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
 
     return () => {
       events.forEach((event) => document.removeEventListener(event, handler));
+      cancelTones();
+      const ctx = audioContextRef.current;
+      audioContextRef.current = null;
+      if (ctx && ctx.state !== 'closed') void updateAudioContext(ctx, 'close');
     };
-  }, []);
+  }, [cancelTones]);
 
   // Persist preferences
   useEffect(() => {
@@ -402,24 +421,28 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
     }
   }, [preferences]);
 
-  const playSound = useCallback(
-    (effect: SoundEffect) => {
-      if (preferences.muted) return;
-      if (!audioContextRef.current) return;
+  const playSound = useCallback((effect: SoundEffect) => {
+    const ctx = audioContextRef.current;
+    if (!ctx || ctx.state === 'closed' || !volume.current) return;
 
-      // Resume context if needed (browser autoplay policy)
-      if (audioContextRef.current.state === 'suspended') {
-        audioContextRef.current.resume();
-      }
-
-      try {
-        playSoundEffect(audioContextRef.current, effect, preferences.volume);
-      } catch {
-        // Silently fail - audio is non-critical
-      }
-    },
-    [preferences.muted, preferences.volume]
-  );
+    try {
+      if (ctx.state === 'suspended') void updateAudioContext(ctx, 'resume');
+      playSoundEffect(ctx, effect, volume.current, (delay, play) => {
+        const timer = window.setTimeout(() => {
+          pending.current.delete(timer);
+          if (ctx !== audioContextRef.current || ctx.state !== 'running' || !volume.current) return;
+          try {
+            play(volume.current);
+          } catch {
+            // A device can go away between notes.
+          }
+        }, delay);
+        pending.current.add(timer);
+      });
+    } catch {
+      // Silently fail - audio is non-critical
+    }
+  }, []);
 
   const toggleMute = useCallback(() => {
     setPreferences((prev) => ({ ...prev, muted: !prev.muted }));
