@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -19,7 +19,7 @@ function downloadFile(content: string, filename: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
-function exportGames(games: GameSummary[], userId: string | undefined, format: 'csv' | 'json') {
+function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json') {
   const rows = games.map((g) => ({
     date: new Date(g.createdAt).toISOString(),
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
@@ -76,6 +76,12 @@ function isVictoryReason(reason: string): reason is GameResult['reason'] {
 export default function GameHistoryPage() {
   useDocumentTitle('Game History');
   const { user } = useAuth();
+  // A different account must start with fresh rows, filters and pagination
+  // before an export can become available.
+  return user ? <AccountHistory key={user.id} userId={user.id} /> : <GameHistorySkeleton />;
+}
+
+function AccountHistory({ userId }: { userId: string }) {
   const [games, setGames] = useState<GameSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -84,29 +90,34 @@ export default function GameHistoryPage() {
   const [boardFilter, setBoardFilter] = useState<BoardType | 'all'>('all');
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
 
-  const fetchGames = useCallback(async () => {
-    if (!user) return;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const data = await gameApi.getUserGames(user.id, {
-        limit: PAGE_SIZE,
-        offset,
-        status: 'completed',
-      });
-      setGames(data.games);
-      setTotal(data.pagination.total);
-    } catch (err) {
-      console.error('Failed to fetch game history:', err);
-      setError('Failed to load game history');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [user, offset]);
-
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    fetchGames();
-  }, [fetchGames]);
+    let current = true;
+    async function load() {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const data = await gameApi.getUserGames(userId, {
+          limit: PAGE_SIZE,
+          offset,
+          status: 'completed',
+        });
+        if (!current) return;
+        setGames(data.games);
+        setTotal(data.pagination.total);
+      } catch (err) {
+        if (!current) return;
+        console.error('Failed to fetch game history:', err);
+        setError('Failed to load game history');
+      } finally {
+        if (current) setIsLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      current = false;
+    };
+  }, [userId, offset, attempt]);
 
   // Client-side filtering (board type and result) applied on top of server data.
   // For a large game library the backend should support these filters, but for
@@ -114,7 +125,7 @@ export default function GameHistoryPage() {
   const filtered = games.filter((g) => {
     if (boardFilter !== 'all' && g.boardType !== boardFilter) return false;
     if (resultFilter !== 'all') {
-      const isWin = g.winnerId === user?.id;
+      const isWin = g.winnerId === userId;
       const isDraw = g.status === 'completed' && !g.winnerId && g.winnerSeat == null;
       if (resultFilter === 'wins' && !isWin) return false;
       if (resultFilter === 'losses' && (isWin || isDraw)) return false;
@@ -139,14 +150,14 @@ export default function GameHistoryPage() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => exportGames(filtered, user?.id, 'csv')}
+                onClick={() => exportGames(filtered, userId, 'csv')}
                 className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
               >
                 CSV
               </button>
               <button
                 type="button"
-                onClick={() => exportGames(filtered, user?.id, 'json')}
+                onClick={() => exportGames(filtered, userId, 'json')}
                 className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
               >
                 JSON
@@ -197,7 +208,7 @@ export default function GameHistoryPage() {
           <p className="text-red-400 mb-4">{error}</p>
           <button
             type="button"
-            onClick={fetchGames}
+            onClick={() => setAttempt((previous) => previous + 1)}
             className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
           >
             Try Again
@@ -211,7 +222,7 @@ export default function GameHistoryPage() {
         <>
           <div className="space-y-2">
             {filtered.map((game) => {
-              const isWin = game.winnerId === user?.id;
+              const isWin = game.winnerId === userId;
               const isDraw =
                 game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
               const reason = game.outcome || game.resultReason;
