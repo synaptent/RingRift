@@ -61,6 +61,124 @@ describe('GameHistoryPage', () => {
     consoleError.mockRestore();
   });
 
+  async function downloadBoth() {
+    const blobs: Blob[] = [];
+    const { createObjectURL, revokeObjectURL } = URL;
+    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    URL.createObjectURL = (blob) => {
+      blobs.push(blob as Blob);
+      return 'blob:history';
+    };
+    URL.revokeObjectURL = jest.fn();
+    try {
+      fireEvent.click(screen.getByText('JSON'));
+      fireEvent.click(screen.getByText('CSV'));
+    } finally {
+      click.mockRestore();
+      if (createObjectURL) URL.createObjectURL = createObjectURL;
+      else Reflect.deleteProperty(URL, 'createObjectURL');
+      if (revokeObjectURL) URL.revokeObjectURL = revokeObjectURL;
+      else Reflect.deleteProperty(URL, 'revokeObjectURL');
+    }
+    return Promise.all(
+      blobs.map(
+        (blob) =>
+          new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsText(blob);
+          })
+      )
+    );
+  }
+
+  describe('filtered history pagination', () => {
+    const mixed = [
+      makeGame('square'),
+      makeGame('hex', { boardType: 'hex8' }),
+      makeGame('lost', { boardType: 'hex8', winnerId: 'another' }),
+    ];
+
+    it('keeps Next available when only a later page matches the board', async () => {
+      getUserGames
+        .mockResolvedValueOnce(reply([makeGame('first')], 45))
+        .mockResolvedValueOnce(reply(mixed, 45));
+      renderPage();
+      await screen.findByText('Page 1 of 3');
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'hex8' } });
+      expect(screen.getByText('Page 1 of 3')).toBeInTheDocument();
+      expect(screen.getByText('Previous')).toBeDisabled();
+      expect(screen.getByText('Next')).toBeEnabled();
+      expect(screen.queryAllByText(/^(CSV|JSON)$/)).toHaveLength(0);
+      expect(getUserGames).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText('Page 2 of 3');
+      expect(getUserGames).toHaveBeenLastCalledWith('user-1', {
+        offset: 20,
+        limit: 20,
+        status: 'completed',
+      });
+      expect(screen.getAllByText('View')).toHaveLength(2);
+      expect(screen.getAllByRole('combobox')[0]).toHaveValue('hex8');
+    });
+
+    it('allows going back from a middle page with no matching result', async () => {
+      const loss = reply([makeGame('lost', { winnerId: 'another' })], 45);
+      getUserGames
+        .mockResolvedValueOnce(loss)
+        .mockResolvedValueOnce(reply([makeGame('win')], 45))
+        .mockResolvedValueOnce(loss);
+      renderPage();
+      await screen.findByText('Page 1 of 3');
+      fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'losses' } });
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText('45 total games');
+      expect(screen.getByText('Previous')).toBeEnabled();
+      fireEvent.click(screen.getByText('Previous'));
+      await screen.findByText('Page 1 of 3');
+      expect(getUserGames).toHaveBeenLastCalledWith(
+        'user-1',
+        expect.objectContaining({ offset: 0 })
+      );
+      expect(screen.getByText('Defeat')).toBeInTheDocument();
+      expect(screen.getAllByRole('combobox')[1]).toHaveValue('losses');
+    });
+
+    it('explains the page limit and keeps the final-page boundary', async () => {
+      getUserGames
+        .mockResolvedValueOnce(reply([makeGame('first')], 21))
+        .mockResolvedValueOnce(reply([makeGame('last')], 21));
+      renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      await screen.findByText('Page 2 of 2');
+      fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
+      expect(screen.getByText(/No games on this page match.*another page/i)).toBeInTheDocument();
+      expect(screen.getByText('Next')).toBeDisabled();
+      expect(screen.getByText('Previous')).toBeEnabled();
+      expect(screen.queryByText('No completed games yet')).not.toBeInTheDocument();
+      expect(getUserGames).toHaveBeenCalledTimes(2);
+    });
+
+    it('exports only rows matching both filters on the selected page', async () => {
+      getUserGames
+        .mockResolvedValueOnce(reply([makeGame('old', { boardType: 'hex8' })], 23))
+        .mockResolvedValueOnce(reply(mixed, 23));
+      renderPage();
+      await screen.findByText('Page 1 of 2');
+      const [board, result] = screen.getAllByRole('combobox');
+      fireEvent.change(board, { target: { value: 'hex8' } });
+      fireEvent.change(result, { target: { value: 'wins' } });
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText('Page 2 of 2');
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([expect.objectContaining({ gameId: 'hex', result: 'Win' })]);
+      expect(csv.split('\n')).toHaveLength(2);
+      expect(csv).toContain('"hex"');
+      expect(getUserGames).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('history request ownership', () => {
     const first = mockAuth.user;
     const second = { id: 'user-2', username: 'Second' };
@@ -175,35 +293,7 @@ describe('GameHistoryPage', () => {
       view.rerender(page());
       await screen.findByText('JSON');
       await act(async () => old.resolve(reply([makeGame('old')])));
-      const blobs: Blob[] = [];
-      const { createObjectURL, revokeObjectURL } = URL;
-      const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-      URL.createObjectURL = (blob) => {
-        blobs.push(blob as Blob);
-        return 'blob:history';
-      };
-      URL.revokeObjectURL = jest.fn();
-      try {
-        fireEvent.click(screen.getByText('JSON'));
-        fireEvent.click(screen.getByText('CSV'));
-      } finally {
-        click.mockRestore();
-        if (createObjectURL) URL.createObjectURL = createObjectURL;
-        else Reflect.deleteProperty(URL, 'createObjectURL');
-        if (revokeObjectURL) URL.revokeObjectURL = revokeObjectURL;
-        else Reflect.deleteProperty(URL, 'revokeObjectURL');
-      }
-      const [json, csv] = await Promise.all(
-        blobs.map(
-          (blob) =>
-            new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result));
-              reader.onerror = () => reject(reader.error);
-              reader.readAsText(blob);
-            })
-        )
-      );
+      const [json, csv] = await downloadBoth();
       expect(JSON.parse(json)).toEqual([
         expect.objectContaining({ gameId: 'current', result: 'Win' }),
         expect.objectContaining({ gameId: 'lost', result: 'Loss' }),

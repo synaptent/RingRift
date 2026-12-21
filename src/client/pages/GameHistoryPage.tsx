@@ -214,12 +214,17 @@ function AccountHistory({ userId }: { userId: string }) {
             Try Again
           </button>
         </div>
-      ) : filtered.length === 0 ? (
-        <div className="text-center py-12 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
-          {games.length === 0 ? 'No completed games yet' : 'No games match the selected filters'}
-        </div>
       ) : (
         <>
+          {filtered.length === 0 && (
+            <div className="text-center py-12 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
+              {games.length === 0
+                ? 'No completed games yet'
+                : totalPages > 1
+                  ? 'No games on this page match your filters. Try another page or change your filters.'
+                  : 'No games match the selected filters'}
+            </div>
+          )}
           <div className="space-y-2">
             {filtered.map((game) => {
               const isWin = game.winnerId === userId;
@@ -278,7 +283,7 @@ function AccountHistory({ userId }: { userId: string }) {
             })}
           </div>
 
-          {/* Pagination */}
+          {/* Filters apply to this page. Other pages may still have matches. */}
           {totalPages > 1 && (
             <div className="flex items-center justify-center gap-2 mt-6">
               <button
