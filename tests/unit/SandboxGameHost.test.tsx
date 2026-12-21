@@ -245,7 +245,7 @@ describe('SandboxGameHost', () => {
         return resolve;
       }
 
-      function start() {
+      function start(request: 'fork' | 'scenario' = 'fork') {
         const panel = jest.spyOn(sidebar, 'SandboxGameSidebar').mockReturnValue(null);
         const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
         const success = jest.spyOn(toast, 'success').mockReturnValue('fork');
@@ -275,18 +275,59 @@ describe('SandboxGameHost', () => {
             <SandboxGameHost />
           </MemoryRouter>
         );
-        act(() => {
-          props().onReplayStateChange(position);
-          props().onReplayModeChange(true);
-        });
+        function selectScenario() {
+          const pickerProps = modal.mock.calls.at(-1)?.[0];
+          if (!pickerProps) throw new Error('Missing scenario picker');
+          pickerProps.onSelectScenario({
+            id: 'scenario',
+            name: 'Practice',
+            description: 'Synthetic',
+            category: 'custom',
+            tags: [],
+            boardType: position.boardType,
+            playerCount: 2,
+            createdAt: '2026-01-01T00:00:00Z',
+            source: 'custom',
+            state: serializeGameState(position),
+          });
+        }
         const resolve = delayReadiness();
-        act(() => {
-          props().onForkFromReplay(position);
-        });
+        if (request === 'scenario') {
+          act(selectScenario);
+        } else {
+          act(() => {
+            props().onReplayStateChange(position);
+            props().onReplayModeChange(true);
+          });
+          act(() => {
+            props().onForkFromReplay(position);
+          });
+        }
         const signal = checkedSignal();
         expect(signal.aborted).toBe(false);
-        return { props, position, modal, resolve, init, success, signal };
+        return { props, position, selectScenario, resolve, init, success, signal };
       }
+
+      it.each(['fork', 'scenario'] as const)(
+        'can cancel an active board launch for a %s',
+        async (request) => {
+          const { props, resolve, init, success, signal } = start(request);
+          const currentGame = props().gameState;
+          expect(currentGame?.id).toBe('live');
+          expect(screen.getByText('Checking AI opponents…')).toHaveAttribute('role', 'status');
+          fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+          expect(signal.aborted).toBe(true);
+          expect(screen.queryByText('Checking AI opponents…')).toBeNull();
+          expect(screen.queryByText('Cancel check')).toBeNull();
+          await act(async () => {
+            resolve();
+          });
+          expect(props().gameState).toBe(currentGame);
+          expect(props().isInReplayMode).toBe(request === 'fork');
+          expect(init).not.toHaveBeenCalled();
+          expect(success).not.toHaveBeenCalled();
+        }
+      );
 
       it.each(['exit', 'seek', 'replacement'])('ignores late readiness after %s', async (event) => {
         const { props, position, resolve, init, success, signal } = start();
@@ -351,26 +392,13 @@ describe('SandboxGameHost', () => {
       });
 
       it('releases the launch for a scenario even while the old check is stuck', async () => {
-        const { props, position, resolve, init, modal } = start();
+        const { props, resolve, init, selectScenario } = start();
         act(() => {
           props().onReplayStateChange(null);
           props().onReplayModeChange(false);
         });
         await act(async () => {
-          const pickerProps = modal.mock.calls.at(-1)?.[0];
-          if (!pickerProps) throw new Error('Missing scenario picker');
-          pickerProps.onSelectScenario({
-            id: 'scenario',
-            name: 'Practice',
-            description: 'Synthetic',
-            category: 'custom',
-            tags: [],
-            boardType: position.boardType,
-            playerCount: 2,
-            createdAt: '2026-01-01T00:00:00Z',
-            source: 'custom',
-            state: serializeGameState(position),
-          });
+          selectScenario();
         });
         expect(checkOpponents).toHaveBeenCalledTimes(2);
         expect(init).toHaveBeenCalledTimes(1);

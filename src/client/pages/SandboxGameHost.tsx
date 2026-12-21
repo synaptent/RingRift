@@ -2307,6 +2307,23 @@ export const SandboxGameHost: React.FC = () => {
   // Note: Evaluation state/effects now handled by useSandboxEvaluation hook
   // Note: Persistence state/sync now handled by useSandboxPersistence hook
 
+  const launchProgress = launchStage && (
+    <div className="mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
+      <span role="status">
+        {launchStage === 'checking' ? 'Checking AI opponents…' : 'Creating your game…'}
+      </span>
+      {launchStage === 'checking' && (
+        <button
+          type="button"
+          onClick={launch.cancel}
+          className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
+        >
+          Cancel check
+        </button>
+      )}
+    </div>
+  );
+
   // Pre-game setup view
   if (!isConfigured || !sandboxEngine) {
     return (
@@ -2337,22 +2354,7 @@ export const SandboxGameHost: React.FC = () => {
             backendSandboxError={backendSandboxError}
           />
         </fieldset>
-        {launchStage && (
-          <div className="fixed inset-x-3 bottom-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
-            <span role="status">
-              {launchStage === 'checking' ? 'Checking AI opponents…' : 'Creating your game…'}
-            </span>
-            {launchStage === 'checking' && (
-              <button
-                type="button"
-                onClick={launch.cancel}
-                className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
-              >
-                Cancel check
-              </button>
-            )}
-          </div>
-        )}
+        {launchProgress && <div className="fixed inset-x-3 bottom-4 z-40">{launchProgress}</div>}
         <ScenarioPickerModal
           isOpen={showScenarioPicker}
           onClose={() => setShowScenarioPicker(false)}
@@ -2382,6 +2384,7 @@ export const SandboxGameHost: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="container mx-auto px-2 sm:px-4 py-2 sm:py-3 space-y-2 sm:space-y-2">
+        {launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
         {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
           queue={announcementQueue}
