@@ -210,6 +210,36 @@ describe('Client Game API Service', () => {
     });
   });
 
+  describe.each(['waiting', 'active', undefined] as const)('seat release (%s)', (status) => {
+    const url = '/games/game-123/leave';
+
+    afterEach(() => {
+      expect(mockedAxios.post.mock.calls).toEqual([
+        status ? [url, { expectedStatus: status }] : [url],
+      ]);
+      expect(mockedAxios.get).not.toHaveBeenCalled();
+    });
+
+    it.each([false, 'false', 0, null])('rejects a non-success flag (case %#)', async (success) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: { success, message: 'Not accepted' } });
+      await expect(gameApi.leaveGame('game-123', status)).rejects.toThrow(/could not confirm/i);
+    });
+
+    it.each([{}, { success: true }, undefined])(
+      'accepts a hosted or legacy acknowledgment (case %#)',
+      async (data) => {
+        mockedAxios.post.mockResolvedValueOnce({ data });
+        await expect(gameApi.leaveGame('game-123', status)).resolves.toBeUndefined();
+      }
+    );
+
+    it('preserves the original status conflict', async () => {
+      const conflict = new Error('Game status changed');
+      mockedAxios.post.mockRejectedValueOnce(conflict);
+      await expect(gameApi.leaveGame('game-123', status)).rejects.toBe(conflict);
+    });
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {

@@ -450,11 +450,14 @@ export const gameApi = {
   },
 
   async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {
-    if (expectedStatus !== undefined) {
-      await api.post('/games/' + gameId + '/leave', { expectedStatus });
-      return;
+    const url = `/games/${gameId}/leave`;
+    const response =
+      expectedStatus === undefined ? await api.post(url) : await api.post(url, { expectedStatus });
+    // Legacy departures have no response body. A reported failure still matters on HTTP 200.
+    const success = response.data?.success;
+    if (success !== undefined && success !== true) {
+      throw new Error('Could not confirm you left the game. Check the game before trying again.');
     }
-    await api.post(`/games/${gameId}/leave`);
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {
