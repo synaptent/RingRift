@@ -61,6 +61,19 @@ export interface DisconnectedPlayer {
 
 export type AIFallbackStatus = 'idle' | 'sending' | 'failed';
 
+// This bounds confirmation of the host's choice, not the AI's thinking time.
+const FALLBACK_CONFIRMATION_MS = 30_000;
+interface LiveFallback {
+  offer: AIFallbackMeta;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function cancelFallbackWait(pending: LiveFallback | null) {
+  if (pending?.timer == null) return;
+  clearTimeout(pending.timer);
+  pending.timer = null;
+}
+
 interface GameContextType {
   gameId: string | null;
   gameState: GameState | null;
@@ -289,16 +302,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [aiFallbackStatus, setAiFallbackStatus] = useState<AIFallbackStatus>('idle');
   // Socket updates and clicks can share a render batch. Keep the pending
   // decision across retransmissions, but retire it when the offer changes.
-  const liveFallback = useRef<{ offer: AIFallbackMeta; sending: boolean } | null>(null);
+  const liveFallback = useRef<LiveFallback | null>(null);
   const updateFallback = useCallback((offer: AIFallbackMeta | null) => {
     const prior = liveFallback.current;
-    if (!offer?.offerId || offer.offerId !== prior?.offer.offerId) setAiFallbackStatus('idle');
-    liveFallback.current = offer?.offerId
-      ? {
-          offer,
-          sending: prior?.offer.offerId === offer.offerId && prior.sending,
-        }
-      : null;
+    if (prior && offer?.offerId && prior.offer.offerId === offer.offerId) {
+      prior.offer = offer;
+    } else {
+      cancelFallbackWait(prior);
+      liveFallback.current = offer?.offerId ? { offer, timer: null } : null;
+      setAiFallbackStatus('idle');
+    }
     setAiFallback(offer);
   }, []);
   // Leave the board visible on reconnect, but cancel automatic passes and
@@ -444,8 +457,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           const err = payload as WebSocketErrorPayload;
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.
-            if (!liveFallback.current?.sending) return;
-            liveFallback.current.sending = false;
+            if (liveFallback.current?.timer == null) return;
+            cancelFallbackWait(liveFallback.current);
             setAiFallbackStatus('failed');
           }
           console.warn('Game socket error', err.code, err.event, err.message);
@@ -683,6 +696,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      cancelFallbackWait(liveFallback.current);
+      liveFallback.current = null;
       activeBoard.current = null;
       requestedGame.current = null;
       if (connectionRef.current) {
@@ -872,7 +887,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       const connection = connectionRef.current;
       if (
         !pending ||
-        pending.sending ||
+        pending.timer !== null ||
         pending.offer !== aiFallback ||
         pending.offer.offerId !== id ||
         (pending.offer.retryOnly && action !== 'retry') ||
@@ -881,13 +896,21 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         connection?.status !== 'connected'
       )
         return;
-      pending.sending = true;
+      // A lost response must not lock both choices. Never resend on timeout.
+      const timer = setTimeout(() => {
+        if (liveFallback.current !== pending || pending.timer !== timer) return;
+        pending.timer = null;
+        setAiFallbackStatus('failed');
+      }, FALLBACK_CONFIRMATION_MS);
+      pending.timer = timer;
       setAiFallbackStatus('sending');
       try {
         connection.respondToAIFallback(id, action);
       } catch (error) {
-        pending.sending = false;
-        if (liveFallback.current === pending) setAiFallbackStatus('failed');
+        if (liveFallback.current === pending && pending.timer === timer) {
+          cancelFallbackWait(pending);
+          setAiFallbackStatus('failed');
+        }
         throw error;
       }
     },

@@ -1276,14 +1276,120 @@ describe('GameContext', () => {
         },
       });
     async function openOffer() {
-      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      const { result, unmount } = renderHook(useGame, { wrapper: GameProvider });
       await act(async () => result.current.connectToGame('a'));
       mockConnectionStatus = 'connected';
       act(() => snapshot('a', offer));
-      return { result, reply: result.current.respondToAIFallback };
+      return { result, unmount, reply: result.current.respondToAIFallback };
     }
     afterEach(() => {
       mockConnectionStatus = 'disconnected';
+    });
+
+    describe('fallback confirmation', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+      const advance = (ms: number) =>
+        act(() => {
+          jest.advanceTimersByTime(ms);
+        });
+      const reject = () =>
+        act(() =>
+          capturedHandlers?.onError({
+            type: 'error',
+            code: 'INTERNAL_ERROR',
+            event: 'ai_fallback_response',
+            message: 'unconfirmed',
+          })
+        );
+
+      it.each(['retry', 'local'] as const)(
+        'allows one manual retry after silence for %s',
+        async (action) => {
+          const { result, reply } = await openOffer();
+          act(() => reply('one', action));
+          advance(29_999);
+          act(() => snapshot('a', { ...offer }));
+          act(() => result.current.respondToAIFallback('one', 'local'));
+          expect(result.current.aiFallbackStatus).toBe('sending');
+          advance(1);
+          expect(result.current.aiFallbackStatus).toBe('failed');
+          expect(result.current.aiFallback).toEqual(offer);
+          expect(mockRespondToAIFallback.mock.calls).toEqual([['one', action]]);
+          reject();
+          expect(result.current.error).toBeNull();
+          act(() => {
+            result.current.respondToAIFallback('one', 'retry');
+            result.current.respondToAIFallback('one', 'local');
+          });
+          expect(mockRespondToAIFallback.mock.calls).toEqual([
+            ['one', action],
+            ['one', 'retry'],
+          ]);
+          advance(30_000);
+          expect(result.current.aiFallbackStatus).toBe('failed');
+          expect(mockRespondToAIFallback).toHaveBeenCalledTimes(2);
+        }
+      );
+
+      it.each(['withdraw', 'disconnect', 'room', 'unmount', 'error'])(
+        'retires the timer on %s',
+        async (event) => {
+          const { result, reply, unmount } = await openOffer();
+          // Async act schedules its own microtasks on each connection.
+          jest.runAllTicks();
+          const baseline = jest.getTimerCount();
+          expect(baseline).toBe(0);
+          act(() => reply('one', 'retry'));
+          expect(jest.getTimerCount()).toBe(baseline + 1);
+          switch (event) {
+            case 'withdraw':
+              act(() => snapshot('a'));
+              break;
+            case 'disconnect':
+              act(() => capturedHandlers?.onDisconnect('io client disconnect'));
+              break;
+            case 'room':
+              await act(async () => result.current.connectToGame('b'));
+              break;
+            case 'unmount':
+              unmount();
+              break;
+            case 'error':
+              reject();
+              break;
+          }
+          jest.runAllTicks();
+          expect(jest.getTimerCount()).toBe(baseline);
+          advance(30_000);
+          if (event !== 'unmount')
+            expect(result.current.aiFallbackStatus).toBe(event === 'error' ? 'failed' : 'idle');
+          expect(mockRespondToAIFallback).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('keeps a replacement on its own deadline and respects retry-only mode', async () => {
+        const { result, reply } = await openOffer();
+        act(() => reply('one', 'local'));
+        advance(20_000);
+        act(() => snapshot('a', { ...offer, offerId: 'two', retryOnly: true }));
+        reject();
+        expect(result.current.aiFallbackStatus).toBe('idle');
+        act(() => result.current.respondToAIFallback('two', 'retry'));
+        advance(10_000);
+        expect(result.current.aiFallbackStatus).toBe('sending');
+        advance(20_000);
+        expect(result.current.aiFallbackStatus).toBe('failed');
+        act(() => result.current.respondToAIFallback('two', 'local'));
+        expect(mockRespondToAIFallback.mock.calls).toEqual([
+          ['one', 'local'],
+          ['two', 'retry'],
+        ]);
+      });
     });
 
     it('keeps fallback feedback on the same offer and resets it on retry, replacement and withdrawal', async () => {
