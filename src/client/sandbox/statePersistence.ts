@@ -282,6 +282,25 @@ function createFixtureStart(baseId: string, boardType: BoardType, rngSeed: numbe
   return getSerializedState({ ...initialState, gameStatus: 'active' });
 }
 
+// Validate the stored action shape before saving. Full legality and position
+// checks belong to recorded playback.
+function fixtureMovesError(moves: unknown, playerCount: number): string | undefined {
+  if (!Array.isArray(moves)) return 'Invalid fixture: moveHistory must be an array.';
+  for (const [index, move] of moves.entries()) {
+    const number = index + 1;
+    try {
+      readStoredMove(
+        { moveNumber: number, moveType: move?.type, moveData: move },
+        number,
+        playerCount
+      );
+    } catch {
+      return `Invalid fixture action at moveHistory[${index}].`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Validate an imported scenario object.
  */
@@ -320,19 +339,8 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       const problem = scenarioPositionError(serializedState, boardType, players.length);
       if (problem) return { valid: false, errors: [problem] };
     } else if (fixture.moveHistory !== undefined) {
-      if (!Array.isArray(fixture.moveHistory)) {
-        return { valid: false, errors: ['Invalid fixture: moveHistory must be an array.'] };
-      }
-      // Moves-only fixtures start with two seats. Check the stored action shape
-      // before saving, leaving legality and position checks to recorded playback.
-      for (const [index, move] of fixture.moveHistory.entries()) {
-        const number = index + 1;
-        try {
-          readStoredMove({ moveNumber: number, moveType: move?.type, moveData: move }, number, 2);
-        } catch {
-          return { valid: false, errors: [`Invalid fixture action at moveHistory[${index}].`] };
-        }
-      }
+      const problem = fixtureMovesError(fixture.moveHistory, 2);
+      if (problem) return { valid: false, errors: [problem] };
     }
 
     const fixtureMoves = Array.isArray(fixture.moveHistory)
@@ -441,6 +449,39 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     state: obj.state as LoadableScenario['state'],
   };
 
+  // Downloading an imported fixture writes a LoadableScenario. Its moves
+  // live alongside the starting position, not in that position's history.
+  if (obj.selfPlayMeta !== undefined) {
+    const meta = obj.selfPlayMeta as Partial<NonNullable<LoadableScenario['selfPlayMeta']>> | null;
+    if (
+      meta?.dbPath !== 'sandbox_fixture' ||
+      typeof meta.gameId !== 'string' ||
+      !meta.gameId.trim() ||
+      meta.rows !== undefined ||
+      meta.completed !== undefined ||
+      meta.winner !== undefined
+    ) {
+      return { valid: false, errors: ['Invalid or unsupported recording metadata.'] };
+    }
+    const { gameId, totalMoves, moves } = meta;
+    if (moves !== undefined) {
+      const problem = fixtureMovesError(moves, playerCount);
+      if (problem) return { valid: false, errors: [problem] };
+    }
+    // A snapshot already includes its prefix. Do not replay it again.
+    if (
+      totalMoves !== (moves ?? state.moveHistory).length ||
+      (moves !== undefined && state.moveHistory.length > 0)
+    ) {
+      return { valid: false, errors: ['Recording length does not match the scenario.'] };
+    }
+    scenario.selfPlayMeta = {
+      dbPath: 'sandbox_fixture',
+      gameId,
+      totalMoves,
+      ...(moves === undefined ? {} : { moves }),
+    };
+  }
   return { valid: true, errors: [], scenario };
 }
 

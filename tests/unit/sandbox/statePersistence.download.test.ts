@@ -1,5 +1,8 @@
 import {
   exportGameStateToFile,
+  exportScenarioToFile,
+  importScenarioFromFile,
+  importAndSaveScenarioFromFile,
   saveCurrentGameState,
 } from '../../../src/client/sandbox/statePersistence';
 import { getSerializedState } from '../../../src/client/sandbox/sandboxStateManager';
@@ -8,6 +11,8 @@ import {
   MAX_CUSTOM_SCENARIOS,
 } from '../../../src/client/sandbox/scenarioTypes';
 import { createTestGameState } from '../../utils/fixtures';
+import { games } from '../../utils/differentialRecords';
+import { prepareRecordedPlayback } from '../../../src/client/sandbox/recordedPlayback';
 
 describe('file-only scenario export', () => {
   const game = createTestGameState({ currentPlayer: 1, rngSeed: 123 });
@@ -75,6 +80,108 @@ describe('file-only scenario export', () => {
       state: JSON.parse(JSON.stringify(getSerializedState(game))),
     });
     expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  describe('fixture round trip', () => {
+    const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
+    const fromDownload = async () => {
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createURL.mock.calls[0][0]);
+      });
+      return importScenarioFromFile({ text: async () => text } as File);
+    };
+
+    it.each(['square8', 'hex8'] as const)(
+      'reopens every exported %s playback frame',
+      async (boardType) => {
+        const record = games.find((g) => g.players === 2 && g.board === boardType);
+        if (!record) throw new Error('Missing synthetic recording');
+        const moveHistory = record.moves
+          .slice(0, 4)
+          .map(({ moveNumber, ...move }, i) => (i % 2 ? { ...move, moveNumber } : move));
+        const before = await importScenarioFromFile(
+          file({
+            kind: 'ringrift_sandbox_fixture_v1',
+            boardType,
+            moveHistory,
+            rngSeed: 0,
+          })
+        );
+        const first = prepareRecordedPlayback(before);
+        expect(first?.snapshots).toHaveLength(4);
+        exportScenarioToFile(before);
+        const after = await fromDownload();
+        expect(after.selfPlayMeta).toEqual(before.selfPlayMeta);
+        expect(after.state.rngSeed).toBe(0);
+        const second = prepareRecordedPlayback(after);
+        expect(second?.snapshots.map((state) => getSerializedState(state))).toEqual(
+          first?.snapshots.map((state) => getSerializedState(state))
+        );
+        expect(localStorage.getItem(key)).toBeNull();
+      }
+    );
+
+    it('keeps snapshots distinct from an ordinary position and never applies their prefix twice', async () => {
+      const start = await importScenarioFromFile(
+        file({
+          kind: 'ringrift_sandbox_fixture_v1',
+          boardType: 'square8',
+          moveHistory: [{ type: 'place_ring', player: 1, to: { x: 0, y: 0 }, placementCount: 1 }],
+        })
+      );
+      const playback = prepareRecordedPlayback(start);
+      if (!playback) throw new Error('Missing fixture prefix');
+      const state = getSerializedState(playback.final);
+      const snapshot = await importScenarioFromFile(
+        file({
+          kind: 'ringrift_sandbox_fixture_v1',
+          boardType: 'square8',
+          state,
+        })
+      );
+      exportScenarioToFile(snapshot);
+      const loaded = await fromDownload();
+      expect(loaded.selfPlayMeta).toEqual(snapshot.selfPlayMeta);
+      expect(prepareRecordedPlayback(loaded)).toBeUndefined();
+      const { selfPlayMeta: _meta, ...ordinary } = snapshot;
+      const position = await importScenarioFromFile(file(ordinary));
+      expect(position.selfPlayMeta).toBeUndefined();
+      expect(position.state).toEqual(snapshot.state);
+      expect(prepareRecordedPlayback(position)).toBeUndefined();
+    });
+
+    it.each([
+      null,
+      'invalid',
+      { gameId: '' },
+      { moves: false },
+      { moves: undefined },
+      { moves: [null] },
+      { totalMoves: 0 },
+      { gameId: [] },
+      { moves: [{ type: 'skip_placement', player: 3 }] },
+      { rows: [] },
+      { dbPath: 'other.db' },
+      { completed: true },
+      { winner: 1 },
+    ])('rejects broken or foreign fixture metadata before saving (#%#)', async (patch) => {
+      const before = await importScenarioFromFile(
+        file({
+          kind: 'ringrift_sandbox_fixture_v1',
+          boardType: 'square8',
+          moveHistory: [{ type: 'place_ring', player: 1, to: { x: 0, y: 0 } }],
+        })
+      );
+      const selfPlayMeta =
+        typeof patch === 'object' && patch !== null ? { ...before.selfPlayMeta, ...patch } : patch;
+      await expect(
+        importAndSaveScenarioFromFile(file({ ...before, selfPlayMeta }))
+      ).rejects.toThrow(/Invalid scenario file/);
+      expect(localStorage.getItem(key)).toBeNull();
+    });
   });
 
   it('still writes an explicit save and propagates a failure to save', () => {
