@@ -246,10 +246,26 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
   const [choiceDeadline, setChoiceDeadline] = useState<number | null>(null);
+  const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
+    useState<DecisionPhaseTimeoutWarningPayload | null>(null);
   // Events and clicks can arrive before the next render. A reissued prompt
   // has its own object even when the server reuses its choice ID.
   const liveChoice = useRef<{ choice: PlayerChoice; sending: boolean } | null>(null);
   const updateChoice = useCallback((choice: PlayerChoice | null) => {
+    const previous = liveChoice.current?.choice;
+    if (previous && previous !== choice) {
+      // The HUD reads the warning independently of the dialog countdown.
+      // Clear only the retiring prompt's alert, including older events without an ID.
+      setDecisionPhaseTimeoutWarning((warning) => {
+        const data = warning?.data;
+        return data &&
+          data.gameId === previous.gameId &&
+          data.playerNumber === previous.playerNumber &&
+          (!data.choiceId || data.choiceId === previous.id)
+          ? null
+          : warning;
+      });
+    }
     liveChoice.current = choice ? { choice, sending: false } : null;
     setPendingChoice(choice);
     setChoiceDeadline(choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);
@@ -285,8 +301,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       : null;
     setAiFallback(offer);
   }, []);
-  const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
-    useState<DecisionPhaseTimeoutWarningPayload | null>(null);
   // Leave the board visible on reconnect, but cancel automatic passes and
   // manual actions until the server sends the next authoritative snapshot.
   const retireLiveBoard = useCallback(() => {

@@ -1495,6 +1495,81 @@ describe('GameContext', () => {
       expect(result.current.choiceDeadline).toBeNull();
     });
 
+    describe('choice warning lifecycle', () => {
+      const warn = (choiceId?: string, playerNumber = 1) =>
+        capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+          type: 'decision_phase_timeout_warning',
+          timestamp: '2026-01-01T00:00:00Z',
+          data: {
+            gameId: offer.gameId,
+            playerNumber,
+            phase: 'line_processing',
+            remainingMs: 1000,
+            ...(choiceId && { choiceId }),
+          },
+        });
+
+      it.each(['cancel', 'answer', 'replace', 'reissue'] as const)(
+        'retires the matching banner on %s',
+        async (event) => {
+          const { result, reply } = await openPrompt();
+          act(() => warn(offer.id));
+          expect(result.current.decisionPhaseTimeoutWarning).not.toBeNull();
+          act(() => {
+            if (event === 'cancel') capturedHandlers?.onChoiceCanceled(offer.id);
+            if (event === 'answer') reply(offer, selected);
+            if (event === 'replace') capturedHandlers?.onChoiceRequired({ ...offer, id: 'other' });
+            if (event === 'reissue') capturedHandlers?.onChoiceRequired({ ...offer });
+          });
+          expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+        }
+      );
+
+      it('retires a player-wide warning received with the old prompt in the same batch', async () => {
+        const { result } = await openPrompt();
+        act(() => {
+          warn();
+          capturedHandlers?.onChoiceRequired({ ...offer, id: 'next' });
+        });
+        expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      });
+
+      it('keeps the new warning if the server replaces the prompt during a send', async () => {
+        const { result, reply } = await openPrompt();
+        act(() => warn());
+        mockRespondToChoice.mockImplementationOnce(() => {
+          capturedHandlers?.onChoiceRequired({ ...offer, id: 'next' });
+          warn('next');
+        });
+        act(() => reply(offer, selected));
+        expect(result.current.decisionPhaseTimeoutWarning?.data.choiceId).toBe('next');
+      });
+
+      it('leaves a different cancellation and a failed send harmless', async () => {
+        const { result, reply } = await openPrompt();
+        act(() => warn(offer.id));
+        act(() => capturedHandlers?.onChoiceCanceled('other'));
+        expect(result.current.decisionPhaseTimeoutWarning?.data.choiceId).toBe(offer.id);
+        mockRespondToChoice.mockImplementationOnce(() => {
+          throw new Error('offline');
+        });
+        expect(() => act(() => reply(offer, selected))).toThrow('offline');
+        expect(result.current.decisionPhaseTimeoutWarning?.data.choiceId).toBe(offer.id);
+      });
+
+      it('preserves a standalone player-wide warning and a different player warning', async () => {
+        const { result } = await openPrompt();
+        act(() => capturedHandlers?.onChoiceCanceled(offer.id));
+        act(() => warn(undefined, 2));
+        expect(result.current.decisionPhaseTimeoutWarning?.data.playerNumber).toBe(2);
+        act(() => {
+          capturedHandlers?.onChoiceRequired(offer);
+          capturedHandlers?.onChoiceCanceled(offer.id);
+        });
+        expect(result.current.decisionPhaseTimeoutWarning?.data.playerNumber).toBe(2);
+      });
+    });
+
     describe('choice on connection loss', () => {
       it.each(['transport', 'reconnecting', 'disconnected', 'manual retry'] as const)(
         'blocks the stale click after %s and takes a reissued choice once',
