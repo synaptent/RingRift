@@ -69,6 +69,9 @@ jest.mock('@/client/contexts/AuthContext', () => ({
   }),
 }));
 
+const mockFallbackReply = jest.fn();
+let mockFallbackStatus: 'idle' | 'sending' | 'failed' = 'idle';
+let mockFallback: import('../../../src/shared/types/websocket').AIFallbackMeta | null = null;
 const mockRequestRematch = jest.fn();
 const mockAcceptRematch = jest.fn();
 const mockDeclineRematch = jest.fn();
@@ -77,6 +80,8 @@ let mockRematchOffer: import('../../../src/shared/types/websocket').RematchReque
   null;
 jest.mock('@/client/contexts/GameContext', () => ({
   useGame: () => ({
+    aiFallbackStatus: mockFallbackStatus,
+    respondToAIFallback: mockFallbackReply,
     pendingRematchRequest: mockRematchOffer,
     requestRematch: mockRequestRematch,
     acceptRematch: mockAcceptRematch,
@@ -145,6 +150,7 @@ jest.mock('@/client/hooks/useGameState', () => ({
     gameId: mockGameState ? mockGameState.id : null,
     gameState: mockGameState,
     validMoves: mockValidMoves,
+    aiFallback: mockFallback,
     victoryState: mockVictoryState,
     players: mockPlayers,
     currentPlayer: mockCurrentPlayer,
@@ -358,6 +364,8 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     mockRematchGameId = null;
     mockRematchOffer = null;
+    mockFallbackStatus = 'idle';
+    mockFallback = null;
     mockGameState = null;
     mockValidMoves = null;
     mockVictoryState = null;
@@ -585,6 +593,39 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.queryByText('Return to Lobby')).not.toBeInTheDocument();
     // Text comes from getGameOverBannerText; assert the specific banner text for clarity.
     expect(screen.getByText(/Victory! Territory dominance achieved\./i)).toBeInTheDocument();
+  });
+
+  it('shows fallback feedback and enables another attempt only after the send fails', () => {
+    setBackendHostState({});
+    mockFallback = {
+      offerId: 'offer',
+      playerNumber: 2,
+      aiTier: 7,
+      reason: 'timeout',
+      hostId: 'user-1',
+    };
+    mockFallbackStatus = 'sending';
+    const view = render(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText(/Sending your choice/i)).toBeInTheDocument();
+    const retry = () => screen.getByRole('button', { name: 'Retry level 7' });
+    const local = () => screen.getByRole('button', { name: /Switch to weaker local AI/i });
+    expect(retry()).toBeDisabled();
+    expect(local()).toBeDisabled();
+    fireEvent.click(local());
+    expect(mockFallbackReply).not.toHaveBeenCalled();
+
+    mockFallbackStatus = 'failed';
+    view.rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText(/Could not confirm your choice/i)).toBeInTheDocument();
+    expect(retry()).toBeEnabled();
+    expect(local()).toBeEnabled();
+    fireEvent.click(retry());
+    expect(mockFallbackReply).toHaveBeenCalledWith('offer', 'retry');
+
+    mockFallback = { ...mockFallback, hostId: 'other' };
+    view.rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByText(/Could not confirm your choice/i)).toBeNull();
+    expect(screen.getByText(/Waiting for the host/i)).toBeInTheDocument();
   });
 
   describe('spectator rematch', () => {

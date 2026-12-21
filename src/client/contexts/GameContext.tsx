@@ -51,6 +51,8 @@ export interface DisconnectedPlayer {
   disconnectedAt: number;
 }
 
+export type AIFallbackStatus = 'idle' | 'sending' | 'failed';
+
 interface GameContextType {
   gameId: string | null;
   gameState: GameState | null;
@@ -93,6 +95,7 @@ interface GameContextType {
   decisionAutoResolved: DecisionAutoResolvedMeta | null;
   /** Set while the latest AI move came from a weaker engine than its level promises. */
   aiFallback: AIFallbackMeta | null;
+  aiFallbackStatus: AIFallbackStatus;
   respondToAIFallback: (offerId: string, action: 'local' | 'retry') => void;
   /**
    * Optional payload for an in-progress decision-phase timeout warning, if the
@@ -222,11 +225,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     null
   );
   const [aiFallback, setAiFallback] = useState<AIFallbackMeta | null>(null);
+  const [aiFallbackStatus, setAiFallbackStatus] = useState<AIFallbackStatus>('idle');
   // Socket updates and clicks can share a render batch. Keep the pending
   // decision across retransmissions, but retire it when the offer changes.
   const liveFallback = useRef<{ offer: AIFallbackMeta; sending: boolean } | null>(null);
   const updateFallback = useCallback((offer: AIFallbackMeta | null) => {
     const prior = liveFallback.current;
+    if (!offer?.offerId || offer.offerId !== prior?.offer.offerId) setAiFallbackStatus('idle');
     liveFallback.current = offer?.offerId
       ? {
           offer,
@@ -358,6 +363,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
             // No outstanding reply means this error belongs to a retired offer.
             if (!liveFallback.current?.sending) return;
             liveFallback.current.sending = false;
+            setAiFallbackStatus('failed');
           }
           console.warn('Game socket error', err.code, err.event, err.message);
           message = err.message || 'Game error';
@@ -758,6 +764,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     lastHeartbeatAt,
     decisionAutoResolved,
     aiFallback,
+    aiFallbackStatus,
     respondToAIFallback: (id, action) => {
       const pending = liveFallback.current;
       const connection = connectionRef.current;
@@ -773,10 +780,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       )
         return;
       pending.sending = true;
+      setAiFallbackStatus('sending');
       try {
         connection.respondToAIFallback(id, action);
       } catch (error) {
         pending.sending = false;
+        if (liveFallback.current === pending) setAiFallbackStatus('failed');
         throw error;
       }
     },

@@ -136,6 +136,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     declineRematch,
     rematchGameId,
     rematchLastStatus,
+    aiFallbackStatus,
   } = useGame();
 
   // ConnectionShell: own connection lifecycle & status for the backend game
@@ -1228,7 +1229,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         {reconnectionBanner}
 
         {!victoryState && aiFallback && (
-          <OpponentNotice fallback={aiFallback} userId={user?.id} respond={respondToAIFallback} />
+          <OpponentNotice
+            fallback={aiFallback}
+            status={aiFallbackStatus}
+            userId={user?.id}
+            respond={respondToAIFallback}
+          />
         )}
 
         {/* Opponent disconnection banner - shown when opponents have disconnected but game continues */}

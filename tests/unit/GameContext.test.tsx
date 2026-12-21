@@ -899,6 +899,43 @@ describe('GameContext', () => {
       mockConnectionStatus = 'disconnected';
     });
 
+    it('keeps fallback feedback on the same offer and resets it on retry, replacement and withdrawal', async () => {
+      const { result, reply } = await openOffer();
+      act(() => reply('one', 'local'));
+      expect(result.current.aiFallbackStatus).toBe('sending');
+      act(() => snapshot('a', { ...offer }));
+      expect(result.current.aiFallbackStatus).toBe('sending');
+      act(() =>
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          event: 'ai_fallback_response',
+          message: 'failed',
+        })
+      );
+      expect(result.current.aiFallbackStatus).toBe('failed');
+      act(() => result.current.respondToAIFallback('one', 'retry'));
+      expect(result.current.aiFallbackStatus).toBe('sending');
+      act(() => snapshot('a', { ...offer, offerId: 'two' }));
+      expect(result.current.aiFallbackStatus).toBe('idle');
+      act(() => result.current.respondToAIFallback('two', 'retry'));
+      act(() => snapshot('a'));
+      expect(result.current.aiFallbackStatus).toBe('idle');
+    });
+
+    it('clears fallback feedback on disconnect and reports a synchronous failure', async () => {
+      const { result, reply } = await openOffer();
+      mockRespondToAIFallback.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+      act(() => {
+        expect(() => reply('one', 'retry')).toThrow('send failed');
+      });
+      expect(result.current.aiFallbackStatus).toBe('failed');
+      act(() => capturedHandlers?.onDisconnect('io client disconnect'));
+      expect(result.current.aiFallbackStatus).toBe('idle');
+    });
+
     it('sends only the first decision until the server replies', async () => {
       const { result, reply } = await openOffer();
       act(() => {
