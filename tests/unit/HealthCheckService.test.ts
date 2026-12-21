@@ -78,6 +78,7 @@ describe('HealthCheckService', () => {
     // Default mock implementations
     mockGetServiceStatusManager.mockReturnValue({
       updateServiceStatus: mockUpdateServiceStatus,
+      beginHealthCheck: () => mockUpdateServiceStatus,
       registerHealthCheck: mockRegisterHealthCheck,
     });
   });
@@ -118,7 +119,96 @@ describe('HealthCheckService', () => {
   // getReadinessStatus Tests - Healthy Scenarios
   // ==========================================================================
 
+  describe('fresh service activity', () => {
+    const services = jest.requireActual<
+      typeof import('../../src/server/services/ServiceStatusManager')
+    >('../../src/server/services/ServiceStatusManager');
+    function startCheck(ok: boolean) {
+      let finish!: () => void;
+      mockFetch.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ ok, status: ok ? 200 : 503 });
+        })
+      );
+      const read = getReadinessStatus();
+      return async () => {
+        finish();
+        return read;
+      };
+    }
+    beforeEach(() => {
+      services.resetServiceStatusManager();
+      mockGetServiceStatusManager.mockImplementation(services.getServiceStatusManager);
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockResolvedValue(true);
+      mockGetRedisClient.mockReturnValue({ ping: jest.fn().mockResolvedValue('PONG') });
+    });
+    afterEach(() => services.resetServiceStatusManager());
+
+    it.each([true, false])(
+      'keeps a later direct update when a same-tick probe returns healthy=%s',
+      async (ok) => {
+        const manager = services.getServiceStatusManager();
+        const finish = startCheck(ok);
+        const direct = ok ? 'unhealthy' : 'healthy';
+        manager.updateServiceStatus('aiService', direct, ok ? 'play unavailable' : undefined, 51);
+        const evidence = manager.getServiceStatus('aiService');
+        const changes = jest.fn();
+        manager.on('statusChange', changes);
+        const report = await finish();
+        expect(report.checks?.aiService?.status).toBe(ok ? 'healthy' : 'degraded');
+        expect(manager.getServiceStatus('aiService')).toBe(evidence);
+        expect(manager.getServiceStatus('database')?.status).toBe('healthy');
+        expect(changes.mock.calls.map(([name]) => name)).not.toContain('aiService');
+        expect((await startCheck(ok)()).status).toBe(report.status);
+        expect(manager.getServiceStatus('aiService')?.status).toBe(
+          report.checks?.aiService?.status
+        );
+      }
+    );
+
+    it.each(['reset', 'replace', 'reinitialize'])(
+      'retires the entire pending report on %s',
+      async (how) => {
+        await startCheck(true)();
+        const original = services.getServiceStatusManager();
+        expect(original.getServiceStatus('aiService')?.status).toBe('healthy');
+        const finish = startCheck(false);
+        if (how === 'reset') original.reset();
+        else if (how === 'replace') services.resetServiceStatusManager();
+        else services.initServiceStatusManager();
+        const fresh = services.getServiceStatusManager();
+        const before = fresh.getSystemStatus();
+        expect((await finish()).status).toBe('degraded');
+        for (const name of ['database', 'aiService', 'redis'] as const) {
+          expect(fresh.getServiceStatus(name)?.status).toBe(before.services[name].status);
+          expect(fresh.getServiceStatus(name)?.status).toBe('unknown');
+        }
+        await startCheck(true)();
+        expect(fresh.getServiceStatus('aiService')?.status).toBe('healthy');
+      }
+    );
+  });
+
   describe('overlapping readiness', () => {
+    // Observe accepted writes from the real ordering logic, including
+    // consecutive reports that leave the status label unchanged.
+    beforeEach(() => {
+      const { ServiceStatusManager } = jest.requireActual<
+        typeof import('../../src/server/services/ServiceStatusManager')
+      >('../../src/server/services/ServiceStatusManager');
+      const manager = new ServiceStatusManager();
+      mockGetServiceStatusManager.mockReturnValue({
+        beginHealthCheck: () => {
+          const publish = manager.beginHealthCheck();
+          return (...args: Parameters<typeof publish>) => {
+            const before = manager.getServiceStatus(args[0]);
+            publish(...args);
+            if (manager.getServiceStatus(args[0]) !== before) mockUpdateServiceStatus(...args);
+          };
+        },
+      });
+    });
     function statuses(name: string) {
       return mockUpdateServiceStatus.mock.calls
         .filter(([service]) => service === name)

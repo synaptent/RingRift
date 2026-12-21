@@ -130,29 +130,25 @@ function mapHealthToServiceStatus(status: HealthStatus): ServiceHealthStatus {
   }
 }
 
-// Callers get their own observations. Only a later *published* readiness
-// result can supersede one, and a partial check must not suppress AI status.
-let readinessSequence = 0;
-const lastPublished = new Map<ServiceName, number>();
+// Capture the manager and the observation order before any dependency can stall.
+function beginReadinessReport() {
+  try {
+    return getServiceStatusManager().beginHealthCheck();
+  } catch (error) {
+    logger.debug('Failed to begin service status report', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
 
-/**
- * Update the ServiceStatusManager with a health check result.
- */
 function updateServiceStatus(
   serviceName: ServiceName,
   result: DependencyCheckResult,
-  sequence: number
+  publish: ReturnType<typeof beginReadinessReport>
 ): void {
-  if (sequence <= (lastPublished.get(serviceName) ?? 0)) return;
   try {
-    const statusManager = getServiceStatusManager();
-    statusManager.updateServiceStatus(
-      serviceName,
-      mapHealthToServiceStatus(result.status),
-      result.error,
-      result.latency
-    );
-    lastPublished.set(serviceName, sequence);
+    publish?.(serviceName, mapHealthToServiceStatus(result.status), result.error, result.latency);
   } catch (error) {
     // Don't fail health checks if status manager update fails
     logger.debug('Failed to update service status manager', {
@@ -297,7 +293,7 @@ export function getLivenessStatus(): HealthCheckResponse {
 export async function getReadinessStatus(
   options: { timeoutMs?: number; includeAIService?: boolean } = {}
 ): Promise<HealthCheckResponse> {
-  const sequence = ++readinessSequence;
+  const publish = beginReadinessReport();
   const timeoutMs = options.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const includeAIService = options.includeAIService ?? true;
 
@@ -315,7 +311,7 @@ export async function getReadinessStatus(
   const checks: NonNullable<HealthCheckResponse['checks']> = {};
   for (const [name, result] of results) {
     checks[name] = result;
-    updateServiceStatus(name, result, sequence);
+    updateServiceStatus(name, result, publish);
   }
 
   const status = computeOverallStatus(checks);

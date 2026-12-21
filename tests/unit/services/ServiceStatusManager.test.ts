@@ -429,6 +429,52 @@ describe('ServiceStatusManager', () => {
     });
   });
 
+  describe('fresh service activity', () => {
+    it.each(['direct', 'reset', 'destroy'])(
+      'drops a delayed callback failure after %s',
+      async (action) => {
+        let reject!: (error: Error) => void;
+        manager.registerHealthCheck(
+          'database',
+          () =>
+            new Promise((_, fail) => {
+              reject = fail;
+            })
+        );
+        const read = manager.runHealthChecks();
+        if (action === 'direct') manager.updateServiceStatus('database', 'healthy');
+        else if (action === 'reset') manager.reset();
+        else manager.destroy();
+        const before = manager.getServiceStatus('database');
+        reject(new Error('earlier database timeout'));
+        await read;
+        expect(manager.getServiceStatus('database')).toBe(before);
+        expect(manager.getDegradationLevel()).toBe(DegradationLevel.FULL);
+      }
+    );
+
+    it('keeps a newer failed refresh when an older success arrives later', async () => {
+      let finish!: () => void;
+      const check = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve({ status: 'healthy' });
+            })
+        )
+        .mockRejectedValueOnce(new Error('offline'));
+      manager.registerHealthCheck('database', check);
+      const first = manager.runHealthChecks();
+      await manager.refresh();
+      expect(manager.getDegradationLevel()).toBe(DegradationLevel.OFFLINE);
+      finish();
+      await first;
+      expect(manager.getDegradationLevel()).toBe(DegradationLevel.OFFLINE);
+      expect(manager.getServiceStatus('database')?.error).toBe('offline');
+    });
+  });
+
   describe('health check registration and polling', () => {
     it('should register health check callback', () => {
       const callback = jest.fn().mockResolvedValue({ status: 'healthy' as ServiceHealthStatus });

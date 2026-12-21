@@ -136,6 +136,8 @@ export interface HealthCheckResult {
 
 export class ServiceStatusManager extends EventEmitter {
   private services: Map<ServiceName, ServiceStatus> = new Map();
+  private sequence = 0;
+  private readonly lastPublished = new Map<ServiceName, number>();
   private currentDegradationLevel: DegradationLevel = DegradationLevel.FULL;
   private config: HealthCheckConfig;
   private pollingInterval: NodeJS.Timeout | null = null;
@@ -175,6 +177,21 @@ export class ServiceStatusManager extends EventEmitter {
   }
 
   /**
+   * Start an observation before awaiting dependencies. Only a newer report
+   * already published for the same service can displace its result.
+   */
+  beginHealthCheck(): ServiceStatusManager['updateServiceStatus'] {
+    const sequence = ++this.sequence;
+    return (service, status, error, latencyMs) =>
+      this.publishStatus(sequence, service, status, error, latencyMs);
+  }
+
+  private retireHealthChecks(): void {
+    const sequence = ++this.sequence;
+    for (const service of this.services.keys()) this.lastPublished.set(service, sequence);
+  }
+
+  /**
    * Update the status of a service.
    *
    * @param service - The service to update
@@ -188,6 +205,17 @@ export class ServiceStatusManager extends EventEmitter {
     error?: string,
     latencyMs?: number
   ): void {
+    this.publishStatus(++this.sequence, service, status, error, latencyMs);
+  }
+
+  private publishStatus(
+    sequence: number,
+    service: ServiceName,
+    status: ServiceHealthStatus,
+    error?: string,
+    latencyMs?: number
+  ): void {
+    if (sequence <= (this.lastPublished.get(service) ?? 0)) return;
     const current = this.services.get(service);
     if (!current) {
       logger.warn('Attempted to update unknown service', { service });
@@ -213,6 +241,7 @@ export class ServiceStatusManager extends EventEmitter {
       updated.lastHealthy = now;
     }
 
+    this.lastPublished.set(service, sequence);
     this.services.set(service, updated);
 
     // Emit events if status changed
@@ -445,6 +474,7 @@ export class ServiceStatusManager extends EventEmitter {
    * Run health checks for all configured services.
    */
   async runHealthChecks(): Promise<void> {
+    const publish = this.beginHealthCheck();
     const promises = this.config.servicesToPoll.map(async (service) => {
       const callback = this.healthCheckCallbacks.get(service);
       if (!callback) {
@@ -453,10 +483,10 @@ export class ServiceStatusManager extends EventEmitter {
 
       try {
         const result = await callback();
-        this.updateServiceStatus(service, result.status, result.error, result.latencyMs);
+        publish(service, result.status, result.error, result.latencyMs);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        this.updateServiceStatus(service, 'unhealthy', errorMessage);
+        publish(service, 'unhealthy', errorMessage);
       }
     });
 
@@ -476,6 +506,7 @@ export class ServiceStatusManager extends EventEmitter {
    * Useful for testing or after a system restart.
    */
   reset(): void {
+    this.retireHealthChecks();
     this.initializeServices();
     this.currentDegradationLevel = DegradationLevel.FULL;
     this.healthCheckCallbacks.clear();
@@ -486,6 +517,7 @@ export class ServiceStatusManager extends EventEmitter {
    * Clean up resources.
    */
   destroy(): void {
+    this.retireHealthChecks();
     this.stopPolling();
     this.removeAllListeners();
     this.healthCheckCallbacks.clear();
