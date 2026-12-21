@@ -4,7 +4,18 @@
  * Renders each screen and fails when
  *   1. a button, link, textbox, searchbox, checkbox, radio, combobox, slider, switch, tab or
  *      menuitem has no accessible name (a placeholder alone does not count), or
- *   2. an element with an onClick handler is neither a natively focusable tag nor given a tabIndex.
+ *   2. an element with an onClick handler is not reachable by Tab: it must be a natively focusable
+ *      tag (a, button, input, select, textarea, summary; an a needs href or tabindex), or have
+ *      tabindex >= 0, or have tabindex = -1 inside a composite widget (role grid, listbox, menu,
+ *      menubar, radiogroup, tablist, toolbar, tree, treegrid) that is itself tabbable or holds a
+ *      tabindex >= 0 item (roving tabindex), or
+ *   3. a non-native element with a role and an onClick has no onKeyDown/onKeyUp/onKeyPress handler.
+ *
+ * Not covered: that the key handler handles Enter/Space, that arrow keys really move roving
+ * focus, tab order, focus traps, contrast and anything not rendered by the screens below.
+ * Native controls (button, input, select, textarea, summary, a[href]) are not checked, even
+ * with tabIndex -1, and neither is the disabled attribute.
+ * Elements inside aria-hidden="true" and role presentation/none are skipped.
  */
 import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import { BrowserRouter, MemoryRouter } from 'react-router-dom';
@@ -125,23 +136,77 @@ function reactProps(el: Element): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Elements with an onClick handler that a keyboard cannot reach. */
+const COMPOSITE_ROLES = [
+  'grid',
+  'listbox',
+  'menu',
+  'menubar',
+  'radiogroup',
+  'tablist',
+  'toolbar',
+  'tree',
+  'treegrid',
+];
+const COMPOSITE_SELECTOR = COMPOSITE_ROLES.map((r) => `[role="${r}"]`).join(',');
+
+function tabindexOf(el: Element): number | null {
+  const raw = el.getAttribute('tabindex');
+  if (raw === null) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isNaN(n) ? null : n;
+}
+
+/**
+ * Roving-tabindex check: a tabindex=-1 element is only reachable through a composite widget
+ * (an ancestor with a composite role) that is itself in the Tab order or contains an element
+ * that is (tabindex >= 0), so the arrow keys can move focus to the -1 item.
+ */
+function isManagedByComposite(el: Element): boolean {
+  for (
+    let c = el.parentElement?.closest(COMPOSITE_SELECTOR) ?? null;
+    c;
+    c = c.parentElement?.closest(COMPOSITE_SELECTOR) ?? null
+  ) {
+    if ((tabindexOf(c) ?? -1) >= 0) return true;
+    if (Array.from(c.querySelectorAll('[tabindex]')).some((d) => (tabindexOf(d) ?? -1) >= 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Elements with an onClick handler that a keyboard cannot reach or activate:
+ *   - native A (needs href or tabindex), BUTTON, INPUT, SELECT, TEXTAREA, SUMMARY are reachable;
+ *   - other tags need tabindex >= 0, or tabindex = -1 inside a composite widget (see above);
+ *   - a non-native element with a role (other than presentation/none) also needs an
+ *     onKeyDown/onKeyUp/onKeyPress handler.
+ * Not covered: whether the key handler reacts to Enter/Space, focus order, and whether
+ * a composite widget actually implements arrow-key navigation.
+ */
 function findUnfocusableClickTargets(root: HTMLElement = document.body): string[] {
   const problems: string[] = [];
   for (const el of Array.from(root.querySelectorAll('*'))) {
-    if (typeof reactProps(el)?.onClick !== 'function') continue;
+    const props = reactProps(el);
+    if (typeof props?.onClick !== 'function') continue;
     if (NATIVELY_FOCUSABLE.has(el.tagName)) {
       if (el.tagName === 'A' && !el.hasAttribute('href') && !el.hasAttribute('tabindex')) {
         problems.push(`unfocusable click target: ${describeElement(el)}`);
       }
       continue;
     }
-    if (el.hasAttribute('tabindex')) continue;
     // Pointer-only conveniences that duplicate a keyboard path are hidden from assistive tech.
     if (el.closest('[aria-hidden="true"]')) continue;
     const role = el.getAttribute('role');
     if (role === 'presentation' || role === 'none') continue;
-    problems.push(`unfocusable click target: ${describeElement(el)}`);
+    const tabindex = tabindexOf(el);
+    if (tabindex === null || (tabindex < 0 && !isManagedByComposite(el))) {
+      problems.push(`unfocusable click target: ${describeElement(el)}`);
+      continue;
+    }
+    if (role && !props.onKeyDown && !props.onKeyUp && !props.onKeyPress) {
+      problems.push(`click target without keyboard handler: ${describeElement(el)}`);
+    }
   }
   return problems;
 }
@@ -603,8 +668,34 @@ describe('accessible names on the main client screens', () => {
         </button>
         <input type="text" placeholder="Search..." />
         <div onClick={() => undefined}>click me</div>
-        <div onClick={() => undefined} tabIndex={0} role="button">
+        <div onClick={() => undefined} tabIndex={-1}>
+          standalone
+        </div>
+        <div onClick={() => undefined} tabIndex={0} role="button" onKeyDown={() => undefined}>
           ok
+        </div>
+        <div onClick={() => undefined} tabIndex={0} role="button">
+          mouse only
+        </div>
+        <div role="listbox" aria-label="Roving">
+          <div
+            role="option"
+            aria-selected
+            onClick={() => undefined}
+            tabIndex={0}
+            onKeyDown={() => undefined}
+          >
+            active
+          </div>
+          <div
+            role="option"
+            aria-selected={false}
+            onClick={() => undefined}
+            tabIndex={-1}
+            onKeyDown={() => undefined}
+          >
+            roving
+          </div>
         </div>
         <button type="button" aria-label="Named" />
       </div>
@@ -613,6 +704,8 @@ describe('accessible names on the main client screens', () => {
       expect.stringContaining('unnamed button: <button'),
       expect.stringContaining('unnamed textbox: <input'),
       expect.stringContaining('unfocusable click target: <div> "click me"'),
+      expect.stringContaining('unfocusable click target: <div> "standalone"'),
+      expect.stringContaining('click target without keyboard handler: <div> "mouse only"'),
     ]);
   });
 });
