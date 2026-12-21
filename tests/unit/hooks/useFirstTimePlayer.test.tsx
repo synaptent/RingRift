@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { renderHook, act } from '@testing-library/react';
 import { useFirstTimePlayer } from '../../../src/client/hooks/useFirstTimePlayer';
 
@@ -174,6 +175,141 @@ describe('useFirstTimePlayer', () => {
     });
   });
 
+  describe('onboarding in more than one tab', () => {
+    const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
+    const seed = (played: number) =>
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          gamesPlayed: played,
+          hasCompletedFirstGame: true,
+          gamesWon: 1,
+          hasWonAGame: true,
+          lastGameBoardType: 'hex8',
+          lastGameNumPlayers: 3,
+          firstVisit: 42,
+          seenTutorialPhases: ['capture'],
+          tutorialHintsEnabled: false,
+        })
+      );
+    const blocked = () => {
+      throw new Error('Storage unavailable');
+    };
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('keeps the first visit on remount without writing a valid record again', () => {
+      const first = renderHook(useFirstTimePlayer);
+      const original = saved();
+      expect(original.firstVisit).toBe(first.result.current.state.firstVisit);
+      first.unmount();
+      const writes = jest.spyOn(Storage.prototype, 'setItem');
+      const second = renderHook(useFirstTimePlayer);
+      expect(second.result.current.state).toEqual(original);
+      expect(writes).not.toHaveBeenCalledWith(STORAGE_KEY, expect.anything());
+    });
+
+    it('counts one completion on the latest totals under StrictMode', () => {
+      seed(3);
+      const { result } = renderHook(useFirstTimePlayer, { wrapper: StrictMode });
+      seed(5);
+      act(() => result.current.markGameCompleted());
+      expect(saved()).toMatchObject({
+        gamesPlayed: 6,
+        gamesWon: 1,
+        hasWonAGame: true,
+        lastGameBoardType: 'hex8',
+        lastGameNumPlayers: 3,
+      });
+      act(() =>
+        result.current.markGameCompleted({ won: true, boardType: 'square8', numPlayers: 2 })
+      );
+      expect(saved()).toMatchObject({
+        gamesPlayed: 7,
+        gamesWon: 2,
+        lastGameBoardType: 'square8',
+        lastGameNumPlayers: 2,
+      });
+    });
+
+    it('merges phase hints and preserves games through tutorial resets', () => {
+      const { result } = renderHook(useFirstTimePlayer);
+      seed(5);
+      act(() => {
+        result.current.markPhaseHintSeen('capture');
+        result.current.markPhaseHintSeen('movement');
+        result.current.markControlsHelpSeen();
+      });
+      expect(saved()).toMatchObject({
+        gamesPlayed: 5,
+        firstVisit: 42,
+        seenTutorialPhases: ['capture', 'movement'],
+        tutorialHintsEnabled: false,
+        hasSeenControlsHelp: true,
+      });
+      seed(6);
+      act(() => result.current.resetTutorialProgress());
+      expect(saved()).toMatchObject({
+        gamesPlayed: 6,
+        gamesWon: 1,
+        seenTutorialPhases: [],
+        tutorialHintsEnabled: true,
+      });
+    });
+
+    it('does not restore progress after another tab reset onboarding', () => {
+      seed(4);
+      const first = renderHook(useFirstTimePlayer);
+      const stale = renderHook(useFirstTimePlayer);
+      act(() => first.result.current.resetOnboarding());
+      act(() => stale.result.current.markWelcomeSeen());
+      expect(saved()).toMatchObject({
+        hasSeenWelcome: true,
+        gamesPlayed: 0,
+        gamesWon: 0,
+        seenTutorialPhases: [],
+        hasCompletedFirstGame: false,
+      });
+    });
+
+    it('never replaces progress with defaults when the first read fails', () => {
+      seed(5);
+      jest.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(blocked);
+      const { result } = renderHook(useFirstTimePlayer);
+      expect(saved()).toMatchObject({ gamesPlayed: 5, firstVisit: 42 });
+      act(() => result.current.markWelcomeSeen());
+      expect(saved()).toMatchObject({ gamesPlayed: 5, hasSeenWelcome: true });
+    });
+
+    it.each(['getItem', 'setItem'] as const)('keeps updates local when %s fails', (method) => {
+      seed(5);
+      const { result } = renderHook(useFirstTimePlayer);
+      const failure = jest.spyOn(Storage.prototype, method).mockImplementation(blocked);
+      act(() => {
+        result.current.markGameCompleted();
+        result.current.markGameCompleted();
+        result.current.markVictoryModalSeen();
+      });
+      expect(result.current.state.gamesPlayed).toBe(7);
+      expect(result.current.state.hasSeenVictoryModal).toBe(true);
+      failure.mockRestore();
+      expect(saved()).toMatchObject({ gamesPlayed: 5 });
+      expect(saved().hasSeenVictoryModal).not.toBe(true);
+    });
+
+    it('can reset locally even when the browser blocks storage', () => {
+      seed(3);
+      const { result } = renderHook(useFirstTimePlayer);
+      jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(blocked);
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
+      act(() => result.current.resetOnboarding());
+      expect(result.current.state.gamesPlayed).toBe(0);
+      expect(saved()).toMatchObject({ gamesPlayed: 3 });
+    });
+  });
+
   describe('markWelcomeSeen', () => {
     it('sets hasSeenWelcome to true', () => {
       const { result } = renderHook(() => useFirstTimePlayer());
@@ -289,7 +425,7 @@ describe('useFirstTimePlayer', () => {
       expect(result.current.state.firstVisit).toBeGreaterThan(1600000000000);
     });
 
-    it('clears localStorage before syncing new default state', () => {
+    it('replaces saved progress with the full default state', () => {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ hasSeenWelcome: true, gamesPlayed: 10 }));
 
       const { result } = renderHook(() => useFirstTimePlayer());
@@ -298,8 +434,7 @@ describe('useFirstTimePlayer', () => {
         result.current.resetOnboarding();
       });
 
-      // After reset, the new default state is synced to localStorage by the effect
-      // so storage won't be null, but it will have the reset values
+      // Reset persists the new record directly, with no gap between removal and write.
       const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
       expect(stored.hasSeenWelcome).toBe(false);
       expect(stored.gamesPlayed).toBe(0);

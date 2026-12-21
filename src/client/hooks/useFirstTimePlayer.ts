@@ -7,7 +7,7 @@
  * Helps surface tutorial content and guided experiences for first-time users.
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 
 const STORAGE_KEY = 'ringrift_onboarding';
 
@@ -60,12 +60,20 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function loadState(): OnboardingState {
-  const state = initialState();
-  if (typeof window === 'undefined') return state;
-
+// Missing and unreadable storage need different handling. Only a successful
+// read allows a write, otherwise defaults could overwrite real progress.
+function readStored(): string | null | undefined {
+  if (typeof window === 'undefined') return undefined;
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseState(stored: string | null | undefined): OnboardingState {
+  const state = initialState();
+  try {
     if (!stored) return state;
     const saved: unknown = JSON.parse(stored);
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return state;
@@ -95,20 +103,10 @@ function loadState(): OnboardingState {
       ];
     }
   } catch {
-    // Invalid JSON or storage error - use defaults
+    // Invalid JSON - use defaults
   }
 
   return state;
-}
-
-function saveState(state: OnboardingState): void {
-  if (typeof window === 'undefined') return;
-
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Storage full or disabled - ignore
-  }
 }
 
 export interface GameCompletionInfo {
@@ -162,53 +160,80 @@ export interface UseFirstTimePlayerResult {
  * ```
  */
 export function useFirstTimePlayer(): UseFirstTimePlayerResult {
-  const [state, setState] = useState<OnboardingState>(loadState);
+  const [snapshot, setSnapshot] = useState(() => {
+    const raw = readStored();
+    return { raw, state: parseState(raw) };
+  });
+  const { state } = snapshot;
+  // A ref keeps batched actions and failed writes visible to the next action.
+  const progress = useRef(snapshot);
+  const update = useCallback((change?: (prev: OnboardingState) => OnboardingState) => {
+    const raw = readStored();
+    const before = progress.current;
+    const base = raw === undefined || raw === before.raw ? before.state : parseState(raw);
+    const next = change ? change(base) : base;
+    let lastRead = raw === undefined ? before.raw : raw;
+    if (raw !== undefined) {
+      const serialized = JSON.stringify(next);
+      if (raw !== serialized) {
+        try {
+          localStorage.setItem(STORAGE_KEY, serialized);
+          lastRead = serialized;
+        } catch {
+          // Storage may be full. Keep the local progress until the record changes.
+        }
+      }
+    }
+    progress.current = { raw: lastRead, state: next };
+    if (before.state !== next) setSnapshot(progress.current);
+  }, []);
 
-  // Sync state to localStorage on changes
-  useEffect(() => {
-    saveState(state);
-  }, [state]);
+  // Initialize firstVisit or repair damaged fields using a fresh read.
+  useEffect(() => update(), [update]);
 
   const markWelcomeSeen = useCallback(() => {
-    setState((prev) => ({ ...prev, hasSeenWelcome: true }));
-  }, []);
+    update((prev) => ({ ...prev, hasSeenWelcome: true }));
+  }, [update]);
 
-  const markGameCompleted = useCallback((info?: GameCompletionInfo) => {
-    setState((prev) => ({
-      ...prev,
-      hasCompletedFirstGame: true,
-      hasWonAGame: prev.hasWonAGame || (info?.won ?? false),
-      gamesPlayed: prev.gamesPlayed + 1,
-      gamesWon: prev.gamesWon + (info?.won ? 1 : 0),
-      lastGameBoardType: info?.boardType ?? prev.lastGameBoardType,
-      lastGameNumPlayers: info?.numPlayers ?? prev.lastGameNumPlayers,
-      lastGameTimestamp: Date.now(),
-    }));
-  }, []);
+  const markGameCompleted = useCallback(
+    (info?: GameCompletionInfo) => {
+      update((prev) => ({
+        ...prev,
+        hasCompletedFirstGame: true,
+        hasWonAGame: prev.hasWonAGame || (info?.won ?? false),
+        gamesPlayed: prev.gamesPlayed + 1,
+        gamesWon: prev.gamesWon + (info?.won ? 1 : 0),
+        lastGameBoardType: info?.boardType ?? prev.lastGameBoardType,
+        lastGameNumPlayers: info?.numPlayers ?? prev.lastGameNumPlayers,
+        lastGameTimestamp: Date.now(),
+      }));
+    },
+    [update]
+  );
 
   const markControlsHelpSeen = useCallback(() => {
-    setState((prev) => ({ ...prev, hasSeenControlsHelp: true }));
-  }, []);
+    update((prev) => ({ ...prev, hasSeenControlsHelp: true }));
+  }, [update]);
 
   const markVictoryModalSeen = useCallback(() => {
-    setState((prev) => ({ ...prev, hasSeenVictoryModal: true }));
-  }, []);
+    update((prev) => ({ ...prev, hasSeenVictoryModal: true }));
+  }, [update]);
 
   const resetOnboarding = useCallback(() => {
-    setState(initialState());
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEY);
-    }
-  }, []);
+    update(initialState);
+  }, [update]);
 
-  const markPhaseHintSeen = useCallback((phase: string) => {
-    setState((prev) => ({
-      ...prev,
-      seenTutorialPhases: prev.seenTutorialPhases.includes(phase)
-        ? prev.seenTutorialPhases
-        : [...prev.seenTutorialPhases, phase],
-    }));
-  }, []);
+  const markPhaseHintSeen = useCallback(
+    (phase: string) => {
+      update((prev) => ({
+        ...prev,
+        seenTutorialPhases: prev.seenTutorialPhases.includes(phase)
+          ? prev.seenTutorialPhases
+          : [...prev.seenTutorialPhases, phase],
+      }));
+    },
+    [update]
+  );
 
   const isPhaseHintSeen = useCallback(
     (phase: string) => {
@@ -217,17 +242,20 @@ export function useFirstTimePlayer(): UseFirstTimePlayerResult {
     [state.seenTutorialPhases]
   );
 
-  const setTutorialHintsEnabled = useCallback((enabled: boolean) => {
-    setState((prev) => ({ ...prev, tutorialHintsEnabled: enabled }));
-  }, []);
+  const setTutorialHintsEnabled = useCallback(
+    (enabled: boolean) => {
+      update((prev) => ({ ...prev, tutorialHintsEnabled: enabled }));
+    },
+    [update]
+  );
 
   const resetTutorialProgress = useCallback(() => {
-    setState((prev) => ({
+    update((prev) => ({
       ...prev,
       seenTutorialPhases: [],
       tutorialHintsEnabled: true,
     }));
-  }, []);
+  }, [update]);
 
   const isFirstTimePlayer = !state.hasCompletedFirstGame;
   const isNewPlayer = state.gamesPlayed < 5;
