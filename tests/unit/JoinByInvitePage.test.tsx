@@ -103,6 +103,62 @@ describe('invite lifecycle', () => {
     });
     return { promise, resolve, reject };
   }
+  it('lets the invitee retry a failed lookup and join once from fresh details', async () => {
+    const fresh = pending<Lookup>();
+    read.mockRejectedValueOnce(new Error('Offline')).mockReturnValueOnce(fresh.promise);
+    submit.mockResolvedValueOnce({ id: waiting.id });
+    await act(async () => {
+      render(visit());
+    });
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByText('Joining game...')).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => {
+      fresh.resolve(waiting);
+    });
+    expect(screen.getByText('Board expected')).toBeVisible();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][0]).toBe(waiting.inviteCode);
+  });
+
+  it('can verify an existing seat after malformed initial data without posting', async () => {
+    read
+      .mockResolvedValueOnce({ ...waiting, playerCount: 7 })
+      .mockResolvedValueOnce({ ...waiting, players: [me] });
+    await act(async () => {
+      render(visit());
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    });
+    expect(screen.getByText('Board expected')).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(['invalid', 'active', 'completed', 'unconfirmed'])(
+    'offers no retry for %s invitations',
+    async (mode) => {
+      read
+        .mockResolvedValueOnce({ ...waiting, status: mode === 'unconfirmed' ? 'waiting' : mode })
+        .mockRejectedValueOnce(new Error('Offline'));
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+      await act(async () => {
+        render(
+          <MemoryRouter initialEntries={[mode === 'invalid' ? '/join/bad' : '/join/abcdefgh']}>
+            <Visit onCommit={jest.fn()} />
+          </MemoryRouter>
+        );
+      });
+      expect(screen.getByText('Cannot Join Game')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(submit).toHaveBeenCalledTimes(mode === 'unconfirmed' ? 1 : 0);
+      expect(read).toHaveBeenCalledTimes(mode === 'invalid' ? 0 : mode === 'unconfirmed' ? 2 : 1);
+    }
+  );
+
   describe('invalid invite data', () => {
     it.each([
       { id: undefined },
@@ -174,6 +230,9 @@ describe('invite lifecycle', () => {
         expect(
           screen.getByText(stage === 'initial' ? /reopen the link/i : 'Could not confirm your seat')
         ).toBeVisible();
+        expect(Boolean(screen.queryByRole('button', { name: 'Try again' }))).toBe(
+          stage === 'initial'
+        );
         expect(signal?.aborted).toBe(true);
         await act(async () => {
           lookup.resolve({ ...waiting, players: [me] });

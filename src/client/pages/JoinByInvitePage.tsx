@@ -43,12 +43,14 @@ export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
   const { user } = useAuth();
   const userId = user?.id;
+  const [attempt, setAttempt] = useState(0);
 
   // Replace the old error, room details and Spectate action on the first
   // render for a new invitation or viewer, before request effects run.
   return (
     <InviteAttempt
-      key={JSON.stringify([inviteCode, userId])}
+      key={JSON.stringify([inviteCode, userId, attempt])}
+      onRetry={() => setAttempt(attempt + 1)}
       inviteCode={inviteCode}
       userId={userId}
     />
@@ -58,13 +60,16 @@ export default function JoinByInvitePage() {
 function InviteAttempt({
   inviteCode,
   userId,
+  onRetry,
 }: {
+  onRetry: () => void;
   inviteCode: string | undefined;
   userId: string | undefined;
 }) {
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
+  const [canRetry, setCanRetry] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   useEffect(() => {
     if (!inviteCode || !InviteCodeSchema.safeParse(inviteCode).success) {
@@ -137,7 +142,12 @@ function InviteAttempt({
 
     async function join(code: string) {
       setIsJoining(true);
-      const info = await lookup(code);
+      // Only the initial lookup can be retried. A failed recovery read may
+      // follow a committed seat request, so never restart the flow from there.
+      const info = await lookup(code).catch((error) => {
+        if (!cancelled) setCanRetry(true);
+        throw error;
+      });
       if (resolveSeat(info)) return;
       try {
         const result = await bounded(
@@ -197,6 +207,11 @@ function InviteAttempt({
             </div>
           )}
           <div className="flex gap-3 justify-center pt-2">
+            {canRetry && (
+              <Button type="button" onClick={onRetry}>
+                Try again
+              </Button>
+            )}
             <Button type="button" onClick={() => navigate('/lobby')}>
               Go to Lobby
             </Button>
