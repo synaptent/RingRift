@@ -171,7 +171,19 @@ export class ReplayService {
     if (!this.baseUrl) {
       throw new Error('ReplayService is not configured');
     }
-    return readReplay(`${this.baseUrl}/games/${encodeURIComponent(gameId)}`, 'get game', gameId);
+    const reply = await readReplay<ReplayGameMetadata>(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}`,
+      'get game',
+      gameId
+    );
+    if (
+      reply?.gameId !== gameId ||
+      !Number.isSafeInteger(reply.totalMoves) ||
+      reply.totalMoves < 0
+    ) {
+      throw new Error('Invalid replay metadata for the requested game.');
+    }
+    return reply;
   }
 
   /**
@@ -190,6 +202,15 @@ export class ReplayService {
       'get state',
       gameId
     );
+    if (
+      reply?.moveNumber !== moveNumber ||
+      !Number.isSafeInteger(moveNumber) ||
+      moveNumber < 0 ||
+      !Number.isSafeInteger(reply.totalMoves) ||
+      reply.totalMoves < moveNumber
+    ) {
+      throw new Error('Invalid replay position for the requested move.');
+    }
     const state = reply.gameState;
     const board = state.board as unknown as SerializedBoardState;
     return {

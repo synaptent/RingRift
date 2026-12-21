@@ -1,6 +1,6 @@
 import { ReplayService } from '../../../src/client/services/ReplayService';
 
-describe('replay read deadlines', () => {
+describe('replay reads', () => {
   const originalFetch = globalThis.fetch;
   const service = new ReplayService('https://archive.invalid');
   const root = 'https://archive.invalid/api/replay';
@@ -84,5 +84,74 @@ describe('replay read deadlines', () => {
     await expect(service.getStats()).rejects.toThrow('Failed to get stats: 503 Unavailable');
     await expect(service.listGames()).rejects.toThrow('Failed to list games: 503 Unavailable');
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  describe('archive response identity', () => {
+    function respond(payload: unknown) {
+      globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => payload });
+    }
+    const gameState = {
+      id: 'original-engine-id',
+      board: {
+        type: 'square8',
+        size: 8,
+        stacks: {},
+        markers: {},
+        collapsedSpaces: {},
+        territories: {},
+      },
+      createdAt: '2026-01-01T00:00:00Z',
+      lastMoveAt: '2026-01-01T00:00:00Z',
+      moveHistory: [],
+    };
+
+    it.each([
+      null,
+      { gameId: 'another', totalMoves: 1 },
+      { gameId: id },
+      { gameId: id, totalMoves: -1 },
+      { gameId: id, totalMoves: 2.5 },
+      { gameId: id, totalMoves: 2 ** 53 },
+    ])('rejects mismatched or invalid metadata %j', async (payload) => {
+      respond(payload);
+      await expect(service.getGame(id)).rejects.toThrow(/replay metadata/i);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('accepts matching metadata for an empty replay', async () => {
+      const data = { gameId: id, totalMoves: 0 };
+      respond(data);
+      await expect(service.getGame(id)).resolves.toEqual(data);
+    });
+
+    it.each([
+      [2, 1, 3],
+      [2, 2, 1],
+      [0, 0, -1],
+      [2, 2, 2.5],
+      [2, 2, undefined],
+      [2, 2, 2 ** 53],
+      [-1, -1, 3],
+      [1.5, 1.5, 3],
+    ] as const)(
+      'rejects request %s paired with move %s of %s',
+      async (requested, moveNumber, totalMoves) => {
+        respond({ moveNumber, totalMoves, gameState });
+        await expect(service.getStateAtMove(id, requested)).rejects.toThrow(/replay position/i);
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it.each([0, 3])(
+      'accepts matching move %i despite an independent engine ID',
+      async (moveNumber) => {
+        respond({ moveNumber, totalMoves: 3, gameState });
+        const result = await service.getStateAtMove(id, moveNumber);
+        expect(result.moveNumber).toBe(moveNumber);
+        expect(result.gameState.id).toBe(gameState.id);
+        expect(result.gameState.createdAt).toEqual(new Date(gameState.createdAt));
+        expect(result.gameState.board.stacks).toBeInstanceOf(Map);
+      }
+    );
   });
 });
