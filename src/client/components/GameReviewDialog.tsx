@@ -8,6 +8,9 @@ import { Button } from './ui/Button';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 
+// Allow time for large recordings. A stalled read must still leave a way to retry.
+const REVIEW_TIMEOUT_MS = 30_000;
+
 function describeMove(move: Move, boardType: BoardType) {
   const name = formatMoveTypeLabel(move.type);
   const prefix = 'Player ' + move.player + ' · ';
@@ -44,11 +47,16 @@ export function GameReviewDialog({
     setError('');
     setReview(null);
     setStep(0);
-    void load().then(
-      (value) => {
+    const timer = window.setTimeout(() => {
+      current = false;
+      setError('Checking the recorded game took too long. Please try again.');
+    }, REVIEW_TIMEOUT_MS);
+
+    async function checkRecording() {
+      try {
+        const value = await load();
         if (current) setReview(value);
-      },
-      (reason) => {
+      } catch (reason) {
         if (!current) return;
         const message = reason instanceof Error ? reason.message : '';
         setError(
@@ -60,10 +68,15 @@ export function GameReviewDialog({
               ? 'Could not read this browser save. The original is unchanged.'
               : 'Could not load this game. Check your connection and try again.'
         );
+      } finally {
+        window.clearTimeout(timer);
       }
-    );
+    }
+
+    void checkRecording();
     return () => {
       current = false;
+      window.clearTimeout(timer);
     };
   }, [load, attempt, offline]);
   const board = review?.boardAt(step);
