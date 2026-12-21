@@ -340,7 +340,18 @@ export const gameApi = {
    */
   async createGame(gameData: CreateGameRequest): Promise<Game> {
     const response = await api.post('/games', gameData);
-    return response.data.data.game as Game;
+    // Both launchers use the id verbatim as a route segment. A malformed
+    // acknowledgement does not tell us whether the POST committed.
+    const body = response.data;
+    const game = body?.data?.game;
+    if (
+      (body?.success !== undefined && body.success !== true) ||
+      typeof game?.id !== 'string' ||
+      !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
+    ) {
+      throw new Error('Could not confirm the new game. Check your games before trying again.');
+    }
+    return game as Game;
   },
 
   async getGame(gameId: string): Promise<Game> {

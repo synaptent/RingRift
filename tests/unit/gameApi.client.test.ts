@@ -59,6 +59,55 @@ describe('Client Game API Service', () => {
     mockLocalStorage.getItem.mockReturnValue('mock-token');
   });
 
+  describe('createGame', () => {
+    const request = {
+      boardType: 'square8',
+      maxPlayers: 2,
+      isRated: false,
+      isPrivate: true,
+      timeControl: { initialTime: 900, increment: 10, type: 'rapid' },
+    } as const;
+
+    it.each(['c123456789012345678901234', '31f982d9-26b4-4686-8c27-387104dd731c'])(
+      'preserves the confirmed game with id %s',
+      async (id) => {
+        const game = { ...request, id, status: 'waiting' };
+        mockedAxios.post.mockResolvedValueOnce({ data: { success: true, data: { game } } });
+        await expect(gameApi.createGame(request)).resolves.toEqual(game);
+        expect(mockedAxios.post).toHaveBeenCalledWith('/games', request);
+        expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([
+      null,
+      {},
+      { data: {} },
+      { data: { game: null } },
+      { data: { game: {} } },
+      { success: false, data: { game: { id: 'game-123' } } },
+      { success: 'false', data: { game: { id: 'game-123' } } },
+      ...[
+        null,
+        123,
+        '',
+        '   ',
+        'ab',
+        'a'.repeat(65),
+        'abc/xyz',
+        'abc?xyz',
+        'abc#xyz',
+        'abc%2Fxyz',
+      ].map((id) => ({
+        data: { game: { id } },
+      })),
+    ])('refuses an unconfirmed creation without retrying the POST (case %#)', async (body) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: body });
+      await expect(gameApi.createGame(request)).rejects.toThrow(/could not confirm/i);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {
