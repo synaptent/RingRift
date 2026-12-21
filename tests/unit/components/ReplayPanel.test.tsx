@@ -343,8 +343,8 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetGameHistory).toHaveBeenCalledWith('game-1');
-      expect(mockGetGameDetails).toHaveBeenCalledWith('game-1');
+      expect(mockGetGameHistory).toHaveBeenCalledWith('game-1', expect.any(AbortSignal));
+      expect(mockGetGameDetails).toHaveBeenCalledWith('game-1', expect.any(AbortSignal));
       expect(mockAdaptHistoryToGameRecord).toHaveBeenCalled();
     });
 
@@ -568,6 +568,91 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     beforeEach(async () => {
       await act(async () => {
         render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+      });
+    });
+
+    describe('replay read lifetime', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it.each(['history', 'details'])('allows another selection after stalled %s', async (side) => {
+        let finish!: () => void;
+        const read = side === 'history' ? mockGetGameHistory : mockGetGameDetails;
+        read.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () =>
+              resolve(side === 'history' ? { gameId: 'game-1', moves: [] } : { id: 'game-1' });
+          })
+        );
+        act(() => {
+          select();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(14999);
+        });
+        expect(screen.getByText(/Preparing replay/)).toBeVisible();
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+        });
+        expect(screen.getByText(/replay request timed out/i)).toBeVisible();
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+        expect(mockOnReplayModeChange).not.toHaveBeenCalledWith(true);
+        const signal = mockGetGameHistory.mock.calls[0][1] as AbortSignal;
+        expect(signal?.aborted).toBe(true);
+        expect(mockGetGameDetails.mock.calls[0][1] === signal).toBe(true);
+        await act(async () => {
+          select();
+        });
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+        await act(async () => {
+          finish();
+          jest.advanceTimersByTime(15000);
+        });
+        expect(mockAdaptHistoryToGameRecord).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it.each(['cancel', 'collapse', 'replace'])(
+        'aborts both pending requests on %s',
+        async (reason) => {
+          delayHistory();
+          mockGetGameDetails.mockReturnValueOnce(new Promise(() => {}));
+          act(() => {
+            select();
+          });
+          const signal = mockGetGameHistory.mock.calls[0][1] as AbortSignal;
+          expect(signal?.aborted).toBe(false);
+          expect(mockGetGameDetails.mock.calls[0][1] === signal).toBe(true);
+          await act(async () => {
+            if (reason === 'replace') select();
+            else if (reason === 'collapse') fireEvent.click(screen.getByText('Game Replay'));
+            else fireEvent.click(screen.getByLabelText('Cancel loading replay'));
+          });
+          expect(signal.aborted).toBe(true);
+          if (reason === 'replace') expect(screen.getByText('Exit Replay')).toBeEnabled();
+          else {
+            // Flush React's queued microtask without advancing the deadline.
+            jest.runAllTicks();
+            expect(jest.getTimerCount()).toBe(0);
+          }
+          expect(screen.queryByRole('alert')).toBeNull();
+        }
+      );
+
+      it('aborts a stalled history when details fail without hiding the failure', async () => {
+        delayHistory();
+        mockGetGameDetails.mockRejectedValueOnce(new Error('Details unavailable'));
+        await act(async () => {
+          select();
+        });
+        expect(screen.getByText('Details unavailable')).toBeVisible();
+        expect(mockGetGameHistory.mock.calls[0][1]?.aborted).toBe(true);
+        jest.runAllTicks();
+        expect(jest.getTimerCount()).toBe(0);
       });
     });
 

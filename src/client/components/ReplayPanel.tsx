@@ -47,7 +47,33 @@ export interface ReplayPanelProps {
 
 // Number of games to show per page in the list
 const DEFAULT_PAGE_SIZE = 10;
-const GAME_LIST_TIMEOUT_MS = 15_000;
+const REPLAY_READ_TIMEOUT_MS = 15_000;
+
+// Register before starting the transport. A stalled adapter may ignore abort.
+async function readWithDeadline<T>(
+  controller: AbortController,
+  message: string,
+  read: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const { signal } = controller;
+  const timer = setTimeout(() => controller.abort(), REPLAY_READ_TIMEOUT_MS);
+  const stopped = new Promise<never>((_, reject) => {
+    signal.addEventListener(
+      'abort',
+      () => {
+        // Dispose of the timer during unmount, before the next promise turn.
+        clearTimeout(timer);
+        reject(new Error(message));
+      },
+      { once: true }
+    );
+  });
+  try {
+    return await Promise.race([read(signal), stopped]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Base delay between moves (ms) - divided by playback speed
 const BASE_DELAY_MS = 1000;
@@ -250,13 +276,13 @@ function AccountReplayPanel({
 
   // Derived state
   const inReplayMode = record !== null;
-  const loadId = useRef(0);
-  useEffect(
-    () => () => {
-      loadId.current += 1;
-    },
-    []
-  );
+  const activeRead = useRef<AbortController | null>(null);
+  const retireRead = useCallback(() => {
+    const request = activeRead.current;
+    activeRead.current = null;
+    request?.abort();
+  }, []);
+  useEffect(() => retireRead, [retireRead]);
   const totalMoves = record?.moves.length ?? 0;
   const canStepBack = currentMoveIndex > 0;
   const canStepForward = currentMoveIndex < totalMoves;
@@ -279,26 +305,18 @@ function AccountReplayPanel({
     const offset = batchOffset;
     let cancelled = false;
     const controller = new AbortController();
-    const { signal } = controller;
-    const timer = setTimeout(() => controller.abort(), GAME_LIST_TIMEOUT_MS);
 
     async function loadUserGames() {
       try {
         setIsLoadingGames(offset === 0);
         setGamesError(null);
 
-        // Settle the panel even when the transport ignores cancellation.
-        const stopped = new Promise<never>((_, reject) => {
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('The completed games request timed out.')),
-            { once: true }
-          );
-        });
-        const response = await Promise.race([
-          gameApi.getUserGames(account, { limit: 100, offset, status: 'completed', signal }),
-          stopped,
-        ]);
+        const response = await readWithDeadline(
+          controller,
+          'The completed games request timed out.',
+          (signal) =>
+            gameApi.getUserGames(account, { limit: 100, offset, status: 'completed', signal })
+        );
 
         if (cancelled) return;
         const { games, pagination } = response;
@@ -332,7 +350,6 @@ function AccountReplayPanel({
           setGamesError(message);
         }
       } finally {
-        clearTimeout(timer);
         if (!cancelled) {
           setIsLoadingGames(false);
           setRequestedBatch(null);
@@ -344,7 +361,6 @@ function AccountReplayPanel({
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
       controller.abort();
     };
   }, [isCollapsed, userId, batchOffset, listRetry]);
@@ -381,7 +397,7 @@ function AccountReplayPanel({
   }, []);
 
   const exitReplay = useCallback(() => {
-    loadId.current += 1;
+    retireRead();
     clearPlaybackTimer();
 
     setRecord(null);
@@ -397,7 +413,7 @@ function AccountReplayPanel({
     onStateChange(null);
     onReplayModeChange(false);
     onAnimationChange?.(null);
-  }, [clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
+  }, [retireRead, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
 
   /**
    * Recompute GameState for a given move index using canonical replay helper.
@@ -603,17 +619,25 @@ function AccountReplayPanel({
     async (gameId: string) => {
       clearPlaybackTimer();
 
-      const request = ++loadId.current;
+      retireRead();
+      const request = new AbortController();
+      activeRead.current = request;
       setIsLoadingReplay(true);
       setReplayError(null);
 
       try {
-        const [history, details]: [GameHistoryResponse, GameDetailsResponse] = await Promise.all([
-          gameApi.getGameHistory(gameId),
-          gameApi.getGameDetails(gameId),
-        ]);
+        const [history, details]: [GameHistoryResponse, GameDetailsResponse] =
+          await readWithDeadline(
+            request,
+            'The replay request timed out. Select the game to try again.',
+            (signal) =>
+              Promise.all([
+                gameApi.getGameHistory(gameId, signal),
+                gameApi.getGameDetails(gameId, signal),
+              ])
+          );
 
-        if (request !== loadId.current) return;
+        if (request !== activeRead.current) return;
         if (history.gameId !== gameId || details.id !== gameId) {
           throw new Error('The recording does not match the selected game. Please try again.');
         }
@@ -636,7 +660,7 @@ function AccountReplayPanel({
 
         onReplayModeChange(true);
       } catch (err) {
-        if (request !== loadId.current) return;
+        if (request !== activeRead.current) return;
         const message =
           err instanceof Error ? err.message : 'Failed to load replay data for this game.';
         setReplayError(message);
@@ -647,11 +671,16 @@ function AccountReplayPanel({
         onStateChange(null);
         onReplayModeChange(false);
       } finally {
-        if (request === loadId.current) setIsLoadingReplay(false);
+        if (request === activeRead.current) {
+          // A failed read may leave its sibling running.
+          retireRead();
+          setIsLoadingReplay(false);
+        }
       }
     },
     [
       clearPlaybackTimer,
+      retireRead,
       updateStateForIndex,
       triggerAnimationForIndex,
       onReplayModeChange,
@@ -659,10 +688,8 @@ function AccountReplayPanel({
     ]
   );
 
-  // The API reads can still finish. Retire their shared request before
-  // returning control to the browser so neither reply can open a board.
   function cancelReplayLoad() {
-    loadId.current += 1;
+    retireRead();
     setIsLoadingReplay(false);
     setSelectedGameId(null);
     setSelectedGameSource(undefined);

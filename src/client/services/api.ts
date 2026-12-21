@@ -424,8 +424,9 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameHistoryResponse with all moves
    */
-  async getGameHistory(gameId: string): Promise<GameHistoryResponse> {
-    const response = await api.get(`/games/${gameId}/history`);
+  async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
+    const url = `/games/${gameId}/history`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data as GameHistoryResponse;
   },
 
@@ -434,8 +435,9 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameDetailsResponse with full game details
    */
-  async getGameDetails(gameId: string): Promise<GameDetailsResponse> {
-    const response = await api.get(`/games/${gameId}`);
+  async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
+    const url = `/games/${gameId}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     const game = response.data.data.game;
 
     // Transform the response to match our typed format

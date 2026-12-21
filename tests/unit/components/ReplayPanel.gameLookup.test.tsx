@@ -414,8 +414,8 @@ describe('completed game browser', () => {
     await act(async () => {
       fireEvent.click(screen.getByText('second'));
     });
-    expect(gameApi.getGameHistory).toHaveBeenCalledWith('second');
-    expect(gameApi.getGameDetails).toHaveBeenCalledWith('second');
+    expect(gameApi.getGameHistory).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+    expect(gameApi.getGameDetails).toHaveBeenCalledWith('second', expect.any(AbortSignal));
   });
   it.each(['empty', 'error'])(
     'settles a single %s response and retries on explicit re-expansion',
@@ -474,6 +474,22 @@ describe('completed game browser', () => {
     });
     expect(screen.getByText('new')).toBeVisible();
   });
+  it.each(['unmount', 'sign out'])('replay read lifetime ends on %s', async (reason) => {
+    const page = render(panel());
+    jest.mocked(gameApi.getGameHistory).mockReturnValueOnce(new Promise(() => {}));
+    jest.mocked(gameApi.getGameDetails).mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(await screen.findByText('second'));
+    const signal = jest.mocked(gameApi.getGameHistory).mock.calls[0][1];
+    expect(signal?.aborted).toBe(false);
+    expect(jest.mocked(gameApi.getGameDetails).mock.calls[0][1] === signal).toBe(true);
+    if (reason === 'unmount') page.unmount();
+    else {
+      mockUserId = null;
+      page.rerender(panel());
+    }
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('discards a signed-out lookup and ignores a final response after unmount', async () => {
     const old = pending();
     const page = render(panel());
