@@ -250,6 +250,31 @@ interface SandboxFixtureImport {
   description?: string;
 }
 
+// Only moves-only fixtures need an inferred two-player starting position.
+function createFixtureStart(baseId: string, boardType: BoardType, rngSeed: number | undefined) {
+  const timeControl: TimeControl = { type: 'rapid', initialTime: 600, increment: 0 };
+  const players: Player[] = [1, 2].map((playerNumber) => ({
+    id: `player-${playerNumber}`,
+    username: `Player ${playerNumber}`,
+    type: 'human',
+    playerNumber,
+    isReady: true,
+    timeRemaining: timeControl.initialTime * 1000,
+    ringsInHand: 0,
+    eliminatedRings: 0,
+    territorySpaces: 0,
+  }));
+  const initialState = createInitialGameState(
+    baseId,
+    boardType,
+    players,
+    timeControl,
+    false,
+    rngSeed
+  );
+  return getSerializedState({ ...initialState, gameStatus: 'active' });
+}
+
 /**
  * Validate an imported scenario object.
  */
@@ -272,7 +297,22 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     const fixtureState = fixture.state;
     const serializedState = fixtureState as LoadableScenario['state'] | undefined;
 
-    const boardType = fixture.boardType || (fixtureState?.board?.type as BoardType | undefined);
+    const boardType = fixture.boardType ?? (fixtureState?.board?.type as BoardType | undefined);
+    if (
+      typeof boardType !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, boardType)
+    ) {
+      return { valid: false, errors: ['Invalid fixture: missing boardType'] };
+    }
+
+    if (serializedState !== undefined) {
+      const players = serializedState?.players;
+      if (!Array.isArray(players) || players.length < 2 || players.length > 4) {
+        return { valid: false, errors: ['Invalid fixture: expected 2 to 4 players'] };
+      }
+      const problem = scenarioPositionError(serializedState, boardType, players.length);
+      if (problem) return { valid: false, errors: [problem] };
+    }
 
     const fixtureMoves: unknown[] = Array.isArray(fixture.moveHistory)
       ? fixture.moveHistory
@@ -285,51 +325,11 @@ function validateScenario(data: unknown): ScenarioValidationResult {
         ? (fixture.id as string)
         : 'sandbox_fixture';
 
-    // Build minimal player stubs for initial-state reconstruction metadata.
-    const serializedPlayers: Array<{ playerNumber: number }> = fixtureState?.players || [];
-    const playerCount = serializedPlayers.length || 2;
-
-    // Use a simple rapid time control and human players; this metadata is
-    // only used to seed a structurally valid initial GameState for replay.
-    const timeControl: TimeControl = {
-      type: 'rapid',
-      initialTime: 600,
-      increment: 0,
-    };
-
-    const players: Player[] = [];
-    for (let i = 0; i < playerCount; i += 1) {
-      const playerNumber = i + 1;
-      players.push({
-        id: `player-${playerNumber}`,
-        username: `Player ${playerNumber}`,
-        type: 'human',
-        playerNumber,
-        isReady: true,
-        timeRemaining: timeControl.initialTime * 1000,
-        ringsInHand: 0,
-        eliminatedRings: 0,
-        territorySpaces: 0,
-      });
+    const rngSeed = Number.isSafeInteger(fixture.rngSeed) ? fixture.rngSeed : undefined;
+    const stateToUse = serializedState ?? createFixtureStart(baseId, boardType, rngSeed);
+    if (stateToUse.rngSeed === undefined && rngSeed !== undefined) {
+      stateToUse.rngSeed = rngSeed;
     }
-
-    if (!boardType || !Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, boardType)) {
-      return { valid: false, errors: ['Invalid fixture: missing boardType'] };
-    }
-
-    if (serializedState) {
-      const problem = scenarioPositionError(serializedState, boardType, playerCount);
-      if (problem) return { valid: false, errors: [problem] };
-    }
-    const initialState = createInitialGameState(
-      baseId,
-      boardType,
-      players,
-      timeControl,
-      false,
-      fixture.rngSeed
-    );
-    const initialSerializedState = getSerializedState({ ...initialState, gameStatus: 'active' });
 
     const tags = scenarioTags(fixture.tags);
 
@@ -345,18 +345,6 @@ function validateScenario(data: unknown): ScenarioValidationResult {
         ? (fixture.description as string)
         : `Imported sandbox fixture (phase ${currentPhase ?? 'unknown'})`;
 
-    // Use the fixture's actual state if present, otherwise fall back to initial state.
-    // The fixture's state contains the current game position (e.g., mid-chain-capture),
-    // while initialSerializedState is a blank starting position.
-    const stateToUse = serializedState ?? initialSerializedState;
-    if (
-      stateToUse.rngSeed === undefined &&
-      typeof fixture.rngSeed === 'number' &&
-      Number.isSafeInteger(fixture.rngSeed)
-    ) {
-      stateToUse.rngSeed = fixture.rngSeed;
-    }
-
     const scenario: LoadableScenario = {
       id: `imported_${Date.now()}_${baseId}`,
       name,
@@ -364,7 +352,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
       category: 'custom',
       tags: tags.length > 0 ? tags : ['sandbox', 'fixture'],
       boardType,
-      playerCount,
+      playerCount: stateToUse.players.length,
       createdAt: new Date().toISOString(),
       source: 'custom',
       state: stateToUse,

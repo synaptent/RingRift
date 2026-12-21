@@ -3,6 +3,7 @@
  */
 
 import {
+  buildTestFixtureFromGameState,
   saveCurrentGameState,
   exportScenarioToFile,
   importAndSaveScenarioFromFile,
@@ -12,6 +13,7 @@ import type { GameState } from '../../../src/shared/types/game';
 import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
 import * as scenarioLoader from '../../../src/client/sandbox/scenarioLoader';
 import * as serialization from '../../../src/shared/engine/contracts/serialization';
+import { createTestGameState } from '../../utils/fixtures';
 
 // Mock dependencies
 jest.mock('../../../src/client/sandbox/scenarioLoader', () => ({
@@ -329,6 +331,82 @@ describe('statePersistence', () => {
         territoryVictoryThreshold: 33,
       },
     };
+
+    describe('fixture snapshot validation', () => {
+      const fileFor = (fields: Record<string, unknown>) =>
+        createMockFile(
+          JSON.stringify({ kind: 'ringrift_sandbox_fixture_v1', boardType: 'square8', ...fields })
+        );
+
+      it.each([
+        { players: { length: 5 } },
+        { players: { length: { toString: null } } },
+        { players: '12' },
+        { players: 2 },
+        { players: [validScenarioData.state.players[0]] },
+        { players: [null, null] },
+        {
+          players: [1, 2, 3, 4, 5].map((playerNumber) => ({
+            ...validScenarioData.state.players[0],
+            playerNumber,
+          })),
+        },
+      ])('rejects invalid players before using their length (#%#)', async ({ players }) => {
+        const file = fileFor({ state: { ...validScenarioData.state, players } });
+        await expect(importAndSaveScenarioFromFile(file)).rejects.toThrow('Invalid scenario file');
+        expect(mockSaveCustomScenario).not.toHaveBeenCalled();
+      });
+
+      it.each([false, 0, '', 'snapshot', 1, null])(
+        'rejects a supplied non-object state (%p)',
+        async (state) => {
+          await expect(importAndSaveScenarioFromFile(fileFor({ state }))).rejects.toThrow(
+            'Invalid scenario file'
+          );
+          expect(mockSaveCustomScenario).not.toHaveBeenCalled();
+        }
+      );
+
+      it('rejects a board type that only matches after coercion', async () => {
+        await expect(importScenarioFromFile(fileFor({ boardType: ['square8'] }))).rejects.toThrow(
+          'Invalid scenario file'
+        );
+      });
+
+      it.each([2, 3, 4])(
+        'imports a copied %i-player snapshot without generating another board',
+        async (numPlayers) => {
+          const real = jest.requireActual<typeof serialization>(
+            '../../../src/shared/engine/contracts/serialization'
+          );
+          mockSerializeGameState.mockImplementationOnce(real.serializeGameState);
+          const game = createTestGameState({ numPlayers, currentPlayer: 1, rngSeed: 0 });
+          const fixture = buildTestFixtureFromGameState(game);
+          mockSerializeGameState.mockClear();
+          const scenario = await importScenarioFromFile(createMockFile(JSON.stringify(fixture)));
+          expect(scenario.playerCount).toBe(numPlayers);
+          expect(scenario.state.rngSeed).toBe(0);
+          expect(scenario.state.players).toHaveLength(numPlayers);
+          expect(scenario.selfPlayMeta?.moves).toBeUndefined();
+          expect(mockSerializeGameState).not.toHaveBeenCalled();
+        }
+      );
+
+      it.each(['12', 1.25, null, 0, 42])(
+        'keeps moves-only imports playable with seed %p',
+        async (rngSeed) => {
+          const moveHistory = [{ type: 'place_ring', player: 1, to: { x: 0, y: 0 } }];
+          const scenario = await importScenarioFromFile(fileFor({ rngSeed, moveHistory }));
+          expect(scenario.playerCount).toBe(2);
+          expect(scenario.state.players).toHaveLength(2);
+          expect(scenario.selfPlayMeta?.moves).toEqual(moveHistory);
+          expect(Number.isSafeInteger(scenario.state.rngSeed)).toBe(true);
+          if (typeof rngSeed === 'number' && Number.isSafeInteger(rngSeed)) {
+            expect(scenario.state.rngSeed).toBe(rngSeed);
+          }
+        }
+      );
+    });
 
     describe('imported scenario metadata', () => {
       const read = (fields: Record<string, unknown>) =>
