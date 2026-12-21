@@ -201,6 +201,48 @@ describe('SandboxGameHost', () => {
       return { sound, announce, turnSeat, isYourTurn, unmount, remount: () => render(host()) };
     }
 
+    describe('recording disclosure', () => {
+      it('warns about possible recording sync before quick start and untimed launch', () => {
+        render(
+          <MemoryRouter>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        const notice = () =>
+          screen.queryByText(
+            /with auto-save on, recordings of local games may sync to the server/i
+          );
+        expect(notice()).toBeVisible();
+        expect(screen.getByText(/we try to save this game to your account/i)).toBeVisible();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        expect(notice()).toBeVisible();
+        expect(screen.getByText(/untimed games run on a local board/i)).toBeVisible();
+        expect(
+          screen.queryByText(/not saved to your account|backend first/i)
+        ).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Launch Game' })).toBeEnabled();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+      });
+
+      it('keeps a signed-out player on device saves in either clock mode', () => {
+        mockedUseAuth.mockReturnValue({ ...mockedUseAuth(), user: null });
+        render(
+          <MemoryRouter>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        expect(
+          screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
+        ).toBeVisible();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        expect(
+          screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
+        ).toBeVisible();
+        expect(screen.queryByText(/may sync to the server/i)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Launch Local Game' })).toBeEnabled();
+      });
+    });
+
     it.each([false, true])('keeps the chosen clock on a retained engine (enabled %s)', (timed) => {
       jest.useFakeTimers();
       try {
