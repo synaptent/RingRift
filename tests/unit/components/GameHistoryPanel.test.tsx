@@ -577,6 +577,61 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  describe('positionless account history', () => {
+    it.each([
+      ['no_placement_action', 'No placement action'],
+      ['no_movement_action', 'No movement action'],
+      ['no_line_action', 'No line action'],
+      ['no_territory_action', 'No territory action'],
+      ['skip_placement', 'Pass'],
+      ['skip_capture', 'End Capture'],
+      ['skip_recovery', 'Skip Recovery'],
+      ['skip_territory_processing', 'Skip Territory'],
+      ['swap_sides', 'Swap Sides'],
+    ])('describes %s without a false path', async (moveType, label) => {
+      const moveData = {
+        type: moveType,
+        player: 1,
+        from: { x: 0, y: 0 },
+        to: { x: 0, y: 0 },
+        moveNumber: 1,
+      };
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'actions',
+        totalMoves: 1,
+        moves: [createMove({ moveType, moveData })],
+      });
+      render(<GameHistoryPanel gameId="actions" />);
+      const row = await screen.findByText('Player One');
+      expect(screen.queryByText(/from \(|to \(/)).not.toBeInTheDocument();
+      expect(screen.getByText(label)).toBeInTheDocument();
+      fireEvent.click(row);
+      expect(screen.getByText(/stored coordinates are placeholders/i)).toBeInTheDocument();
+      expect(screen.getByText(/"moveNumber": 1/)).toHaveTextContent('"from"');
+    });
+
+    it('keeps the path for movement and the stack for forced elimination', async () => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'positions',
+        totalMoves: 2,
+        moves: [
+          createMove({
+            moveType: 'move_stack',
+            moveData: { from: { x: 0, y: 0 }, to: { x: 4, y: 2 } },
+          }),
+          createMove({
+            moveNumber: 2,
+            moveType: 'forced_elimination',
+            moveData: { to: { x: 0, y: 0 } },
+          }),
+        ],
+      });
+      render(<GameHistoryPanel gameId="positions" />);
+      expect(await screen.findByText('from (0,0) → to (4,2)')).toBeInTheDocument();
+      expect(screen.getByText('to (0,0)')).toBeInTheDocument();
+    });
+  });
+
   it('renders from/to position description including z-coordinate when present', async () => {
     const history: GameHistoryResponse = {
       gameId: 'game-positions',

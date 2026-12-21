@@ -9,7 +9,7 @@ import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import type { GameState, Move } from '../../shared/types/game';
-import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -81,7 +81,8 @@ interface MoveItemProps {
 function MoveItem({ move }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const positionDesc = getPositionDescription(move.moveData);
+  const action = positionlessMoveLabel(move.moveType as Move['type']);
+  const positionDesc = action ? '' : getPositionDescription(move.moveData);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -141,7 +142,7 @@ function MoveItem({ move }: MoveItemProps) {
 
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="text-xs text-slate-300 flex-1 flex items-center gap-2 min-w-0">
-          <span className="truncate">{formatMoveType(move.moveType)}</span>
+          <span className="truncate">{action ?? formatMoveType(move.moveType)}</span>
           {autoResolvedText && (
             <Badge
               variant="warning"
@@ -169,6 +170,11 @@ function MoveItem({ move }: MoveItemProps) {
       {/* Expanded details */}
       {expanded && hasDetails && (
         <div className="px-3 py-2 bg-slate-800/30 text-xs">
+          {action && (move.moveData.from != null || move.moveData.to != null) && (
+            <p className="mb-1 text-slate-300">
+              Stored coordinates are placeholders for this action.
+            </p>
+          )}
           <pre className="text-slate-400 overflow-x-auto whitespace-pre-wrap">
             {JSON.stringify(move.moveData, null, 2)}
           </pre>
