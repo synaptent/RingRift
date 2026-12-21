@@ -1060,32 +1060,42 @@ describe('GameHUD', () => {
       expect(screen.getByTestId('hud-weird-state-help')).toBeInTheDocument();
     });
 
-    it('renders sandbox local-only banner when flagged by host', () => {
-      const gameState = createTestGameState({
-        currentPhase: 'movement',
-        currentPlayer: 1,
-      });
+    describe('sandbox guest banner', () => {
+      it.each(['service', 'local_heuristic', 'human'] as const)(
+        'separates saved games from online features for a %s opponent',
+        (mode) => {
+          const gameState = createTestGameState({ currentPhase: 'movement', currentPlayer: 1 });
+          if (mode !== 'human') {
+            gameState.players[1] = {
+              ...gameState.players[1],
+              type: 'ai',
+              aiProfile: { difficulty: 8, mode },
+            };
+          }
+          const viewModel = toHUDViewModel(gameState, {
+            instruction: undefined,
+            connectionStatus: 'disconnected',
+            lastHeartbeatAt: null,
+            isSpectator: false,
+            currentUserId: 'p1',
+          });
 
-      const hudViewModel = toHUDViewModel(gameState, {
-        instruction: undefined,
-        connectionStatus: 'disconnected',
-        lastHeartbeatAt: null,
-        isSpectator: false,
-        currentUserId: 'p1',
-      });
+          const { rerender } = render(
+            <GameHUD viewModel={viewModel} timeControl={gameState.timeControl} isLocalSandboxOnly />
+          );
 
-      render(
-        <GameHUD
-          viewModel={hudViewModel}
-          timeControl={gameState.timeControl}
-          isLocalSandboxOnly={true}
-        />
-      );
-
-      const banner = screen.getByTestId('sandbox-local-only-banner');
-      expect(banner).toBeInTheDocument();
-      expect(banner).toHaveTextContent(
-        "You're not logged in; this game runs as a local sandbox only."
+          const banner = screen.getByTestId('sandbox-local-only-banner');
+          expect(banner).toHaveAttribute('role', 'status');
+          expect(banner).toHaveTextContent(/not logged in/i);
+          expect(banner).not.toHaveTextContent(/local sandbox only|stay in this browser session/i);
+          expect(banner).toHaveTextContent(/guest auto-saves stay in this browser/i);
+          expect(banner).toHaveTextContent(
+            /online AI moves and analysis may send your position to the server/i
+          );
+          expect(screen.getByTestId('hud-time-control-summary')).toBeInTheDocument();
+          rerender(<GameHUD viewModel={viewModel} timeControl={gameState.timeControl} />);
+          expect(screen.queryByTestId('sandbox-local-only-banner')).toBeNull();
+        }
       );
     });
   });

@@ -163,10 +163,8 @@ export interface GameHUDViewModelProps {
   /** Additional GameState needed for time control display */
   timeControl?: TimeControl | undefined;
   /**
-   * Optional flag used by sandbox hosts to indicate that this game is
-   * running entirely as a local sandbox (no backend game session).
-   * When true, the HUD surfaces a small non-intrusive banner so users
-   * understand why features like matchmaking or persistence are absent.
+   * Guest sandbox without a hosted game session. Recording storage and
+   * optional requests for AI moves or evaluations are separate concerns.
    */
   isLocalSandboxOnly?: boolean;
   /**
@@ -2020,12 +2018,10 @@ function GameHUDFromViewModel({
               !
             </span>
             <div className="flex flex-col">
-              <span className="font-semibold">
-                You&apos;re not logged in; this game runs as a local sandbox only.
-              </span>
+              <span className="font-semibold">You&apos;re not logged in.</span>
               <span className="text-[11px] text-slate-300/80">
-                Moves, AI, and analysis stay in this browser session and are not saved to your
-                account.
+                Guest auto-saves stay in this browser. Online AI moves and analysis may send your
+                position to the server.
               </span>
             </div>
           </div>
