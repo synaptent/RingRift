@@ -683,6 +683,91 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe('count dialog ownership', () => {
+    const pos = { x: 3, y: 4 };
+    function openDialog() {
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const validMoves = [1, 2].map((placementCount) =>
+        createMove('place_ring', 1, pos, undefined, { placementCount })
+      );
+      const deps = createDeps({ gameState, validMoves });
+      const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      act(() => view.result.current.handleCellContextMenu(pos, gameState.board));
+      expect(view.result.current.ringPlacementCountPrompt?.maxCount).toBe(2);
+      return { ...view, deps, gameState, validMoves };
+    }
+
+    it.each(['room', 'turn', 'history', 'phase', 'seat', 'connection', 'count', 'actor', 'stack'])(
+      'dismisses expired options on a change of %s',
+      (change) => {
+        const { result, rerender, deps, gameState, validMoves } = openDialog();
+        const confirm = result.current.handleConfirmRingPlacementCount;
+        const next = { ...gameState };
+        if (change === 'room') next.id = 'other';
+        if (change === 'turn') next.currentPlayer = 2;
+        if (change === 'history') next.moveHistory = [validMoves[0]];
+        if (change === 'phase') next.currentPhase = 'movement';
+        const moves = validMoves.map((m) => ({ ...m }));
+        if (change === 'count') moves.pop();
+        if (change === 'actor') moves[1].player = 2;
+        if (change === 'stack') moves[1].placedOnStack = true;
+        rerender({
+          ...deps,
+          gameState: next,
+          validMoves: moves,
+          isPlayer: change !== 'seat',
+          isConnectionActive: change !== 'connection',
+        });
+        expect(result.current.ringPlacementCountPrompt).toBeNull();
+        act(() => confirm(2));
+        expect(deps.submitMove).not.toHaveBeenCalled();
+      }
+    );
+
+    it('retains equivalent options and consumes the answer only once', () => {
+      const { result, rerender, deps, gameState, validMoves } = openDialog();
+      rerender({
+        ...deps,
+        gameState: { ...gameState },
+        validMoves: validMoves.map((m) => ({ ...m, id: m.id + '-new' })).reverse(),
+      });
+      const confirm = result.current.handleConfirmRingPlacementCount;
+      act(() => {
+        confirm(2);
+        confirm(1);
+      });
+      expect(deps.submitMove).toHaveBeenCalledTimes(1);
+      expect(deps.submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ to: pos, placementCount: 2 })
+      );
+    });
+
+    it('ignores dismissed handlers when a replacement dialog is open', () => {
+      const { result, gameState, deps } = openDialog();
+      const previous = result.current;
+      act(() => previous.closeRingPlacementPrompt());
+      act(() => result.current.handleCellContextMenu(pos, gameState.board));
+      act(() => {
+        previous.closeRingPlacementPrompt();
+        previous.handleConfirmRingPlacementCount(1);
+      });
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      expect(result.current.ringPlacementCountPrompt).not.toBeNull();
+    });
+
+    it('will not auto-submit an out-of-turn or foreign placement', () => {
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const deps = createDeps({ gameState, validMoves: [createMove('place_ring', 1, pos)] });
+      const { result, rerender } = renderHook(useBackendBoardHandlers, {
+        initialProps: { ...deps, isMyTurn: false },
+      });
+      act(() => result.current.handleCellContextMenu(pos, gameState.board));
+      rerender({ ...deps, isMyTurn: true, validMoves: [createMove('place_ring', 2, pos)] });
+      act(() => result.current.handleCellContextMenu(pos, gameState.board));
+      expect(deps.submitMove).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Ring placement count confirmation', () => {
     it('should submit move with specified count', () => {
       const submitMove = jest.fn();

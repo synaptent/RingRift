@@ -261,6 +261,9 @@ function computeValidLandingsForExistingStack(
  * Ring placement prompt state for the context-menu dialog.
  */
 export interface RingPlacementPrompt {
+  gameId: string;
+  playerNumber: number;
+  historyLength: number;
   maxCount: number;
   hasStack: boolean;
   placeMovesAtPos: Move[];
@@ -458,6 +461,38 @@ export function useBackendBoardHandlers(
       movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
     };
   }, [gameState, isPlayer, isMyTurn, isConnectionActive]);
+  const openCountPrompt = useRef(ringPlacementCountPrompt);
+  useLayoutEffect(() => {
+    const prompt = ringPlacementCountPrompt;
+    if (!prompt) return;
+    // A refresh can replace move IDs without changing the choices offered.
+    // Keep the dialog only while each displayed placement is still legal.
+    if (
+      !movementOwner ||
+      gameState?.currentPhase !== 'ring_placement' ||
+      gameState.id !== prompt.gameId ||
+      gameState.currentPlayer !== prompt.playerNumber ||
+      gameState.moveHistory.length !== prompt.historyLength ||
+      !prompt.placeMovesAtPos.every((option) =>
+        validMoves?.some(
+          (move) =>
+            move.type === 'place_ring' &&
+            move.player === prompt.playerNumber &&
+            positionsEqual(move.to, option.to) &&
+            (move.placementCount ?? 1) === (option.placementCount ?? 1) &&
+            !!move.placedOnStack === !!option.placedOnStack
+        )
+      )
+    ) {
+      setRingPlacementCountPrompt(null);
+      return;
+    }
+    openCountPrompt.current = prompt;
+    return () => {
+      openCountPrompt.current = null;
+    };
+  }, [ringPlacementCountPrompt, movementOwner, gameState, validMoves]);
+
   const pendingMovementRef = usePendingMovement({
     owner: movementOwner,
     currentPhase: gameState?.currentPhase,
@@ -576,8 +611,10 @@ export function useBackendBoardHandlers(
 
   // Close the ring placement prompt
   const closeRingPlacementPrompt = useCallback(() => {
+    if (!ringPlacementCountPrompt || openCountPrompt.current !== ringPlacementCountPrompt) return;
+    openCountPrompt.current = null;
     setRingPlacementCountPrompt(null);
-  }, []);
+  }, [ringPlacementCountPrompt]);
 
   // Close the territory region prompt
   const closeTerritoryRegionPrompt = useCallback(() => {
@@ -1396,7 +1433,7 @@ export function useBackendBoardHandlers(
         });
         return;
       }
-      if (gameState.currentPhase !== 'ring_placement') {
+      if (!movementOwner || gameState.currentPhase !== 'ring_placement') {
         return;
       }
 
@@ -1408,7 +1445,10 @@ export function useBackendBoardHandlers(
       const hasStack = !!board.stacks.get(key);
 
       const placeMovesAtPos = validMoves.filter(
-        (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
+        (m) =>
+          m.type === 'place_ring' &&
+          m.player === gameState.currentPlayer &&
+          positionsEqual(m.to, pos)
       );
       if (placeMovesAtPos.length === 0) {
         return;
@@ -1435,19 +1475,32 @@ export function useBackendBoardHandlers(
       }
 
       setRingPlacementCountPrompt({
+        gameId: gameState.id,
+        playerNumber: gameState.currentPlayer,
+        historyLength: gameState.moveHistory.length,
         maxCount,
         hasStack,
         placeMovesAtPos,
       });
     },
-    [gameState, validMoves, isPlayer, isConnectionActive, submitMove, setSelected, setValidTargets]
+    [
+      gameState,
+      validMoves,
+      movementOwner,
+      isPlayer,
+      isConnectionActive,
+      submitMove,
+      setSelected,
+      setValidTargets,
+    ]
   );
 
   // Handle confirming ring placement count from dialog
   const handleConfirmRingPlacementCount = useCallback(
     (count: number) => {
       const prompt = ringPlacementCountPrompt;
-      if (!prompt) return;
+      if (!prompt || openCountPrompt.current !== prompt) return;
+      openCountPrompt.current = null;
 
       const chosen = prompt.placeMovesAtPos.find((m) => (m.placementCount ?? 1) === count);
       if (!chosen) {
