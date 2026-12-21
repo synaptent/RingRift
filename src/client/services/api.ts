@@ -647,6 +647,7 @@ export const userApi = {
       id: string;
       boardType: string;
       winnerId: string | null;
+      outcomeAvailable?: boolean;
       winnerSeat?: number;
       endedAt: string | null;
       maxPlayers: number;

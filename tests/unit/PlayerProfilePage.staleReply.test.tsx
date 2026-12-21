@@ -306,6 +306,32 @@ describe('PlayerProfilePage stale replies', () => {
       }
     );
 
+    it('shows an unavailable result without awarding a win, loss or draw', async () => {
+      jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+        ...profile,
+        recentGames: [{ ...game, winnerId: null, outcomeAvailable: false }],
+      });
+      renderAt('A');
+      expect(await screen.findByText('Square 8x8')).toBeInTheDocument();
+      expect(screen.queryByText(/^[WLD]$/)).toBeNull();
+      expect(screen.getByText('Result unavailable')).toBeVisible();
+    });
+
+    it.each([
+      ['another account', { winnerId: 'B' }, 'L'],
+      ['a bot', { winnerId: null, winnerSeat: 1 }, 'L'],
+      ['a bot in the original human seat after a swap', { winnerId: null, winnerSeat: 2 }, 'L'],
+      ['a recorded draw', { winnerId: null }, 'D'],
+    ] as const)('shows the correct result for %s', async (_, result, label) => {
+      jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+        ...profile,
+        recentGames: [{ ...game, maxPlayers: 2, ...result }],
+      });
+      renderAt('A');
+      expect(await screen.findByText('Square 8x8')).toBeInTheDocument();
+      expect(screen.getByText(label)).toBeVisible();
+    });
+
     it('omits the opponent label when only the profile owner is named', async () => {
       jest
         .mocked(userApi.getPublicProfile)

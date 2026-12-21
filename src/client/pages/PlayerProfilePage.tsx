@@ -27,6 +27,7 @@ const publicGame = z
     boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
     winnerId: z.string().min(1).nullable(),
     winnerSeat: z.number().int().positive().optional(),
+    outcomeAvailable: z.boolean().optional(),
     maxPlayers: z.number().int().min(2).max(4),
     endedAt: dateString.nullable(),
     player1: publicSeat,
@@ -219,17 +220,21 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
                   className="px-5 py-3 flex items-center justify-between hover:bg-slate-700/30 transition-colors"
                 >
                   <div className="flex items-center gap-3">
-                    <span
-                      className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
-                        won
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : drew
-                            ? 'bg-slate-500/20 text-slate-400'
-                            : 'bg-red-500/20 text-red-400'
-                      }`}
-                    >
-                      {won ? 'W' : drew ? 'D' : 'L'}
-                    </span>
+                    {game.outcomeAvailable === false ? (
+                      <span className="text-xs text-slate-400">Result unavailable</span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
+                          won
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : drew
+                              ? 'bg-slate-500/20 text-slate-400'
+                              : 'bg-red-500/20 text-red-400'
+                        }`}
+                      >
+                        {won ? 'W' : drew ? 'D' : 'L'}
+                      </span>
+                    )}
                     <div>
                       <span className="text-sm text-white">
                         {BOARD_LABELS[game.boardType] || game.boardType}

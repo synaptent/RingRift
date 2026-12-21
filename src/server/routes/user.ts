@@ -1254,13 +1254,25 @@ router.get(
         recentGamesAvailable: recentGamesResult.success,
         recentGames: recentGamesResult.success
           ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
-              const metadata = replayMetadata({
-                gameState,
-                status: 'completed',
-                maxPlayers: publicFields.maxPlayers,
-              });
-              const winnerSeat = 'result' in metadata ? metadata.result.winner : undefined;
-              return { ...publicFields, ...(winnerSeat != null && { winnerSeat }) };
+              // An unreadable snapshot cannot erase the rest of a public profile.
+              // The winning account, if recorded, is independent of the final seat.
+              try {
+                const metadata = replayMetadata({
+                  gameState,
+                  status: 'completed',
+                  maxPlayers: publicFields.maxPlayers,
+                });
+                if ('result' in metadata) {
+                  const { winner, reason } = metadata.result;
+                  if (winner != null) return { ...publicFields, winnerSeat: winner };
+                  if (reason === 'draw' || reason === 'game_completed') return publicFields;
+                }
+              } catch {
+                httpLogger.warn(req, 'Public game result unavailable', { gameId: publicFields.id });
+              }
+              return publicFields.winnerId
+                ? publicFields
+                : { ...publicFields, outcomeAvailable: false };
             })
           : [],
         ratingHistory,

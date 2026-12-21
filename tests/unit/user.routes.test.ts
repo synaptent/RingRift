@@ -143,6 +143,34 @@ describe('User HTTP routes', () => {
       });
     });
 
+    const row = { id: 'unreadable', boardType: 'square8', maxPlayers: 2, winnerId: null };
+
+    it.each([
+      ['malformed JSON', '{private-snapshot'],
+      ['a non-object', '[]'],
+      ['an out-of-range winner', { result: { reason: 'territory', winner: 3 } }],
+      ['a missing result', {}],
+      ['a missing territory winner', { result: { reason: 'territory' } }],
+    ] as const)('isolates %s from other public results and stats', async (_, gameState) => {
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockResolvedValueOnce([
+        { ...row, id: 'bot', gameState: { result: { reason: 'territory', winner: 1 } } },
+        { ...row, gameState },
+        { ...row, id: 'draw', gameState: { result: { reason: 'draw' } } },
+        { ...row, id: 'human', winnerId: id, gameState },
+      ]);
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data.user).toMatchObject({ id, gamesPlayed: mockUser.gamesPlayed });
+      expect(res.body.data.recentGamesAvailable).toBe(true);
+      expect(res.body.data.recentGames).toEqual([
+        { ...row, id: 'bot', winnerSeat: 1 },
+        { ...row, outcomeAvailable: false },
+        { ...row, id: 'draw' },
+        { ...row, id: 'human', winnerId: id },
+      ]);
+      expect(res.text).not.toMatch(/gameState|private-snapshot|Invalid saved/);
+    });
+
     it('distinguishes a successful lookup with no public results', async () => {
       mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
       mockFindMany.mockResolvedValueOnce([]);
