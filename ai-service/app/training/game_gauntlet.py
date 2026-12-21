@@ -1039,7 +1039,7 @@ def create_baseline_ai(
         # PolicyOnly with Full NN (~1200 Elo) - greedy policy selection
         from app.ai.policy_only_ai import PolicyOnlyAI
         config = AIConfig(
-            ai_type=AIType.NEURAL_NET,
+            ai_type=AIType.POLICY_ONLY,
             board_type=board_type,
             difficulty=difficulty or 5,
             rngSeed=ai_rng_seed,
@@ -1049,14 +1049,24 @@ def create_baseline_ai(
     elif baseline == BaselineOpponent.POLICY_ONLY_NNUE:
         # PolicyOnly with NNUE policy (~1100 Elo) - NNUE policy head
         from app.ai.policy_only_ai import PolicyOnlyAI
+        # AIConfig has no ``use_nnue_policy`` field, so set it on a copy;
+        # PolicyOnlyAI reads it via getattr (no process-wide env change, since
+        # the gauntlet builds players from parallel threads).
         config = AIConfig(
-            ai_type=AIType.NEURAL_NET,
+            ai_type=AIType.POLICY_ONLY,
             board_type=board_type,
             difficulty=difficulty or 5,
-            use_nnue_policy=True,  # Enable NNUE policy
+            num_players=num_players,
             rngSeed=ai_rng_seed,
-        )
-        return PolicyOnlyAI(player, config, board_type)
+        ).model_copy(update={"use_nnue_policy": True})
+        ai = PolicyOnlyAI(player, config, board_type)
+        if getattr(ai, "nnue_policy", None) is None:
+            raise RuntimeError(
+                "policy_only_nnue baseline: no NNUE policy model found "
+                "(models/nnue/nnue_policy_<board>_<n>p.pt); refusing to fall "
+                "back to the Full NN policy under an NNUE label"
+            )
+        return ai
 
     elif baseline == BaselineOpponent.GUMBEL_B64:
         # Gumbel MCTS budget 64 (~1400 Elo) - fast quality search
@@ -1103,27 +1113,17 @@ def create_baseline_ai(
         # Descent with Full NN (~1400 Elo) - gradient-based search
         from app.ai.descent_ai import DescentAI
         config = AIConfig(
-            ai_type=AIType.NEURAL_NET,
+            ai_type=AIType.DESCENT,
             board_type=board_type,
             difficulty=difficulty or 6,
             rngSeed=ai_rng_seed,
         )
-        return DescentAI(player, config, board_type)
+        return DescentAI(player, config)
 
     elif baseline == BaselineOpponent.DESCENT_NNUE:
-        # Descent with NNUE evaluation (~1350 Elo)
-        from app.ai.nnue_search_ai import NNUEDescentAI
-        config = AIConfig(
-            ai_type=AIType.NEURAL_NET,
-            board_type=board_type,
-            difficulty=difficulty or 6,
-            rngSeed=ai_rng_seed,
-        )
-        return NNUEDescentAI(
-            player_number=player,
-            config=config,
-            board_type=board_type,
-            num_players=num_players,
+        # No NNUE descent AI exists (NNUEDescentAI was never implemented).
+        raise NotImplementedError(
+            "descent_nnue baseline: no NNUE descent AI exists; use descent_nn"
         )
 
     elif baseline == BaselineOpponent.GPU_GUMBEL:

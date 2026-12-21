@@ -18,13 +18,15 @@ The AI can be created via the factory:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
 from app.ai.base import BaseAI
 from app.mcts import GameState as MCTSGameState
 from app.mcts import ImprovedMCTS, MCTSConfig, NeuralNetworkInterface
-from app.models import AIConfig, GameState, Move
+from app.models import AIConfig, GameState, GameStatus, Move
 
 if TYPE_CHECKING:
     from app.ai.nnue_policy import RingRiftNNUEWithPolicy
@@ -61,7 +63,7 @@ class RingRiftGameStateAdapter(MCTSGameState):
         self._player_number = player_number
         self._move_to_index = move_to_index
         self._index_to_move = index_to_move
-        self._cached_legal_moves: list[int] | None = None
+        self._legal_moves: list[Move] | None = None
         self._cached_hash: str | None = None
 
     @property
@@ -69,36 +71,30 @@ class RingRiftGameStateAdapter(MCTSGameState):
         """Access the underlying RingRift game state."""
         return self._game_state
 
+    def _ensure_moves(self) -> list[Move]:
+        if self._legal_moves is None:
+            self._legal_moves = list(
+                self._rules_engine.get_valid_moves(
+                    self._game_state, self._game_state.current_player
+                )
+            )
+        return self._legal_moves
+
+    def legal_move(self, action: int) -> Move:
+        """The legal Move object of *this* position for a position-local action index."""
+        return self._ensure_moves()[action]
+
     def get_legal_moves(self) -> list[int]:
-        """Get list of legal moves as action indices."""
-        if self._cached_legal_moves is not None:
-            return self._cached_legal_moves
-
-        current_player = self._game_state.current_player_number
-        moves = self._rules_engine.get_valid_moves(self._game_state, current_player)
-
-        action_indices = []
-        for move in moves:
-            key = self._move_key(move)
-            if key in self._move_to_index:
-                action_indices.append(self._move_to_index[key])
-            else:
-                # Assign new index for unseen move
-                idx = len(self._move_to_index)
-                self._move_to_index[key] = idx
-                self._index_to_move[idx] = move
-                action_indices.append(idx)
-
-        self._cached_legal_moves = action_indices
-        return action_indices
+        """Legal actions: indices into this position's own legal-move list."""
+        return list(range(len(self._ensure_moves())))
 
     def apply_move(self, move: int) -> RingRiftGameStateAdapter:
         """Apply move and return new state."""
-        if move not in self._index_to_move:
+        moves = self._ensure_moves()
+        if not 0 <= move < len(moves):
             raise ValueError(f"Unknown move index: {move}")
 
-        actual_move = self._index_to_move[move]
-        new_state = self._rules_engine.apply_move(self._game_state, actual_move)
+        new_state = self._rules_engine.apply_move(self._game_state, moves[move])
 
         return RingRiftGameStateAdapter(
             new_state,
@@ -110,7 +106,7 @@ class RingRiftGameStateAdapter(MCTSGameState):
 
     def is_terminal(self) -> bool:
         """Check if state is terminal."""
-        return self._game_state.status.value != "in_progress"
+        return self._game_state.game_status != GameStatus.ACTIVE
 
     def get_outcome(self, player: int) -> float:
         """Get outcome for player (-1, 0, or 1)."""
@@ -129,7 +125,7 @@ class RingRiftGameStateAdapter(MCTSGameState):
 
     def current_player(self) -> int:
         """Get current player (0-indexed for MCTS)."""
-        return self._game_state.current_player_number - 1
+        return self._game_state.current_player - 1
 
     def hash(self) -> str:
         """Get unique hash for state."""
@@ -139,29 +135,37 @@ class RingRiftGameStateAdapter(MCTSGameState):
         # Use board hash plus player turn
         board = self._game_state.board
         key_parts = [
-            f"t{self._game_state.current_player_number}",
-            f"p{self._game_state.phase.value}",
+            f"t{self._game_state.current_player}",
+            f"p{self._game_state.current_phase.value}",
         ]
 
         # Add stack positions
         for pos_key, stack in sorted(board.stacks.items()):
             if stack.rings:
-                rings_str = ",".join(str(r.owner) for r in stack.rings)
+                rings_str = ",".join(str(r) for r in stack.rings)
                 key_parts.append(f"{pos_key}:{rings_str}")
+
+        # Actions are position-local indices, so a shared tree node must have
+        # the same ordered legal-move list.
+        move_keys = "\n".join(self._move_key(m) for m in self._ensure_moves())
+        key_parts.append("m" + hashlib.sha1(move_keys.encode()).hexdigest()[:16])
 
         self._cached_hash = "|".join(key_parts)
         return self._cached_hash
 
+    _KEY_EXCLUDE = frozenset({"id", "timestamp", "think_time", "move_number", "placed_on_stack"})
+
     def _move_key(self, move: Move) -> str:
-        """Generate a unique key for a move."""
-        parts = [move.type.value]
-        if move.from_pos:
-            parts.append(f"f{move.from_pos.to_key()}")
-        if move.to:
-            parts.append(f"t{move.to.to_key()}")
-        if move.ring_index is not None:
-            parts.append(f"r{move.ring_index}")
-        return ":".join(parts)
+        """Key covering every field the rules engine reads when applying a move.
+
+        Excludes only bookkeeping (id, timestamp, think_time, move_number) and
+        ``placed_on_stack``, which the rules recompute.
+        """
+        return json.dumps(
+            move.model_dump(mode="json", exclude=self._KEY_EXCLUDE),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
 
 
 class RingRiftNNAdapter(NeuralNetworkInterface):
@@ -518,9 +522,9 @@ class ImprovedMCTSAI(BaseAI):
         # Run search
         best_action = mcts.search(state_adapter, add_noise=True)
 
-        if best_action is not None and best_action in self._index_to_move:
+        if best_action is not None and 0 <= best_action < len(state_adapter.get_legal_moves()):
             self.move_count += 1
-            return self._index_to_move[best_action]
+            return state_adapter.legal_move(best_action)
 
         # Fallback to first valid move
         logger.warning("MCTS returned no valid action, using first legal move")
