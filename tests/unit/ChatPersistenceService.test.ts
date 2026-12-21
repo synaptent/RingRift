@@ -31,6 +31,7 @@ jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: jest.fn(() => mockPrismaClient),
 }));
 
+import { ChatMessagePayloadSchema } from '../../src/shared/validation/websocketSchemas';
 import {
   ChatPersistenceService,
   getChatPersistenceService,
@@ -172,6 +173,38 @@ describe('ChatPersistenceService', () => {
         error: dbError,
         gameId: 'game-123',
         userId: 'user-456',
+      });
+    });
+
+    describe('Unicode chat', () => {
+      it.each([
+        ['mixed scripts', '🙂'.repeat(250) + '終'],
+        ['500 code points', '🙂'.repeat(500)],
+      ])('persists accepted socket text unchanged for %s', async (_, text) => {
+        const payload = ChatMessagePayloadSchema.parse({ gameId: validInput.gameId, text });
+        const input = { ...validInput, message: payload.text };
+        const writer = mockPrismaClient?.chatMessage.create;
+        writer?.mockResolvedValueOnce({
+          ...input,
+          id: 'msg-1',
+          createdAt: new Date(0),
+          user: { username: 'player' },
+        });
+
+        const saved = await service.saveMessage(input);
+        expect(writer).toHaveBeenCalledWith(expect.objectContaining({ data: input }));
+        expect(saved.message).toBe(text);
+      });
+
+      it('rejects 501 code points before writing', async () => {
+        const text = '🙂'.repeat(500) + '終';
+        expect(
+          ChatMessagePayloadSchema.safeParse({ gameId: validInput.gameId, text }).success
+        ).toBe(false);
+        await expect(service.saveMessage({ ...validInput, message: text })).rejects.toThrow(
+          'Message exceeds maximum length of 500 characters'
+        );
+        expect(mockPrismaClient?.chatMessage.create).not.toHaveBeenCalled();
       });
     });
 
