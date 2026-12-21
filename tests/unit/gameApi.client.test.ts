@@ -173,6 +173,43 @@ describe('Client Game API Service', () => {
     });
   });
 
+  describe('public seat', () => {
+    const game = { id: 'game-123', status: 'waiting' };
+
+    it.each([game, { data: { game } }, { success: true, data: { game } }])(
+      'preserves the matching room from a confirmed response (case %#)',
+      async (body) => {
+        mockedAxios.post.mockResolvedValueOnce({ data: body });
+        await expect(gameApi.joinGame(game.id)).resolves.toEqual(game);
+        expect(mockedAxios.post.mock.calls).toEqual([['/games/game-123/join']]);
+      }
+    );
+
+    it.each([
+      null,
+      {},
+      { id: 'another-room' },
+      { success: false, id: game.id },
+      { success: true, data: { game: { id: 'another-room' } } },
+      { success: false, data: { game } },
+      { success: 'false', data: { game } },
+      { id: game.id, data: { game: null } },
+      { id: game.id, data: {} },
+    ])('rejects a failed, malformed or unrelated seat without retrying (case %#)', async (body) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: body });
+      await expect(gameApi.joinGame(game.id)).rejects.toThrow('Could not confirm your seat');
+      expect(mockedAxios.post.mock.calls).toEqual([['/games/game-123/join']]);
+      expect(mockedAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('passes through the server refusal', async () => {
+      const full = new Error('Room is full');
+      mockedAxios.post.mockRejectedValueOnce(full);
+      await expect(gameApi.joinGame(game.id)).rejects.toBe(full);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {

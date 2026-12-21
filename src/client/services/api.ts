@@ -422,8 +422,14 @@ export const gameApi = {
   },
 
   async joinGame(gameId: string): Promise<Game> {
-    const response = await api.post(`/games/${gameId}/join`);
-    return response.data.data?.game ?? response.data;
+    const { data: body } = await api.post(`/games/${gameId}/join`);
+    const message = 'Could not confirm your seat. Check your games in the lobby.';
+    // Older servers returned the game directly. Never reinterpret a failed envelope as a room.
+    const envelope =
+      body?.data === undefined && body?.success === undefined ? { data: { game: body } } : body;
+    const game = confirmedGame<Game>(envelope, message);
+    if (game.id !== gameId) throw new Error(message);
+    return game;
   },
 
   async getGameByInvite(inviteCode: string, signal?: AbortSignal): Promise<InvitedGame> {
