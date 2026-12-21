@@ -169,6 +169,37 @@ describe('SelfPlayBrowser request ownership', () => {
     }
   );
 
+  describe('board filter', () => {
+    it('offers every supported board and never the ambiguous hex value', async () => {
+      await withList();
+      const filter = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
+      expect(Array.from(filter.options, (option) => option.value)).toEqual([
+        'all',
+        'square8',
+        'square19',
+        'hex8',
+        'hexagonal',
+      ]);
+    });
+
+    it.each(['hex8', 'hexagonal', 'square8', 'square19'])(
+      'requests exactly %s and removes the filter on All',
+      async (board) => {
+        const { latest, requests } = await withList();
+        const filter = screen.getAllByRole('combobox')[1];
+        const query = () => new URL(latest().url, 'https://example.invalid').searchParams;
+        fireEvent.change(filter, { target: { value: board } });
+        expect(query().get('boardType')).toBe(board);
+        expect(query().get('db')).toBe('one');
+        await latest().reply({ success: true, games: [{ ...game('sample'), boardType: board }] });
+        expect(screen.getByRole('cell', { name: board })).toBeInTheDocument();
+        fireEvent.change(filter, { target: { value: 'all' } });
+        expect(query().has('boardType')).toBe(false);
+        expect(requests.some((r) => /[?&]boardType=hex(&|$)/.test(r.url))).toBe(false);
+      }
+    );
+  });
+
   describe('archive deadline', () => {
     beforeEach(() => {
       jest.useFakeTimers();

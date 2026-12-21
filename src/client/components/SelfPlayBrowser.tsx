@@ -120,6 +120,13 @@ function normalizeRecordedMove(rawMove: Move): Move {
   } as Move;
 }
 
+const BOARD_FILTER_LABELS: Record<BoardType, string> = {
+  square8: 'Square 8x8',
+  square19: 'Square 19x19',
+  hex8: 'Hex 8 (small)',
+  hexagonal: 'Hexagonal',
+};
+
 const ARCHIVE_TIMEOUT_MS = 30_000;
 type ArchiveResult<T> = ({ success: true } & T) | { success: false; error?: string };
 type ArchiveError = { message: string; retry: 'databases' | 'games' | SelfPlayGameSummary };
@@ -475,9 +482,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
-            <option value="square8">Square 8x8</option>
-            <option value="square19">Square 19x19</option>
-            <option value="hex">Hex</option>
+            {Object.entries(BOARD_FILTER_LABELS).map(([type, label]) => (
+              <option value={type} key={type}>
+                {label}
+              </option>
+            ))}
           </select>
         </div>
         <div>
