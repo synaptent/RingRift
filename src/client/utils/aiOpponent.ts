@@ -6,12 +6,18 @@ type Mode = 'service' | 'local_heuristic';
 export function chooseLocalAI(
   message: string,
   alternative: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allowNativeConfirm = true
 ): Promise<boolean> {
   if (signal?.aborted) return Promise.resolve(false);
   const dialog = document.createElement('dialog');
-  if (!dialog.showModal)
-    return Promise.resolve(!!window.confirm(message + ' Play with weaker local AI?'));
+  if (!dialog.showModal && allowNativeConfirm) {
+    try {
+      return Promise.resolve(window.confirm(message + ' Play with weaker local AI?') === true);
+    } catch {
+      // Some browsers block native prompts. Keep both choices available in the page.
+    }
+  }
   dialog.className =
     'm-auto w-11/12 max-w-sm rounded-xl border border-amber-500/40 bg-slate-900 p-6 text-slate-100 shadow-xl backdrop:bg-black/70';
   dialog.setAttribute('aria-label', 'Choose AI opponent');
@@ -31,23 +37,51 @@ export function chooseLocalAI(
     button.textContent = label;
     button.className =
       'mt-2 block w-full rounded border border-slate-500 px-3 py-2 hover:bg-slate-700 focus:ring-2 focus:ring-amber-300';
-    button.onclick = () => dialog.close(value);
+    button.value = value;
     dialog.append(button);
   }
   return new Promise((resolve) => {
-    const cancel = () => {
-      dialog.onclose = null;
-      dialog.remove();
-      resolve(false);
-    };
-    signal?.addEventListener('abort', cancel, { once: true });
-    dialog.onclose = () => {
+    let panel: HTMLElement = dialog;
+    const finish = (accepted: boolean) => {
       signal?.removeEventListener('abort', cancel);
-      dialog.remove();
-      resolve(!signal?.aborted && dialog.returnValue === 'local');
+      dialog.onclose = null;
+      panel.remove();
+      resolve(!signal?.aborted && accepted);
     };
-    document.body.append(dialog);
-    dialog.showModal();
+    const cancel = () => finish(false);
+    signal?.addEventListener('abort', cancel, { once: true });
+    dialog.onclose = () => finish(dialog.returnValue === 'local');
+    for (const button of dialog.querySelectorAll('button')) {
+      button.onclick = () => {
+        if (!panel.isConnected) return;
+        if (panel === dialog) dialog.close(button.value);
+        else finish(button.value === 'local');
+      };
+    }
+    if (dialog.showModal) {
+      document.body.append(dialog);
+      try {
+        dialog.showModal();
+        return;
+      } catch {
+        dialog.remove();
+        dialog.onclose = null;
+      }
+    }
+    if (signal?.aborted) return cancel();
+
+    // The same decision can come from a follow-up action in an unfinished turn.
+    // Keep that action pending and let the player decide on the page.
+    panel = document.createElement('div');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Choose AI opponent');
+    panel.className = `fixed inset-x-0 top-4 z-50 max-h-[90vh] overflow-y-auto ${dialog.className}`;
+    panel.replaceChildren(...Array.from(dialog.childNodes));
+    panel.onkeydown = (event) => {
+      if (event.key === 'Escape') cancel();
+    };
+    document.body.append(panel);
+    panel.querySelector('button')?.focus();
   });
 }
 
@@ -158,6 +192,7 @@ export class SandboxOpponents {
     legal: (reply: T) => boolean
   ): Promise<T | null> {
     const signal = this.signal;
+    let allowNativeConfirm = true;
     while (!this.localOnly && !this.local.has(id)) {
       const reply = await request();
       if (signal.aborted) throw new SandboxTurnCancelled();
@@ -168,8 +203,12 @@ export class SandboxOpponents {
       const accepted = await chooseLocalAI(
         `Level ${level} is unavailable${opponent}. The turn is paused. Switch this opponent to local heuristics for the rest of the game?`,
         'Retry level ' + level,
-        signal
+        signal,
+        allowNativeConfirm
       );
+      // Native Cancel and a suppressed confirm both return false. A second
+      // failure needs an actual button press before we contact the service again.
+      allowNativeConfirm = false;
       if (signal.aborted) throw new SandboxTurnCancelled();
       if (accepted && !this.local.has(id)) this.local.set(id, this.movesPlayed());
     }

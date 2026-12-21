@@ -2,6 +2,7 @@
 import type { CreateGameRequest } from '../../../src/shared/types/game';
 import {
   SandboxOpponents,
+  SandboxTurnCancelled,
   checkOpponents,
   prepareAIRequest,
 } from '../../../src/client/utils/aiOpponent';
@@ -11,6 +12,120 @@ describe('Opponent consent', () => {
   afterEach(() => {
     global.fetch = originalFetch;
     jest.restoreAllMocks();
+  });
+
+  describe('when the browser cannot display the consent prompt', () => {
+    const prototype = HTMLDialogElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, 'showModal');
+    const fallback = () =>
+      document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose AI opponent"]');
+    const unavailable = () => {
+      throw new DOMException('Blocked', 'InvalidStateError');
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      Object.defineProperty(prototype, 'showModal', { configurable: true, value: unavailable });
+    });
+    afterEach(() => {
+      if (original) Object.defineProperty(prototype, 'showModal', original);
+      else Reflect.deleteProperty(prototype, 'showModal');
+      document.body.replaceChildren();
+      jest.useRealTimers();
+    });
+
+    test('removes the failed dialog and allows an explicit service retry without downgrading', async () => {
+      const policy = new SandboxOpponents();
+      const remove = jest.spyOn(policy.signal, 'removeEventListener');
+      const request = jest.fn().mockResolvedValueOnce(null).mockResolvedValue({ move: 'original' });
+      const pending = policy
+        .request('one', 9, request, () => true)
+        .catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(document.querySelector('dialog')).toBeNull();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(fallback()?.textContent).toContain('Retry level 9');
+      fallback()?.querySelector('button')?.click();
+      await expect(pending).resolves.toEqual({ move: 'original' });
+      expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(policy.localAfterMove('one')).toBeUndefined();
+      expect(fallback()).toBeNull();
+    });
+
+    test('a suppressed native confirmation cannot produce an automatic request loop', async () => {
+      Reflect.deleteProperty(prototype, 'showModal');
+      const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+      const request = jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockRejectedValue(new Error('unexpected third request'));
+      const policy = new SandboxOpponents();
+      const pending = policy
+        .request('one', 9, request, () => false)
+        .catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(policy.localAfterMove('one')).toBeUndefined();
+      expect(fallback()?.textContent).toContain('Play with weaker local AI');
+      fallback()?.querySelectorAll('button')[1].click();
+      await expect(pending).resolves.toBeNull();
+      expect(policy.localAfterMove('one')).toBe(0);
+      expect(fallback()).toBeNull();
+    });
+
+    test('leaving cancels an in-page decision after native confirmation throws', async () => {
+      Reflect.deleteProperty(prototype, 'showModal');
+      jest.spyOn(window, 'confirm').mockImplementation(unavailable);
+      const policy = new SandboxOpponents();
+      const pending = policy
+        .request(
+          'one',
+          9,
+          async () => null,
+          () => false
+        )
+        .catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(0);
+      const oldChoice = fallback()?.querySelectorAll('button')[1];
+      expect(oldChoice).toBeDefined();
+      policy.cancelPending();
+      oldChoice?.click();
+      await expect(pending).resolves.toBeInstanceOf(SandboxTurnCancelled);
+      expect(policy.localAfterMove('one')).toBeUndefined();
+      expect(fallback()).toBeNull();
+    });
+
+    test('an abort during a failed open leaves no fallback control or consent behind', async () => {
+      const policy = new SandboxOpponents();
+      Object.defineProperty(prototype, 'showModal', {
+        configurable: true,
+        value: () => {
+          policy.cancelPending();
+          unavailable();
+        },
+      });
+      const request = jest.fn().mockResolvedValue(null);
+      await expect(policy.request('one', 9, request, () => false)).rejects.toBeInstanceOf(
+        SandboxTurnCancelled
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(policy.localAfterMove('one')).toBeUndefined();
+      expect(document.querySelector('dialog')).toBeNull();
+      expect(fallback()).toBeNull();
+    });
+
+    test('setup can return to the board picker without authorizing a weaker opponent', async () => {
+      global.fetch = jest.fn().mockResolvedValue({ ok: false });
+      const pending = checkOpponents('hex8', 2, [9]).catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fallback()?.textContent).toContain('Back to setup');
+      fallback()?.querySelector('button')?.click();
+      await expect(pending).resolves.toBeNull();
+      expect(document.querySelector('dialog')).toBeNull();
+      expect(fallback()).toBeNull();
+    });
   });
 
   describe('availability deadline', () => {
