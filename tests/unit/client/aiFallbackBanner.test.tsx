@@ -30,6 +30,67 @@ describe('AI engine downgrade warning', () => {
   });
   afterEach(() => jest.useRealTimers());
 
+  describe('hosted fallback notice', () => {
+    const offer = { playerNumber: 2, aiTier: 7, reason: 'timeout', offerId: 'one', hostId: 'host' };
+
+    it('distinguishes same-level players when the next seat pauses', () => {
+      const respond = jest.fn();
+      const view = render(<OpponentNotice fallback={offer} userId="host" respond={respond} />);
+      expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
+      expect(screen.getByText(/no substitute move/i)).toBeInTheDocument();
+      view.rerender(
+        <OpponentNotice
+          fallback={{ ...offer, playerNumber: 4, offerId: 'two' }}
+          userId="host"
+          respond={respond}
+          status="idle"
+        />
+      );
+      expect(screen.queryByText(/player 2/i)).toBeNull();
+      expect(screen.getByText(/level 7.*player 4/i)).toBeInTheDocument();
+      expect(screen.getByText(/no substitute move/i)).toBeInTheDocument();
+      expect(respond).not.toHaveBeenCalled();
+    });
+
+    it.each(['sending', 'failed'] as const)(
+      'does not promise that no substitute played while %s',
+      (status) => {
+        const respond = jest.fn();
+        render(<OpponentNotice fallback={offer} userId="host" respond={respond} status={status} />);
+        expect(screen.queryByText(/no substitute move/i)).toBeNull();
+        expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
+        expect(
+          screen.getByText(status === 'sending' ? /sending your choice/i : /could not confirm/i)
+        ).toBeInTheDocument();
+        const actions = screen.getAllByRole('button');
+        expect(actions).toHaveLength(2);
+        for (const action of actions) {
+          if (status === 'sending') expect(action).toBeDisabled();
+          else expect(action).toBeEnabled();
+        }
+        expect(respond).not.toHaveBeenCalled();
+      }
+    );
+
+    it('shows spectators which seat is affected without offering an action', () => {
+      const respond = jest.fn();
+      const view = render(<OpponentNotice fallback={offer} userId="spectator" respond={respond} />);
+      expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
+      expect(screen.getByText(/waiting for the host/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button')).toBeNull();
+      view.rerender(
+        <OpponentNotice
+          fallback={{ playerNumber: 4, aiTier: 7, reason: 'timeout' }}
+          userId="host"
+          respond={respond}
+        />
+      );
+      expect(screen.getByText(/player 4/i)).toBeInTheDocument();
+      expect(screen.getByText(/level 7 AI is playing/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button')).toBeNull();
+    });
+  });
+
   it('only offers the host a retry in calibration games', () => {
     const offer = { playerNumber: 2, aiTier: 10, reason: 'timeout', offerId: 'o', hostId: 'h' };
     const respond = jest.fn();

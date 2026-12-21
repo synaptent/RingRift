@@ -12,17 +12,24 @@ interface Props {
 }
 
 export function OpponentNotice({ fallback, userId, respond, status }: Props) {
-  const { offerId, hostId, aiTier, reason } = fallback;
+  const { offerId, hostId, playerNumber, aiTier, reason } = fallback;
   if (!offerId) {
     return (
-      <StatusBanner variant="warning" title="Weaker AI opponent" className="mb-4">
+      <StatusBanner
+        variant="warning"
+        title={`Player ${playerNumber} · Weaker AI opponent`}
+        className="mb-4"
+      >
         {describeAiFallback(aiTier, reason)}
       </StatusBanner>
     );
   }
   return (
     <StatusBanner variant="warning" title="AI turn paused" className="mb-4">
-      <p>Level {aiTier} is unavailable. No substitute move has been played.</p>
+      <p>
+        Level {aiTier} is unavailable for Player {playerNumber}.
+        {(!status || status === 'idle') && ' No substitute move has been played.'}
+      </p>
       {hostId && userId === hostId ? (
         <div className="mt-3 flex flex-wrap gap-3">
           {status === 'sending' && <p className="w-full">Sending your choice…</p>}
