@@ -134,6 +134,29 @@ def restore_rng_state(state: dict[str, Any] | None) -> bool:
     return True
 
 
+def resolve_resume_rng_state(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Decide whether a saved RNG state may be applied on resume.
+
+    Returns ``state`` for a single-process run and None for distributed runs
+    (world size > 1): checkpoints are written by rank 0 only, so applying that
+    one stream on every rank would erase the per-rank seeding. Logs one
+    WARNING per process in that case.
+    """
+    if not state:
+        return None
+    from app.training.distributed import get_world_size
+
+    if get_world_size() > 1:
+        logger.warning(
+            "Exact-equivalence resume is not supported for distributed training "
+            "(world size %d): not restoring the saved RNG state; keeping this "
+            "rank's own seeding.",
+            get_world_size(),
+        )
+        return None
+    return state
+
+
 def save_checkpoint(
     model: nn.Module,
     optimizer: optim.Optimizer,
@@ -536,9 +559,15 @@ def load_checkpoint(
     early_stopping: EarlyStopping | None = None,
     device: torch.device | None = None,
     strict_versioning: bool = False,
+    rng_state_out: dict[str, Any] | None = None,
 ) -> tuple[int, float]:
     """
     Load a training checkpoint with optional version validation.
+
+    This function never touches the global RNG. The saved RNG state, if any,
+    is stored under ``RNG_STATE_KEY`` in ``rng_state_out`` (when given) so the
+    caller can apply it later with ``restore_rng_state`` -- after any data
+    split or loader construction that draws from the seeded stream.
 
     Args:
         path: Path to checkpoint file
@@ -549,6 +578,8 @@ def load_checkpoint(
         device: Device to map checkpoint tensors to
         strict_versioning: If True, fail on version mismatch. If False,
             log warnings but continue (default: False for backwards compat)
+        rng_state_out: Optional dict that receives the saved RNG state under
+            ``RNG_STATE_KEY`` (left empty for checkpoints without one)
 
     Returns:
         Tuple of (epoch, loss) from the checkpoint
@@ -652,13 +683,15 @@ def load_checkpoint(
                 early_stopping.counter = es_state['counter']
                 early_stopping.best_state = es_state.get('best_state')
 
-    # Restore RNG state (optional key; absent in older checkpoints)
+    # Hand back the saved RNG state (optional key; absent in older checkpoints).
+    # Not applied here: see the docstring.
     rng_state = checkpoint.get(RNG_STATE_KEY)
     if rng_state is None:
         meta = checkpoint.get(manager.METADATA_KEY)
         if isinstance(meta, dict):
             rng_state = (meta.get('training_info') or {}).get(RNG_STATE_KEY)
-    restore_rng_state(rng_state)
+    if rng_state_out is not None and rng_state is not None:
+        rng_state_out[RNG_STATE_KEY] = rng_state
 
     logger.info(
         f"Loaded checkpoint from {path} (epoch {epoch}, loss {loss:.4f})"

@@ -17,7 +17,13 @@ import torch.nn as nn
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
-    from app.training.checkpointing import load_checkpoint, save_checkpoint
+    from app.training.checkpointing import (
+        RNG_STATE_KEY,
+        load_checkpoint,
+        resolve_resume_rng_state,
+        restore_rng_state,
+        save_checkpoint,
+    )
 
 TOTAL_EPOCHS = 4
 SPLIT_AT = 2
@@ -104,8 +110,11 @@ def test_resume_matches_uninterrupted_run(tmp_path):
     _seed_all(999)
     m_c, o_c, s_c, l_c = _build()
     _seed_all(999)
-    epoch, _ = load_checkpoint(path, m_c, o_c, scheduler=s_c)
+    rng_holder: dict = {}
+    epoch, _ = load_checkpoint(path, m_c, o_c, scheduler=s_c, rng_state_out=rng_holder)
     assert epoch + 1 == SPLIT_AT
+    # load_checkpoint no longer applies the RNG; the loop applies it at resume.
+    restore_rng_state(resolve_resume_rng_state(rng_holder.get(RNG_STATE_KEY)))
     loss_c = _run_epochs(m_c, o_c, s_c, l_c, epoch + 1, TOTAL_EPOCHS)
 
     diff = _max_weight_diff(m_a, m_c)
@@ -159,3 +168,157 @@ def test_missing_resume_path_warns(tmp_path, caplog):
     # helper that decides whether to resume.
     model_factory.warn_if_resume_path_missing(str(tmp_path / "nope.pth"))
     assert any("nope.pth" in r.message and r.levelno == logging.WARNING for r in caplog.records)
+
+
+def _split_indices(n: int = 32, n_val: int = 8) -> tuple[list[int], list[int]]:
+    """Global-stream train/val split, like data_pipeline's random_split path."""
+    train, val = torch.utils.data.random_split(range(n), [n - n_val, n_val])
+    return list(train.indices), list(val.indices)
+
+
+def _split_loader(train_idx: list[int]):
+    gen = torch.Generator().manual_seed(1234)
+    data = torch.randn(32, 6, generator=gen)
+    target = torch.randn(32, 1, generator=gen)
+    ds = torch.utils.data.TensorDataset(data, target)
+    sub = torch.utils.data.Subset(ds, train_idx)
+    return torch.utils.data.DataLoader(sub, batch_size=8, shuffle=True)
+
+
+def test_resume_keeps_validation_split_and_trajectory(tmp_path):
+    """train.py order: seed, build model, load checkpoint, split, loaders, then
+    the saved RNG is applied. The held-out games must equal the uninterrupted
+    run's, and training must still match exactly."""
+    # Uninterrupted: seed, model, split, loader, N epochs
+    _seed_all(7)
+    m_a, o_a, s_a, _ = _build()
+    tr_a, val_a = _split_indices()
+    _run_epochs(m_a, o_a, s_a, _split_loader(tr_a), 0, TOTAL_EPOCHS)
+
+    # Interrupted after SPLIT_AT epochs
+    _seed_all(7)
+    m_b, o_b, s_b, _ = _build()
+    tr_b, val_b = _split_indices()
+    assert (tr_b, val_b) == (tr_a, val_a)
+    _run_epochs(m_b, o_b, s_b, _split_loader(tr_b), 0, SPLIT_AT)
+    path = str(tmp_path / "ckpt.pth")
+    save_checkpoint(m_b, o_b, SPLIT_AT - 1, 0.5, path, scheduler=s_b)
+
+    # Resume in a new process: same seed, load BEFORE the split
+    _seed_all(7)
+    m_c, o_c, s_c, _ = _build()
+    rng_holder: dict = {}
+    epoch, _ = load_checkpoint(path, m_c, o_c, scheduler=s_c, rng_state_out=rng_holder)
+    tr_c, val_c = _split_indices()
+    assert val_c == val_a, "validation games changed on resume"
+    assert tr_c == tr_a
+    loader_c = _split_loader(tr_c)
+    restore_rng_state(resolve_resume_rng_state(rng_holder.get(RNG_STATE_KEY)))
+    _run_epochs(m_c, o_c, s_c, loader_c, epoch + 1, TOTAL_EPOCHS)
+    assert _max_weight_diff(m_a, m_c) == 0.0
+
+
+def test_load_checkpoint_does_not_touch_rng(tmp_path):
+    model, opt, sched, loader = _build()
+    _seed_all(3)
+    _run_epochs(model, opt, sched, loader, 0, 1)
+    path = str(tmp_path / "c.pth")
+    save_checkpoint(model, opt, 0, 0.5, path, scheduler=sched)
+    m2, o2, s2, _ = _build()
+    torch.manual_seed(5)
+    before = torch.get_rng_state()
+    holder: dict = {}
+    load_checkpoint(path, m2, o2, scheduler=s2, rng_state_out=holder)
+    assert torch.equal(before, torch.get_rng_state())
+    assert RNG_STATE_KEY in holder
+
+
+def test_distributed_resume_skips_rng_restore_and_warns(tmp_path, caplog, monkeypatch):
+    from app.training import checkpointing, distributed
+
+    monkeypatch.setattr(distributed, "get_world_size", lambda: 2)
+    monkeypatch.setattr(distributed, "get_rank", lambda: 1)
+    caplog.set_level(logging.WARNING, logger=checkpointing.logger.name)
+
+    saved = checkpointing.capture_rng_state()
+    assert resolve_resume_rng_state(saved) is None
+    warnings_seen = [r for r in caplog.records if "distributed" in r.message and r.levelno == logging.WARNING]
+    assert len(warnings_seen) == 1
+
+    # Single process: state passes through; no state: nothing to do, no warning.
+    monkeypatch.setattr(distributed, "get_world_size", lambda: 1)
+    caplog.clear()
+    assert resolve_resume_rng_state(saved) is saved
+    assert resolve_resume_rng_state(None) is None
+    assert not caplog.records
+
+
+class _StopAtRestore(BaseException):
+    """Raised by the spy / first loop step so train_model never trains."""
+
+
+def _run_train_model_to_restore(monkeypatch, tmp_path, world_size: int, saved):
+    """Drive train_model with all heavy setup mocked; record call order."""
+    from unittest.mock import MagicMock
+
+    from app.training import distributed, train
+    from app.training.config import TrainConfig
+
+    order: list[str] = []
+    monkeypatch.setattr(distributed, "get_world_size", lambda: world_size)
+
+    for name in (
+        "run_pre_training_validation",
+        "initialize_checkpoint_services",
+        "validate_training_data",
+        "prepare_dataset_metadata_context",
+        "maybe_run_lr_finder",
+        "_validate_training_compatibility",
+        "seed_all",
+    ):
+        monkeypatch.setattr(train, name, MagicMock())
+
+    run_support = MagicMock()
+    run_support.training_breaker.can_execute.side_effect = _StopAtRestore  # first loop step
+    monkeypatch.setattr(train, "initialize_training_run_support", MagicMock(return_value=run_support))
+
+    artifacts = MagicMock()
+    artifacts.start_epoch = 2
+    artifacts.resume_rng_state = saved
+    monkeypatch.setattr(train, "prepare_training_model_artifacts", MagicMock(return_value=artifacts))
+
+    def _pipeline(**_kw):
+        order.append("pipeline")
+        return MagicMock()
+
+    monkeypatch.setattr(train, "prepare_training_data_pipeline", _pipeline)
+
+    calls: list = []
+
+    def _spy(state):
+        order.append("restore")
+        calls.append(state)
+        raise _StopAtRestore
+
+    monkeypatch.setattr(train, "restore_rng_state", _spy)
+
+    data = tmp_path / "d.npz"
+    data.write_bytes(b"")
+    cfg = TrainConfig()
+    cfg.epochs_per_iter = 5
+    with pytest.raises(_StopAtRestore):
+        train.train_model(cfg, str(data), str(tmp_path / "m.pth"), checkpoint_dir=str(tmp_path / "ck"))
+    return order, calls
+
+
+def test_train_model_restores_rng_once_after_pipeline(monkeypatch, tmp_path):
+    saved = {"torch": [1]}
+    order, calls = _run_train_model_to_restore(monkeypatch, tmp_path, 1, saved)
+    assert order == ["pipeline", "restore"]
+    assert calls == [saved]
+
+
+def test_train_model_skips_rng_restore_when_distributed(monkeypatch, tmp_path):
+    order, calls = _run_train_model_to_restore(monkeypatch, tmp_path, 2, {"torch": [1]})
+    assert order == ["pipeline"]
+    assert calls == []
