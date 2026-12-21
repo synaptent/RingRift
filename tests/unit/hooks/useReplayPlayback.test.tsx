@@ -70,7 +70,7 @@ function createMockStateResponse(moveNumber: number): ReplayStateResponse {
 function createMockMovesResponse(count = 10): ReplayMovesResponse {
   return {
     moves: Array.from({ length: count }, (_, i) => ({
-      moveNumber: i + 1,
+      moveNumber: i, // Archive row indexes start at zero.
       turnNumber: Math.ceil((i + 1) / 2),
       player: (i % 2) + 1,
       phase: 'movement',
@@ -937,7 +937,7 @@ describe('useReplayPlayback', () => {
       });
 
       const moveData = JSON.parse(screen.getByTestId('current-move-data').textContent ?? '');
-      expect(moveData.moveNumber).toBe(1);
+      expect(moveData.moveNumber).toBe(0); // The first action produced position 1.
       expect(moveData.moveType).toBe('move_stack');
     });
   });
@@ -1206,6 +1206,21 @@ describe('useReplayPlayback', () => {
       });
 
       expect(screen.getByTestId('current-move').textContent).toBe('10');
+    });
+
+    it('shows a load error for a broken move sequence without opening the replay', async () => {
+      const reply = createMockMovesResponse();
+      reply.moves.splice(1, 1);
+      mockService.getMoves.mockResolvedValue(reply);
+      renderWithQueryClient();
+
+      await act(async () => {
+        screen.getByTestId('load-game').click();
+      });
+
+      expect(screen.getByTestId('is-loading').textContent).toBe('false');
+      expect(screen.getByTestId('error').textContent).toMatch(/expected move 1, received 2/);
+      expect(screen.getByTestId('game-id').textContent).toBe('null');
     });
 
     it('should load a long game in pages of at most 1000 moves', async () => {
