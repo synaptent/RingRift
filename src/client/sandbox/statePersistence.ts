@@ -117,13 +117,19 @@ export function saveCurrentGameState(
   gameState: GameState,
   metadata: SavedGameMetadata
 ): LoadableScenario {
+  const scenario = buildScenario(gameState, metadata);
+  saveCustomScenario(scenario);
+  return scenario;
+}
+
+function buildScenario(gameState: GameState, metadata: SavedGameMetadata): LoadableScenario {
   const serializedState = getSerializedState(gameState);
   const id = generateScenarioId();
 
   const turnNumber = (gameState.moveHistory?.length ?? 0) + 1;
   const defaultDescription = `Saved at turn ${turnNumber}, ${gameState.currentPhase} phase`;
 
-  const scenario: LoadableScenario = {
+  return {
     id,
     name: metadata.name || `Saved Game - ${new Date().toLocaleDateString()}`,
     description: metadata.description || defaultDescription,
@@ -135,9 +141,6 @@ export function saveCurrentGameState(
     source: 'custom',
     state: serializedState,
   };
-
-  saveCustomScenario(scenario);
-  return scenario;
 }
 
 /**
@@ -174,14 +177,13 @@ export function exportScenarioToFile(scenario: LoadableScenario): void {
 }
 
 /**
- * Export the current game state directly to a file.
+ * Export the current game state directly to a file without consuming a local save slot.
  *
  * @param gameState - The game state to export
  * @param name - Name for the exported file
  */
 export function exportGameStateToFile(gameState: GameState, name: string): void {
-  const scenario = saveCurrentGameState(gameState, { name });
-  exportScenarioToFile(scenario);
+  exportScenarioToFile(buildScenario(gameState, { name }));
 }
 
 /**
