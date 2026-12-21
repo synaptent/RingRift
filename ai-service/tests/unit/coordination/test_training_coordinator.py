@@ -14,6 +14,34 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
+
+class _FakeClock:
+    """Module-local fake ``time``: ``sleep`` advances ``time`` and is recorded.
+
+    A loop that never ends on this clock fails fast instead of hanging.
+    """
+
+    MAX_SLEEPS = 50
+
+    def __init__(self, start: float = 1_000_000.0):
+        self.now = start
+        self.start = start
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if len(self.sleeps) > self.MAX_SLEEPS:
+            raise AssertionError(f"fake clock: more than {self.MAX_SLEEPS} sleeps; the loop does not end")
+        self.now += seconds
+
+    @property
+    def elapsed(self) -> float:
+        return self.now - self.start
+
+
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.training_coordinator import (
     HEARTBEAT_INTERVAL_SECONDS,
@@ -773,23 +801,44 @@ class TestTrainingSlotContextManager:
             job1 = request_training_slot("square8", 2)
             assert job1 is not None
 
-            # Try to get same slot with short timeout
-            with training_slot("square8", 2, timeout=1) as job_id:
+            # Same slot, 12 s timeout on a fake clock. The lock is free but the
+            # slot is held, so start_training returns None at once and
+            # training_slot polls: attempts at t=0, 5, 10, then t=15 ends it.
+            clock = _FakeClock()
+            with patch("app.coordination.training_coordinator.time", clock), \
+                    patch("app.coordination.training_protocol.time", clock), \
+                    training_slot("square8", 2, timeout=12) as job_id:
                 assert job_id is None  # Should timeout
 
-    def test_training_slot_no_lock_available(self, reset_singleton):
-        """Context manager should handle lock acquisition failure."""
-        from app.coordination.training_coordinator import training_slot
+            assert clock.sleeps == [5, 5, 5]
+            assert clock.elapsed == 15
 
-        with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock:
+    def test_training_slot_no_lock_available(self, reset_singleton):
+        """A lock that is never acquired is refused after one retry schedule."""
+        from app.coordination.training_coordinator import (
+            get_training_coordinator,
+            training_slot,
+        )
+
+        clock = _FakeClock()
+        with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock, \
+                patch("app.coordination.training_protocol.time", clock), \
+                patch("app.coordination.training_coordinator.time", clock):
             mock_lock_instance = MagicMock()
             mock_lock_instance.acquire.return_value = False  # Lock not acquired
             mock_lock.return_value = mock_lock_instance
 
             with training_slot("square8", 2, timeout=1) as job_id:
-                # Should still work since we use SQLite for coordination
-                # Lock failure is handled gracefully
-                pass  # May or may not get job_id depending on implementation
+                assert job_id is None
+
+            # start_training tries the lock with timeouts 30/60/90 s, sleeping
+            # 5 s between tries (not after the last); training_slot then sleeps
+            # 5 s and, with timeout=1 already passed, does not poll again.
+            attempts = [c.kwargs["timeout"] for c in mock_lock_instance.acquire.call_args_list]
+            assert attempts == [30, 60, 90]
+            assert clock.sleeps == [5, 5, 5]
+            assert clock.elapsed == 15
+            assert get_training_coordinator()._lock_failure_counts == {"square8_2p": 1}
 
 
 # =============================================================================
@@ -823,20 +872,77 @@ class TestConcurrentAccess:
             mock_lock_instance.acquire.return_value = True
             mock_lock.return_value = mock_lock_instance
 
+            # Threads stay alive until released, like pooled worker threads, so a
+            # loser's connection is not closed by thread exit.
+            release = threading.Event()
+            # Make every thread pass the can_start check before any INSERT, so
+            # four of them lose at the unique index (the race being tested).
+            barrier = threading.Barrier(5, timeout=5)
+
+            def check_after_barrier(*args, **kwargs):
+                barrier.wait()
+                return True
+
             def request_training():
                 job_id = coordinator.start_training("square8", 2)
                 results.append(job_id)
+                release.wait(timeout=10)
 
-            # Start multiple threads requesting same config
             threads = [threading.Thread(target=request_training) for _ in range(5)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            start = time.monotonic()
+            elapsed = None
+            try:
+                # Scoped patch: stops only this patch, not fixture patches.
+                with patch.object(
+                    coordinator, "can_start_training", side_effect=check_after_barrier
+                ):
+                    for t in threads:
+                        t.start()
+                    # A loser must not keep the write lock until SQLite's 30 s
+                    # busy timeout: all five calls return quickly.
+                    while len(results) < 5 and time.monotonic() - start < 3:
+                        time.sleep(0.01)
+                    elapsed = time.monotonic() - start
+            finally:
+                release.set()
+                barrier.abort()
+                for t in threads:
+                    if t.is_alive() or t.ident is not None:
+                        t.join(timeout=10)
+
+            assert len(results) == 5
+            assert elapsed is not None and elapsed < 3
+            assert not any(t.is_alive() for t in threads)
 
             # Only one should succeed
             successful = [r for r in results if r is not None]
             assert len(successful) == 1
+
+    def test_lost_race_leaves_no_open_transaction(self, coordinator):
+        """After a losing IntegrityError the connection holds no write lock."""
+        with patch("app.coordination.training_coordinator.DistributedLock") as mock_lock:
+            mock_lock.return_value.acquire.return_value = True
+            assert coordinator.start_training("square8", 2) is not None
+            # job_id is config_pid_second, so a second insert in the same second
+            # would also collide on the primary key. Give the existing row a
+            # distinct job_id so only the config index can reject the loser.
+            conn = coordinator._get_connection()
+            conn.execute("UPDATE training_jobs SET job_id = 'existing-distinct-job'")
+            conn.commit()
+            # Bypass the can_start check so the INSERT itself hits the unique index.
+            with patch.object(coordinator, "can_start_training", return_value=True):
+                assert coordinator.start_training("square8", 2) is None
+            assert conn.in_transaction is False
+            rows = conn.execute("SELECT job_id FROM training_jobs").fetchall()
+            assert [r[0] for r in rows] == ["existing-distinct-job"]
+            # Same insert shape with a fresh job_id fails on the config columns.
+            with pytest.raises(sqlite3.IntegrityError, match=r"board_type|idx_training_jobs_config"):
+                conn.execute(
+                    "INSERT INTO training_jobs (job_id, board_type, num_players, node_name,"
+                    " node_ip, pid, started_at, last_heartbeat, status)"
+                    " VALUES ('fresh-job', 'square8', 2, 'n', 'ip', 1, 0, 0, 'running')"
+                )
+            conn.rollback()
 
     def test_concurrent_different_configs_allowed(self, coordinator):
         """Multiple requests for different configs should all succeed."""

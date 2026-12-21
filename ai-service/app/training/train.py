@@ -416,6 +416,7 @@ from app.training.checkpoint_unified import (
     load_checkpoint,
     save_checkpoint,
 )
+from app.training.checkpointing import resolve_resume_rng_state, restore_rng_state  # already imported (warning suppressed) above
 from app.training.datasets import RingRiftDataset
 from app.training.fault_tolerance import HeartbeatMonitor
 
@@ -927,6 +928,7 @@ def train_model(
     eval_feedback_handler = model_artifacts.eval_feedback_handler
     early_stopper = model_artifacts.early_stopper
     start_epoch = model_artifacts.start_epoch
+    resume_rng_state = model_artifacts.resume_rng_state
 
     value_criterion = nn.MSELoss()
     nn.KLDivLoss(reduction="batchmean")
@@ -1109,6 +1111,14 @@ def train_model(
         lr_finder_iterations=lr_finder_iterations,
     )
 
+    # Deferred RNG restore: the data split and loaders above have been built from
+    # the freshly seeded stream (same as an uninterrupted run); from here on the
+    # per-epoch shuffle, dropout and augmentation follow the saved stream.
+    # Distributed runs keep each rank's own seeding (resolve_resume_rng_state -> None).
+    resume_rng_state = resolve_resume_rng_state(resume_rng_state)
+    if resume_rng_state:
+        restore_rng_state(resume_rng_state)
+
     try:
         for epoch in range(start_epoch, config.epochs_per_iter):
             # Circuit breaker check - skip training if circuit is open (2025-12)
@@ -1126,7 +1136,10 @@ def train_model(
                         f"restoring checkpoint from epoch {_last_good_epoch}"
                     )
                     try:
-                        # Load the last good checkpoint
+                        # Load the last good checkpoint. The saved RNG state is
+                        # deliberately not applied: replaying the stream that led
+                        # into the failure would repeat the same shuffles/dropout
+                        # masks, and rollback is not an exact-equivalence resume.
                         loaded_epoch, loaded_loss = load_checkpoint(
                             _last_good_checkpoint_path, model, optimizer,
                             scheduler=epoch_scheduler, device=device

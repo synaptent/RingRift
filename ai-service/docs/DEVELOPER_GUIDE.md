@@ -576,7 +576,7 @@ The codebase has canonical sync scripts for different data domains. Always use t
 | Models       | `sync_models.py`                      | Hash-based model distribution with deduplication; use `--use-sync-coordinator` for aria2/SSH/P2P + NFS-aware sync |
 | ELO Ratings  | `elo_db_sync.py`                      | ELO database synchronization                                                                                      |
 | Coordination | `app/distributed/sync_coordinator.py` | Internal coordinator used by sync scripts                                                                         |
-| Vast.ai P2P  | `vast_p2p_sync.py`                    | Specialized P2P sync for Vast.ai nodes                                                                            |
+| Vast.ai P2P  | `vast_p2p_sync.py`                    | (Removed; script no longer exists) Specialized P2P sync for Vast.ai nodes                                         |
 
 ### Deprecated Sync Scripts
 

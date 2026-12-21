@@ -630,6 +630,7 @@ class TestTriggerTraining:
                     num_players=2,
                     npz_path="/data/training.npz",
                     iteration=1,
+                    retry_delay=0.0,
                 )
 
         assert result.success is False
@@ -902,7 +903,7 @@ class TestEventEmission:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_process):
             with patch("app.coordination.pipeline_actions._emit_training_failed") as emit_mock:
-                await trigger_training("hex8", 2, "/data.npz", 1)
+                await trigger_training("hex8", 2, "/data.npz", 1, retry_delay=0.0)
 
         emit_mock.assert_called_once()
 

@@ -10,13 +10,12 @@
 #   ./scripts/install_cron_jobs.sh --remove  # Remove RingRift cron jobs
 #
 # Categories:
-#   1. Cluster Health      - Hourly health reports
-#   2. Lambda Watchdog     - Hourly Lambda instance restart check
-#   3. Data Sync           - Every 30 min selfplay data sync
+#   (Cluster health, Lambda watchdog, Vast P2P sync, diverse data generation and
+#    training pipeline entries were removed: their scripts no longer exist.)
+#   3. Data Sync          - Every 30 min selfplay data sync
 #   4. Training Freshness  - Every 30 min data freshness check
 #   5. Vast Maintenance    - Every 15 min Vast.ai keepalive
 #   6. Model Distribution  - Hourly model sync across cluster
-#   7. Diverse Selfplay    - Every 4 hours for priority configs
 
 set -e
 
@@ -42,15 +41,8 @@ generate_cron_entries() {
 # AI Service Path: $AI_SERVICE_DIR
 # ============================================================================
 
-# ----------------------------------------------------------------------------
-# 1. CLUSTER HEALTH (Hourly) - Monitor cluster and alert on issues
-# ----------------------------------------------------------------------------
-0 * * * * cd $AI_SERVICE_DIR && python3 scripts/cluster_health_cli.py --report >> logs/cluster_health.log 2>&1
-
-# ----------------------------------------------------------------------------
-# 2. LAMBDA WATCHDOG (Hourly) - Restart terminated Lambda instances
-# ----------------------------------------------------------------------------
-0 * * * * cd $AI_SERVICE_DIR && python3 scripts/lambda_watchdog.py --auto-restart >> logs/lambda_watchdog.log 2>&1
+# (Removed entries: cluster health, Lambda watchdog, Vast P2P sync, diverse
+#  data generation and the training pipeline; their scripts no longer exist.)
 
 # ----------------------------------------------------------------------------
 # 3. DATA SYNC (Every 30 min) - Sync selfplay data across cluster
@@ -70,27 +62,11 @@ generate_cron_entries() {
 */15 * * * * cd $AI_SERVICE_DIR && python3 scripts/vast_keepalive.py --auto >> logs/vast_keepalive.log 2>&1
 
 # ----------------------------------------------------------------------------
-# 6. VAST.AI P2P SYNC (Every 10 min) - Full orchestration cycle
-# ----------------------------------------------------------------------------
-*/10 * * * * cd $AI_SERVICE_DIR && python3 scripts/vast_p2p_sync.py --full >> logs/vast_p2p.log 2>&1
-
-# ----------------------------------------------------------------------------
 # 7. MODEL DISTRIBUTION (Hourly) - Sync promoted models across cluster
 # Note: ModelDistributionDaemon also runs continuously via daemon_manager
 # This cron is a backup for the daemon
 # ----------------------------------------------------------------------------
 0 * * * * cd $AI_SERVICE_DIR && python3 scripts/sync_models.py --distribute >> logs/model_sync.log 2>&1
-
-# ----------------------------------------------------------------------------
-# 8. DIVERSE SELFPLAY (Every 4 hours) - Priority configs selfplay
-# Targets: hexagonal_2p, hexagonal_4p (fewest games)
-# ----------------------------------------------------------------------------
-0 */4 * * * cd $AI_SERVICE_DIR && ./scripts/cron_diverse_selfplay.sh >> logs/diverse_selfplay.log 2>&1
-
-# ----------------------------------------------------------------------------
-# 9. TRAINING PIPELINE (Daily at 4 AM) - Full training cycle
-# ----------------------------------------------------------------------------
-0 4 * * * cd $AI_SERVICE_DIR && ./scripts/cron_training.sh >> logs/cron_training.log 2>&1
 
 # ----------------------------------------------------------------------------
 # 10. LOG ROTATION (Daily at midnight) - Compress and archive old logs

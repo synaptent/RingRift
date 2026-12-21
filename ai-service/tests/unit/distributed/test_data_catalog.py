@@ -40,6 +40,22 @@ from app.distributed.data_catalog import (
 )
 
 
+@pytest.fixture(autouse=True)
+def pin_owc_external_drive(monkeypatch, tmp_path_factory):
+    """Point the OWC external-drive scan at an empty directory.
+
+    DataCatalog scans OWC_EXTERNAL_DRIVE_PATH (/Volumes/RingRift-Data/... on the
+    machine that has the drive mounted) and adds its sources to every discovery,
+    so counts depended on the host. An empty directory keeps the code path
+    exercised and contributes no sources.
+    """
+    import app.distributed.data_catalog as dc_module
+
+    monkeypatch.setattr(
+        dc_module, "OWC_EXTERNAL_DRIVE_PATH", tmp_path_factory.mktemp("owc_drive")
+    )
+
+
 @pytest.fixture
 def temp_dir(tmp_path):
     """Create a temporary directory for test data."""
