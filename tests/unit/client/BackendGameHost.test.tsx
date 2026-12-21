@@ -1775,6 +1775,47 @@ describe('BackendGameHost (React host behaviour)', () => {
     }
   );
 
+  describe('warning history', () => {
+    const warning = {
+      type: 'decision_phase_timeout_warning',
+      data: { gameId: 'game-123', playerNumber: 1, phase: 'chain_capture', remainingMs: 5000 },
+      timestamp: '2026-01-01T00:00:00Z',
+    };
+
+    it.each([
+      [NaN, ''],
+      [Infinity, ''],
+      [undefined, ''],
+      [-1, ' (~0s remaining)'],
+      [0, ' (~0s remaining)'],
+      [1, ' (~1s remaining)'],
+      [1000, ' (~1s remaining)'],
+      [1001, ' (~2s remaining)'],
+      [3000, ' (~3s remaining)'],
+    ] as const)('records the reported time for %s ms', (remainingMs, suffix) => {
+      setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+      mockDecisionPhaseTimeoutWarning = { ...warning, data: { ...warning.data, remainingMs } };
+      render(<BackendGameHost gameId="game-123" />);
+      expect(
+        screen.getByText('Decision timeout warning: P1 in chain_capture' + suffix)
+      ).toBeInTheDocument();
+    });
+
+    it('keeps later warnings for the same seat and phase without duplicating a delivery', () => {
+      setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+      mockDecisionPhaseTimeoutWarning = warning;
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      const entries = () => screen.getAllByText(/Decision timeout warning: P1 in chain_capture/);
+      mockDecisionPhaseTimeoutWarning = { ...warning };
+      rerender(<BackendGameHost gameId="game-123" />);
+      expect(entries()).toHaveLength(1);
+
+      mockDecisionPhaseTimeoutWarning = { ...warning, timestamp: '2026-01-01T00:01:00Z' };
+      rerender(<BackendGameHost gameId="game-123" />);
+      expect(entries()).toHaveLength(2);
+    });
+  });
+
   it('surfaces decision-phase timeout warnings when metadata is present', () => {
     // Initial state: line processing with a pending choice for P1
     setBackendHostState({ phase: 'line_processing', validMoves: [] });

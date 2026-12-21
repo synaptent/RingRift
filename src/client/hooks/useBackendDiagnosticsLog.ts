@@ -27,6 +27,7 @@ import type {
   DecisionPhaseTimeoutWarningPayload,
 } from '../../shared/types/websocket';
 import type { ConnectionStatus } from '../contexts/GameContext';
+import { msToDisplaySeconds } from '../utils/countdown';
 import { getWeirdStateBanner } from '../utils/gameStateWeirdness';
 
 /**
@@ -190,14 +191,23 @@ export function useBackendDiagnosticsLog(
 
     const { gameId, playerNumber, phase, remainingMs, choiceId } = decisionPhaseTimeoutWarning.data;
 
-    const key = `${gameId}:${playerNumber}:${phase}:${choiceId ?? ''}:${remainingMs}`;
+    // Phase-only warnings often have the same duration on successive turns.
+    // Use the server event timestamp when available to distinguish them.
+    const key = JSON.stringify([
+      gameId,
+      playerNumber,
+      phase,
+      choiceId,
+      decisionPhaseTimeoutWarning.timestamp || remainingMs,
+    ]);
     if (lastTimeoutWarningKeyRef.current === key) {
       return;
     }
     lastTimeoutWarningKeyRef.current = key;
 
-    const seconds = Math.max(1, Math.round(remainingMs / 1000));
-    const label = `Decision timeout warning: P${playerNumber} in ${phase} (~${seconds}s remaining)`;
+    const seconds = msToDisplaySeconds(remainingMs);
+    const timing = seconds === null ? '' : ` (~${seconds}s remaining)`;
+    const label = `Decision timeout warning: P${playerNumber} in ${phase}${timing}`;
 
     setEventLog((prev) => [label, ...prev].slice(0, 50));
   }, [decisionPhaseTimeoutWarning]);
