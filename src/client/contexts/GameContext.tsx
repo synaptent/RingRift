@@ -142,6 +142,28 @@ interface GameContextType {
 
 const GameContext = createContext<GameContextType | null>(null);
 
+// Analysis requests run independently of gameplay. Keep one response per
+// move in board order even when a slower, earlier evaluation finishes last.
+function mergeEvaluation(
+  history: PositionEvaluationPayload[],
+  incoming: PositionEvaluationPayload
+) {
+  const move = incoming.data.moveNumber;
+  const index = history.findIndex((sample) => sample.data.moveNumber >= move);
+  if (index === -1) return [...history, incoming];
+
+  const prior = history[index];
+  const duplicate = prior.data.moveNumber === move;
+  if (duplicate) {
+    const before = Date.parse(prior.timestamp);
+    const after = Date.parse(incoming.timestamp);
+    if (Number.isFinite(before) && (!Number.isFinite(after) || after < before)) return history;
+  }
+  const next = history.slice();
+  next.splice(index, duplicate ? 1 : 0, incoming);
+  return next;
+}
+
 function chatEntry(timestamp: string, sender: string, text: string) {
   const time = Date.parse(timestamp);
   return { time: Number.isFinite(time) ? time : Infinity, message: { sender, text } };
@@ -297,9 +319,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [rematchLastStatus, setRematchLastStatus] = useState<
     'accepted' | 'declined' | 'expired' | null
   >(null);
-  const [evaluationHistory, setEvaluationHistory] = useState<PositionEvaluationPayload['data'][]>(
-    []
-  );
+  const [evaluations, setEvaluations] = useState<PositionEvaluationPayload[]>([]);
+  const evaluationHistory = useMemo(() => evaluations.map((sample) => sample.data), [evaluations]);
   const connectionRef = useRef<GameConnection | null>(null);
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
@@ -540,7 +561,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       onPositionEvaluation: (payload: PositionEvaluationPayload) => {
         const { data } = payload || ({} as PositionEvaluationPayload);
         if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
-        setEvaluationHistory((prev) => [...prev, data]);
+        if (!Number.isSafeInteger(data.moveNumber) || data.moveNumber < 0) return;
+        setEvaluations((prev) => mergeEvaluation(prev, payload));
       },
       onPlayerDisconnected: (payload: PlayerDisconnectedPayload) => {
         if (!isCurrentGame(payload?.data?.gameId)) return;
@@ -606,7 +628,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setPendingRematchRequest(null);
     setRematchGameId(null);
     setRematchLastStatus(null);
-    setEvaluationHistory([]);
+    setEvaluations([]);
   }, [updateFallback, retireLiveBoard]);
 
   const connectToGame = useCallback(

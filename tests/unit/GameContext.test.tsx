@@ -14,7 +14,8 @@
  */
 
 import React from 'react';
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { render, renderHook, act, waitFor } from '@testing-library/react';
+import { EvaluationPanel } from '../../src/client/components/EvaluationPanel';
 import { useAutoAdvancePhases } from '../../src/client/hooks/useAutoAdvancePhases';
 import { useChatMessages } from '../../src/client/hooks/useGameActions';
 import { useBackendChat } from '../../src/client/hooks/useBackendChat';
@@ -619,6 +620,70 @@ describe('GameContext', () => {
       expect(result.current.victoryState).toBeNull();
       expect(result.current.gameId).toBe('b');
       expect(result.current.gameState?.id).toBe('b');
+    });
+
+    describe('evaluation order', () => {
+      const emit = (moveNumber: number, score = 1, time = 0) =>
+        capturedHandlers?.onPositionEvaluation?.({
+          type: 'position_evaluation',
+          data: {
+            gameId: 'a',
+            moveNumber,
+            boardType: 'square8',
+            engineProfile: 'test',
+            evaluationScale: 'zero_sum_margin',
+            perPlayer: { 1: { totalEval: score }, 2: { totalEval: -score } },
+          },
+          timestamp: new Date(time).toISOString(),
+        });
+
+      it('keeps the most advanced move visible when earlier responses arrive late', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => {
+          emit(0);
+          emit(3, 3.2);
+          emit(1);
+          emit(2);
+        });
+        const { getByTestId } = render(
+          <EvaluationPanel evaluationHistory={result.current.evaluationHistory} players={[]} />
+        );
+        expect(getByTestId('evaluation-panel').textContent).toContain('Move 3');
+        expect(result.current.evaluationHistory.map((e) => e.moveNumber)).toEqual([0, 1, 2, 3]);
+      });
+
+      it('merges repeat scores without losing a newer estimate to an older duplicate', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => {
+          emit(1);
+          emit(3, 1, 1);
+          emit(3, 2, 2);
+          emit(3, 1, 1);
+          emit(2);
+          emit(2, 5);
+        });
+        expect(
+          result.current.evaluationHistory.map((e) => [e.moveNumber, e.perPlayer[1]?.totalEval])
+        ).toEqual([
+          [1, 1],
+          [2, 5],
+          [3, 2],
+        ]);
+        await act(async () => result.current.connectToGame('b'));
+        expect(result.current.evaluationHistory).toEqual([]);
+      });
+
+      it('rejects invalid move numbers without displacing the last valid score', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => {
+          emit(2);
+          for (const n of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) emit(n);
+        });
+        expect(result.current.evaluationHistory.map((e) => e.moveNumber)).toEqual([2]);
+      });
     });
 
     it('keeps only current evaluations on a legitimate same-game retry', async () => {
