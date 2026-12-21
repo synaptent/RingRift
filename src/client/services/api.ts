@@ -331,6 +331,36 @@ export const authApi = {
   },
 };
 
+interface InvitedGame {
+  id: string;
+  inviteCode: string;
+  boardType: string;
+  maxPlayers: number;
+  status: string;
+  isRated: boolean;
+  allowSpectators: boolean;
+  playerCount: number;
+  players: { id: string; username: string; rating: number }[];
+  createdAt: string;
+}
+
+// Launch and invitation callers use the returned id as a route segment.
+// An invalid response to a POST cannot tell us whether it committed.
+function confirmedGame<T extends { id: string }>(
+  body: { success?: unknown; data?: { game?: T } } | null | undefined,
+  failureMessage: string
+): T {
+  const game = body?.data?.game;
+  if (
+    (body?.success !== undefined && body.success !== true) ||
+    typeof game?.id !== 'string' ||
+    !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
+  ) {
+    throw new Error(failureMessage);
+  }
+  return game;
+}
+
 // Game API
 export const gameApi = {
   /**
@@ -340,18 +370,10 @@ export const gameApi = {
    */
   async createGame(gameData: CreateGameRequest): Promise<Game> {
     const response = await api.post('/games', gameData);
-    // Both launchers use the id verbatim as a route segment. A malformed
-    // acknowledgement does not tell us whether the POST committed.
-    const body = response.data;
-    const game = body?.data?.game;
-    if (
-      (body?.success !== undefined && body.success !== true) ||
-      typeof game?.id !== 'string' ||
-      !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
-    ) {
-      throw new Error('Could not confirm the new game. Check your games before trying again.');
-    }
-    return game as Game;
+    return confirmedGame<Game>(
+      response.data,
+      'Could not confirm the new game. Check your games before trying again.'
+    );
   },
 
   async getGame(gameId: string): Promise<Game> {
@@ -404,29 +426,21 @@ export const gameApi = {
     return response.data.data?.game ?? response.data;
   },
 
-  async getGameByInvite(
-    inviteCode: string,
-    signal?: AbortSignal
-  ): Promise<{
-    id: string;
-    inviteCode: string;
-    boardType: string;
-    maxPlayers: number;
-    status: string;
-    isRated: boolean;
-    allowSpectators: boolean;
-    playerCount: number;
-    players: { id: string; username: string; rating: number }[];
-    createdAt: string;
-  }> {
+  async getGameByInvite(inviteCode: string, signal?: AbortSignal): Promise<InvitedGame> {
     const url = `/games/invite/${inviteCode}`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
-    return response.data.data.game;
+    return confirmedGame<InvitedGame>(
+      response.data,
+      'Could not verify the invitation. Please reopen the link.'
+    );
   },
 
   async joinByInvite(inviteCode: string): Promise<{ id: string }> {
     const response = await api.post(`/games/invite/${inviteCode}/join`);
-    return response.data.data.game;
+    return confirmedGame(
+      response.data,
+      'Could not confirm your seat. Check your games in the lobby.'
+    );
   },
 
   async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {

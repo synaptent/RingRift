@@ -135,6 +135,44 @@ describe('Client Game API Service', () => {
     expect(mockedAxios.post.mock.calls).toEqual([['/games/invite/abcdefgh/join']]);
   });
 
+  describe.each(['lookup', 'join'])('invite response for %s', (stage) => {
+    const lookup = stage === 'lookup';
+    const send = lookup ? mockedAxios.get : mockedAxios.post;
+    const request = () =>
+      lookup ? gameApi.getGameByInvite('abcdefgh') : gameApi.joinByInvite('abcdefgh');
+
+    it.each([
+      undefined,
+      null,
+      {},
+      { success: true },
+      { success: true, data: {} },
+      { success: false, error: { message: 'private failure' } },
+      { success: false, data: { game: { id: 'expected' } } },
+      { success: 'true', data: { game: { id: 'expected' } } },
+      ...[null, 123, undefined, '', ' ', 'abc/xyz'].map((id) => ({
+        success: true,
+        data: { game: { id } },
+      })),
+    ])('rejects a malformed or failed acknowledgement (case %#)', async (body) => {
+      send.mockResolvedValueOnce({ data: body });
+      await expect(request()).rejects.toThrow(
+        lookup ? 'Could not verify the invitation' : 'Could not confirm your seat'
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(lookup ? mockedAxios.post : mockedAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('returns a confirmed room without dropping details', async () => {
+      const game = lookup
+        ? { id: 'expected', inviteCode: 'abcdefgh', players: [] }
+        : { id: 'expected' };
+      send.mockResolvedValueOnce({ data: { success: true, data: { game } } });
+      await expect(request()).resolves.toEqual(game);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {
