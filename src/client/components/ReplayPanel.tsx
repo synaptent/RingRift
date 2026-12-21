@@ -346,25 +346,29 @@ function AccountReplayPanel({
   /**
    * Recompute GameState for a given move index using canonical replay helper.
    */
-  const updateStateForIndex = useCallback((nextRecord: GameRecord, targetIndex: number) => {
-    const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
-    try {
-      const nextState = reconstructStateAtMove(nextRecord, clamped);
-      setCurrentState(nextState);
-      setReplayError(null);
-    } catch (err) {
-      // Log for developers and surface a compact error to the user.
-
-      console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
-      setCurrentState(null);
-      setIsPlaying(false);
-      setReplayError(
-        err instanceof Error && err.message.startsWith('Cannot replay move')
-          ? err.message
-          : 'Failed to reconstruct game state for this replay.'
-      );
-    }
-  }, []);
+  const updateStateForIndex = useCallback(
+    (nextRecord: GameRecord, targetIndex: number) => {
+      const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
+      try {
+        const nextState = reconstructStateAtMove(nextRecord, clamped);
+        setCurrentState(nextState);
+        setReplayError(null);
+        return true;
+      } catch (err) {
+        // A missing board cannot be played or forked. Release replay mode and
+        // keep the error visible alongside the list so the player can retry.
+        console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
+        exitReplay();
+        setReplayError(
+          err instanceof Error && err.message.startsWith('Cannot replay move')
+            ? err.message
+            : 'Failed to reconstruct game state for this replay.'
+        );
+        return false;
+      }
+    },
+    [exitReplay]
+  );
 
   /**
    * Trigger a simple move animation based on the canonical Move[] used for
@@ -407,12 +411,13 @@ function AccountReplayPanel({
    */
   const jumpToMove = useCallback(
     (target: number) => {
-      if (!record) return;
+      if (!record) return false;
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
+      if (!updateStateForIndex(record, clamped)) return false;
       setCurrentMoveIndex(clamped);
-      updateStateForIndex(record, clamped);
       triggerAnimationForIndex(clamped);
+      return true;
     },
     [record, updateStateForIndex, triggerAnimationForIndex]
   );
@@ -446,23 +451,14 @@ function AccountReplayPanel({
   const togglePlay = useCallback(() => {
     if (!record) return;
 
-    setIsPlaying((prev) => {
-      const next = !prev;
-
-      if (!next) {
-        // Turning off playback
-        clearPlaybackTimer();
-        return false;
-      }
-
-      // Starting playback from the beginning if at the end
-      if (currentMoveIndex >= record.moves.length) {
-        jumpToMove(0);
-      }
-
-      return true;
-    });
-  }, [record, currentMoveIndex, clearPlaybackTimer, jumpToMove]);
+    if (isPlaying) {
+      clearPlaybackTimer();
+      setIsPlaying(false);
+      return;
+    }
+    if (currentMoveIndex >= record.moves.length && !jumpToMove(0)) return;
+    setIsPlaying(true);
+  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, jumpToMove]);
 
   // Auto-play timer
   useEffect(() => {
@@ -481,9 +477,7 @@ function AccountReplayPanel({
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
-      setCurrentMoveIndex(nextIndex);
-      updateStateForIndex(record, nextIndex);
-      triggerAnimationForIndex(nextIndex);
+      if (!jumpToMove(nextIndex)) return;
 
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);
@@ -498,14 +492,7 @@ function AccountReplayPanel({
         playTimerRef.current = null;
       }
     };
-  }, [
-    isPlaying,
-    playbackSpeed,
-    currentMoveIndex,
-    record,
-    updateStateForIndex,
-    triggerAnimationForIndex,
-  ]);
+  }, [isPlaying, playbackSpeed, currentMoveIndex, record, jumpToMove]);
 
   // Keyboard shortcuts (only when a replay is active)
   useEffect(() => {
@@ -577,13 +564,14 @@ function AccountReplayPanel({
         );
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
 
+        const initialIndex = nextRecord.moves.length;
+        if (!updateStateForIndex(nextRecord, initialIndex)) return;
+
         setRecord(nextRecord);
         setMovesForDisplay(nextMoves);
         setReplayMoves(replayMoveRecords);
 
-        const initialIndex = nextRecord.moves.length;
         setCurrentMoveIndex(initialIndex);
-        updateStateForIndex(nextRecord, initialIndex);
         triggerAnimationForIndex(initialIndex);
         setIsPlaying(false);
 

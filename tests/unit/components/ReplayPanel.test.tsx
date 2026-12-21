@@ -548,6 +548,111 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     });
   });
 
+  describe('reconstruction recovery', () => {
+    function select() {
+      const list = mockGameListProps.mock.calls.at(-1)?.[0] as {
+        onSelectGame: (id: string) => void;
+      };
+      list.onSelectGame('game-1');
+    }
+
+    let errorLog: jest.SpyInstance;
+    beforeEach(() => {
+      jest.useFakeTimers();
+      errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      mockReconstructStateAtMove.mockReset();
+      errorLog.mockRestore();
+      jest.useRealTimers();
+    });
+
+    it.each(['initial', 'step', 'restart', 'timer'])(
+      'returns to the browser and permits retry after a failed %s state',
+      async (stage) => {
+        await act(async () => {
+          render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+        });
+        if (stage !== 'initial')
+          await act(async () => {
+            select();
+          });
+        if (stage === 'timer') {
+          fireEvent.click(screen.getByLabelText('Jump to start'));
+          fireEvent.click(screen.getByLabelText('Play'));
+        }
+        mockReconstructStateAtMove.mockImplementationOnce(() => {
+          throw new Error('Cannot replay move 1. Invalid actor.');
+        });
+        mockOnAnimationChange.mockClear();
+        mockOnReplayModeChange.mockClear();
+        if (stage === 'initial')
+          await act(async () => {
+            select();
+          });
+        else if (stage === 'step') fireEvent.click(screen.getByTestId('move-0'));
+        else if (stage === 'restart') fireEvent.keyDown(window, { key: ' ' });
+        else
+          act(() => {
+            jest.advanceTimersByTime(1000);
+          });
+
+        expect(screen.getByText('Cannot replay move 1. Invalid actor.')).toBeVisible();
+        expect(screen.getByTestId('game-list')).toBeVisible();
+        expect(mockOnReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(mockOnReplayModeChange).toHaveBeenLastCalledWith(false);
+        expect(mockOnStateChange).toHaveBeenLastCalledWith(null);
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+        expect(screen.queryByText('Fork')).toBeNull();
+
+        mockReconstructStateAtMove.mockClear();
+        act(() => {
+          jest.advanceTimersByTime(5000);
+        });
+        fireEvent.keyDown(window, { key: 'ArrowLeft' });
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+        await act(async () => {
+          select();
+        });
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+        expect(screen.queryByText(/Cannot replay move/)).toBeNull();
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        expect(errorLog).toHaveBeenCalledWith(
+          'ReplayPanel: failed to reconstruct state from GameRecord',
+          expect.any(Error)
+        );
+        expect(mockOnReplayModeChange).toHaveBeenLastCalledWith(true);
+      }
+    );
+
+    it('discards a late history failure after a newer selection and exit', async () => {
+      let fail!: (reason: Error) => void;
+      mockGetGameHistory.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        })
+      );
+      await act(async () => {
+        render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+      });
+      act(() => {
+        select();
+      });
+      await act(async () => {
+        select();
+      });
+      fireEvent.click(screen.getByText('Exit Replay'));
+      await act(async () => {
+        fail(new Error('Departed lookup'));
+      });
+      expect(screen.getByTestId('game-list')).toBeVisible();
+      expect(screen.queryByText('Departed lookup')).toBeNull();
+      expect(errorLog).not.toHaveBeenCalled();
+      expect(mockOnReplayModeChange).toHaveBeenLastCalledWith(false);
+    });
+  });
+
   it('reports a corrupt history at its first bad move even when no record could be loaded', async () => {
     mockAdaptHistoryToGameRecord.mockImplementationOnce(() => {
       throw new Error('Missing move 7.');
