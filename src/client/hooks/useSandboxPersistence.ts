@@ -115,13 +115,13 @@ const recordingDisabled = new WeakSet<ClientSandboxEngine>();
 interface Recording {
   opening: GameState;
   status: GameSaveStatus;
-  localOnly: boolean;
+  localOnly: boolean | null;
   listeners: Set<(status: GameSaveStatus) => void>;
 }
 
-// A route change must neither duplicate an in-flight save nor turn its
-// terminal board into a new opening. Retain only attempts already started.
-const attempts = new WeakMap<ClientSandboxEngine, Recording>();
+// Keep guest openings and any started save with the retained engine.
+// Without an account identity, never resume an unstarted server write.
+const recordings = new WeakMap<ClientSandboxEngine, Recording>();
 
 function setRecordingStatus(recording: Recording, status: GameSaveStatus) {
   recording.status = status;
@@ -176,7 +176,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
 
   // Capture initial game state when engine is created for game storage
   useEffect(() => {
-    let recording = engine && attempts.get(engine);
+    let recording = engine && recordings.get(engine);
     if (engine && !recording) {
       const opening = engine.getGameState();
       if (
@@ -186,7 +186,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         recording = {
           opening: cloneInitialGameState(opening),
           status: 'idle',
-          localOnly: false,
+          localOnly: null,
           listeners: new Set(),
         };
       }
@@ -230,6 +230,12 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   useEffect(() => {
     const recording = recordingRef.current;
     if (!engine || !recording) return;
+    // Bind the original guest choice before any moves, even while recording
+    // is off. Signing in later must not turn a guest game into an upload.
+    if (recording.localOnly === null) {
+      recording.localOnly = !serverPersistenceEnabled;
+      if (recording.localOnly) recordings.set(engine, recording);
+    }
     if (!autoSaveGames) {
       // Turning auto-save back on explicitly retries a failed recording.
       if (recording.status === 'error') setRecordingStatus(recording, 'idle');
@@ -312,7 +318,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
 
       // A later retry must never promote a guest recording to a server upload.
       recording.localOnly ||= !serverPersistenceEnabled;
-      attempts.set(engine, recording);
+      recordings.set(engine, recording);
       setRecordingStatus(recording, 'saving');
 
       if (recording.localOnly) {

@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { storeGameLocally } from '../../../src/client/services/LocalGameStorage';
+import { getPendingCount, storeGameLocally } from '../../../src/client/services/LocalGameStorage';
 import { createTestGameState, createTestMove } from '../../utils/fixtures';
 
 const mockUpload = jest.fn();
@@ -42,7 +42,16 @@ function fixture() {
   return {
     mount,
     advance: () => {
-      moves = [{ ...createTestMove(1, { id: 'fixture' }), type: 'place_ring' }];
+      moves = [
+        ...moves,
+        {
+          ...createTestMove(1, {
+            id: 'fixture-' + (moves.length + 1),
+            moveNumber: moves.length + 1,
+          }),
+          type: 'place_ring',
+        },
+      ];
     },
     finish: () => {
       finished = true;
@@ -55,6 +64,76 @@ describe('retained recording choice', () => {
     jest.clearAllMocks();
     mockUpload.mockResolvedValue({ success: true });
     jest.mocked(storeGameLocally).mockResolvedValue({ success: true, id: 'test' });
+  });
+
+  describe('guest opening', () => {
+    it.each([false, true])(
+      'keeps the move-zero snapshot and guest-only save on return (sync %s)',
+      async (sync) => {
+        const board = fixture();
+        const first = board.mount(false);
+        const opening = first.result.current.initialGameStateRef.current;
+        expect(opening?.moveHistory).toEqual([]);
+        board.advance();
+        first.rerender();
+        first.unmount();
+        board.advance();
+        const returned = board.mount(sync);
+        board.finish();
+        await act(async () => returned.rerender());
+        expect(storeGameLocally).toHaveBeenCalledTimes(1);
+        const [initial, final, moves, metadata] = jest.mocked(storeGameLocally).mock.calls[0];
+        expect(initial).toEqual(opening);
+        expect(initial.moveHistory).toHaveLength(0);
+        expect(moves).toHaveLength(2);
+        expect(final.moveHistory).toEqual(moves);
+        expect(metadata).toMatchObject({
+          syncPolicy: 'local_only',
+          localOnly: true,
+          skipServerSync: true,
+        });
+        expect(returned.result.current.gameSaveStatus).toBe('saved-local');
+        expect(mockUpload).not.toHaveBeenCalled();
+        expect(getPendingCount).not.toHaveBeenCalled();
+      }
+    );
+
+    it('never promotes an unplayed guest board when a user returns signed in', async () => {
+      const board = fixture();
+      board.mount(false).unmount();
+      const returned = board.mount(true);
+      board.finish();
+      await act(async () => returned.rerender());
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(storeGameLocally).toHaveBeenCalledTimes(1);
+      expect(jest.mocked(storeGameLocally).mock.calls[0][3].syncPolicy).toBe('local_only');
+    });
+
+    it('does not borrow a guest opening from another engine with the same ID', async () => {
+      fixture().mount(false).unmount();
+      const unseen = fixture();
+      unseen.advance();
+      const late = unseen.mount(false);
+      expect(late.result.current.initialGameStateRef.current).toBeNull();
+      unseen.finish();
+      await act(async () => late.rerender());
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(storeGameLocally).not.toHaveBeenCalled();
+    });
+
+    it('keeps recording disabled after leaving part way through the game', async () => {
+      const board = fixture();
+      const first = board.mount(false);
+      act(() => first.result.current.setAutoSaveGames(false));
+      board.advance();
+      first.unmount();
+      const returned = board.mount(true);
+      board.finish();
+      await act(async () => returned.rerender());
+      expect(returned.result.current.autoSaveGames).toBe(false);
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(storeGameLocally).not.toHaveBeenCalled();
+    });
   });
 
   describe('completed recording', () => {
