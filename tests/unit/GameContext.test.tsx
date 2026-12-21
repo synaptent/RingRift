@@ -575,6 +575,132 @@ describe('GameContext', () => {
     });
   });
 
+  describe('room notifications', () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const request = {
+      gameId: 'b',
+      id: 'req',
+      requesterId: '1',
+      requesterUsername: 'P1',
+      expiresAt: timestamp,
+    };
+    const line = {
+      id: '1',
+      gameId: 'b',
+      userId: '1',
+      username: 'P1',
+      message: 'current',
+      createdAt: timestamp,
+    };
+    const otherLine = { ...line, gameId: 'a', message: 'previous' };
+    const warning = {
+      type: 'decision_phase_timeout_warning',
+      data: { gameId: 'b', playerNumber: 1, phase: 'line_processing', remainingMs: 2000 },
+      timestamp,
+    } as const;
+
+    async function changeRoom() {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      await act(async () => result.current.connectToGame('b'));
+      return result;
+    }
+
+    it('offers only rematches from the requested game', async () => {
+      const result = await changeRoom();
+      act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'a' }));
+      expect(result.current.pendingRematchRequest).toBeNull();
+      act(() => capturedHandlers?.onRematchRequested?.(request));
+      expect(result.current.pendingRematchRequest).toEqual(request);
+    });
+
+    it.each(['accepted', 'declined', 'expired'] as const)(
+      'ignores a foreign %s rematch response',
+      async (status) => {
+        const result = await changeRoom();
+        const response = {
+          requestId: request.id,
+          status,
+          ...(status === 'accepted' ? { newGameId: 'next' } : {}),
+        };
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(request);
+          capturedHandlers?.onRematchResponse?.({ ...response, gameId: 'a' });
+        });
+        expect(result.current.rematchGameId).toBeNull();
+        expect(result.current.rematchLastStatus).toBeNull();
+        expect(result.current.pendingRematchRequest).toEqual(request);
+        expect(mockToast.success).not.toHaveBeenCalled();
+        expect(mockToast).not.toHaveBeenCalled();
+        act(() => capturedHandlers?.onRematchResponse?.({ ...response, gameId: 'b' }));
+        expect(result.current.rematchGameId).toBe(status === 'accepted' ? 'next' : null);
+        expect(result.current.rematchLastStatus).toBe(status);
+        expect(result.current.pendingRematchRequest).toBeNull();
+      }
+    );
+
+    it('shows a countdown only for this room', async () => {
+      const result = await changeRoom();
+      act(() =>
+        capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+          ...warning,
+          data: { ...warning.data, gameId: 'a' },
+        })
+      );
+      expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      act(() => capturedHandlers?.onDecisionPhaseTimeoutWarning?.(warning));
+      expect(result.current.decisionPhaseTimeoutWarning).toEqual(warning);
+    });
+
+    it('keeps the countdown when another room times out', async () => {
+      const result = await changeRoom();
+      const expire = (gameId: string) =>
+        capturedHandlers?.onDecisionPhaseTimedOut?.({
+          type: 'decision_phase_timed_out',
+          timestamp,
+          data: {
+            gameId,
+            playerNumber: 1,
+            phase: 'line_processing',
+            autoSelectedMoveId: '1',
+            reason: 'timeout',
+          },
+        });
+      act(() => {
+        capturedHandlers?.onDecisionPhaseTimeoutWarning?.(warning);
+        expire('a');
+      });
+      expect(result.current.decisionPhaseTimeoutWarning).toEqual(warning);
+      act(() => expire('b'));
+      expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+    });
+
+    it('ignores persisted chat from another game before remembering its ID', async () => {
+      const result = await changeRoom();
+      act(() => capturedHandlers?.onChatMessagePersisted?.(otherLine));
+      expect(result.current.chatMessages).toEqual([]);
+      act(() => capturedHandlers?.onChatMessagePersisted?.(line));
+      expect(result.current.chatMessages).toEqual([{ sender: 'P1', text: 'current' }]);
+    });
+
+    it('checks both the chat history room and each line before deduplication', async () => {
+      const result = await changeRoom();
+      act(() => capturedHandlers?.onChatHistory?.({ gameId: 'a', messages: [line] }));
+      expect(result.current.chatMessages).toEqual([]);
+      act(() =>
+        capturedHandlers?.onChatHistory?.({ gameId: 'b', messages: [otherLine, line, line] })
+      );
+      expect(result.current.chatMessages).toEqual([{ sender: 'P1', text: 'current' }]);
+    });
+
+    it('ignores delayed offers after leaving', async () => {
+      const result = await changeRoom();
+      act(() => result.current.disconnect());
+      act(() => capturedHandlers?.onRematchRequested?.(request));
+      expect(result.current.pendingRematchRequest).toBeNull();
+    });
+  });
+
   describe('WebSocket connection', () => {
     it('should connect to correct WebSocket URL', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (

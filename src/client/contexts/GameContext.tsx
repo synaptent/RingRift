@@ -239,6 +239,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       return connectionRef.current;
     }
 
+    const isCurrentGame = (id: string | undefined) => !!id && id === requestedGame.current?.gameId;
+
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
@@ -383,26 +385,30 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         }
       },
       onDecisionPhaseTimeoutWarning: (payload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Surface the latest timeout warning; BackendGameHost and other
         // consumers can use this for HUD banners and diagnostics logs.
         setDecisionPhaseTimeoutWarning(payload);
       },
-      onDecisionPhaseTimedOut: () => {
+      onDecisionPhaseTimedOut: (payload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Once a decision has timed out and been auto-resolved, clear any
         // outstanding warning; the resulting game_state update carries the
         // decisionAutoResolved metadata instead.
         setDecisionPhaseTimeoutWarning(null);
       },
       onChatMessagePersisted: (payload: ChatMessagePersisted) => {
+        if (!isCurrentGame(payload?.gameId)) return;
         legacyMirror.current = payload;
         if (receivedChat.current.has(payload.id)) return;
         receivedChat.current.add(payload.id);
         setChatMessages((prev) => [...prev, { sender: payload.username, text: payload.message }]);
       },
       onChatHistory: (payload: ChatHistoryPayload) => {
+        if (!isCurrentGame(payload?.gameId)) return;
         const fresh = payload.messages
           .filter((m) => {
-            if (receivedChat.current.has(m.id)) return false;
+            if (m?.gameId !== payload.gameId || receivedChat.current.has(m.id)) return false;
             receivedChat.current.add(m.id);
             return true;
           })
@@ -410,11 +416,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (fresh.length) setChatMessages((prev) => [...fresh, ...prev]);
       },
       onRematchRequested: (payload: RematchRequestPayload) => {
+        if (!isCurrentGame(payload?.gameId)) return;
         setPendingRematchRequest(payload);
         setRematchGameId(null); // Clear any previous rematch game ID
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
+        if (!isCurrentGame(payload?.gameId)) return;
         if (payload.status === 'accepted' && payload.newGameId) {
           setRematchGameId(payload.newGameId);
           setRematchLastStatus('accepted');
