@@ -733,6 +733,56 @@ describe('postgame challenge sharing', () => {
     jest.useRealTimers();
   });
 
+  function advance(ms: number) {
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  }
+
+  it.each(['grant', 'refuse'])(
+    'only starts the manual wait after native sharing fails (%s)',
+    async (reply) => {
+      modal();
+      const fail = pendingShare();
+      let finish!: () => void;
+      write.mockReturnValueOnce(
+        new Promise<void>((resolve, reject) => {
+          finish = () => (reply === 'grant' ? resolve() : reject(new Error('late')));
+        })
+      );
+      await click();
+      advance(3000);
+      expect(write).not.toHaveBeenCalled();
+      expect(screen.queryByRole('textbox')).toBeNull();
+      await act(async () => fail());
+      expect(write).toHaveBeenCalledWith(url);
+      button().focus();
+      advance(1499);
+      expect(screen.queryByRole('textbox')).toBeNull();
+      advance(1);
+      expect(button()).toHaveFocus();
+      const input = screen.getByRole('textbox', { name: /copy this link/i });
+      expect(input).toHaveValue(url);
+      expect(input).toHaveAttribute('readonly');
+      input.focus();
+      await act(async () => finish());
+      expect(input).toHaveFocus();
+      expect(button()).toHaveTextContent(reply === 'grant' ? 'Link Copied!' : 'Challenge a Friend');
+      advance(2000);
+      expect(input).toHaveFocus();
+    }
+  );
+
+  it('clears the pending clipboard wait when the dialog closes', async () => {
+    Reflect.deleteProperty(navigator, 'share');
+    const view = modal();
+    write.mockReturnValueOnce(new Promise<void>(() => {}));
+    await click();
+    view.unmount();
+    jest.runAllTicks();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('prefers native sharing and leaves the clipboard alone on success and cancellation', async () => {
     modal();
     await click();

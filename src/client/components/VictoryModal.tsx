@@ -1,3 +1,4 @@
+import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
 import {
@@ -821,62 +822,26 @@ function TrainingSubmissionSection({
 }
 
 function ShareChallengeButton() {
-  const latest = useRef(0);
-  const [feedback, setFeedback] = useState<{ copied: boolean; url: string } | null>(null);
-
-  useEffect(
-    () => () => {
-      latest.current++;
-    },
-    []
-  );
-  useEffect(() => {
-    if (!feedback?.copied) return;
-    const timer = window.setTimeout(() => setFeedback(null), 2000);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
-
-  async function handleShare() {
-    const url = `${window.location.origin}/sandbox?preset=sq8-1h-1ai`;
-    const request = ++latest.current;
-    setFeedback(null);
-
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: 'Play RingRift',
-          text: 'Challenge me to a game of RingRift!',
-          url,
-        });
-        return;
-      } catch (error) {
-        // Respect dismissal even when the browser reports it across realms.
-        if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError')
-          return;
-        if (request !== latest.current) return;
-      }
-    }
-
-    try {
-      await navigator.clipboard.writeText(url);
-      if (request === latest.current) setFeedback({ copied: true, url });
-    } catch {
-      if (request === latest.current) setFeedback({ copied: false, url });
-    }
-  }
+  const {
+    copy: handleShare,
+    copied,
+    manualLink,
+  } = useLinkCopy(CHALLENGE_PATH, {
+    share: { title: 'Play RingRift', text: 'Challenge me to a game of RingRift!' },
+  });
 
   return (
     <>
       <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
-        {feedback?.copied ? 'Link Copied!' : 'Challenge a Friend'}
+        {copied ? 'Link Copied!' : 'Challenge a Friend'}
       </Button>
-      {feedback?.copied === false && (
+      {manualLink && (
         <div role="status" className="order-last w-full text-sm text-slate-200">
           <label>
             Select and copy this link
             <input
               className="w-full min-w-0 rounded bg-slate-900 p-2"
-              value={feedback.url}
+              value={manualLink}
               readOnly
               onFocus={(event) => event.currentTarget.select()}
             />
