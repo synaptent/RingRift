@@ -492,6 +492,55 @@ describe('sandboxAI', () => {
       }
     );
 
+    it('keeps a retired trace entry out of the replacement sandbox', async () => {
+      const previous = window.__RINGRIFT_SANDBOX_TRACE__;
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        RINGRIFT_ENABLE_SANDBOX_AI_STALL_DIAGNOSTICS: '1',
+      });
+      try {
+        await jest.isolateModulesAsync(async () => {
+          const { maybeRunAITurnSandbox: runTurn } =
+            await import('../../src/client/sandbox/sandboxAI');
+          const { SandboxOpponents: Opponents } = await import('../../src/client/utils/aiOpponent');
+          const retired = fixture('ring_placement', 'place_ring');
+          const policy = new Opponents();
+          let release: () => void = () => {
+            throw new Error('missing pending reply');
+          };
+          const response = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          globalThis.fetch = jest.fn().mockImplementation(async () => {
+            await response;
+            return { ok: false };
+          });
+          const turn = runTurn({ ...retired.hooks, opponents: () => policy }, createMockRng());
+          await jest.advanceTimersByTimeAsync(0);
+          expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+          policy.cancelPending();
+          window.__RINGRIFT_SANDBOX_TRACE__ = [];
+          release();
+          await turn;
+          expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+          expect(retired.hooks.applyCanonicalMove).not.toHaveBeenCalled();
+          expect(window.__RINGRIFT_SANDBOX_TRACE__).toEqual([]);
+
+          const fresh = fixture('movement', 'no_movement_action');
+          const next = runTurn(fresh.hooks, createMockRng());
+          await jest.advanceTimersByTimeAsync(0);
+          await next;
+          expect(window.__RINGRIFT_SANDBOX_TRACE__).toEqual([
+            expect.objectContaining({ kind: 'ai_turn' }),
+          ]);
+        });
+      } finally {
+        env.restore();
+        if (previous) window.__RINGRIFT_SANDBOX_TRACE__ = previous;
+        else delete window.__RINGRIFT_SANDBOX_TRACE__;
+      }
+    });
+
     it('does not report a cancelled service request as a local move', async () => {
       const { run, hooks, policy } = fixture('ring_placement', 'place_ring');
       globalThis.fetch = jest.fn().mockImplementation(() => {

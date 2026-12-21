@@ -2301,7 +2301,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       }
     }
 
-    if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && debugIsAiTurn) {
+    // A replacement game may already own the page's trace buffer.
+    if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && debugIsAiTurn && !signal?.aborted) {
       const traceBuffer = getSandboxTraceBuffer();
       if (traceBuffer) {
         const turnEntry: SandboxAITurnTraceEntry = {
