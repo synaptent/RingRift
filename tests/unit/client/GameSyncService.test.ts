@@ -86,6 +86,60 @@ describe('GameSyncService', () => {
     return games;
   }
 
+  describe('retry availability', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      jest.useFakeTimers();
+      pendingUpload();
+    });
+    afterEach(() => {
+      warn.mockRestore();
+      GameSyncService.stop();
+      jest.useRealTimers();
+    });
+
+    it('publishes the exact manual retry deadline through the five-minute cap', async () => {
+      const delays = [30, 60, 120, 240, 300, 300];
+      mockStoreGame.mockResolvedValue({ success: false });
+
+      for (const [index, seconds] of delays.entries()) {
+        const retryAt = Date.now() + seconds * 1000;
+        await GameSyncService.triggerSync();
+        expect(GameSyncService.getState()).toMatchObject({
+          status: 'error',
+          nextRetryAt: retryAt,
+          consecutiveFailures: index + 1,
+        });
+        jest.advanceTimersByTime(seconds * 1000 - 1);
+        await GameSyncService.triggerSync();
+        expect(mockStoreGame).toHaveBeenCalledTimes(index + 1);
+        jest.advanceTimersByTime(1);
+      }
+
+      mockStoreGame.mockResolvedValue({ success: true });
+      localGameStorage.getPendingCount.mockResolvedValue(0);
+      await GameSyncService.triggerSync();
+      expect(mockStoreGame).toHaveBeenCalledTimes(delays.length + 1);
+      expect(warn).toHaveBeenCalledTimes(delays.length);
+      expect(GameSyncService.getState()).toMatchObject({ status: 'idle', nextRetryAt: null });
+    });
+
+    it('clears the wait on reconnect without waiting for the next timer', async () => {
+      mockStoreGame.mockResolvedValueOnce({ success: false });
+      GameSyncService.start();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(GameSyncService.getState().nextRetryAt).toBe(Date.now() + 30_000);
+      window.dispatchEvent(new Event('offline'));
+      localGameStorage.getPendingCount.mockResolvedValue(0);
+      window.dispatchEvent(new Event('online'));
+      expect(GameSyncService.getState().nextRetryAt).toBeNull();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockStoreGame).toHaveBeenCalledTimes(2);
+      expect(GameSyncService.getState().status).toBe('idle');
+    });
+  });
+
   describe('sync lifetime', () => {
     function deferred<T>() {
       let resolve!: (value: T) => void;

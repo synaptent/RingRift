@@ -24,6 +24,7 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
 export interface SyncState {
   status: 'idle' | 'syncing' | 'offline' | 'error';
   lastSyncAt?: Date;
+  nextRetryAt?: number | null;
   error?: string;
 }
 
@@ -273,7 +274,23 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   onCopyTestFixture,
   onRequestEvaluation,
 }) => {
-  const syncConfigured = pendingLocalGames > 0 && getReplayService().isConfigured();
+  const syncConfigured =
+    (showAdvancedSidebarPanels || isInReplayMode) &&
+    pendingLocalGames > 0 &&
+    getReplayService().isConfigured();
+  const retryHelpId = React.useId();
+  const syncFailed = syncConfigured && syncState?.status === 'error';
+  const retryAt = syncFailed ? syncState.nextRetryAt : null;
+  const [now, setNow] = React.useState(Date.now);
+  const waiting = retryAt != null && now < retryAt;
+
+  // Refresh the button once when manual sync becomes available. Only the
+  // service decides when to run an automatic upload.
+  React.useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [waiting, retryAt, now]);
 
   // Derive sandbox mode notes
   const humanSeatCount =
@@ -612,12 +629,23 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
                         : syncState?.status === 'offline'
                           ? '(offline)'
                           : 'pending'}
+                      {syncFailed && (
+                        <span id={retryHelpId} className="block text-red-300">
+                          Sync failed.{' '}
+                          {waiting
+                            ? `Retry available at ${new Date(retryAt).toLocaleTimeString()}.`
+                            : 'Retry now.'}
+                        </span>
+                      )}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => GameSyncService.triggerSync()}
-                    disabled={syncState?.status === 'syncing' || syncState?.status === 'offline'}
+                    disabled={
+                      waiting || syncState?.status === 'syncing' || syncState?.status === 'offline'
+                    }
+                    aria-describedby={syncFailed ? retryHelpId : undefined}
                     className="px-2 py-0.5 rounded text-[10px] font-medium bg-blue-900/40 text-blue-300 border border-blue-700 hover:bg-blue-800/40 disabled:opacity-50 disabled:cursor-not-allowed transition"
                     title="Sync pending games to server"
                   >

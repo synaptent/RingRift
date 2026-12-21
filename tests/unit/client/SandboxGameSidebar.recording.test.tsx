@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   SandboxGameSidebar,
   type SandboxGameSidebarProps,
@@ -20,7 +20,11 @@ jest.mock('../../../src/client/services/ReplayService', () => ({
   getReplayService: () => ({ isConfigured: mockConfigured }),
 }));
 
-function sidebar(count: number, status: SyncState['status'] = 'idle') {
+function sidebar(
+  count: number,
+  status: SyncState['status'] = 'idle',
+  nextRetryAt: number | null = null
+) {
   // Only the recording panel is under test. No board or live game is mounted.
   const props: Partial<SandboxGameSidebarProps> = {
     config: {
@@ -43,7 +47,7 @@ function sidebar(count: number, status: SyncState['status'] = 'idle') {
       showTerritoryOverlays: false,
     },
     pendingLocalGames: count,
-    syncState: { status },
+    syncState: { status, nextRetryAt },
   };
   return <SandboxGameSidebar {...(props as SandboxGameSidebarProps)} />;
 }
@@ -84,5 +88,57 @@ describe('recording sync availability', () => {
     expect(button).toBeDisabled();
     fireEvent.click(button);
     expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
+  });
+
+  describe('retry availability', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('gives a reason and enables a manual retry at the deadline without starting an upload', () => {
+      const deadline = Date.now() + 30_000;
+      render(sidebar(1, 'error', deadline));
+      const sync = screen.getByRole('button', { name: 'Sync' });
+      expect(sync).toBeDisabled();
+      expect(sync).toHaveAccessibleDescription(/sync failed/i);
+      expect(screen.getByText(/sync failed/i)).toHaveTextContent(
+        new Date(deadline).toLocaleTimeString()
+      );
+      fireEvent.click(sync);
+      act(() => {
+        jest.advanceTimersByTime(29_999);
+      });
+      expect(sync).toBeDisabled();
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(sync).toBeEnabled();
+      expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
+      fireEvent.click(sync);
+      expect(GameSyncService.triggerSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('honors a later deadline and clears the notice when the service resets', () => {
+      const { rerender } = render(sidebar(1, 'error', Date.now() + 30_000));
+      const sync = screen.getByRole('button', { name: 'Sync' });
+      rerender(sidebar(1, 'error', Date.now() + 60_000));
+      act(() => {
+        jest.advanceTimersByTime(30_000);
+      });
+      expect(sync).toBeDisabled();
+      rerender(sidebar(1, 'idle'));
+      expect(sync).toBeEnabled();
+      expect(screen.queryByText(/sync failed/i)).toBeNull();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('does not prolong an expired wait', () => {
+      render(sidebar(1, 'error', Date.now() - 1));
+      expect(screen.getByRole('button', { name: 'Sync' })).toBeEnabled();
+      expect(screen.getByText(/sync failed/i)).toHaveTextContent(/retry now/i);
+    });
   });
 });

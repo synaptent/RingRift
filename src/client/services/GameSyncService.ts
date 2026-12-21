@@ -30,6 +30,16 @@ export interface SyncState {
   lastSyncAttempt: Date | null;
   lastSuccessfulSync: Date | null;
   consecutiveFailures: number;
+  /** Earliest manual retry, in epoch milliseconds. The periodic timer may run later. */
+  nextRetryAt: number | null;
+}
+
+function syncRetryAt({ consecutiveFailures, lastSyncAttempt }: SyncState): number | null {
+  if (consecutiveFailures <= 0 || !lastSyncAttempt) return null;
+  return (
+    lastSyncAttempt.getTime() +
+    Math.min(SYNC_INTERVAL_MS * Math.pow(2, consecutiveFailures - 1), MAX_BACKOFF_MS)
+  );
 }
 
 type SyncListener = (state: SyncState) => void;
@@ -41,6 +51,7 @@ class GameSyncServiceImpl {
     lastSyncAttempt: null,
     lastSuccessfulSync: null,
     consecutiveFailures: 0,
+    nextRetryAt: null,
   };
 
   private listeners: Set<SyncListener> = new Set();
@@ -173,20 +184,8 @@ class GameSyncServiceImpl {
       return;
     }
 
-    // Check if we should back off
-    if (this.state.consecutiveFailures > 0) {
-      const backoffMs = Math.min(
-        SYNC_INTERVAL_MS * Math.pow(2, this.state.consecutiveFailures - 1),
-        MAX_BACKOFF_MS
-      );
-      const timeSinceLastAttempt = this.state.lastSyncAttempt
-        ? Date.now() - this.state.lastSyncAttempt.getTime()
-        : Infinity;
-
-      if (timeSinceLastAttempt < backoffMs) {
-        return; // Still in backoff period
-      }
-    }
+    const retryAt = syncRetryAt(this.state);
+    if (retryAt !== null && Date.now() < retryAt) return;
 
     // Multiple online, manual and timer triggers can race the same IndexedDB read.
     const session = this.session;
@@ -329,7 +328,8 @@ class GameSyncServiceImpl {
   private updateState(partial: Partial<SyncState>): void {
     // A fresh count supersedes the startup read even if the value stayed at zero.
     if (partial.pendingCount !== undefined) this.pendingRevision++;
-    this.state = { ...this.state, ...partial };
+    const next = { ...this.state, ...partial };
+    this.state = { ...next, nextRetryAt: syncRetryAt(next) };
     this.notifyListeners();
   }
 
