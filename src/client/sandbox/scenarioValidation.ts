@@ -58,6 +58,19 @@ export function scenarioPositionError(
     )
       return 'Stack data is inconsistent with its cell.';
   }
+  // An explicit origin limits the legal actions for this phase. A missing
+  // chain origin can still be inferred from the previous landing.
+  if (parsed.data.gameStatus === 'active') {
+    const { currentPhase, mustMoveFromStackKey, chainCapturePosition } = parsed.data;
+    let origin: string | undefined;
+    if (currentPhase === 'movement') origin = mustMoveFromStackKey;
+    if (currentPhase === 'chain_capture' && chainCapturePosition) {
+      origin = cellKey(chainCapturePosition);
+    }
+    if (origin !== undefined && board.stacks[origin]?.controllingPlayer !== currentPlayer) {
+      return "The saved turn must start from the current player's stack.";
+    }
+  }
   for (const [key, marker] of Object.entries(board.markers)) {
     if (cellKey(marker.position) !== key || marker.player > playerCount)
       return 'Marker data is inconsistent with its cell.';

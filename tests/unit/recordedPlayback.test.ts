@@ -229,3 +229,82 @@ it.each(['square8', 'hex8'] as const)(
     expect(result.winner).toBe(timeline.final.winner);
   }
 );
+
+describe('importing a turn in progress', () => {
+  const from = { x: 2, y: 3 };
+  const opponent = { x: 3, y: 3 };
+  const empty = { x: 5, y: 4 };
+  const stack = (position: typeof from, player: number) => ({
+    position,
+    rings: [player],
+    controllingPlayer: player,
+    capHeight: 1,
+    stackHeight: 1,
+  });
+
+  async function open(fields: Record<string, unknown>) {
+    const { state } = recording('square8').scenario;
+    state.board.stacks = { '2,3': stack(from, 1), '3,3': stack(opponent, 2) };
+    const fixture = {
+      kind: 'ringrift_sandbox_fixture_v1',
+      boardType: 'square8',
+      state: { ...state, currentPlayer: 1, currentPhase: 'movement', ...fields },
+    };
+    const scenario = await importScenarioFromFile({
+      text: async () => JSON.stringify(fixture),
+    } as File);
+    const handler = { requestChoice: jest.fn() };
+    const engine = new ClientSandboxEngine({
+      config: { numPlayers: 2, boardType: 'square8', playerKinds: ['human', 'human'] },
+      interactionHandler: handler,
+    });
+    engine.initFromSerializedState(scenario.state, ['human', 'human'], handler);
+    return engine;
+  }
+
+  it('keeps legal destinations when a saved turn is unrestricted or points to the active stack', async () => {
+    for (const fields of [{}, { mustMoveFromStackKey: '2,3' }]) {
+      const engine = await open(fields);
+      expect(engine.getValidLandingPositionsForCurrentPlayer(from)).toContainEqual({ x: 2, y: 4 });
+      expect(engine.getValidMoves(1)).toContainEqual(
+        expect.objectContaining({ type: 'move_stack', from })
+      );
+    }
+  });
+
+  it.each(['5,4', '3,3'])(
+    'refuses a forced origin at %s instead of offering only a pass',
+    async (key) => {
+      await expect(open({ mustMoveFromStackKey: key })).rejects.toThrow(/current player's stack/);
+    }
+  );
+
+  it('keeps chain continuations from an explicit origin or the previous landing', async () => {
+    const moveHistory = [
+      {
+        id: 'hop',
+        type: 'overtaking_capture',
+        player: 1,
+        to: from,
+        moveNumber: 1,
+        thinkTime: 0,
+        timestamp: '2025-01-01T00:00:00Z',
+      },
+    ];
+    for (const fields of [{ chainCapturePosition: from }, { moveHistory }]) {
+      const engine = await open({ currentPhase: 'chain_capture', ...fields });
+      expect(engine.getValidMoves(1)).toContainEqual(
+        expect.objectContaining({ type: 'continue_capture_segment', from })
+      );
+    }
+  });
+
+  it.each([empty, opponent])(
+    'refuses a broken chain origin at %j instead of offering only skip capture',
+    async (pos) => {
+      await expect(
+        open({ currentPhase: 'chain_capture', chainCapturePosition: pos })
+      ).rejects.toThrow(/current player's stack/);
+    }
+  );
+});
