@@ -1113,6 +1113,25 @@ describe('WebSocket Server - Error Paths', () => {
       expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
     });
 
+    it('persists a fresh replay seed per rematch, including zero', async () => {
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+      try {
+        const snapshot = { rngSeed: 17 };
+        const first = (await acceptFrom(snapshot)).mock.calls[0][0].data;
+        random.mockReturnValue(0.5);
+        const second = (await acceptFrom(snapshot)).mock.calls[0][0].data;
+
+        expect(first.rngSeed).toBe(0);
+        expect(second.rngSeed).toBe(Math.floor(0.5 * 0x7fffffff));
+        for (const game of [first, second]) {
+          expect(game.gameState).not.toHaveProperty('rngSeed');
+          expect(game.rngSeed).not.toBe(snapshot.rngSeed);
+        }
+      } finally {
+        random.mockRestore();
+      }
+    });
+
     it('creates an empty rematch with no invented options for legacy games', async () => {
       const create = await acceptFrom({});
       expect(create.mock.calls[0][0].data.gameState ?? {}).toStrictEqual({});

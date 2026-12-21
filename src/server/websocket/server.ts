@@ -43,6 +43,7 @@ import { getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService } from '../services/RematchService';
 import { readGameSnapshot } from '../services/replayMetadata';
 import { CreateGameSchema } from '../../shared/validation/schemas';
+import { generateGameSeed } from '../../shared/utils/rng';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { serializeBoardState } from '../../shared/engine/contracts/serialization';
 
@@ -951,6 +952,7 @@ export class WebSocketServer {
                     allowSpectators: originalGame.allowSpectators,
                     status: 'waiting',
                     gameState: rematchSetup(originalGame),
+                    rngSeed: generateGameSeed(),
                     player1Id: originalGame.player2Id, // Swap first two players
                     player2Id: originalGame.player1Id,
                     player3Id: originalGame.player3Id,
