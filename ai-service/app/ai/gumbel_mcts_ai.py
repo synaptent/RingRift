@@ -639,6 +639,10 @@ class GumbelMCTSAI(BaseAI):
 
     # Per-decision memo of single-state network evaluations (see _nn_eval_one).
     _LEAF_MEMO_MAX_ENTRIES: ClassVar[int] = 50_000
+    # Byte cap on stored keys + values + policies per decision; past it new
+    # entries are simply not stored (a miss, same result).
+    _LEAF_MEMO_MAX_BYTES: ClassVar[int] = 64 * 1024 * 1024
+    _leaf_memo_bytes: int = 0  # instance value, reset with the memo
     _MOVE_KEY_MEMO_MAX_ENTRIES: ClassVar[int] = 100_000
     _move_key_memo: dict | None = None  # instance value set per decision
 
@@ -661,8 +665,26 @@ class GumbelMCTSAI(BaseAI):
             memo[id(move)] = (move, key)
         return key
 
+    @staticmethod
+    def _leaf_entry_bytes(key: tuple, entry: tuple) -> int:
+        size = len(key[0]) + len(key[1]) + 8 * len(entry[0])
+        if entry[1] is not None:
+            size += entry[1].nbytes
+        return size
+
+    def _leaf_memo_store(self, memo: dict, key: tuple, entry: tuple) -> None:
+        """Insert unless the per-decision byte cap would be exceeded."""
+        old = memo.get(key)
+        delta = self._leaf_entry_bytes(key, entry)
+        if old is not None:
+            delta -= self._leaf_entry_bytes(key, old)
+        if self._leaf_memo_bytes + delta > self._LEAF_MEMO_MAX_BYTES:
+            return
+        memo[key] = entry
+        self._leaf_memo_bytes += delta
+
     def _nn_eval_one(
-        self, state: GameState, value_head: int | None
+        self, state: GameState, value_head: int | None, need_policy: bool = True
     ) -> tuple[list[float], np.ndarray]:
         """``neural_net.evaluate_batch([state], value_head=...)`` with a memo.
 
@@ -675,6 +697,13 @@ class GumbelMCTSAI(BaseAI):
         miss runs the same forward on the same bytes. Models that take extra
         heuristic inputs (derived from the state, not from these tensors) and
         calls outside a decision bypass the memo.
+
+        Leaf calls (``need_policy=False``) read only the value, so the memo
+        stores ``(values, None)`` for them: policies (large arrays) stay out of
+        the memo. A root-prior call (``need_policy=True``) treats an entry
+        without a policy as a miss and reruns the same network on the same
+        input, so results are unchanged; it alone stores its policy (a few
+        entries per decision at most).
         """
         nn = self.neural_net
         memo = self._leaf_memo
@@ -701,9 +730,9 @@ class GumbelMCTSAI(BaseAI):
         stats = self._leaf_memo_stats
         stats[0] += 1
         hit = memo.get(key)
-        if hit is not None:
+        if hit is not None and (hit[1] is not None or not need_policy):
             stats[1] += 1
-            return list(hit[0]), hit[1].copy()
+            return list(hit[0]), (None if hit[1] is None else hit[1].copy())
 
         tensor_input = torch.FloatTensor(np.array([stack])).to(nn.device)
         globals_input = torch.FloatTensor(np.array([globals_vec])).to(nn.device)
@@ -713,8 +742,14 @@ class GumbelMCTSAI(BaseAI):
             globals_input=globals_input,
             value_head=value_head,
         )
-        if len(memo) < self._LEAF_MEMO_MAX_ENTRIES and policy is not None:
-            memo[key] = (list(values), np.array(policy, copy=True))
+        if need_policy:
+            if policy is not None and (
+                key in memo or len(memo) < self._LEAF_MEMO_MAX_ENTRIES
+            ):
+                entry = (list(values), np.array(policy, copy=True))
+                self._leaf_memo_store(memo, key, entry)
+        elif len(memo) < self._LEAF_MEMO_MAX_ENTRIES:
+            self._leaf_memo_store(memo, key, (list(values), None))
         return values, policy
 
     def _evaluate_leaf_hybrid(
@@ -746,7 +781,7 @@ class GumbelMCTSAI(BaseAI):
         if self.neural_net is not None:
             try:
                 value_head = self._get_value_head(sim_state)
-                values, _ = self._nn_eval_one(sim_state, value_head)
+                values, _ = self._nn_eval_one(sim_state, value_head, need_policy=False)
                 nn_value = checked_values(values, 1)[0]
                 if value_head is None:
                     nn_value = root_value_from_mover_value(
@@ -836,10 +871,12 @@ class GumbelMCTSAI(BaseAI):
             if sims_this_move is None:
                 sims_this_move = self._get_adaptive_budget(game_state)
             self._leaf_memo = {}
+            self._leaf_memo_bytes = 0
             self._move_key_memo = {}
             best_move = self._gumbel_mcts_search(game_state, valid_moves)
         finally:
             self._leaf_memo = None
+            self._leaf_memo_bytes = 0
             self._move_key_memo = None
             self.simulation_budget = configured_budget
         if self._use_gpu_tree and self._last_search_stats is not None:
