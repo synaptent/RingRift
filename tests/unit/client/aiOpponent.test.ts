@@ -1,11 +1,115 @@
 /** @jest-environment jsdom */
-import { SandboxOpponents, checkOpponents } from '../../../src/client/utils/aiOpponent';
+import type { CreateGameRequest } from '../../../src/shared/types/game';
+import {
+  SandboxOpponents,
+  checkOpponents,
+  prepareAIRequest,
+} from '../../../src/client/utils/aiOpponent';
 
 describe('Opponent consent', () => {
   const originalFetch = global.fetch;
   afterEach(() => {
     global.fetch = originalFetch;
     jest.restoreAllMocks();
+  });
+
+  describe('availability deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const ready = (difficulty: number) => ({
+      tiers: [{ board_type: 'hex8', num_players: 3, difficulty, availability: 'available' }],
+    });
+
+    it.each(['fetch', 'body'])(
+      'asks once before switching seats when the %s stalls',
+      async (stage) => {
+        let finish!: (value: unknown) => void;
+        const pending = new Promise((resolve) => {
+          finish = resolve;
+        });
+        const request = jest
+          .fn()
+          .mockResolvedValueOnce({ ok: true, json: async () => ready(4) })
+          .mockImplementationOnce(() =>
+            stage === 'fetch'
+              ? pending
+              : new Promise((done) =>
+                  setTimeout(() => done({ ok: true, json: () => pending }), 15_000)
+                )
+          );
+        global.fetch = request;
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+        const settled = jest.fn();
+        void checkOpponents('hex8', 3, [4, 9]).then(settled);
+        await jest.advanceTimersByTimeAsync(19_999);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(settled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(request.mock.calls[0][1].signal.aborted).toBe(false);
+        expect(request.mock.calls[1][1].signal.aborted).toBe(true);
+        expect(confirm).toHaveBeenCalledWith(expect.stringContaining('— 9.'));
+        expect(settled).toHaveBeenCalledWith(null);
+        finish(stage === 'fetch' ? { ok: true, json: async () => ready(9) } : ready(9));
+        await jest.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it.each([true, false])(
+      'preserves calibration and consent on timeout (calibration %s)',
+      async (calibration) => {
+        global.fetch = jest.fn().mockReturnValue(new Promise(() => {}));
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+        const request: CreateGameRequest = {
+          boardType: 'hex8',
+          maxPlayers: 3,
+          isRated: false,
+          isPrivate: true,
+          isCalibrationGame: calibration,
+          timeControl: { type: 'rapid', initialTime: 600, increment: 15 },
+          aiOpponents: { count: 2, difficulty: [8, 8], mode: 'service' },
+        };
+        const done = jest.fn(),
+          failed = jest.fn();
+        void prepareAIRequest(request).then(done, failed);
+        await jest.advanceTimersByTimeAsync(20_000);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        if (calibration) {
+          expect(failed).toHaveBeenCalledWith(
+            expect.objectContaining({ message: expect.stringContaining('Calibration') })
+          );
+          expect(request.aiOpponents?.mode).toBe('service');
+          expect(confirm).not.toHaveBeenCalled();
+        } else {
+          expect(confirm).toHaveBeenCalledTimes(1);
+          expect(done).toHaveBeenCalledTimes(1);
+          expect(request.aiOpponents?.mode).toBe('local_heuristic');
+        }
+      }
+    );
+
+    it('releases every pending tier on cancellation without asking or waiting for the timer', async () => {
+      const controller = new AbortController();
+      const request = jest.fn().mockReturnValue(new Promise(() => {}));
+      global.fetch = request;
+      const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+      const done = jest.fn();
+      void checkOpponents('hex8', 3, [6, 7], false, controller.signal).then(done);
+      controller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(done).toHaveBeenCalledWith(null);
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const [, options] of request.mock.calls) expect(options.signal.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(confirm).not.toHaveBeenCalled();
+    });
   });
 
   test('does not treat conflicting health rows as an available selection', async () => {

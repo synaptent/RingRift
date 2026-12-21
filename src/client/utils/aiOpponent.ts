@@ -68,7 +68,15 @@ export async function checkOpponents(
       const timer = setTimeout(cancel, 20000);
       signal?.addEventListener('abort', cancel, { once: true });
       try {
-        const data = await readLevels(board, count, controller.signal, level);
+        // Some readers can stay pending after abort, including while
+        // decoding the response body. Release setup on either cancellation.
+        const aborted = new Promise<null>((resolve) => {
+          controller.signal.addEventListener('abort', () => resolve(null), { once: true });
+        });
+        const data = await Promise.race([
+          readLevels(board, count, controller.signal, level),
+          aborted,
+        ]);
         return (
           !controller.signal.aborted &&
           matchingTier(data, board, count, level)?.availability === 'available'
