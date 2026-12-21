@@ -104,6 +104,69 @@ describe('useSandboxClock', () => {
     act(() => jest.advanceTimersByTime(1000));
     expect(result.current.playerTimes[1]).toBe(initialTimeMs - 1000);
   });
+  describe('terminal clock', () => {
+    it('keeps zero on the first completed render and on later renders without flagging twice', () => {
+      const readings: number[] = [];
+      const { result, rerender } = renderHook(
+        ({ s }) => {
+          const clock = useSandboxClock(s);
+          useEffect(() => {
+            if (s.gameStatus === 'completed') readings.push(clock.playerTimes[1]);
+          });
+          return clock;
+        },
+        { initialProps: { s: state(1, 4) } }
+      );
+      const { initialTimeMs } = result.current.timeControl;
+      act(() => jest.advanceTimersByTime(initialTimeMs));
+      expect(result.current.flaggedPlayer).toBe(1);
+      const end = { ...state(1, 4), gameStatus: 'completed' };
+      rerender({ s: end });
+      expect(result.current.flaggedPlayer).toBeNull();
+      act(() => jest.advanceTimersByTime(2000));
+      rerender({ s: { ...end } });
+      expect(readings[0]).toBe(0);
+      expect(result.current.playerTimes[1]).toBe(0);
+      rerender({ s: state(1, 0) });
+      expect(result.current.playerTimes[1]).toBe(initialTimeMs);
+    });
+
+    it.each(['completed', 'finished', 'abandoned'])(
+      'freezes the actual mover without an increment on %s',
+      (gameStatus) => {
+        const { result, rerender } = renderHook(({ s }) => useSandboxClock(s), {
+          initialProps: { s: state(1, 0) },
+        });
+        const { initialTimeMs } = result.current.timeControl;
+        act(() => jest.advanceTimersByTime(3123));
+        const end = { ...state(2, 1), gameStatus };
+        rerender({ s: end });
+        expect(result.current.playerTimes).toEqual({ 1: initialTimeMs - 3123, 2: initialTimeMs });
+        act(() => jest.advanceTimersByTime(60_000));
+        rerender({ s: { ...end } });
+        expect(result.current.playerTimes).toEqual({ 1: initialTimeMs - 3123, 2: initialTimeMs });
+        rerender({ s: state(1, 1, 'next') });
+        expect(result.current.playerTimes[1]).toBe(initialTimeMs);
+      }
+    );
+
+    it('never charges a final AI turn', () => {
+      const aiTurn = state(2, 1);
+      aiTurn.players[1].type = 'ai';
+      const { result, rerender } = renderHook(({ s }) => useSandboxClock(s), {
+        initialProps: { s: aiTurn },
+      });
+      const { initialTimeMs } = result.current.timeControl;
+      act(() => jest.advanceTimersByTime(5000));
+      const end = { ...aiTurn, currentPlayer: 1, gameStatus: 'completed' };
+      rerender({ s: end });
+      expect(result.current.playerTimes[2]).toBe(initialTimeMs);
+      act(() => jest.advanceTimersByTime(5000));
+      rerender({ s: { ...end } });
+      expect(result.current.playerTimes[1]).toBe(initialTimeMs);
+    });
+  });
+
   it('reports the player to move once their clock reaches zero', () => {
     const { result, rerender } = renderHook(({ s }) => useSandboxClock(s), {
       initialProps: { s: state(1, 0) },

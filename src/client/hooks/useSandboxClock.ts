@@ -114,6 +114,11 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
     if (isNewGame) resetPlayerTimes();
   }, [gameState, gameId, historyLen, isNewGame, resetPlayerTimes]);
 
+  const terminal =
+    gameState?.gameStatus === 'completed' ||
+    gameState?.gameStatus === 'finished' ||
+    gameState?.gameStatus === 'abandoned';
+
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
     if (!clockEnabled || !gameState) {
@@ -129,10 +134,34 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
         initialTimes[p.playerNumber] = timeControl.initialTimeMs;
       });
       setPlayerTimes(initialTimes);
-      turnStartTimeRef.current = Date.now();
+      turnStartTimeRef.current = terminal ? null : Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
-  }, [clockEnabled, gameState, timeControl.initialTimeMs, playerTimes]);
+  }, [clockEnabled, gameState, timeControl.initialTimeMs, playerTimes, terminal]);
+
+  // Capture the final turn once, even if the engine already advanced the
+  // current player. Show this same value on the first terminal render.
+  const lastMover = prevCurrentPlayerRef.current;
+  const finalTime =
+    terminal &&
+    !isNewGame &&
+    clockEnabled &&
+    lastMover !== null &&
+    turnStartTimeRef.current !== null &&
+    gameState.players.some((p) => p.playerNumber === lastMover && p.type !== 'ai')
+      ? Math.max(
+          0,
+          (playerTimes[lastMover] ?? timeControl.initialTimeMs) -
+            (Date.now() - turnStartTimeRef.current)
+        )
+      : null;
+
+  useEffect(() => {
+    if (terminal) turnStartTimeRef.current = null;
+    if (finalTime !== null && lastMover !== null) {
+      setPlayerTimes((prev) => ({ ...prev, [lastMover]: finalTime }));
+    }
+  }, [terminal, lastMover, finalTime]);
 
   // Handle turn changes: apply increment to the player who just moved
   useEffect(() => {
@@ -190,6 +219,8 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
         ? timeControl.initialTimeMs
         : (playerTimes[player.playerNumber] ?? timeControl.initialTimeMs);
     }
+
+    if (lastMover !== null && finalTime !== null) displayPlayerTimes[lastMover] = finalTime;
 
     // For the current player during active game, compute elapsed time.
     // playerTimes holds each player's time at the start of their current
