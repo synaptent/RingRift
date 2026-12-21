@@ -38,6 +38,10 @@ def _make_ai(monkeypatch, flag, difficulty, think_time_s, scores_by_depth):
     """
     if flag:
         monkeypatch.setenv("RINGRIFT_MAXN_COMPLETED_DEPTH", "1")
+        # these tests script _maxn_search by depth: keep the 024 shape (max depth from
+        # difficulty, every root move searched at depth 2)
+        monkeypatch.setenv("RINGRIFT_MAXN_PLY_MAXD", "1")
+        monkeypatch.setenv("RINGRIFT_MAXN_PLY_R2", "0")
     else:
         monkeypatch.delenv("RINGRIFT_MAXN_COMPLETED_DEPTH", raising=False)
     monkeypatch.setenv("RINGRIFT_GPU_MAXN_DISABLE", "1")

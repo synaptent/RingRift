@@ -48,6 +48,13 @@ logger = logging.getLogger(__name__)
 # chains of forced moves can cycle and recursed until RecursionError.
 MAX_FORCED_EXTENSIONS = 8
 
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
 # Environment variable controls
 _GPU_MAXN_DISABLE = os.environ.get("RINGRIFT_GPU_MAXN_DISABLE", "").lower() in (
     "1", "true", "yes", "on"
@@ -141,6 +148,18 @@ class MaxNAI(HeuristicAI):
         self.completed_depth_only: bool = os.environ.get(
             "RINGRIFT_MAXN_COMPLETED_DEPTH", ""
         ).lower() in ("1", "true", "yes", "on")
+        # Ply-depth mode (only used when completed_depth_only is on): depth counts plies,
+        # interior nodes with >=2 plies left search only the top-k moves ranked by a
+        # one-ply static evaluation, root moves beyond depth 2 are limited to the top-R
+        # of the previous depth, and iterative deepening may go to ply_max_depth.
+        self.ply_interior_k: int = _env_int("RINGRIFT_MAXN_PLY_K", 3)
+        self.ply_root_r: int = _env_int("RINGRIFT_MAXN_PLY_R", 4)
+        self.ply_root_r2: int = _env_int("RINGRIFT_MAXN_PLY_R2", 30)  # depth-2 root cap, 0 = all
+        self.ply_max_depth: int = _env_int("RINGRIFT_MAXN_PLY_MAXD", 8)
+        self.ply_cache_on: bool = _env_int("RINGRIFT_MAXN_PLY_CACHE", 1) != 0
+        self._ply_cache: dict[Any, dict[int, float]] = {}
+        self.ply_cache_hits: int = 0
+        self.ply_static_evals: int = 0
         self._time_aborted: bool = False
         # Diagnostics of the last select_move (always recorded, behaviour-neutral);
         # `_root_trace` (list or None) additionally logs every root move result.
@@ -563,7 +582,13 @@ class MaxNAI(HeuristicAI):
         float('-inf')
 
         completed_only = self.completed_depth_only
+        if completed_only:
+            max_depth = max(max_depth, self.ply_max_depth)
+            self._ply_cache = {}
+            self.ply_cache_hits = 0
+            self.ply_static_evals = 0
         self._time_aborted = False
+        depth_log: list[dict[str, Any]] = []
         have_complete = False
         prev_scores: dict[int, float] | None = None  # root index -> score, last full depth
         deepest_complete = 0
@@ -581,7 +606,12 @@ class MaxNAI(HeuristicAI):
             root_order = list(range(len(valid_moves)))
             if completed_only and prev_scores is not None:
                 # Stable sort: best previous score first, ties keep original order.
-                root_order.sort(key=lambda i: -prev_scores[i])
+                root_order.sort(key=lambda i: -prev_scores.get(i, float('-inf')))
+                if depth >= 3:
+                    root_order = root_order[: max(1, self.ply_root_r)]
+                elif depth == 2 and self.ply_root_r2 > 0:
+                    root_order = root_order[: self.ply_root_r2]
+            n_candidates = len(root_order)
 
             depth_scores: dict[int, float] = {}
             searched = 0
@@ -613,11 +643,23 @@ class MaxNAI(HeuristicAI):
             if self._gpu_available:
                 self._flush_leaf_buffer()
 
-            depth_complete = searched == len(valid_moves) and not self._time_aborted
+            depth_complete = searched == n_candidates and not self._time_aborted
             if depth_complete:
                 deepest_complete = depth
                 have_complete = True
                 prev_scores = depth_scores
+            if completed_only:
+                # per-depth log (flag on only): lets a harness derive what a smaller
+                # budget would have completed from one long run.
+                bm_idx = valid_moves.index(current_best_move) if current_best_move is not None else None
+                rec = {
+                    'depth': depth, 'complete': depth_complete, 'searched': searched,
+                    'candidates': n_candidates, 'nodes': self.nodes_visited,
+                    't': round(time.time() - self.start_time, 4), 'best_idx': bm_idx,
+                }
+                if depth_complete and current_best_move is not None:
+                    rec.update(self._ply_pv_stats(mutable_state, current_best_move, depth))
+                depth_log.append(rec)
 
             if current_best_move:
                 if not completed_only or depth_complete or not have_complete:
@@ -630,6 +672,11 @@ class MaxNAI(HeuristicAI):
             'root_total': len(valid_moves),
             'nodes': self.nodes_visited,
         }
+        if completed_only:
+            self.last_search_stats.update(self._ply_pv_stats(mutable_state, best_move, deepest_complete))
+            self.last_search_stats['depth_log'] = depth_log
+            self.last_search_stats['cache_hits'] = self.ply_cache_hits
+            self.last_search_stats['static_evals'] = self.ply_static_evals
 
         # Final flush for any remaining leaves
         if self._gpu_available:
@@ -651,6 +698,9 @@ class MaxNAI(HeuristicAI):
         Returns:
             Dictionary mapping player_number -> score
         """
+        if self.completed_depth_only:
+            return self._maxn_search_ply(state, depth)
+
         self.nodes_visited += 1
 
         # Time check
@@ -735,6 +785,140 @@ class MaxNAI(HeuristicAI):
         })
 
         return best_scores
+
+    # ------------------------------------------------------------------
+    # Ply-depth search (RINGRIFT_MAXN_COMPLETED_DEPTH on): depth N = N plies.
+    # ------------------------------------------------------------------
+
+    def _ply_eval(self, state: MutableGameState) -> dict[int, float]:
+        """Leaf / ordering evaluation, cached by state hash within one decision."""
+        if not self.ply_cache_on:
+            return self._evaluate_all_players(state)
+        key = tt_key(state, state.zobrist_hash)
+        hit = self._ply_cache.get(key)
+        if hit is not None:
+            self.ply_cache_hits += 1
+            return hit
+        scores = self._evaluate_all_players(state)
+        self._ply_cache[key] = scores
+        return scores
+
+    def _ply_static_eval(self, state: MutableGameState) -> dict[int, float]:
+        """One-ply static evaluation used only to rank moves at interior nodes."""
+        self.ply_static_evals += 1
+        return self._ply_eval(state)
+
+    def _maxn_search_ply(self, state: MutableGameState, depth: int) -> dict[int, float]:
+        """Max-N where every move costs one ply of depth.
+
+        Forced single moves (NO_LINE_ACTION etc.) are still free (capped chain).
+        At nodes with >=2 plies left only the top ply_interior_k moves, ranked by a
+        one-ply static evaluation for the mover, are searched.
+        """
+        self.nodes_visited += 1
+
+        if self.nodes_visited % 500 == 0 and time.time() - self.start_time > self.time_limit:
+            self._time_aborted = True
+            return self._ply_eval(state)
+
+        if state.is_game_over() or depth == 0:
+            return self._ply_eval(state)
+
+        state_hash = tt_key(state, state.zobrist_hash)
+        entry = self.transposition_table.get(state_hash)
+        if entry is not None and entry.get('depth', 0) >= depth:
+            return entry['scores']
+
+        current_player = state.current_player
+        immutable = state.to_immutable()
+        valid_moves = self.rules_engine.get_valid_moves(immutable, current_player)
+        if not valid_moves:
+            return self._ply_eval(state)
+
+        if (
+            self.forced_move_extension
+            and len(valid_moves) == 1
+            and getattr(self, "_forced_ext_chain", 0) < MAX_FORCED_EXTENSIONS
+        ):
+            undo = state.make_move(valid_moves[0])
+            self._forced_ext_chain = getattr(self, "_forced_ext_chain", 0) + 1
+            try:
+                result = self._maxn_search_ply(state, depth)
+            finally:
+                self._forced_ext_chain -= 1
+            state.unmake_move(undo)
+            return result
+
+        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+            valid_moves = self._order_moves_for_branching(valid_moves, self.max_branching_factor)
+
+        k = self.ply_interior_k
+        if depth >= 2 and k > 0 and len(valid_moves) > k:
+            ranked = []
+            for i, mv in enumerate(valid_moves):
+                if time.time() - self.start_time > self.time_limit:
+                    self._time_aborted = True
+                    break
+                u = state.make_move(mv)
+                sc = self._ply_static_eval(state).get(current_player, 0.0)
+                state.unmake_move(u)
+                ranked.append((-sc, i))
+            if self._time_aborted:
+                return self._ply_eval(state)
+            ranked.sort()
+            valid_moves = [valid_moves[i] for _, i in ranked[:k]]
+
+        best_scores: dict[int, float] | None = None
+        best_my_score = float('-inf')
+        best_move = None
+        for move in valid_moves:
+            if time.time() - self.start_time > self.time_limit:
+                self._time_aborted = True
+                break
+            undo = state.make_move(move)
+            child_scores = self._maxn_search_ply(state, depth - 1)
+            state.unmake_move(undo)
+            my_score = child_scores.get(current_player, 0.0)
+            if my_score > best_my_score:
+                best_my_score = my_score
+                best_scores = child_scores
+                best_move = move
+
+        if best_scores is None:
+            return self._ply_eval(state)
+
+        if not self._time_aborted:
+            self.transposition_table.put(state_hash, {
+                'scores': best_scores, 'depth': depth, 'move': best_move,
+            })
+        return best_scores
+
+    def _ply_pv_stats(self, state: MutableGameState, root_move: Any, deepest: int) -> dict[str, Any]:
+        """Principal variation of the last completed depth, from stored TT moves."""
+        pv_players = []
+        undos = []
+        try:
+            undos.append(state.make_move(root_move))
+            pv_players.append(getattr(root_move, 'player', self.player_number))
+            for _ in range(max(deepest, 1) + MAX_FORCED_EXTENSIONS):
+                if state.is_game_over():
+                    break
+                entry = self.transposition_table.get(tt_key(state, state.zobrist_hash))
+                mv = entry.get('move') if entry else None
+                if mv is None:
+                    moves = self.rules_engine.get_valid_moves(state.to_immutable(), state.current_player)
+                    if len(moves) != 1:
+                        break
+                    mv = moves[0]
+                pv_players.append(getattr(mv, 'player', state.current_player))
+                undos.append(state.make_move(mv))
+        finally:
+            for u in reversed(undos):
+                state.unmake_move(u)
+        return {
+            'pv_len': len(pv_players),
+            'pv_has_opp': any(pl != self.player_number for pl in pv_players),
+        }
 
     def _order_moves_for_branching(self, moves: list, limit: int) -> list:
         """Order moves by heuristic priority and return top N for sampling.
