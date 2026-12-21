@@ -9,6 +9,31 @@ function signedMargin(value: number) {
   return (shown > 0 ? '+' : '') + shown.toFixed(1);
 }
 
+// Network snapshots can be incomplete. Use the same valid scores for the
+// summary, leader and chart, keeping empty samples in their original time slots.
+function readSnapshot(snapshot: PositionEvaluationPayload['data'], players: Player[]) {
+  const scores = snapshot?.perPlayer;
+  const perPlayer: PositionEvaluationPayload['data']['perPlayer'] = {};
+  let dropped = false;
+  if (scores && typeof scores === 'object' && !Array.isArray(scores)) {
+    for (const [key, score] of Object.entries(scores)) {
+      const seat = Number(key);
+      if (
+        Number.isSafeInteger(seat) &&
+        seat > 0 &&
+        String(seat) === key &&
+        (players.length === 0 || players.some((p) => p.playerNumber === seat)) &&
+        Number.isFinite(score?.totalEval)
+      ) {
+        perPlayer[seat] = score;
+      } else {
+        dropped = true;
+      }
+    }
+  }
+  return { ...snapshot, perPlayer, dropped };
+}
+
 export interface EvaluationPanelProps {
   evaluationHistory: PositionEvaluationPayload['data'][];
   players: Player[];
@@ -16,19 +41,33 @@ export interface EvaluationPanelProps {
 }
 
 export function EvaluationPanel({
-  evaluationHistory,
+  evaluationHistory: history,
   players,
   className = '',
 }: EvaluationPanelProps) {
   const { colorVisionMode } = useAccessibility();
-  const latest =
-    evaluationHistory && evaluationHistory.length > 0
-      ? evaluationHistory[evaluationHistory.length - 1]
-      : null;
+  const evaluationHistory = React.useMemo(
+    () => (history ?? []).map((sample) => readSnapshot(sample, players)),
+    [history, players]
+  );
+  const current = evaluationHistory[evaluationHistory.length - 1];
+  const latest = current && Object.keys(current.perPlayer).length ? current : null;
+  const partial =
+    latest && (latest.dropped || players.some((p) => !latest.perPlayer[p.playerNumber]));
+  const heading =
+    latest &&
+    [
+      Number.isSafeInteger(latest.moveNumber) && latest.moveNumber >= 0
+        ? `Move ${latest.moveNumber}`
+        : null,
+      typeof latest.engineProfile === 'string' ? latest.engineProfile.trim() : null,
+    ]
+      .filter(Boolean)
+      .join(' • ');
 
   // Build a simple per-player sparkline over the evaluation history.
   const sparkline = React.useMemo(() => {
-    if (!evaluationHistory || evaluationHistory.length === 0) {
+    if (evaluationHistory.length === 0) {
       return null;
     }
 
@@ -36,10 +75,7 @@ export function EvaluationPanel({
     const playerNumbers = new Set<number>();
     for (const snapshot of evaluationHistory) {
       for (const key of Object.keys(snapshot.perPlayer)) {
-        const pn = Number.parseInt(key, 10);
-        if (Number.isFinite(pn)) {
-          playerNumbers.add(pn);
-        }
+        playerNumbers.add(Number(key));
       }
     }
 
@@ -129,17 +165,17 @@ export function EvaluationPanel({
     >
       <div className="flex items-center justify-between mb-2">
         <h2 className="text-sm font-semibold text-slate-100">AI Evaluation</h2>
-        {latest ? (
-          <span className="text-[11px] text-slate-400">
-            Move {latest.moveNumber} • {latest.engineProfile}
-          </span>
-        ) : (
-          <span className="text-[11px] text-slate-500">No evaluation data</span>
-        )}
+        {heading && <span className="text-[11px] text-slate-400">{heading}</span>}
+        {!current && <span className="text-[11px] text-slate-500">No evaluation data</span>}
       </div>
 
       {latest ? (
         <>
+          {partial && (
+            <p className="text-[11px] text-slate-400">
+              Partial evaluation. Some scores are missing or invalid.
+            </p>
+          )}
           <div className="space-y-1 mb-2">
             {(() => {
               const playerByNumber = new Map<number, Player>();
@@ -148,8 +184,7 @@ export function EvaluationPanel({
               }
 
               const playerNumbers = Object.keys(latest.perPlayer)
-                .map((k) => Number.parseInt(k, 10))
-                .filter((n) => Number.isFinite(n))
+                .map(Number)
                 .sort((a, b) => a - b);
 
               // Label only an unambiguous leader at the precision we display.
@@ -160,7 +195,8 @@ export function EvaluationPanel({
                 )
                 .map((value) => Number(value.toFixed(1)))
                 .sort((a, b) => b - a);
-              const leader = ranked.length >= 2 && ranked[0] > ranked[1] ? ranked[0] : null;
+              const leader =
+                !partial && ranked.length >= 2 && ranked[0] > ranked[1] ? ranked[0] : null;
 
               return playerNumbers.map((playerNumber) => {
                 const ev = latest.perPlayer[playerNumber];
@@ -269,6 +305,8 @@ export function EvaluationPanel({
             </div>
           )}
         </>
+      ) : current ? (
+        <div className="text-[11px] text-slate-400">Evaluation unavailable for this move.</div>
       ) : (
         <div className="text-[11px] text-slate-500">
           No evaluation data has been received yet. When analysis is enabled, this panel will show

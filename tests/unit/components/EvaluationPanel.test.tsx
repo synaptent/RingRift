@@ -1,3 +1,5 @@
+import '@testing-library/jest-dom';
+import { createTestPlayer } from '../../utils/fixtures';
 import { render, screen } from '@testing-library/react';
 import { EvaluationPanel } from '../../../src/client/components/EvaluationPanel';
 import type { PositionEvaluationPayload } from '../../../src/shared/types/websocket';
@@ -14,6 +16,100 @@ describe('EvaluationPanel', () => {
       2: { totalEval: -3.2, territoryEval: -2.0, ringEval: -1.2 },
     },
   };
+
+  describe('incomplete evaluation data', () => {
+    function runtime(value: unknown) {
+      return value as PositionEvaluationPayload['data'];
+    }
+
+    it.each([null, undefined, {}, [], 'invalid'])(
+      'marks unusable current scores %j as unavailable',
+      (perPlayer) => {
+        const invalid = runtime({ ...baseSnapshot, perPlayer });
+        render(<EvaluationPanel evaluationHistory={[baseSnapshot, invalid]} players={[]} />);
+        const panel = screen.getByTestId('evaluation-panel');
+        expect(panel).toHaveTextContent(/evaluation unavailable/i);
+        expect(panel).not.toHaveTextContent(/highest estimate|above the player average|\+3\.2/i);
+      }
+    );
+
+    it('retains the current evaluation after a malformed historical sample', () => {
+      render(
+        <EvaluationPanel
+          evaluationHistory={[
+            runtime(null),
+            runtime({ ...baseSnapshot, perPlayer: null }),
+            baseSnapshot,
+          ]}
+          players={[]}
+        />
+      );
+      expect(screen.getByTestId('evaluation-panel')).toHaveTextContent('+3.2');
+      expect(screen.getByTestId('evaluation-sparkline')).toBeInTheDocument();
+    });
+
+    it('distinguishes a missing current snapshot from no requests yet', () => {
+      render(<EvaluationPanel evaluationHistory={[baseSnapshot, runtime(null)]} players={[]} />);
+      expect(screen.getByTestId('evaluation-panel')).toHaveTextContent(/evaluation unavailable/i);
+    });
+
+    it('does not draw or claim a result for invalid totals', () => {
+      const invalid = runtime({
+        ...baseSnapshot,
+        perPlayer: {
+          1: { totalEval: NaN },
+          2: { totalEval: '1.0' },
+          3: {},
+          4: { totalEval: Infinity },
+        },
+      });
+      render(<EvaluationPanel evaluationHistory={[invalid]} players={[]} />);
+      expect(screen.getByTestId('evaluation-panel')).toHaveTextContent(/evaluation unavailable/i);
+      expect(screen.queryByTestId('evaluation-sparkline')).toBeNull();
+    });
+
+    it('labels partial multiplayer scores instead of naming a leader', () => {
+      const players = [1, 2, 3].map((n) => createTestPlayer(n));
+      render(<EvaluationPanel evaluationHistory={[baseSnapshot]} players={players} />);
+      const panel = screen.getByTestId('evaluation-panel');
+      expect(panel).toHaveTextContent('+3.2');
+      expect(panel).toHaveTextContent(/partial evaluation/i);
+      expect(panel).not.toHaveTextContent(/highest estimate/i);
+    });
+
+    it('keeps a usable score without displaying damaged move or profile labels', () => {
+      const invalid = runtime({
+        ...baseSnapshot,
+        moveNumber: undefined,
+        engineProfile: { name: 'wrong' },
+      });
+      render(<EvaluationPanel evaluationHistory={[invalid]} players={[]} />);
+      const panel = screen.getByTestId('evaluation-panel');
+      expect(panel).toHaveTextContent('+3.2');
+      expect(panel).not.toHaveTextContent(/Move |undefined|\[object Object\]|•/);
+    });
+
+    it('does not give an unknown seat the lead when the roster is present', () => {
+      const players = [1, 2].map((n) => createTestPlayer(n));
+      const extra = {
+        ...baseSnapshot,
+        perPlayer: { ...baseSnapshot.perPlayer, 3: { totalEval: 99 } },
+      };
+      render(<EvaluationPanel evaluationHistory={[extra]} players={players} />);
+      const panel = screen.getByTestId('evaluation-panel');
+      expect(panel).not.toHaveTextContent(/P3|\+99|highest estimate/);
+      expect(panel).toHaveTextContent(/partial evaluation/i);
+    });
+
+    it('rejects malformed numeric keys rather than duplicating another seat', () => {
+      const invalid = runtime({
+        ...baseSnapshot,
+        perPlayer: { ...baseSnapshot.perPlayer, '1x': { totalEval: 4 } },
+      });
+      render(<EvaluationPanel evaluationHistory={[invalid]} players={[]} />);
+      expect(screen.getAllByText('+3.2', { exact: false })).toHaveLength(1);
+    });
+  });
 
   it('renders placeholder when history is empty', () => {
     render(<EvaluationPanel evaluationHistory={[]} players={[]} />);
