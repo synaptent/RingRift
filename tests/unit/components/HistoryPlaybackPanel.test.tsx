@@ -196,6 +196,112 @@ describe('HistoryPlaybackPanel', () => {
     });
   });
 
+  describe('playback callback lifetime', () => {
+    const tick = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+    function play() {
+      fireEvent.click(screen.getByLabelText('Play'));
+    }
+
+    it('advances on time using the latest callback without repeating a pending seek', () => {
+      const moved = jest.fn();
+      const panel = (version: number) => (
+        <HistoryPlaybackPanel
+          {...defaultProps}
+          currentMoveIndex={0}
+          onMoveIndexChange={(i) => moved(version, i)}
+        />
+      );
+      const { rerender } = render(panel(0));
+      play();
+      for (let version = 1; version <= 7; version++) {
+        tick(400);
+        rerender(panel(version));
+      }
+      tick(200);
+      expect(moved.mock.calls).toEqual([[2, 1]]);
+    });
+
+    it.each([1, 2])('finishes at %ix despite unrelated renders every 250ms', (speed) => {
+      const moved = jest.fn();
+      function Parent() {
+        const [step, setStep] = React.useState(0);
+        const [, renderTick] = React.useState(0);
+        React.useEffect(() => {
+          const timer = window.setInterval(() => renderTick((t) => t + 1), 250);
+          return () => window.clearInterval(timer);
+        }, []);
+        return (
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            currentMoveIndex={step}
+            onMoveIndexChange={(i) => {
+              moved(i);
+              setStep(i);
+            }}
+          />
+        );
+      }
+      render(<Parent />);
+      fireEvent.click(screen.getByText(speed + 'x'));
+      play();
+      for (let n = 1; n <= 40 / speed; n++) {
+        tick(250);
+        expect(moved).toHaveBeenCalledTimes(Math.floor((n * speed) / 4));
+      }
+      expect(moved.mock.calls.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(screen.getByText('Move 10 / 10')).toBeInTheDocument();
+      expect(screen.getByLabelText('Play')).toBeInTheDocument();
+      tick(3000);
+      expect(moved).toHaveBeenCalledTimes(10);
+    });
+
+    it('waits for a changed index before asking for another advance', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(3200);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={6} />);
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [7]]);
+    });
+
+    it.each(['visible', 'isViewingHistory', 'hasSnapshots'] as const)(
+      'cancels on %s loss',
+      (key) => {
+        const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+        play();
+        tick(900);
+        rerender(<HistoryPlaybackPanel {...defaultProps} {...{ [key]: false }} />);
+        tick(1100);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it('restarts at a changed speed and index, then stops on pause and unmount', () => {
+      const { rerender, unmount } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(900);
+      fireEvent.click(screen.getByText('2x'));
+      tick(300);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={1} />);
+      tick(499);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[2]]);
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={2} />);
+      fireEvent.click(screen.getByLabelText('Pause'));
+      tick(800);
+      play();
+      unmount();
+      tick(800);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('auto-play', () => {
     it('starts playback when play button is clicked', () => {
       render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={0} />);
