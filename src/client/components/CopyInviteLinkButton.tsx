@@ -1,23 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 
 export function CopyInviteLinkButton({ inviteCode }: { inviteCode: string }) {
   const url = window.location.origin + '/join/' + encodeURIComponent(inviteCode);
-  const [copied, setCopied] = useState('');
-  const [manual, setManual] = useState('');
+  return <InviteCopy key={url} url={url} />;
+}
+
+function InviteCopy({ url }: { url: string }) {
+  const latest = useRef(0);
+  const [feedback, setFeedback] = useState<{ copied: boolean } | null>(null);
+
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(''), 2000);
+    if (!feedback?.copied) return;
+    const timer = window.setTimeout(() => setFeedback(null), 2000);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [feedback]);
+
   async function copy() {
+    const attempt = ++latest.current;
     try {
       await navigator.clipboard.writeText(url);
-      setManual('');
-      setCopied(url);
+      if (attempt === latest.current) setFeedback({ copied: true });
     } catch {
-      setCopied('');
-      setManual(url);
+      if (attempt === latest.current) setFeedback({ copied: false });
     }
   }
   return (
@@ -29,9 +34,9 @@ export function CopyInviteLinkButton({ inviteCode }: { inviteCode: string }) {
         onClick={copy}
         title="Copy invite link to clipboard"
       >
-        {copied === url ? 'Copied!' : 'Copy Invite Link'}
+        {feedback?.copied ? 'Copied!' : 'Copy Invite Link'}
       </Button>
-      {manual === url && (
+      {feedback?.copied === false && (
         <label className="block text-sm text-slate-200">
           Select and copy this link
           <input
