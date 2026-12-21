@@ -23,6 +23,24 @@ describe('useSandboxClock', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
+  it('starts a retained untimed board without a first-frame timer or a later flag', () => {
+    const active = state(1, 4);
+    const enabled: boolean[] = [];
+    const { result } = renderHook(() => {
+      const clock = useSandboxClock(active, false);
+      enabled.push(clock.clockEnabled);
+      return clock;
+    });
+    expect(enabled[0]).toBe(false);
+    act(() => jest.advanceTimersByTime(result.current.timeControl.initialTimeMs + 1000));
+    expect(result.current.playerTimes).toEqual({});
+    expect(result.current.flaggedPlayer).toBeNull();
+
+    act(() => result.current.setClockEnabled(true));
+    act(() => jest.advanceTimersByTime(1000));
+    expect(result.current.playerTimes[1]).toBe(result.current.timeControl.initialTimeMs - 1000);
+  });
+
   it('counts down the mover, adds the increment once per turn, and resets on a new game', () => {
     const { result, rerender } = renderHook(({ s }) => useSandboxClock(s), {
       initialProps: { s: state(1, 0) },

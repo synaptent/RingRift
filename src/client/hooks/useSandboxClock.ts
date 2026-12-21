@@ -69,11 +69,15 @@ export interface UseSandboxClockReturn {
  * - Decrementing the active player's clock each second
  *
  * @param gameState - The current game state (or null if no game active)
+ * @param initiallyEnabled - Restore the retained game's setting before the first tick
  * @returns Clock state and control functions
  */
-export function useSandboxClock(gameState: GameState | null): UseSandboxClockReturn {
+export function useSandboxClock(
+  gameState: GameState | null,
+  initiallyEnabled = true
+): UseSandboxClockReturn {
   // Clock enabled toggle - enabled by default so sandbox games show a timer
-  const [clockEnabled, setClockEnabled] = useState(true);
+  const [clockEnabled, setClockEnabled] = useState(initiallyEnabled);
 
   // Time control settings
   const [timeControl, setTimeControl] = useState<SandboxTimeControl>(DEFAULT_SANDBOX_TIME_CONTROL);

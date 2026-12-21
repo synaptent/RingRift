@@ -130,6 +130,7 @@ let resetAfterReload = false;
 // SandboxProvider retains the engine across route changes. A rematch or a
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
 const recordedCompletions = new WeakSet<ClientSandboxEngine>();
+const untimedGames = new WeakSet<ClientSandboxEngine>();
 
 function loadSandboxSessionRecord(): SandboxSessionRecord {
   if (typeof window === 'undefined') {
@@ -320,7 +321,15 @@ export const SandboxGameHost: React.FC = () => {
     playerTimes: sandboxPlayerTimes,
     resetPlayerTimes: resetSandboxPlayerTimes,
     flaggedPlayer: sandboxFlaggedPlayer,
-  } = useSandboxClock(sandboxGameState);
+  } = useSandboxClock(sandboxGameState, !sandboxEngine || !untimedGames.has(sandboxEngine));
+
+  // A route change unmounts the clock, but the same board can resume.
+  // Restore the choice on mount before the clock can charge the human.
+  useEffect(() => {
+    if (!sandboxEngine) return;
+    if (sandboxClockEnabled) untimedGames.delete(sandboxEngine);
+    else untimedGames.add(sandboxEngine);
+  }, [sandboxEngine, sandboxClockEnabled]);
 
   // Selection + valid target highlighting (extracted to useSandboxBoardSelection hook)
   const [boardSelection, boardSelectionActions] = useSandboxBoardSelection();

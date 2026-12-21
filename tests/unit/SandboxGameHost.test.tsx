@@ -201,6 +201,47 @@ describe('SandboxGameHost', () => {
       return { sound, announce, turnSeat, isYourTurn, unmount, remount: () => render(host()) };
     }
 
+    it.each([false, true])('keeps the chosen clock on a retained engine (enabled %s)', (timed) => {
+      jest.useFakeTimers();
+      try {
+        const host = () => (
+          <MemoryRouter initialEntries={['/sandbox']}>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        const first = render(host());
+        const toggle = screen.getByRole('checkbox', { name: 'Use game clock' });
+        expect(toggle).toBeChecked();
+        if (!timed) fireEvent.click(toggle);
+        const active = createTestGameState({
+          currentPlayer: 1,
+          players: [createTestPlayer(1, { type: 'human' }), createTestPlayer(2, { type: 'ai' })],
+        });
+        const forfeitOnTime = jest.fn(() => false);
+        sandboxValue.sandboxEngine = {
+          getGameState: () => active,
+          getGameEndExplanation: () => null,
+          getVictoryResult: () => null,
+          getValidMoves: () => [],
+          getLpsTrackingState: () => undefined,
+          forfeitOnTime,
+        };
+        sandboxValue.isConfigured = true;
+        first.rerender(host());
+        const clock = () => screen.queryByTestId('hud-time-control-summary');
+        expect(Boolean(clock())).toBe(timed);
+        first.unmount();
+        const returned = render(host());
+        jest.setSystemTime(Date.now() + 16 * 60 * 1000);
+        act(() => jest.advanceTimersByTime(1000));
+        expect(forfeitOnTime.mock.calls).toEqual(timed ? [[1]] : []);
+        expect(Boolean(clock())).toBe(timed);
+        returned.unmount();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     describe('sandbox session record', () => {
       const key = 'ringrift_sandbox_session_record';
       const record = () => JSON.parse(sessionStorage.getItem(key) ?? 'null');
