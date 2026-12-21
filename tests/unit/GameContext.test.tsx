@@ -1257,6 +1257,63 @@ describe('GameContext', () => {
       expect(result.current.choiceDeadline).toBeNull();
     });
 
+    describe('choice on connection loss', () => {
+      it.each(['transport', 'reconnecting', 'disconnected', 'manual retry'] as const)(
+        'blocks the stale click after %s and takes a reissued choice once',
+        async (event) => {
+          const { result, reply } = await openPrompt();
+          const previous = result.current.gameState;
+          if (event === 'manual retry') {
+            await act(async () => result.current.connectToGame('a'));
+            act(() => reply(offer, selected));
+          } else {
+            act(() => {
+              if (event === 'transport') capturedHandlers?.onDisconnect('transport close');
+              else capturedHandlers?.onConnectionStatusChange?.(event);
+              reply(offer, selected);
+            });
+          }
+          expect(mockRespondToChoice).not.toHaveBeenCalled();
+          expect(result.current.gameState).toBe(previous);
+          expect(result.current.pendingChoice).toBeNull();
+          expect(result.current.choiceDeadline).toBeNull();
+          const reissued = { ...offer, timeoutMs: 1500 };
+          act(() => {
+            capturedHandlers?.onConnectionStatusChange?.('connected');
+            reply(offer, selected);
+            board('a');
+            capturedHandlers?.onChoiceRequired(reissued);
+            reply(offer, selected);
+          });
+          expect(mockRespondToChoice).not.toHaveBeenCalled();
+          expect(result.current.pendingChoice).toBe(reissued);
+          expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+          act(() => {
+            result.current.respondToChoice(reissued, selected);
+            result.current.respondToChoice(reissued, selected);
+          });
+          expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+          expect(mockRespondToChoice).toHaveBeenCalledWith(reissued, selected);
+        }
+      );
+
+      it('closes the old prompt and warning even without a click', async () => {
+        const { result } = await openPrompt();
+        act(() =>
+          capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+            type: 'decision_phase_timeout_warning',
+            timestamp: '2026-01-01T00:00:00Z',
+            data: { gameId: 'a', playerNumber: 1, phase: 'line_processing', remainingMs: 1000 },
+          })
+        );
+        expect(result.current.decisionPhaseTimeoutWarning).not.toBeNull();
+        act(() => capturedHandlers?.onDisconnect('transport close'));
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+        expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      });
+    });
+
     it('submits once for rapid duplicate selections before React renders', async () => {
       const { result, reply } = await openPrompt();
       act(() => {

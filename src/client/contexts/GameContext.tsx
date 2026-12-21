@@ -207,15 +207,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const activeBoard = useRef<GameState | null>(null);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
   const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
-  // Leave the board visible on reconnect, but cancel automatic passes and
-  // manual actions until the server sends the next authoritative snapshot.
-  const retireLiveBoard = useCallback(() => {
-    activeBoard.current = null;
-    setValidMoves(null);
-    // Presence is event-only. A return can be missed while offline, so
-    // discard old notices before the new connection delivers fresh ones.
-    setDisconnectedOpponents([]);
-  }, []);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
@@ -255,6 +246,19 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
     useState<DecisionPhaseTimeoutWarningPayload | null>(null);
+  // Leave the board visible on reconnect, but cancel automatic passes and
+  // manual actions until the server sends the next authoritative snapshot.
+  const retireLiveBoard = useCallback(() => {
+    activeBoard.current = null;
+    setValidMoves(null);
+    // Presence is event-only. A return can be missed while offline, so
+    // discard old notices before the new connection delivers fresh ones.
+    setDisconnectedOpponents([]);
+    // Do not let an old click queue a response during reconnection.
+    // The server reissues any surviving choice after its fresh snapshot.
+    updateChoice(null);
+    setDecisionPhaseTimeoutWarning(null);
+  }, [updateChoice]);
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
     null
   );
@@ -345,10 +349,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         }
         setIsConnecting(false);
         setError(null);
-        updateChoice(null);
         updateFallback(null);
         setDecisionAutoResolved(null);
-        setDecisionPhaseTimeoutWarning(null);
       },
       onChoiceRequired: (choice: PlayerChoice) => {
         if (!isCurrentGame(choice?.gameId)) return;
@@ -570,7 +572,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setGameState(null);
     setIsConnecting(false);
     setError(null);
-    updateChoice(null);
     setVictoryState(null);
     receivedChat.current.clear();
     legacyMirror.current = null;
@@ -579,14 +580,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
     updateFallback(null);
-    setDecisionPhaseTimeoutWarning(null);
     activeRematch.current = null;
     retiredRematches.current.clear();
     setPendingRematchRequest(null);
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluationHistory([]);
-  }, [updateChoice, updateFallback, retireLiveBoard]);
+  }, [updateFallback, retireLiveBoard]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
