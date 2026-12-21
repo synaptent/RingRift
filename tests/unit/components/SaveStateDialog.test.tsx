@@ -6,6 +6,16 @@ import { SaveStateDialog } from '../../../src/client/components/SaveStateDialog'
 import type { GameState } from '../../../src/shared/types/game';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
 
+import { createTestGameState } from '../../utils/fixtures';
+import {
+  deleteCustomScenario,
+  loadCustomScenarios,
+} from '../../../src/client/sandbox/scenarioLoader';
+import {
+  CUSTOM_SCENARIOS_STORAGE_KEY,
+  MAX_CUSTOM_SCENARIOS,
+} from '../../../src/client/sandbox/scenarioTypes';
+
 // Mock statePersistence module
 jest.mock('../../../src/client/sandbox/statePersistence', () => ({
   saveCurrentGameState: jest.fn(),
@@ -47,6 +57,50 @@ describe('SaveStateDialog', () => {
       tags: [],
       gameState: mockGameState,
     });
+  });
+
+  it('keeps a full-list save editable until the player frees a slot', () => {
+    const real = jest.requireActual<typeof statePersistence>(
+      '../../../src/client/sandbox/statePersistence'
+    );
+    const game = createTestGameState({ currentPlayer: 1, rngSeed: 123 });
+    const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+    localStorage.removeItem(key);
+    try {
+      for (let i = 0; i < MAX_CUSTOM_SCENARIOS; i++) {
+        real.saveCurrentGameState(game, { name: `Saved ${i}` });
+      }
+      const before = localStorage.getItem(key);
+      const original = loadCustomScenarios();
+      mockSaveCurrentGameState.mockImplementation(real.saveCurrentGameState);
+      render(
+        <SaveStateDialog isOpen onClose={mockOnClose} onSaved={mockOnSaved} gameState={game} />
+      );
+      const name = screen.getByLabelText(/Name/);
+      const description = screen.getByLabelText(/Description/);
+      fireEvent.change(name, { target: { value: 'Endgame' } });
+      fireEvent.change(description, { target: { value: 'Try another reply' } });
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(/20.*Nothing was removed.*My Scenarios/i);
+      expect(localStorage.getItem(key)).toBe(before);
+      expect(name).toHaveValue('Endgame');
+      expect(description).toHaveValue('Try another reply');
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(mockOnSaved).not.toHaveBeenCalled();
+      expect(mockExportScenarioToFile).not.toHaveBeenCalled();
+
+      expect(deleteCustomScenario(original[0].id)).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      const [added, ...retained] = loadCustomScenarios();
+      expect(added).toMatchObject({ name: 'Endgame', description: 'Try another reply' });
+      expect(retained).toEqual(original.slice(1));
+    } finally {
+      localStorage.removeItem(key);
+    }
   });
 
   describe('visibility', () => {

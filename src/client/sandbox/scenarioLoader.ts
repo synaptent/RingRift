@@ -256,6 +256,8 @@ function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[
   }
 }
 
+class ScenarioLimitError extends Error {}
+
 // A picker action names exactly one position. Count even unreadable cards
 // before dropping the old row so a shared ID cannot destroy both saves.
 function readWithoutScenario(id: string, operation: 'save' | 'delete'): unknown[] {
@@ -264,31 +266,34 @@ function readWithoutScenario(id: string, operation: 'save' | 'delete'): unknown[
   if (existing.length - retained.length > 1) {
     throw new Error('More than one saved position has this scenario ID.');
   }
+  // Only a new visible position needs a free slot. A replacement must
+  // preserve the rest of the list, even for older saves above today's cap.
+  if (
+    operation === 'save' &&
+    !existing.some((row) => hasScenarioCard(row) && row.id === id) &&
+    retained.filter(hasScenarioCard).length >= MAX_CUSTOM_SCENARIOS
+  ) {
+    throw new ScenarioLimitError(
+      `The limit is ${MAX_CUSTOM_SCENARIOS} saved positions. Nothing was removed. ` +
+        'In Debug mode, open Load Scenario → My Scenarios. Export any position you want to keep, then delete one and try again.'
+    );
+  }
   return retained;
 }
 
 /**
  * Save a custom scenario to localStorage.
  * Replaces a unique matching ID. Ambiguous updates leave storage untouched.
- * Limits total stored scenarios to MAX_CUSTOM_SCENARIOS.
+ * Refuses new positions at the limit without evicting older saves.
  *
  * @param scenario - The scenario to save
  */
 export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
-    const existing = readWithoutScenario(scenario.id, 'save');
-
-    // Count only visible cards toward the limit, keeping unrecognized rows
-    // in their original order so they cannot displace a usable position.
-    let visible = 1;
-    const retained = existing.filter((row) => {
-      if (!hasScenarioCard(row)) return true;
-      visible += 1;
-      return visible <= MAX_CUSTOM_SCENARIOS;
-    });
-
+    const retained = readWithoutScenario(scenario.id, 'save');
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([scenario, ...retained]));
   } catch (err) {
+    if (err instanceof ScenarioLimitError) throw err;
     console.error('Failed to save custom scenario to localStorage', err);
     throw new Error('Failed to save scenario. Check browser storage access and available space.');
   }

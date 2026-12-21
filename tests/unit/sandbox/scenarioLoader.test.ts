@@ -323,19 +323,22 @@ describe('scenarioLoader', () => {
           expect(localStorageMock.getItem(key)).toBe(JSON.stringify([other, ...broken]));
         });
 
-        it('limits visible positions without evicting unreadable rows', () => {
+        it('counts only visible positions and keeps every unreadable row in order', () => {
           const key = CUSTOM_SCENARIOS_STORAGE_KEY;
-          const saved = Array.from({ length: MAX_CUSTOM_SCENARIOS }, (_, i) =>
+          const saved = Array.from({ length: MAX_CUSTOM_SCENARIOS - 1 }, (_, i) =>
             createMockScenario(String(i))
           );
           const hidden = { state: { board: {} } };
-          localStorageMock.setItem(key, JSON.stringify([hidden, ...saved]));
+          localStorageMock.setItem(key, JSON.stringify([hidden, ...saved, null]));
           const first = createMockScenario('new');
           saveCustomScenario(first);
-          expect(loadCustomScenarios()).toEqual([first, ...saved.slice(0, -1)]);
-          expect(localStorageMock.getItem(key)).toBe(
-            JSON.stringify([first, hidden, ...saved.slice(0, -1)])
+          expect(loadCustomScenarios()).toEqual([first, ...saved]);
+          const full = JSON.stringify([first, hidden, ...saved, null]);
+          expect(localStorageMock.getItem(key)).toBe(full);
+          expect(() => saveCustomScenario(createMockScenario('overflow'))).toThrow(
+            /Nothing was removed/
           );
+          expect(localStorageMock.getItem(key)).toBe(full);
         });
       });
 
@@ -424,21 +427,32 @@ describe('scenarioLoader', () => {
       expect(saved[0].name).toBe('Updated Name');
     });
 
-    it('should limit to MAX_CUSTOM_SCENARIOS', () => {
-      // Create max scenarios
-      const existing = Array.from({ length: MAX_CUSTOM_SCENARIOS }, (_, i) =>
-        createMockScenario(`existing-${i}`)
-      );
-      localStorageMock.getItem.mockReturnValueOnce(JSON.stringify(existing));
+    it.each([MAX_CUSTOM_SCENARIOS, MAX_CUSTOM_SCENARIOS + 2])(
+      'refuses a new position without a write when %i visible positions are saved',
+      (count) => {
+        const existing = Array.from({ length: count }, (_, i) => createMockScenario(String(i)));
+        const original = JSON.stringify(existing, null, 2);
+        localStorageMock.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, original);
+        localStorageMock.setItem.mockClear();
+        expect(() => saveCustomScenario(createMockScenario('new-one'))).toThrow(/20/);
+        expect(localStorageMock.setItem).not.toHaveBeenCalled();
+        expect(localStorageMock.getItem(CUSTOM_SCENARIOS_STORAGE_KEY)).toBe(original);
+      }
+    );
 
-      const newScenario = createMockScenario('new-one');
-      saveCustomScenario(newScenario);
-
-      const savedArg = localStorageMock.setItem.mock.calls[0][1];
-      const saved = JSON.parse(savedArg);
-      expect(saved).toHaveLength(MAX_CUSTOM_SCENARIOS);
-      expect(saved[0].id).toBe('new-one');
-    });
+    it.each([MAX_CUSTOM_SCENARIOS, MAX_CUSTOM_SCENARIOS + 2])(
+      'updates one of %i positions without pruning the remainder',
+      (count) => {
+        const [first, second, ...rest] = Array.from({ length: count }, (_, i) =>
+          createMockScenario(String(i))
+        );
+        const updated = { ...second, name: 'Revised' };
+        const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+        localStorageMock.setItem(key, JSON.stringify([first, null, second, ...rest]));
+        saveCustomScenario(updated);
+        expect(localStorageMock.getItem(key)).toBe(JSON.stringify([updated, first, null, ...rest]));
+      }
+    );
 
     it('should throw on localStorage error', () => {
       localStorageMock.setItem.mockImplementationOnce(() => {
