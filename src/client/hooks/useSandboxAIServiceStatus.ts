@@ -126,8 +126,10 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     }
   }, [isServiceConfigured, status]);
 
-  // Track the last seen diagnostic timestamps to detect changes
-  const lastDiagnosticTimestampRef = useRef<Record<number, number>>({});
+  // A health request must not overwrite a newer move or a different game.
+  const statusVersion = useRef(0);
+  const gameStartedAt = useRef(0);
+  const lastDiagnostics = useRef<ReturnType<typeof getSandboxAiDiagnostics>>({});
 
   // Poll sandbox AI diagnostics to detect service failures
   // This picks up on failures reported by sandboxAI.ts
@@ -141,11 +143,16 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
 
       for (const [playerNumStr, entry] of Object.entries(diagnostics)) {
         const playerNum = parseInt(playerNumStr, 10);
-        const lastTimestamp = lastDiagnosticTimestampRef.current[playerNum] || 0;
+        const previous = lastDiagnostics.current[playerNum];
 
-        // Only process new entries
-        if (entry.timestamp > lastTimestamp) {
-          lastDiagnosticTimestampRef.current[playerNum] = entry.timestamp;
+        // New entries may share a millisecond, including across game resets.
+        if (
+          entry !== previous &&
+          entry.timestamp >= gameStartedAt.current &&
+          (!previous || entry.timestamp >= previous.timestamp)
+        ) {
+          lastDiagnostics.current[playerNum] = entry;
+          statusVersion.current += 1;
 
           // Update status based on decision source
           const downgrade = describeSandboxAiFallback(entry);
@@ -190,6 +197,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
   }, [isServiceConfigured, status, message]);
 
   const recordSuccess = useCallback(() => {
+    statusVersion.current += 1;
     setStatus('connected');
     setFailureCount(0);
     setLastSuccessAt(Date.now());
@@ -202,6 +210,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
 
   const recordFailure = useCallback(
     (reason?: string) => {
+      statusVersion.current += 1;
       const newCount = failureCount + 1;
       setFailureCount(newCount);
       setLastFailureAt(Date.now());
@@ -221,6 +230,8 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
       return false;
     }
 
+    const version = ++statusVersion.current;
+    let healthy = false;
     try {
       // Quick health check to the AI service
       const response = await fetch(apiPath('/games/sandbox/ai/health'), {
@@ -228,16 +239,15 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
         signal: AbortSignal.timeout(5000),
       });
 
-      if (response.ok) {
-        recordSuccess();
-        return true;
-      }
+      healthy = response.ok;
     } catch {
-      // Ignore - will return false
+      // A failed request is relevant only if this check is still current.
     }
 
-    recordFailure('Health check failed');
-    return false;
+    if (version !== statusVersion.current) return false;
+    if (healthy) recordSuccess();
+    else recordFailure('Health check failed');
+    return healthy;
   }, [isServiceConfigured, recordSuccess, recordFailure]);
 
   const dismissMessage = useCallback(() => {
@@ -245,6 +255,13 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
   }, []);
 
   const resetForNewGame = useCallback(() => {
+    statusVersion.current += 1;
+    gameStartedAt.current = Date.now();
+    // The diagnostics store survives engine replacement. Mark its current
+    // entries seen without removing them from other consumers.
+    lastDiagnostics.current = { ...getSandboxAiDiagnostics() };
+    setLastSuccessAt(null);
+    setLastFailureAt(null);
     setStatus(isServiceConfigured ? 'unknown' : 'unavailable');
     setMessage(null);
     setFailureCount(0);
