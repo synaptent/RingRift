@@ -169,6 +169,74 @@ describe('SelfPlayBrowser request ownership', () => {
     }
   );
 
+  describe('recording integrity', () => {
+    it.each([
+      ['missing state', { initialState: null }, /starting position/i],
+      ['text state', { initialState: 'invalid' }, /starting position/i],
+      ['array state', { initialState: [] }, /starting position/i],
+      ['different game', { gameId: 'second' }, /selected game/i],
+      ['different board', { boardType: 'hex8' }, /selected game/i],
+      ['different seats', { numPlayers: 3 }, /selected game/i],
+    ] as const)(
+      'keeps the browser open on %s and lets the player retry',
+      async (_, fields, message) => {
+        const { latest, select, close } = await withList();
+        await latest().reply(games);
+        choose(0);
+        const requested = latest();
+        await requested.reply({ success: true, game: { ...game('first'), ...fields } });
+        expect(select).not.toHaveBeenCalled();
+        expect(close).not.toHaveBeenCalled();
+        expect(screen.getByText(message)).toBeInTheDocument();
+        expect(screen.getAllByRole('button', { name: 'Load' })[0]).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(latest().url).toBe(requested.url);
+        await latest().reply({ success: true, game: game('first') });
+        expect(select).toHaveBeenCalledTimes(1);
+        expect(close).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('preserves the mid-game position and its recorded suffix without duplicating prior actions', async () => {
+      const { latest, select, close } = await withList();
+      const summary = { ...game('first'), totalMoves: 1 };
+      const before = {
+        boardType: 'square8',
+        currentPlayer: 2,
+        moveHistory: [{ moveNumber: 17 }],
+        history: [{ player: 1 }],
+      };
+      const move = {
+        moveNumber: 1,
+        player: 2,
+        type: 'place_ring',
+        to: { x: 2, y: 4 },
+        timestamp: summary.createdAt,
+      };
+      await latest().reply({ success: true, games: [summary] });
+      choose(0);
+      await latest().reply({
+        success: true,
+        game: {
+          ...summary,
+          initialState: before,
+          moves: [{ moveNumber: 1, player: 2, phase: 'ring_placement', moveType: move.type, move }],
+        },
+      });
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(select.mock.calls[0][0]).toMatchObject({
+        state: { ...before, moveHistory: [], history: [] },
+        selfPlayMeta: {
+          gameId: 'first',
+          moves: [{ ...move, timestamp: new Date(move.timestamp) }],
+        },
+      });
+      expect(before.moveHistory).toHaveLength(1);
+      expect(before.history).toHaveLength(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('board filter', () => {
     it('offers every supported board and never the ambiguous hex value', async () => {
       await withList();

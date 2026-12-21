@@ -327,6 +327,20 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         }
 
         const detail: SelfPlayGameDetail = data.game;
+        if (
+          !detail ||
+          detail.gameId !== game.gameId ||
+          detail.boardType !== game.boardType ||
+          detail.numPlayers !== game.numPlayers
+        ) {
+          setError({ message: 'The recording does not match the selected game.', retry: game });
+          return;
+        }
+        const rawState = detail.initialState;
+        if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
+          setError({ message: 'This recording has no readable starting position.', retry: game });
+          return;
+        }
 
         // Sanitize the initial state for sandbox consumption. Some self-play
         // databases (especially CMA-ES iterative runs) record initial_state_json
@@ -345,13 +359,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           history?: unknown[];
           [key: string]: unknown;
         }
-        const rawState = detail.initialState as RawStateData | null | undefined;
-        const sanitizedState: RawStateData | null =
-          rawState && typeof rawState === 'object' ? { ...rawState } : null;
-        if (sanitizedState && Array.isArray(sanitizedState.moveHistory)) {
+        const sanitizedState: RawStateData = { ...rawState };
+        if (Array.isArray(sanitizedState.moveHistory)) {
           sanitizedState.moveHistory = [];
         }
-        if (sanitizedState && Array.isArray(sanitizedState.history)) {
+        if (Array.isArray(sanitizedState.history)) {
           sanitizedState.history = [];
         }
 
@@ -370,7 +382,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           playerCount: detail.numPlayers,
           createdAt: detail.createdAt,
           source: 'custom',
-          state: (sanitizedState ?? rawState) as unknown as LoadableScenario['state'],
+          state: sanitizedState as unknown as LoadableScenario['state'],
           selfPlayMeta: {
             dbPath: selectedDb,
             gameId: detail.gameId,
