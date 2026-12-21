@@ -2,7 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { authApi, gameApi, userApi, type GameSummary } from '../services/api';
+import {
+  authApi,
+  gameApi,
+  userApi,
+  type GameSummary,
+  type UserGamesResponse,
+} from '../services/api';
 import { User } from '../../shared/types/user';
 import type { GameResult } from '../../shared/types/game';
 import { ProfileSkeleton } from '../components/Skeleton';
@@ -31,6 +37,13 @@ interface BoardStats {
   label: string;
   played: number;
   won: number;
+  drawn: number;
+}
+
+function resultForPlayer(game: GameSummary, userId: string) {
+  if (game.winnerId === userId) return 'Victory';
+  if (game.status === 'completed' && !game.winnerId && game.winnerSeat == null) return 'Draw';
+  return 'Defeat';
 }
 
 const BOARD_LABELS: Record<string, string> = {
@@ -51,7 +64,12 @@ function AccountProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<User | null>(null);
 
   const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>(null);
-  const [allGames, setAllGames] = useState<GameSummary[]>([]);
+  const [gamePage, setGamePage] = useState<UserGamesResponse | null>(null);
+  const allGames = gamePage?.games ?? [];
+  const pagination = gamePage?.pagination;
+  const hasKnownTotal =
+    pagination && Number.isSafeInteger(pagination.total) && pagination.total > allGames.length;
+  const gamesLoadFailed = gamePage === null;
   const recentGames = allGames.slice(0, 5);
   const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
   const [boardStats, setBoardStats] = useState<BoardStats[]>([]);
@@ -59,20 +77,15 @@ function AccountProfile({ userId }: { userId: string }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
-  const [gamesLoadFailed, setGamesLoadFailed] = useState(false);
 
   useEffect(() => {
     let current = true;
     async function fetchProfileData() {
       try {
-        let gamesFailed = false;
         const [userData, statsData, userGamesData] = await Promise.all([
           authApi.getProfile(),
           userApi.getStats().catch(() => null),
-          gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => {
-            gamesFailed = true;
-            return { games: [] };
-          }),
+          gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => null),
         ]);
         if (!current) return;
         if (userData.id !== userId) {
@@ -80,7 +93,6 @@ function AccountProfile({ userId }: { userId: string }) {
           return;
         }
         setProfile(userData);
-        setGamesLoadFailed(gamesFailed);
 
         // Reserve [] for an explicitly empty history. A partial chart can misstate the trend.
         const history = statsData?.stats?.ratingHistory;
@@ -95,16 +107,19 @@ function AccountProfile({ userId }: { userId: string }) {
           );
         setRatingHistory(usableHistory ? history : null);
 
-        const completedGames = userGamesData.games ?? [];
-        setAllGames(completedGames);
+        const page = Array.isArray(userGamesData?.games) ? userGamesData : null;
+        const completedGames = page?.games ?? [];
+        setGamePage(page);
 
         // Compute per-board stats
-        const statsMap = new Map<string, { played: number; won: number }>();
+        const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
         for (const g of completedGames) {
           const bt = g.boardType;
-          const entry = statsMap.get(bt) || { played: 0, won: 0 };
+          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
+          const result = resultForPlayer(g, userData.id);
           entry.played++;
-          if (g.winnerId === userData.id) entry.won++;
+          if (result === 'Victory') entry.won++;
+          if (result === 'Draw') entry.drawn++;
           statsMap.set(bt, entry);
         }
         const computed: BoardStats[] = [];
@@ -279,6 +294,13 @@ function AccountProfile({ userId }: { userId: string }) {
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
             <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            {(hasKnownTotal || pagination?.hasMore) && (
+              <p className="text-sm text-slate-400 mb-4">
+                {hasKnownTotal
+                  ? `Based on your most recent ${allGames.length} of ${pagination.total} completed games.`
+                  : 'Based on your most recent completed games only.'}
+              </p>
+            )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {boardStats.map((bs) => {
                 const wr = bs.played > 0 ? Math.round((bs.won / bs.played) * 100) : 0;
@@ -295,7 +317,8 @@ function AccountProfile({ userId }: { userId: string }) {
                     <div className="flex items-baseline gap-2 mt-1">
                       <span className="text-sm font-semibold text-emerald-400">{wr}%</span>
                       <span className="text-xs text-slate-500">
-                        win ({bs.won}W / {bs.played - bs.won}L)
+                        win ({bs.won}W / {bs.drawn > 0 && `${bs.drawn}D / `}
+                        {bs.played - bs.won - bs.drawn}L)
                       </span>
                     </div>
                   </div>
@@ -418,8 +441,7 @@ function AccountProfile({ userId }: { userId: string }) {
       ) : (
         <div className="space-y-3">
           {recentGames.map((game) => {
-            const isWinner = game.winnerId === profile.id;
-            const isDraw = game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
+            const result = resultForPlayer(game, profile.id);
             const reasonLabel = game.resultReason
               ? formatVictoryReason(game.resultReason as GameResult['reason'])
               : null;
@@ -433,10 +455,14 @@ function AccountProfile({ userId }: { userId: string }) {
                   <div className="flex items-center gap-2 mb-1">
                     <span
                       className={`text-sm font-bold ${
-                        isWinner ? 'text-emerald-400' : isDraw ? 'text-slate-400' : 'text-red-400'
+                        result === 'Victory'
+                          ? 'text-emerald-400'
+                          : result === 'Draw'
+                            ? 'text-slate-400'
+                            : 'text-red-400'
                       }`}
                     >
-                      {isWinner ? 'Victory' : isDraw ? 'Draw' : 'Defeat'}
+                      {result}
                     </span>
                     <span className="text-slate-500 text-xs">•</span>
                     <span className="text-slate-300 text-sm">

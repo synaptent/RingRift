@@ -289,6 +289,74 @@ describe('ProfilePage games request outcomes', () => {
     expect(screen.queryByText('Could not load games')).not.toBeInTheDocument();
   });
 
+  describe('per-board results', () => {
+    it('agrees with recent results and divides wins by all games, including draws', async () => {
+      const games = [
+        createMockGame(),
+        createMockGame({ id: 'draw', winnerId: null, winnerSeat: null }),
+        createMockGame({ id: 'loss', winnerId: 'user-2' }),
+        createMockGame({ id: 'anonymous', winnerId: null, winnerSeat: 2 }),
+        createMockGame({ id: 'hex', boardType: 'hex8', winnerId: null }),
+      ];
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games,
+        pagination: { total: 5, limit: 100, offset: 0, hasMore: false },
+      });
+      renderPage();
+
+      expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+      expect(screen.getByText('Victory')).toBeInTheDocument();
+      expect(screen.getAllByText('Draw')).toHaveLength(2);
+      expect(screen.getAllByText('Defeat')).toHaveLength(2);
+      expect(screen.getByText('win (1W / 1D / 2L)').parentElement).toHaveTextContent('25%');
+      expect(screen.getByText('win (0W / 1D / 0L)')).toBeInTheDocument();
+      expect(screen.queryByText(/Based on your/)).not.toBeInTheDocument();
+    });
+
+    it.each([true, false])('labels the loaded subset even when hasMore is %s', async (hasMore) => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame(), createMockGame({ id: 'game-2', winnerId: 'user-2' })],
+        pagination: { total: 128, limit: 2, offset: 0, hasMore },
+      });
+      renderPage();
+
+      expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+      expect(
+        screen.getByText('Based on your most recent 2 of 128 completed games.')
+      ).toBeInTheDocument();
+      expect(screen.getByText('win (1W / 1L)')).toBeInTheDocument();
+      expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+    });
+
+    it('labels a partial list without inventing a missing count', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame()],
+        pagination: { hasMore: true },
+      });
+      renderPage();
+      expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+      expect(
+        screen.getByText('Based on your most recent completed games only.')
+      ).toBeInTheDocument();
+    });
+
+    it('treats a missing game list as unavailable', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({ pagination: { total: 1 } });
+      renderPage();
+      expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+      expect(screen.getAllByText('Could not load games')).toHaveLength(3);
+      expect(screen.queryByText('No games played yet')).not.toBeInTheDocument();
+    });
+
+    it('does not invent a total for a legacy response', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({ games: [createMockGame()] });
+      renderPage();
+      expect(await screen.findByText('Stats by Board')).toBeInTheDocument();
+      expect(screen.getByText('win (1W / 0L)')).toBeInTheDocument();
+      expect(screen.queryByText(/Based on your/)).not.toBeInTheDocument();
+    });
+  });
+
   it('renders a successful list with per-board statistics and no failure message', async () => {
     (gameApi.getUserGames as jest.Mock).mockResolvedValue({
       games: [createMockGame(), createMockGame({ id: 'game-2', winnerId: 'user-2' })],
