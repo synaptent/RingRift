@@ -1,5 +1,5 @@
 import React from 'react';
-import { GameHUD } from '../GameHUD';
+import { GameHUD, PlayerClockRow } from '../GameHUD';
 import { MobileGameHUD } from '../MobileGameHUD';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { ReplayPanel } from '../ReplayPanel';
@@ -365,6 +365,9 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
 
   return (
     <aside className="w-full max-w-md mx-auto lg:mx-0 lg:w-[256px] flex-shrink-0 space-y-2 text-xs text-slate-100">
+      {isMobile && timeControl && hudViewModel && !isInReplayMode && (
+        <PlayerClockRow players={hudViewModel.players} />
+      )}
       {/* Unified Game HUD - full HUD on desktop, compact HUD on mobile */}
       {hudViewModel &&
         (isMobile ? (

@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   SandboxGameSidebar,
@@ -54,6 +55,76 @@ function sidebar(
   };
   return <SandboxGameSidebar {...(props as SandboxGameSidebarProps)} />;
 }
+
+describe('mobile clock row', () => {
+  const gameState = createTestGameState({
+    gameStatus: 'active',
+    currentPlayer: 1,
+    players: [
+      createTestPlayer(1, { type: 'human', timeRemaining: 70_000 }),
+      createTestPlayer(2, { type: 'ai', timeRemaining: 58_000 }),
+    ],
+  });
+  const hudViewModel = toHUDViewModel(gameState, {
+    isSpectator: false,
+    lastHeartbeatAt: null,
+    connectionStatus: 'connected',
+  });
+  const timed = {
+    gameState,
+    hudViewModel,
+    isMobile: true,
+    timeControl: { type: 'rapid' as const, initialTime: 300, increment: 0 },
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it.each([true, false])(
+    'shows each seat once and only counts down the human turn (signed in %s)',
+    (isLoggedIn) => {
+      render(sidebar(0, 'idle', null, { ...timed, isLoggedIn }));
+      const human = screen.getByTitle('Player 1 (current turn)');
+      expect(human).toHaveTextContent('P1: 1:10');
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(human).toHaveTextContent('P1: 1:09');
+      expect(screen.getByTitle('Player 2')).toHaveTextContent('P2: 0:58');
+    }
+  );
+
+  it('removes the live clocks when replaying or disabling clocks', () => {
+    const { rerender } = render(sidebar(0, 'idle', null, timed));
+    expect(screen.getByText(/P1: 1:10/)).toBeVisible();
+    for (const change of [
+      { isInReplayMode: true },
+      { timeControl: undefined },
+      {
+        hudViewModel: {
+          ...hudViewModel,
+          players: hudViewModel.players.map((p) => {
+            const seat = { ...p };
+            delete seat.timeRemaining;
+            return seat;
+          }),
+        },
+      },
+    ]) {
+      rerender(sidebar(0, 'idle', null, { ...timed, ...change }));
+      expect(screen.queryByText(/P[12]: \d+:/)).toBeNull();
+    }
+  });
+
+  it('keeps one existing compact row on desktop', () => {
+    render(sidebar(0, 'idle', null, { ...timed, isMobile: false }));
+    expect(screen.getByText(/P1: 1:10/)).toBeVisible();
+  });
+});
 
 describe('sandbox notes', () => {
   const human = createTestPlayer(1);
