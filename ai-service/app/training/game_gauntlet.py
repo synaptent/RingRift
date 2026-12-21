@@ -889,6 +889,7 @@ def create_baseline_ai(
             ai_type=AIType.MCTS,
             board_type=board_type,
             difficulty=difficulty or 4,
+            num_players=num_players,
             think_time=500,  # 500ms ≈ 32 simulations
             rngSeed=ai_rng_seed,
         )
@@ -901,6 +902,7 @@ def create_baseline_ai(
             ai_type=AIType.MCTS,
             board_type=board_type,
             difficulty=difficulty or 6,
+            num_players=num_players,
             think_time=2000,  # 2s ≈ 128 simulations
             rngSeed=ai_rng_seed,
         )
@@ -913,6 +915,7 @@ def create_baseline_ai(
             ai_type=AIType.MCTS,
             board_type=board_type,
             difficulty=difficulty or 8,
+            num_players=num_players,
             think_time=8000,  # 8s ≈ 512 simulations
             rngSeed=ai_rng_seed,
         )
@@ -925,6 +928,7 @@ def create_baseline_ai(
             ai_type=AIType.MCTS,
             board_type=board_type,
             difficulty=difficulty or 9,
+            num_players=num_players,
             think_time=16000,  # 16s ≈ 1024 simulations
             rngSeed=ai_rng_seed,
         )
@@ -937,6 +941,7 @@ def create_baseline_ai(
             ai_type=AIType.MCTS,
             board_type=board_type,
             difficulty=difficulty or 10,
+            num_players=num_players,
             think_time=32000,  # 32s ≈ 2048 simulations
             rngSeed=ai_rng_seed,
         )
@@ -1042,8 +1047,9 @@ def create_baseline_ai(
             ai_type=AIType.POLICY_ONLY,
             board_type=board_type,
             difficulty=difficulty or 5,
+            num_players=num_players,
             rngSeed=ai_rng_seed,
-        )
+        ).model_copy(update={"use_nnue_policy": False})  # explicit: env cannot switch backend
         return PolicyOnlyAI(player, config, board_type)
 
     elif baseline == BaselineOpponent.POLICY_ONLY_NNUE:
@@ -1075,7 +1081,8 @@ def create_baseline_ai(
             ai_type=AIType.GUMBEL_MCTS,
             board_type=board_type,
             difficulty=difficulty or 5,
-            gumbel_budget=64,
+            num_players=num_players,
+            gumbel_simulation_budget=64,
             rngSeed=ai_rng_seed,
         )
         return GumbelMCTSAI(player, config, board_type)
@@ -1087,7 +1094,8 @@ def create_baseline_ai(
             ai_type=AIType.GUMBEL_MCTS,
             board_type=board_type,
             difficulty=difficulty or 7,
-            gumbel_budget=200,
+            num_players=num_players,
+            gumbel_simulation_budget=200,
             rngSeed=ai_rng_seed,
         )
         return GumbelMCTSAI(player, config, board_type)
@@ -1099,7 +1107,8 @@ def create_baseline_ai(
             ai_type=AIType.GUMBEL_MCTS,
             board_type=board_type,
             difficulty=difficulty or 6,
-            gumbel_budget=100,
+            num_players=num_players,
+            gumbel_simulation_budget=100,
             rngSeed=ai_rng_seed,
         )
         return NNUEGumbelAI(
