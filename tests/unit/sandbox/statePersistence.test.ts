@@ -284,6 +284,77 @@ describe('statePersistence', () => {
       expect(mockAnchorClick).toHaveBeenCalled();
     });
 
+    describe('interrupted scenario download', () => {
+      it('releases the URL even if the page rejects the temporary link', () => {
+        const error = new Error('Cannot insert link');
+        mockAppendChild.mockImplementationOnce(() => {
+          throw error;
+        });
+        expect(() => exportScenarioToFile(createMockScenario())).toThrow(error);
+        expect(mockAnchorClick).not.toHaveBeenCalled();
+        expect(mockRemoveChild).not.toHaveBeenCalled();
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-url');
+      });
+
+      it('removes the link and propagates a blocked click', () => {
+        const error = new Error('Download blocked');
+        mockAnchorClick.mockImplementationOnce(() => {
+          throw error;
+        });
+        expect(() => exportScenarioToFile(createMockScenario())).toThrow(error);
+        expect(mockRemoveChild).toHaveBeenCalledWith(mockCreateElement.mock.results[0].value);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-url');
+      });
+
+      it('still releases the URL on a cleanup exception', () => {
+        const error = new Error('Cannot detach link');
+        mockRemoveChild.mockImplementationOnce(() => {
+          throw error;
+        });
+        expect(() => exportScenarioToFile(createMockScenario())).toThrow(error);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-url');
+      });
+
+      it('leaves no links, object URLs or new saved scenarios after two failures and a retry', () => {
+        mockCreateElement.mockRestore();
+        mockAppendChild.mockRestore();
+        mockRemoveChild.mockRestore();
+        const links: HTMLAnchorElement[] = [];
+        const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+          this: HTMLAnchorElement
+        ) {
+          links.push(this);
+          if (links.length === 1) throw new Error('First');
+          if (links.length === 2) throw new Error('Second');
+        });
+        URL.createObjectURL = jest
+          .fn()
+          .mockReturnValueOnce('blob:first')
+          .mockReturnValueOnce('blob:second')
+          .mockReturnValueOnce('blob:third');
+        const scenario = createMockScenario();
+        try {
+          expect(() => exportScenarioToFile(scenario)).toThrow('First');
+          expect(() => exportScenarioToFile(scenario)).toThrow('Second');
+          exportScenarioToFile(scenario);
+          expect(click).toHaveBeenCalledTimes(3);
+          for (const anchor of links) expect(anchor.isConnected).toBe(false);
+          expect(URL.createObjectURL).toHaveBeenCalledTimes(3);
+          expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3);
+          for (const url of ['blob:first', 'blob:second', 'blob:third']) {
+            expect(URL.revokeObjectURL).toHaveBeenCalledWith(url);
+          }
+          expect(mockSaveCustomScenario).not.toHaveBeenCalled();
+        } finally {
+          for (const anchor of links) anchor.remove();
+          click.mockRestore();
+        }
+      });
+    });
+
     it('should cleanup after download', () => {
       const scenario = createMockScenario();
       exportScenarioToFile(scenario);

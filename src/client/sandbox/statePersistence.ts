@@ -148,7 +148,6 @@ export function saveCurrentGameState(
 export function exportScenarioToFile(scenario: LoadableScenario): void {
   const json = JSON.stringify(scenario, null, 2);
   const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
 
   // Create safe filename
   const safeName = scenario.name
@@ -159,14 +158,19 @@ export function exportScenarioToFile(scenario: LoadableScenario): void {
 
   // Create download link and trigger click
   const a = document.createElement('a');
-  a.href = url;
   a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-
-  // Cleanup
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(blob);
+  try {
+    a.href = url;
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      document.body.removeChild(a);
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 /**
