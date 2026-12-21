@@ -5,6 +5,7 @@
  * their turn started, adds the increment once when the turn passes, and
  * starts again on a new game.
  */
+import { useEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { useSandboxClock } from '../../src/client/hooks/useSandboxClock';
 
@@ -52,6 +53,40 @@ describe('useSandboxClock', () => {
     rerender({ s: state(1, 0) });
     expect(result.current.playerTimes[1]).toBe(initialTimeMs);
     expect(result.current.playerTimes[2]).toBe(initialTimeMs);
+  });
+
+  it.each([
+    ['new game', state(1, 4, 'next')],
+    ['rewound history', state(1, 0)],
+  ] as const)('never forfeits a replacement board on the previous clock (%s)', (_, next) => {
+    const forfeit = jest.fn();
+    const times: number[] = [];
+    const { result, rerender } = renderHook(
+      ({ s }) => {
+        const clock = useSandboxClock(s);
+        // The host can act on a flag from the very first committed render.
+        useEffect(() => {
+          if (clock.flaggedPlayer !== null) forfeit(clock.flaggedPlayer);
+        }, [s, clock.flaggedPlayer]);
+        useEffect(() => {
+          if (s === next) times.push(clock.playerTimes[1]);
+        });
+        return clock;
+      },
+      { initialProps: { s: state(1, 4) } }
+    );
+
+    const { initialTimeMs } = result.current.timeControl;
+    // Replace the position at expiry before the old board's next display tick.
+    jest.setSystemTime(Date.now() + initialTimeMs);
+    rerender({ s: next });
+    expect(forfeit).not.toHaveBeenCalled();
+    expect(times[0]).toBe(initialTimeMs);
+
+    act(() => jest.advanceTimersByTime(1000));
+    expect(result.current.playerTimes[1]).toBe(initialTimeMs - 1000);
+    act(() => jest.advanceTimersByTime(initialTimeMs - 1000));
+    expect(forfeit.mock.calls).toEqual([[1]]);
   });
 
   it('never flags, charges or grants an increment to an AI seat', () => {

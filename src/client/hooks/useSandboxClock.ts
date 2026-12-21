@@ -98,23 +98,21 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
   // Times used to carry over from the previous sandbox game.
   const prevHistoryLenRef = useRef<number>(0);
   const prevGameIdRef = useRef<string | null>(null);
+  // The host can forfeit on the first committed render, before an effect
+  // clearing the old clocks can produce a second render.
+  const historyLen = gameState?.moveHistory?.length ?? 0;
+  const gameId = gameState?.id ?? null;
+  const isNewGame =
+    historyLen < prevHistoryLenRef.current ||
+    (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current);
   useEffect(() => {
     if (!gameState) {
       return;
     }
-    const historyLen = gameState.moveHistory?.length ?? 0;
-    const gameId = gameState.id ?? null;
-    const isNewGame =
-      historyLen < prevHistoryLenRef.current ||
-      (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current);
     prevHistoryLenRef.current = historyLen;
     prevGameIdRef.current = gameId;
-    if (isNewGame) {
-      setPlayerTimes({});
-      turnStartTimeRef.current = null;
-      prevCurrentPlayerRef.current = null;
-    }
-  }, [gameState]);
+    if (isNewGame) resetPlayerTimes();
+  }, [gameState, gameId, historyLen, isNewGame, resetPlayerTimes]);
 
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
@@ -183,12 +181,14 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
 
   // Compute display times on-the-fly (don't mutate playerTimes during turn)
   // Start with initial times for all players, then overlay stored times
+  let flaggedPlayer: number | null = null;
   const displayPlayerTimes: Record<number, number> = {};
   if (clockEnabled && gameState) {
     // Initialize all players with initial time
     for (const player of gameState.players) {
-      displayPlayerTimes[player.playerNumber] =
-        playerTimes[player.playerNumber] ?? timeControl.initialTimeMs;
+      displayPlayerTimes[player.playerNumber] = isNewGame
+        ? timeControl.initialTimeMs
+        : (playerTimes[player.playerNumber] ?? timeControl.initialTimeMs);
     }
 
     // For the current player during active game, compute elapsed time.
@@ -199,6 +199,7 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
     // effect had already updated the previous-player ref) and made the
     // display jump between moves.
     if (
+      !isNewGame &&
       gameState.gameStatus === 'active' &&
       turnStartTimeRef.current !== null &&
       prevCurrentPlayerRef.current === gameState.currentPlayer &&
@@ -208,20 +209,9 @@ export function useSandboxClock(gameState: GameState | null): UseSandboxClockRet
       const baseTime = playerTimes[currentPlayer] ?? timeControl.initialTimeMs;
       const elapsed = Date.now() - turnStartTimeRef.current;
       displayPlayerTimes[currentPlayer] = Math.max(0, baseTime - elapsed);
+      if (displayPlayerTimes[currentPlayer] === 0) flaggedPlayer = currentPlayer;
     }
   }
-
-  // The player to move has run out of time (the host ends the game).
-  const flaggedPlayer =
-    clockEnabled &&
-    gameState &&
-    gameState.gameStatus === 'active' &&
-    turnStartTimeRef.current !== null &&
-    prevCurrentPlayerRef.current === gameState.currentPlayer &&
-    !gameState.players.some((p) => p.playerNumber === gameState.currentPlayer && p.type === 'ai') &&
-    displayPlayerTimes[gameState.currentPlayer] === 0
-      ? gameState.currentPlayer
-      : null;
 
   return {
     clockEnabled,
