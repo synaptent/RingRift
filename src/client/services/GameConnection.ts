@@ -211,8 +211,10 @@ export class SocketGameConnection implements GameConnection {
     this.setStatus('disconnected');
   }
 
+  // Socket.IO retains the socket and can queue emits during reconnection.
+  // Moves and decisions belong to the current board and must not be queued.
   submitMove(move: Move): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('submitMove called without active socket/game');
       return;
     }
@@ -250,7 +252,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   submitMoveById(moveId: string): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('submitMoveById called without active socket/game');
       return;
     }
@@ -264,7 +266,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('respondToChoice called without active socket/game');
       return;
     }
