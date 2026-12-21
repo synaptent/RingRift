@@ -406,11 +406,34 @@ class MaxNAI(HeuristicAI):
             return False
 
         num_players = self._num_players or 2
+        load_trained_nnue = os.environ.get("RINGRIFT_MAXN_LOAD_TRAINED_NNUE") == "1"
 
         # For multiplayer (3+), prefer MultiPlayerNNUE for true per-player scores
         if num_players >= 3 and self._board_type is not None:
             try:
-                from .nnue import MultiPlayerNNUE
+                from .nnue import MultiPlayerNNUE, get_nnue_model_path
+                if load_trained_nnue:
+                    model_path = get_nnue_model_path(self._board_type, num_players)
+                    if not model_path.exists():
+                        raise FileNotFoundError(
+                            f"Trained MultiPlayerNNUE checkpoint not found: {model_path}"
+                        )
+                    loaded = MultiPlayerNNUE.from_checkpoint(
+                        str(model_path),
+                        board_type=self._board_type,
+                        num_players=num_players,
+                    )
+                    if loaded.num_players != num_players:
+                        raise ValueError(
+                            f"Checkpoint {model_path} has {loaded.num_players} outputs, "
+                            f"expected {num_players}"
+                        )
+                    self._multi_player_nnue = loaded
+                    logger.info(
+                        f"MaxNAI: Loaded trained MultiPlayerNNUE from {model_path} "
+                        f"for {num_players}p board_type={self._board_type.value}"
+                    )
+                    return True
                 self._multi_player_nnue = MultiPlayerNNUE(
                     num_players=num_players,
                     board_type=self._board_type,
@@ -422,7 +445,7 @@ class MaxNAI(HeuristicAI):
                     f"board_type={self._board_type.value}"
                 )
                 return True
-            except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
+            except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError, ValueError) as e:
                 logger.debug(f"MaxNAI: Could not load MultiPlayerNNUE: {e}")
 
         # Try to load Full NN
@@ -436,21 +459,23 @@ class MaxNAI(HeuristicAI):
         except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
             logger.debug(f"MaxNAI: Could not load Full NN: {e}")
 
-        # Fall back to NNUE (scalar output, will be converted to per-player)
-        try:
-            from .nnue_policy import RingRiftNNUEWithPolicy
-            if self._board_type is not None:
-                self._nnue_evaluator = RingRiftNNUEWithPolicy(
-                    board_type=self._board_type,
-                    hidden_dim=128,
-                    num_hidden_layers=2,
-                )
-                logger.info(
-                    f"MaxNAI: Loaded NNUE for board_type={self._board_type.value}"
-                )
-                return True
-        except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
-            logger.debug(f"MaxNAI: Could not load NNUE: {e}")
+        # Fall back to NNUE (scalar output, will be converted to per-player).
+        # Under RINGRIFT_MAXN_LOAD_TRAINED_NNUE=1, do not construct random untrained weights.
+        if not load_trained_nnue:
+            try:
+                from .nnue_policy import RingRiftNNUEWithPolicy
+                if self._board_type is not None:
+                    self._nnue_evaluator = RingRiftNNUEWithPolicy(
+                        board_type=self._board_type,
+                        hidden_dim=128,
+                        num_hidden_layers=2,
+                    )
+                    logger.info(
+                        f"MaxNAI: Loaded NNUE for board_type={self._board_type.value}"
+                    )
+                    return True
+            except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
+                logger.debug(f"MaxNAI: Could not load NNUE: {e}")
 
         logger.warning("MaxNAI: Neural network requested but not available, using heuristic")
         return False
@@ -1113,11 +1138,34 @@ class BRSAI(HeuristicAI):
             return False
 
         num_players = self._num_players or 2
+        load_trained_nnue = os.environ.get("RINGRIFT_MAXN_LOAD_TRAINED_NNUE") == "1"
 
         # For multiplayer (3+), prefer MultiPlayerNNUE for true per-player scores
         if num_players >= 3 and self._board_type is not None:
             try:
-                from .nnue import MultiPlayerNNUE
+                from .nnue import MultiPlayerNNUE, get_nnue_model_path
+                if load_trained_nnue:
+                    model_path = get_nnue_model_path(self._board_type, num_players)
+                    if not model_path.exists():
+                        raise FileNotFoundError(
+                            f"Trained MultiPlayerNNUE checkpoint not found: {model_path}"
+                        )
+                    loaded = MultiPlayerNNUE.from_checkpoint(
+                        str(model_path),
+                        board_type=self._board_type,
+                        num_players=num_players,
+                    )
+                    if loaded.num_players != num_players:
+                        raise ValueError(
+                            f"Checkpoint {model_path} has {loaded.num_players} outputs, "
+                            f"expected {num_players}"
+                        )
+                    self._multi_player_nnue = loaded
+                    logger.info(
+                        f"BRSAI: Loaded trained MultiPlayerNNUE from {model_path} "
+                        f"for {num_players}p board_type={self._board_type.value}"
+                    )
+                    return True
                 self._multi_player_nnue = MultiPlayerNNUE(
                     num_players=num_players,
                     board_type=self._board_type,
@@ -1129,7 +1177,7 @@ class BRSAI(HeuristicAI):
                     f"board_type={self._board_type.value}"
                 )
                 return True
-            except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
+            except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError, ValueError) as e:
                 logger.debug(f"BRSAI: Could not load MultiPlayerNNUE: {e}")
 
         # Try to load Full NN
@@ -1143,21 +1191,23 @@ class BRSAI(HeuristicAI):
         except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
             logger.debug(f"BRSAI: Could not load Full NN: {e}")
 
-        # Fall back to NNUE (scalar output, will be converted to per-player)
-        try:
-            from .nnue_policy import RingRiftNNUEWithPolicy
-            if self._board_type is not None:
-                self._nnue_evaluator = RingRiftNNUEWithPolicy(
-                    board_type=self._board_type,
-                    hidden_dim=128,
-                    num_hidden_layers=2,
-                )
-                logger.info(
-                    f"BRSAI: Loaded NNUE for board_type={self._board_type.value}"
-                )
-                return True
-        except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
-            logger.debug(f"BRSAI: Could not load NNUE: {e}")
+        # Fall back to NNUE (scalar output, will be converted to per-player).
+        # Under RINGRIFT_MAXN_LOAD_TRAINED_NNUE=1, do not construct random untrained weights.
+        if not load_trained_nnue:
+            try:
+                from .nnue_policy import RingRiftNNUEWithPolicy
+                if self._board_type is not None:
+                    self._nnue_evaluator = RingRiftNNUEWithPolicy(
+                        board_type=self._board_type,
+                        hidden_dim=128,
+                        num_hidden_layers=2,
+                    )
+                    logger.info(
+                        f"BRSAI: Loaded NNUE for board_type={self._board_type.value}"
+                    )
+                    return True
+            except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
+                logger.debug(f"BRSAI: Could not load NNUE: {e}")
 
         logger.warning("BRSAI: Neural network requested but not available, using heuristic")
         return False
