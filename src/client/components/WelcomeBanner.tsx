@@ -60,7 +60,7 @@ export function WelcomeBanner() {
           number={2}
           title="Read the Rules"
           description="Quick overview of how to play"
-          to="/help/how-to-play"
+          to="/help"
         />
         <Step
           number={3}
