@@ -35,6 +35,8 @@ import { isSurfaceableWeirdStateType } from '../../shared/engine/weirdStateReaso
 export interface MobileGameHUDProps {
   viewModel: HUDViewModel;
   timeControl?: TimeControl;
+  /** No hosted game connection, including for signed-in sandbox players. */
+  isSandbox?: boolean;
   isLocalSandboxOnly?: boolean;
   onShowBoardControls?: () => void;
   /** Handler for tapping a player card (e.g. to show details) */
@@ -485,6 +487,7 @@ export function MobileGameHUD({
   viewModel,
   timeControl: _timeControl,
   isLocalSandboxOnly = false,
+  isSandbox = isLocalSandboxOnly,
   onShowBoardControls,
   onPlayerTap,
   rulesUxContext,
@@ -886,8 +889,8 @@ export function MobileGameHUD({
 
       {/* Footer bar: connection + help */}
       <div className="flex items-center justify-between text-[10px] text-slate-400">
-        <span className={connectionColor}>● {connectionStatus}</span>
-        <div className="flex items-center gap-2">
+        {!isSandbox && <span className={connectionColor}>● {connectionStatus}</span>}
+        <div className="ml-auto flex items-center gap-2">
           {onShowBoardControls && (
             <button
               onClick={onShowBoardControls}

@@ -162,6 +162,8 @@ export interface GameHUDViewModelProps {
   viewModel: HUDViewModel;
   /** Additional GameState needed for time control display */
   timeControl?: TimeControl | undefined;
+  /** No hosted game connection, including for signed-in sandbox players. */
+  isSandbox?: boolean;
   /**
    * Guest sandbox without a hosted game session. Recording storage and
    * optional requests for AI moves or evaluations are separate concerns.
@@ -1368,6 +1370,7 @@ export function GameHUD(props: GameHUDProps) {
       onShowBoardControls,
       hideVictoryConditions,
       isLocalSandboxOnly,
+      isSandbox,
       rulesUxContext,
     } = props;
 
@@ -1377,6 +1380,7 @@ export function GameHUD(props: GameHUDProps) {
         {...(timeControl !== undefined ? { timeControl } : {})}
         {...(onShowBoardControls ? { onShowBoardControls } : {})}
         {...(hideVictoryConditions !== undefined ? { hideVictoryConditions } : {})}
+        {...(isSandbox !== undefined ? { isSandbox } : {})}
         {...(isLocalSandboxOnly !== undefined ? { isLocalSandboxOnly } : {})}
         {...(rulesUxContext ? { rulesUxContext } : {})}
       />
@@ -1614,6 +1618,7 @@ function GameHUDFromViewModel({
   onShowBoardControls,
   hideVictoryConditions = false,
   isLocalSandboxOnly = false,
+  isSandbox = isLocalSandboxOnly,
   rulesUxContext,
 }: {
   viewModel: HUDViewModel;
@@ -1621,6 +1626,7 @@ function GameHUDFromViewModel({
   onShowBoardControls?: (() => void) | undefined;
   hideVictoryConditions?: boolean;
   isLocalSandboxOnly?: boolean;
+  isSandbox?: boolean;
   rulesUxContext?: GameHUDViewModelProps['rulesUxContext'];
 }) {
   const {
@@ -2062,19 +2068,21 @@ function GameHUDFromViewModel({
         </div>
       )}
 
-      {/* Connection Status - hidden in local sandbox since always connected */}
-      {!isLocalSandboxOnly && (
+      {/* Sandbox play has no hosted connection. Board help is still available. */}
+      {(!isSandbox || onShowBoardControls) && (
         <div className="flex items-center justify-between text-xs text-slate-300 mb-3">
-          <div className={`font-semibold ${connectionColor}`}>
-            Connection: {connectionLabel}
-            {isConnectionStale && (
-              <span className="ml-1 text-[11px] text-amber-200">
-                (no recent updates from server)
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {spectatorCount > 0 && !isSpectator && (
+          {!isSandbox && (
+            <div className={`font-semibold ${connectionColor}`}>
+              Connection: {connectionLabel}
+              {isConnectionStale && (
+                <span className="ml-1 text-[11px] text-amber-200">
+                  (no recent updates from server)
+                </span>
+              )}
+            </div>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            {!isSandbox && spectatorCount > 0 && !isSpectator && (
               <span
                 className="text-[11px] text-slate-400 flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/60 border border-slate-700"
                 title={`${spectatorCount} ${spectatorCount === 1 ? 'person' : 'people'} watching`}
