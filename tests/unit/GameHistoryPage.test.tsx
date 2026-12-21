@@ -32,8 +32,8 @@ function makeGame(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function reply(games: unknown[], total = games.length) {
-  return { games, pagination: { total, limit: 20, offset: 0, hasMore: false } };
+function reply(games: unknown[], total = games.length, offset = 0) {
+  return { games, pagination: { total, limit: 20, offset, hasMore: offset + 20 < total } };
 }
 
 function renderPage() {
@@ -179,6 +179,106 @@ describe('GameHistoryPage', () => {
     });
   });
 
+  describe('invalid game history', () => {
+    const game = makeGame('ok');
+    it.each([
+      ['missing games', { pagination: reply([]).pagination }],
+      ['non-array', { ...reply([]), games: {} }],
+      ['null row', reply([null])],
+      ['missing link', reply([makeGame('')])],
+      ['malformed link', reply([makeGame('one/two')])],
+      ['padded winner', reply([makeGame('bad', { winnerId: ' user-1 ' })])],
+      ['unknown board', reply([makeGame('bad', { boardType: 'other' })])],
+      ['active', reply([makeGame('open', { status: 'active', winnerId: null })])],
+      ['bad winner', reply([makeGame('bad', { winnerId: null, winnerSeat: 3 })])],
+      ['bad result', reply([makeGame('bad', { outcome: {} })])],
+      ['bad move count', reply([makeGame('bad', { moveCount: -1 })])],
+      ['mixed page', reply([game, makeGame('bad', { isRated: 'false' })])],
+      ['duplicate games', reply([game, game])],
+      [
+        'string total',
+        { ...reply([game]), pagination: { ...reply([game]).pagination, total: '1' } },
+      ],
+      ['negative total', reply([game], -1)],
+      ['nonfinite total', reply([game], NaN)],
+      ['inconsistent total', reply([game], 0)],
+      ['inconsistent empty page', reply([], 42)],
+      ['wrong offset', reply([game], 30, 20)],
+    ])('withholds results and downloads for %s until a valid retry', async (_, data) => {
+      getUserGames.mockResolvedValueOnce(data).mockResolvedValueOnce(reply([game]));
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.queryAllByText(/^(CSV|JSON|View|Victory|Defeat|Draw)$/)).toHaveLength(0);
+      expect(screen.queryByText(/total games|No completed games yet/)).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(screen.getByText('Try Again'));
+      });
+      expect(screen.getByText('View')).toHaveAttribute('href', '/game/ok');
+      expect(screen.getByText('CSV')).toBeEnabled();
+    });
+
+    it('offers a route back if a later page stays unusable', async () => {
+      getUserGames
+        .mockResolvedValueOnce(reply([game], 21))
+        .mockResolvedValueOnce(reply([null], 21, 20))
+        .mockResolvedValueOnce(reply([game], 21));
+      renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      await screen.findByRole('alert');
+      expect(screen.queryByText('CSV')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByText('Back to first page'));
+      await screen.findByText('Page 1 of 2');
+      expect(getUserGames.mock.calls.map(([, options]) => options.offset)).toEqual([0, 20, 0]);
+    });
+
+    it('keeps unreadable date values out of rows and downloads', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([makeGame('undated', { createdAt: { toString: null } })])
+      );
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.getByText('Date unavailable')).toBeInTheDocument();
+      const [json] = await downloadBoth();
+      expect(JSON.parse(json)[0].date).toBe('');
+    });
+
+    it('returns to the first page when the previous last page disappears', async () => {
+      getUserGames
+        .mockResolvedValueOnce(reply([game], 21))
+        .mockResolvedValueOnce(reply([], 1, 20))
+        .mockResolvedValueOnce(reply([makeGame('remaining')]));
+      renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      await waitFor(() =>
+        expect(screen.getByText('View')).toHaveAttribute('href', '/game/remaining')
+      );
+      expect(getUserGames.mock.calls.map(([, options]) => options.offset)).toEqual([0, 20, 0]);
+      expect(screen.queryByText('No completed games yet')).not.toBeInTheDocument();
+    });
+
+    it('keeps a loss to an AI separate from a draw in rows, filters and downloads', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([
+          makeGame('lost', { winnerId: null, winnerSeat: 2, resultReason: 'timeout' }),
+          makeGame('drawn', { winnerId: null }),
+        ])
+      );
+      renderPage();
+      await screen.findByText('Defeat');
+      expect(screen.getByText('Draw')).toBeInTheDocument();
+      fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'losses' } });
+      expect(screen.queryByText('Draw')).not.toBeInTheDocument();
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([
+        expect.objectContaining({ gameId: 'lost', result: 'Loss', outcome: 'timeout' }),
+      ]);
+      expect(csv).toContain('"Loss","timeout"');
+    });
+  });
+
   describe('filtered history pagination', () => {
     const mixed = [
       makeGame('square'),
@@ -189,7 +289,7 @@ describe('GameHistoryPage', () => {
     it('keeps Next available when only a later page matches the board', async () => {
       getUserGames
         .mockResolvedValueOnce(reply([makeGame('first')], 45))
-        .mockResolvedValueOnce(reply(mixed, 45));
+        .mockResolvedValueOnce(reply(mixed, 45, 20));
       renderPage();
       await screen.findByText('Page 1 of 3');
       fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'hex8' } });
@@ -214,7 +314,7 @@ describe('GameHistoryPage', () => {
       const loss = reply([makeGame('lost', { winnerId: 'another' })], 45);
       getUserGames
         .mockResolvedValueOnce(loss)
-        .mockResolvedValueOnce(reply([makeGame('win')], 45))
+        .mockResolvedValueOnce(reply([makeGame('win')], 45, 20))
         .mockResolvedValueOnce(loss);
       renderPage();
       await screen.findByText('Page 1 of 3');
@@ -235,7 +335,7 @@ describe('GameHistoryPage', () => {
     it('explains the page limit and keeps the final-page boundary', async () => {
       getUserGames
         .mockResolvedValueOnce(reply([makeGame('first')], 21))
-        .mockResolvedValueOnce(reply([makeGame('last')], 21));
+        .mockResolvedValueOnce(reply([makeGame('last')], 21, 20));
       renderPage();
       fireEvent.click(await screen.findByText('Next'));
       await screen.findByText('Page 2 of 2');
@@ -250,7 +350,7 @@ describe('GameHistoryPage', () => {
     it('exports only rows matching both filters on the selected page', async () => {
       getUserGames
         .mockResolvedValueOnce(reply([makeGame('old', { boardType: 'hex8' })], 23))
-        .mockResolvedValueOnce(reply(mixed, 23));
+        .mockResolvedValueOnce(reply(mixed, 23, 20));
       renderPage();
       await screen.findByText('Page 1 of 2');
       const [board, result] = screen.getAllByRole('combobox');
@@ -301,7 +401,7 @@ describe('GameHistoryPage', () => {
       it('makes a stalled page retryable even when cancellation is ignored', async () => {
         getUserGames.mockResolvedValueOnce(reply([makeGame('first')], 22));
         const stalled = pending();
-        getUserGames.mockResolvedValueOnce(reply([makeGame('fresh')], 22));
+        getUserGames.mockResolvedValueOnce(reply([makeGame('fresh')], 22, 20));
         const view = renderPage();
         await act(async () => jest.advanceTimersByTimeAsync(0));
         fireEvent.click(screen.getByText('Next'));
@@ -404,7 +504,7 @@ describe('GameHistoryPage', () => {
     it('opens page one without the previous account filters after changing accounts', async () => {
       getUserGames
         .mockResolvedValueOnce(reply([makeGame('old')], 41))
-        .mockResolvedValueOnce(reply([makeGame('next')], 41))
+        .mockResolvedValueOnce(reply([makeGame('next')], 41, 20))
         .mockResolvedValueOnce(current);
       const view = renderPage();
       fireEvent.click(await screen.findByText('Next'));
@@ -425,7 +525,7 @@ describe('GameHistoryPage', () => {
       const old = pending();
       getUserGames
         .mockResolvedValueOnce(reply([makeGame('first')], 35))
-        .mockResolvedValueOnce(reply([makeGame('next', { winnerId: second.id })], 35));
+        .mockResolvedValueOnce(reply([makeGame('next', { winnerId: second.id })], 35, 20));
       render(<StrictMode>{page()}</StrictMode>);
       fireEvent.click(await screen.findByText('Next'));
       await screen.findByText('Page 2 of 2');
@@ -502,7 +602,7 @@ describe('GameHistoryPage', () => {
   it('when paging fails, shows only the error (not the previous page rows); retry reloads that page', async () => {
     getUserGames.mockResolvedValueOnce(reply([makeGame('g1')], 40));
     getUserGames.mockRejectedValueOnce(new Error('boom'));
-    getUserGames.mockResolvedValueOnce(reply([makeGame('g21', { winnerId: 'u2' })], 40));
+    getUserGames.mockResolvedValueOnce(reply([makeGame('g21', { winnerId: 'u2' })], 40, 20));
     renderPage();
 
     await screen.findByText('Victory');

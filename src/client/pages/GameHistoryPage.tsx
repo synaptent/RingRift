@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { readWithDeadline } from '../utils/replayRead';
@@ -24,9 +25,14 @@ function downloadFile(content: string, filename: string, mimeType: string) {
 }
 
 function creationDate(value: GameSummary['createdAt']) {
-  if (!value) return null;
+  if (typeof value !== 'string' || !value) return null;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function historyResult(game: GameSummary, userId: string) {
+  if (game.winnerId === userId) return 'Win';
+  return game.winnerId || game.winnerSeat != null ? 'Loss' : 'Draw';
 }
 
 function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json') {
@@ -34,8 +40,8 @@ function exportGames(games: GameSummary[], userId: string, format: 'csv' | 'json
     date: creationDate(g.createdAt)?.toISOString() ?? '',
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
     players: g.playerCount ?? g.maxPlayers,
-    result: g.winnerId === userId ? 'Win' : !g.winnerId && g.winnerSeat == null ? 'Draw' : 'Loss',
-    outcome: g.outcome || '',
+    result: historyResult(g, userId),
+    outcome: g.outcome || g.resultReason || '',
     moves: g.moveCount,
     rated: g.isRated ? 'Yes' : 'No',
     gameId: g.id,
@@ -98,6 +104,30 @@ function HistoryDownloads({ games, userId }: { games: GameSummary[]; userId: str
 
 const PAGE_SIZE = 20;
 
+// Reject the whole page before showing or exporting a misleading partial result.
+// Older games can lack dates, player counts or a human winner (AI victories).
+const completedGame = z
+  .object({
+    id: z
+      .string()
+      .regex(/^[A-Za-z0-9._~-]{1,64}$/)
+      .refine((id) => id !== '.' && id !== '..'),
+    boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+    status: z.literal('completed'),
+    maxPlayers: z.number().int().min(2).max(4),
+    playerCount: z.number().int().positive().nullish(),
+    winnerId: z.string().regex(/^\S+$/).nullish(),
+    winnerSeat: z.number().int().positive().nullish(),
+    moveCount: z.number().int().nonnegative().safe(),
+    isRated: z.boolean().optional(),
+    outcome: z.string().nullish(),
+    resultReason: z.string().nullish(),
+  })
+  .refine(
+    (game) =>
+      (game.playerCount ?? 0) <= game.maxPlayers && (game.winnerSeat ?? 0) <= game.maxPlayers
+  );
+
 const BOARD_LABELS: Record<string, string> = {
   square8: 'Square 8x8',
   square19: 'Square 19x19',
@@ -154,8 +184,28 @@ function AccountHistory({ userId }: { userId: string }) {
             gameApi.getUserGames(userId, { limit: PAGE_SIZE, offset, status: 'completed', signal })
         );
         if (!current) return;
-        setGames(data.games);
-        setTotal(data.pagination.total);
+        const { games: rows, pagination } = data;
+        if (
+          !Array.isArray(rows) ||
+          rows.length > PAGE_SIZE ||
+          !rows.every((row) => completedGame.safeParse(row).success) ||
+          new Set(rows.map((row) => row.id)).size !== rows.length ||
+          pagination?.offset !== offset ||
+          pagination.limit !== PAGE_SIZE ||
+          !Number.isSafeInteger(pagination.total) ||
+          pagination.total < 0 ||
+          (rows.length ? pagination.total < offset + rows.length : pagination.total > offset)
+        ) {
+          throw new Error('Invalid game history page');
+        }
+        // The last page may vanish between reads. Only ever go back to zero.
+        if (!rows.length && offset > 0) {
+          current = false;
+          setOffset(0);
+          return;
+        }
+        setGames(rows);
+        setTotal(pagination.total);
       } catch (err) {
         if (!current) return;
         console.error('Failed to fetch game history:', err);
@@ -177,11 +227,10 @@ function AccountHistory({ userId }: { userId: string }) {
   const filtered = games.filter((g) => {
     if (boardFilter !== 'all' && g.boardType !== boardFilter) return false;
     if (resultFilter !== 'all') {
-      const isWin = g.winnerId === userId;
-      const isDraw = g.status === 'completed' && !g.winnerId && g.winnerSeat == null;
-      if (resultFilter === 'wins' && !isWin) return false;
-      if (resultFilter === 'losses' && (isWin || isDraw)) return false;
-      if (resultFilter === 'draws' && !isDraw) return false;
+      const result = historyResult(g, userId);
+      if (resultFilter === 'wins') return result === 'Win';
+      if (resultFilter === 'losses') return result === 'Loss';
+      return result === 'Draw';
     }
     return true;
   });
@@ -250,6 +299,15 @@ function AccountHistory({ userId }: { userId: string }) {
           >
             Try Again
           </button>
+          {offset > 0 && (
+            <button
+              type="button"
+              onClick={() => setOffset(0)}
+              className="ml-3 text-slate-300 underline"
+            >
+              Back to first page
+            </button>
+          )}
         </div>
       ) : (
         <>
@@ -264,9 +322,9 @@ function AccountHistory({ userId }: { userId: string }) {
           )}
           <div className="space-y-2">
             {filtered.map((game) => {
-              const isWin = game.winnerId === userId;
-              const isDraw =
-                game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
+              const result = historyResult(game, userId);
+              const isWin = result === 'Win';
+              const isDraw = result === 'Draw';
               const reason = game.outcome || game.resultReason;
               const reasonLabel = reason
                 ? isVictoryReason(reason)
