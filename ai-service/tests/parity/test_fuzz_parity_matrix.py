@@ -111,7 +111,7 @@ def test_fuzz_matrix_square8_2p_swap_rule_on(tmp_path):
 
 
 def test_swap_rule_flag_scoped_to_2p(tmp_path, monkeypatch):
-    """--swap-rule on sets the soak env for 2p cells only; the default leaves the env untouched."""
+    """--swap-rule on sets the soak env for 2p cells only; every cell sets both swap flags explicitly (off: DISABLE=1, no ENABLE)."""
     seen = []
 
     class _P:
@@ -242,3 +242,75 @@ def test_mismatch_details_kept_when_checker_fails(tmp_path, monkeypatch):
     assert code == 1
     lines = (tmp_path / "mismatches.jsonl").read_text().splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["first_divergent_move"] == 2
+
+
+# --- Operational fixes (brief 030): memory admission, explicit swap flags, absolute --out-dir ---
+
+_ENABLE = "RINGRIFT_TRAINING_ENABLE_SWAP_RULE"
+_DISABLE = "RINGRIFT_TRAINING_DISABLE_SWAP_RULE"
+
+
+def test_launcher_does_not_override_memory_check():
+    assert "check_memory" not in fz._SOAK_LAUNCHER
+    assert "resource_guard" not in fz._SOAK_LAUNCHER
+
+
+def test_memory_refusal_fails_cell_with_reason(tmp_path, monkeypatch):
+    class _P:
+        returncode = 1
+        stdout = ""
+        stderr = "ERROR: Insufficient memory (limit: 80%)"
+
+    monkeypatch.setattr(fz.subprocess, "run", lambda cmd, **kw: _P())
+    code, cell = _run_main(tmp_path, 1)
+    assert code == 1
+    assert any("memory admission refused" in e for e in cell["errors"]), cell["errors"]
+
+
+@pytest.mark.parametrize(
+    "players,swap,want_on", [(2, "off", False), (2, "on", True), (3, "on", False), (3, "off", False)]
+)
+@pytest.mark.parametrize(
+    "parent",
+    [{}, {_ENABLE: "1"}, {_DISABLE: "1"}, {_ENABLE: "1", _DISABLE: "1"}],
+)
+def test_child_swap_flags_explicit_despite_parent_env(tmp_path, monkeypatch, players, swap, want_on, parent):
+    monkeypatch.delenv(_ENABLE, raising=False)
+    monkeypatch.delenv(_DISABLE, raising=False)
+    for k, v in parent.items():
+        monkeypatch.setenv(k, v)
+    envs = []
+
+    class _P:
+        returncode = 0
+        stderr = ""
+
+    monkeypatch.setattr(fz.subprocess, "run", lambda cmd, **kw: envs.append(kw.get("env")) or _P())
+    info, _ = fz.run_cell("square8", players, 1, 1, 10, tmp_path, 5, swap_rule=swap)
+    env = envs[0]
+    assert env is not None
+    if want_on:
+        assert env.get(_ENABLE) == "1" and _DISABLE not in env
+    else:
+        assert env.get(_DISABLE) == "1" and _ENABLE not in env
+    assert info["swap_rule"] == ("on" if want_on else "off")
+    assert info["swap_env"] == {k: env.get(k) for k in (_ENABLE, _DISABLE)}
+
+
+def test_relative_out_dir_resolved_against_caller_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _fake_subprocess(monkeypatch, generated=1, rc=0, report=_good_report(1))
+    seen = []
+    orig = fz.subprocess.run
+
+    def spy(cmd, **kw):
+        if "--record-db" in cmd:
+            seen.append(Path(cmd[cmd.index("--record-db") + 1]))
+        return orig(cmd, **kw)
+
+    monkeypatch.setattr(fz.subprocess, "run", spy)
+    code = fz.main(["--boards", "square8", "--players", "2", "--games", "1", "--out-dir", "rel_out"])
+    assert code == 0
+    assert seen and all(p.is_absolute() for p in seen), seen
+    assert seen[0] == (tmp_path / "rel_out" / "square8_2p" / "games.db").resolve()
+    assert (tmp_path / "rel_out" / "summary.json").exists()

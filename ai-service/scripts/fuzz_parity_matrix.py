@@ -35,13 +35,11 @@ from pathlib import Path
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 SLOW_GAME_SECONDS = 120.0
 
-# The soak refuses to start when the host is >90% memory (busy shared boxes), and
-# the recording quality gate drops games over 500 moves (most square19/hexagonal
-# games). Bypass both in-process only; app/ code is untouched.
+# The recording quality gate drops games over 500 moves (most square19/hexagonal
+# games). Bypass it in-process only; app/ code is untouched. The soak's own memory
+# admission check is NOT bypassed: a refused game fails its cell (see _MEMORY_REFUSED).
 _SOAK_LAUNCHER = (
     "import sys, runpy\n"
-    "import app.utils.resource_guard as rg\n"
-    "rg.check_memory = lambda *a, **k: True\n"
     "import app.db.unified_recording as ur\n"
     "_v = ur.RecordingQualityGate.validate\n"
     "def _validate(self, *a, **k):\n"
@@ -51,6 +49,23 @@ _SOAK_LAUNCHER = (
     "sys.argv = ['run_self_play_soak.py'] + sys.argv[1:]\n"
     "runpy.run_path('scripts/run_self_play_soak.py', run_name='__main__')\n"
 )
+
+
+_MEMORY_REFUSED = "Insufficient memory"
+_SWAP_ENABLE = "RINGRIFT_TRAINING_ENABLE_SWAP_RULE"
+_SWAP_DISABLE = "RINGRIFT_TRAINING_DISABLE_SWAP_RULE"
+
+
+def _child_env(swap_on: bool) -> dict:
+    """Soak child env with both swap flags set explicitly, whatever the parent exports."""
+    env = dict(os.environ)
+    if swap_on:
+        env[_SWAP_ENABLE] = "1"
+        env.pop(_SWAP_DISABLE, None)
+    else:
+        env[_SWAP_DISABLE] = "1"
+        env.pop(_SWAP_ENABLE, None)
+    return env
 
 
 def _game_rows(db_path: Path) -> list[tuple[str, int]]:
@@ -233,15 +248,13 @@ def run_cell(
     # The pie rule applies to 2-player games only (RULES_CANONICAL_SPEC.md, RR-CANON-R180); 3-4p cells
     # are left unchanged. The soak child reads the opt-in flag through app/training/initial_state.py.
     swap_on = swap_rule == "on" and players == 2
-    child_env = None
-    if swap_on:
-        child_env = dict(os.environ, RINGRIFT_TRAINING_ENABLE_SWAP_RULE="1")
-        child_env.pop("RINGRIFT_TRAINING_DISABLE_SWAP_RULE", None)
+    child_env = _child_env(swap_on)
     info: dict = {
         "board": board,
         "players": players,
         "engine_mode": engine_mode,
         "swap_rule": "on" if swap_on else "off",
+        "swap_env": {k: child_env.get(k) for k in (_SWAP_ENABLE, _SWAP_DISABLE)},
         "games_attempted": games,
         "games_skipped": 0,
         "games": 0,
@@ -286,7 +299,12 @@ def run_cell(
                 cmd, cwd=AI_SERVICE_ROOT, capture_output=True, text=True, timeout=timeout, env=child_env
             )
             if proc.returncode != 0:
-                info["errors"].append(f"seed {seed}: soak rc={proc.returncode}: {proc.stderr[-300:]}")
+                refused = _MEMORY_REFUSED in (proc.stderr or "")
+                info["errors"].append(
+                    f"seed {seed}: soak rc={proc.returncode}"
+                    + (" (memory admission refused: host too busy, cell not run)" if refused else "")
+                    + f": {(proc.stderr or '')[-300:]}"
+                )
         except subprocess.TimeoutExpired:
             info["errors"].append(f"seed {seed}: soak timeout {timeout}s")
         if time.time() - g0 > SLOW_GAME_SECONDS:
@@ -445,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=1, help="reserved; cells run sequentially")
     ap.add_argument("--timeout", type=int, default=900, help="per-subprocess timeout (s)")
     a = ap.parse_args(argv)
-    out = Path(a.out_dir) if a.out_dir else Path(tempfile.mkdtemp(prefix="fuzz_parity_"))
+    out = Path(a.out_dir).resolve() if a.out_dir else Path(tempfile.mkdtemp(prefix="fuzz_parity_"))
     s = run_matrix(
         [b for b in a.boards.split(",") if b],
         [int(p) for p in a.players.split(",") if p],
