@@ -282,6 +282,39 @@ describe('SelfPlayGameService', () => {
       expect(service.getGame(archive, 'game-001')?.initialState).toEqual({ boardType: 'square8' });
     });
 
+    it('uses the recorded status even when completed_at is the last move time', () => {
+      const db = new Database(archive);
+      try {
+        db.exec(`
+          ALTER TABLE games ADD COLUMN game_status TEXT;
+          UPDATE games SET game_status = 'completed';
+          UPDATE games SET completed_at = NULL WHERE game_id = 'game-002';
+          UPDATE games SET game_status = 'active', completed_at = created_at WHERE game_id = 'game-003';
+          INSERT INTO games (game_id, board_type, num_players, winner, created_at, game_status)
+            VALUES ('p2', 'square8', 2, 2, '2026-01-01', 'completed'),
+                   ('waiting', 'square8', 2, NULL, '2026-01-01', 'waiting'),
+                   ('paused', 'square8', 2, NULL, '2026-01-01', 'paused'),
+                   ('abandoned', 'square8', 2, NULL, '2026-01-01', 'abandoned');
+        `);
+      } finally {
+        db.close();
+      }
+
+      const stats = service.getStats(archive);
+      expect(stats.byWinner).toEqual({ p1: 1, p2: 1, draw: 1, unfinished: 4 });
+      expect(stats.totalGames).toBe(7);
+    });
+
+    it('keeps aggregate statistics available for old tables with no completion fields', () => {
+      const db = new Database(archive);
+      try {
+        db.exec('ALTER TABLE games DROP COLUMN completed_at');
+      } finally {
+        db.close();
+      }
+      expect(service.getStats(archive).byWinner).toEqual({ p1: 1, draw: 2 });
+    });
+
     describe('playback cache', () => {
       function copies(count: number) {
         return Array.from({ length: count }, (_, i) => {
@@ -607,7 +640,11 @@ describe('SelfPlayGameService', () => {
       expect(stats.byNumPlayers[2]).toBe(2);
       expect(stats.byNumPlayers[3]).toBe(1);
       expect(stats.byWinner['p1']).toBe(1);
-      expect(stats.byWinner['draw']).toBe(2);
+      expect(stats.byWinner['draw']).toBe(1);
+      expect(stats.byWinner['unfinished']).toBe(1);
+      expect(Object.values(stats.byWinner).reduce((total, count) => total + count, 0)).toBe(
+        stats.totalGames
+      );
       expect(typeof stats.avgMoves).toBe('number');
     });
   });

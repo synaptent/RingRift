@@ -118,6 +118,18 @@ export interface DatabaseInfo {
 // Keep recent archive switches fast without retaining one file descriptor per recording database.
 const MAX_PLAYBACK_READERS = 16;
 
+// GameReplayDB writes the last move time into completed_at even for active
+// games. Prefer the explicit status. Older archives may have only a timestamp
+// or neither field, in which case preserve their historical winner buckets.
+function completionExpression(db: Database.Database): string {
+  const columns = db.pragma('table_info(games)') as Array<{ name: string }>;
+  const names = new Set(columns.map(({ name }) => name.toLowerCase()));
+  const legacy = names.has('completed_at') ? "NULLIF(completed_at, '') IS NOT NULL" : '1';
+  return names.has('game_status')
+    ? `COALESCE(NULLIF(game_status, '') = 'completed', ${legacy})`
+    : legacy;
+}
+
 /**
  * Service for querying self-play game databases.
  */
@@ -461,7 +473,9 @@ export class SelfPlayGameService {
   }
 
   /**
-   * Get aggregate statistics for a database.
+   * Get aggregate statistics for a database. byWinner separates player wins
+   * (p1, p2, ...) from completed games with no winner (draw) and recordings
+   * marked unfinished. Only buckets with matching rows are present.
    */
   getStats(dbPath: string): {
     totalGames: number;
@@ -499,7 +513,11 @@ export class SelfPlayGameService {
       .prepare(
         `
       SELECT
-        CASE WHEN winner IS NULL THEN 'draw' ELSE 'p' || winner END as winner_key,
+        CASE
+          WHEN winner IS NOT NULL THEN 'p' || winner
+          WHEN ${completionExpression(db)} THEN 'draw'
+          ELSE 'unfinished'
+        END as winner_key,
         COUNT(*) as count
       FROM games
       GROUP BY winner_key
