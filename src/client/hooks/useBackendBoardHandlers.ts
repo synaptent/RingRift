@@ -22,7 +22,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import type {
   Position,
@@ -412,7 +412,25 @@ export function useBackendBoardHandlers(
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
   // and store the intended movement here. After phase changes to movement, the hook auto-submits.
+  const movementOwner = useMemo(() => {
+    if (
+      !gameState ||
+      !isPlayer ||
+      !isMyTurn ||
+      !isConnectionActive ||
+      gameState.gameStatus !== 'active'
+    )
+      return null;
+    const placing = gameState.currentPhase === 'ring_placement';
+    if (!placing && gameState.currentPhase !== 'movement') return null;
+    return {
+      gameId: gameState.id,
+      playerNumber: gameState.currentPlayer,
+      movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
+    };
+  }, [gameState, isPlayer, isMyTurn, isConnectionActive]);
   const pendingMovementRef = usePendingMovement({
+    owner: movementOwner,
     currentPhase: gameState?.currentPhase,
     validMoves,
     submitMove,
@@ -742,9 +760,14 @@ export function useBackendBoardHandlers(
             );
             const isValidLanding = landings.some((landing) => positionsEqual(landing, pos));
 
-            if (placementSkipMove && isValidLanding) {
+            if (placementSkipMove && isValidLanding && movementOwner) {
               // Store the pending movement and submit the appropriate skip move
-              pendingMovementRef.current = { from: selected, to: pos, timestamp: Date.now() };
+              pendingMovementRef.current = {
+                owner: movementOwner,
+                from: selected,
+                to: pos,
+                timestamp: Date.now(),
+              };
 
               submitMove({
                 type: placementSkipMove.type,
@@ -806,9 +829,10 @@ export function useBackendBoardHandlers(
             );
             const isValidLanding = validLandings.some((landing) => positionsEqual(landing, pos));
 
-            if (isValidLanding) {
+            if (isValidLanding && movementOwner) {
               // Submit placement, store pending movement for after phase transition
               pendingMovementRef.current = {
+                owner: movementOwner,
                 from: pendingRingPlacement.position,
                 to: pos,
                 timestamp: Date.now(),
@@ -1250,6 +1274,7 @@ export function useBackendBoardHandlers(
       isMyTurn,
       triggerInvalidMove,
       requestRecoveryChoice,
+      movementOwner,
       pendingChoice,
       onRespondToChoice,
       pendingRingPlacement,

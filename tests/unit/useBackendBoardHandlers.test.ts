@@ -195,6 +195,54 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe('queued movement ownership', () => {
+    it.each(['skip_placement', 'place_ring'] as const)(
+      'limits a %s shortcut to its immediate follow-up',
+      (type) => {
+        for (const scenario of [
+          'next',
+          'different game',
+          'later turn',
+          'disconnected',
+          'spectator',
+          'other turn',
+        ]) {
+          const from = { x: 2, y: 2 };
+          const to = { x: 4, y: 2 };
+          const skip = type === 'skip_placement';
+          const board = createBoardState(skip ? [from] : []);
+          const gameState = createGameState({ board, currentPhase: 'ring_placement' });
+          const initial = createMove(type, 1, from, undefined, { placementCount: 1 });
+          const deps = createDeps({
+            gameState,
+            selected: skip ? from : undefined,
+            validMoves: skip
+              ? [initial]
+              : [initial, createMove(type, 1, from, undefined, { placementCount: 2 })],
+          });
+          const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+          if (!skip) act(() => view.result.current.handleCellClick(from, board));
+          act(() => view.result.current.handleCellClick(to, board));
+          expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type }));
+          const landing = createMove('move_stack', 1, to, from);
+          view.rerender({
+            ...deps,
+            isPlayer: scenario !== 'spectator',
+            isMyTurn: scenario !== 'other turn',
+            isConnectionActive: scenario !== 'disconnected',
+            gameState: createGameState({
+              id: scenario === 'different game' ? 'different' : gameState.id,
+              moveHistory: scenario === 'later turn' ? [initial, landing, initial] : [initial],
+            }),
+            validMoves: [landing],
+          });
+          expect(deps.submitMove).toHaveBeenCalledTimes(scenario === 'next' ? 2 : 1);
+          view.unmount();
+        }
+      }
+    );
+  });
+
   describe('Ring placement phase handling', () => {
     it('should submit place_ring move immediately when only 1 ring can be placed', () => {
       // When ringsInHand is 1, maxCount is 1, so immediate submission is triggered
