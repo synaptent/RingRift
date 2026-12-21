@@ -700,7 +700,8 @@ describe('postgame challenge sharing', () => {
       />
     );
   }
-  const button = () => screen.getByRole('button', { name: /challenge a friend|link copied/i });
+  const button = () =>
+    screen.getByRole('button', { name: /share an AI practice link|link copied/i });
   async function click() {
     await act(async () => {
       fireEvent.click(button());
@@ -731,6 +732,20 @@ describe('postgame challenge sharing', () => {
     if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
     else Reflect.deleteProperty(navigator, 'clipboard');
     jest.useRealTimers();
+  });
+
+  it('describes AI practice on the button and the native share sheet', async () => {
+    modal();
+    const control = screen.getByRole('button', { name: 'Share an AI Practice Link' });
+    await act(async () => {
+      fireEvent.click(control);
+    });
+    expect(share).toHaveBeenCalledWith({
+      url,
+      title: 'Play RingRift against AI',
+      text: 'Try your own game of RingRift against AI.',
+    });
+    expect(write).not.toHaveBeenCalled();
   });
 
   function advance(ms: number) {
@@ -767,7 +782,9 @@ describe('postgame challenge sharing', () => {
       input.focus();
       await act(async () => finish());
       expect(input).toHaveFocus();
-      expect(button()).toHaveTextContent(reply === 'grant' ? 'Link Copied!' : 'Challenge a Friend');
+      expect(button()).toHaveTextContent(
+        reply === 'grant' ? 'Link Copied!' : 'Share an AI Practice Link'
+      );
       advance(2000);
       expect(input).toHaveFocus();
     }
@@ -791,7 +808,7 @@ describe('postgame challenge sharing', () => {
     share.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
     await click();
     expect(write).not.toHaveBeenCalled();
-    expect(button()).toHaveTextContent('Challenge a Friend');
+    expect(button()).toHaveTextContent('Share an AI Practice Link');
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
@@ -814,7 +831,7 @@ describe('postgame challenge sharing', () => {
     act(() => {
       jest.advanceTimersByTime(1);
     });
-    expect(button()).toHaveTextContent('Challenge a Friend');
+    expect(button()).toHaveTextContent('Share an AI Practice Link');
   });
 
   it.each(['unavailable', 'denied'])(
@@ -825,7 +842,7 @@ describe('postgame challenge sharing', () => {
       if (reason === 'unavailable') Reflect.deleteProperty(navigator, 'clipboard');
       else write.mockRejectedValueOnce(new Error('denied'));
       await click();
-      expect(button()).toHaveTextContent('Challenge a Friend');
+      expect(button()).toHaveTextContent('Share an AI Practice Link');
       const link = screen.getByRole('textbox', { name: /copy this link/i });
       expect(link).toHaveValue(url);
       expect(link).toHaveAttribute('readonly');
@@ -866,7 +883,7 @@ describe('postgame challenge sharing', () => {
     write.mockRejectedValueOnce(new Error('denied'));
     await click();
     await act(async () => accept());
-    expect(button()).toHaveTextContent('Challenge a Friend');
+    expect(button()).toHaveTextContent('Share an AI Practice Link');
     expect(screen.getByRole('textbox')).toHaveValue(url);
   });
 });

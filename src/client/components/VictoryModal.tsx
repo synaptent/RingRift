@@ -827,13 +827,13 @@ function ShareChallengeButton() {
     copied,
     manualLink,
   } = useLinkCopy(CHALLENGE_PATH, {
-    share: { title: 'Play RingRift', text: 'Challenge me to a game of RingRift!' },
+    share: { title: 'Play RingRift against AI', text: 'Try your own game of RingRift against AI.' },
   });
 
   return (
     <>
       <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
-        {copied ? 'Link Copied!' : 'Challenge a Friend'}
+        {copied ? 'Link Copied!' : 'Share an AI Practice Link'}
       </Button>
       {manualLink && (
         <div role="status" className="order-last w-full text-sm text-slate-200">
