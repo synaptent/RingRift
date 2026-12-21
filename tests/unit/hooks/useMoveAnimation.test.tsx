@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { render, screen, act } from '@testing-library/react';
+import { render, renderHook, screen, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { useMoveAnimation, useAutoMoveAnimation } from '../../../src/client/hooks/useMoveAnimation';
 import type { GameState, Move, Position, Stack, Board } from '../../../src/shared/types/game';
@@ -177,6 +177,57 @@ describe('useAutoMoveAnimation', () => {
       ...overrides,
     };
   }
+
+  describe('positionless animation', () => {
+    const start = createTestGameState({ id: 'live', moveHistory: [] });
+    const origin = { x: 0, y: 0 };
+    const to = { x: 3, y: 4 };
+    const movement = createMovementMove(origin, to);
+    const pass = createMovementMove(origin, origin, { type: 'no_movement_action' });
+
+    it.each([
+      'no_movement_action',
+      'skip_placement',
+      'swap_sides',
+      'skip_capture',
+      'skip_recovery',
+      'no_line_action',
+      'no_territory_action',
+      'no_placement_action',
+      'skip_territory_processing',
+    ] as const)('ignores a placeholder on %s and animates the next real move', (type) => {
+      const { result, rerender } = renderHook((state: GameState) => useAutoMoveAnimation(state), {
+        initialProps: start,
+      });
+      const skipped = { ...pass, type };
+      rerender({ ...start, moveHistory: [skipped] });
+      expect(result.current.pendingAnimation).toBeNull();
+      rerender({ ...start, moveHistory: [skipped, movement] });
+      expect(result.current.pendingAnimation).toMatchObject({ type: 'move', from: origin, to });
+      const previous = result.current.pendingAnimation;
+      rerender({ ...start, moveHistory: [skipped, movement, pass] });
+      expect(result.current.pendingAnimation).toBe(previous);
+    });
+
+    it('keeps the last real placement in a batch ending in a forced pass', () => {
+      const { result, rerender } = renderHook((state: GameState) => useAutoMoveAnimation(state), {
+        initialProps: start,
+      });
+      rerender({
+        ...start,
+        moveHistory: [movement, { ...movement, type: 'place_ring', to: origin }, pass],
+      });
+      expect(result.current.pendingAnimation).toMatchObject({ type: 'place', to: origin });
+    });
+
+    it('ignores a direct placeholder trigger but keeps a forced stack elimination', () => {
+      const { result } = renderHook(useMoveAnimation);
+      act(() => result.current.triggerAnimation(pass, 1));
+      expect(result.current.pendingAnimation).toBeNull();
+      act(() => result.current.triggerAnimation({ ...movement, type: 'forced_elimination' }, 1));
+      expect(result.current.pendingAnimation?.to).toEqual(to);
+    });
+  });
 
   it('clears stale pending animation when game id changes', async () => {
     const board1 = createTestBoard('hexagonal');

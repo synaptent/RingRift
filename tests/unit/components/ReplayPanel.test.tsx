@@ -570,6 +570,25 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
     });
 
+    it('suppresses a positionless animation when selecting a recorded pass', async () => {
+      const fixture = mockAdaptHistoryToGameRecord();
+      const [first, second] = fixture.movesForDisplay;
+      mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+        ...fixture,
+        movesForDisplay: [{ ...first, type: 'no_movement_action' }, second],
+      });
+      await act(async () => {
+        select();
+      });
+      mockOnAnimationChange.mockClear();
+      fireEvent.click(screen.getByTestId('move-0'));
+      expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+      fireEvent.click(screen.getByTestId('move-1'));
+      expect(mockOnAnimationChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'place', to: second.to })
+      );
+    });
+
     it('refuses two matching responses belonging to a game the player did not select', async () => {
       // The ordinary fixture supplies a matching pair for game-1.
       await act(async () => {

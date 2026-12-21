@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { GameFilters } from './ReplayPanel/GameFilters';
 import { GameList } from './ReplayPanel/GameList';
 import { PlaybackControls } from './ReplayPanel/PlaybackControls';
@@ -428,7 +429,7 @@ function AccountReplayPanel({
       const from = move.from;
       const to = move.to;
 
-      if (!to) {
+      if (!to || positionlessMoveLabel(move.type)) {
         onAnimationChange(null);
         return;
       }
