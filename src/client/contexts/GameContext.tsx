@@ -222,6 +222,19 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     null
   );
   const [aiFallback, setAiFallback] = useState<AIFallbackMeta | null>(null);
+  // Socket updates and clicks can share a render batch. Keep the pending
+  // decision across retransmissions, but retire it when the offer changes.
+  const liveFallback = useRef<{ offer: AIFallbackMeta; sending: boolean } | null>(null);
+  const updateFallback = useCallback((offer: AIFallbackMeta | null) => {
+    const prior = liveFallback.current;
+    liveFallback.current = offer?.offerId
+      ? {
+          offer,
+          sending: prior?.offer.offerId === offer.offerId && prior.sending,
+        }
+      : null;
+    setAiFallback(offer);
+  }, []);
   const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
     useState<DecisionPhaseTimeoutWarningPayload | null>(null);
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
@@ -281,7 +294,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         // Each fresh game_state diff summary replaces any prior auto-resolve
         // metadata and clears outstanding timeout warnings.
         setDecisionAutoResolved(data.meta?.diffSummary?.decisionAutoResolved ?? null);
-        setAiFallback(data.meta?.aiFallback ?? null);
+        const fallback = data.meta?.aiFallback;
+        updateFallback(
+          fallback?.offerId && data.gameState.gameStatus !== 'active' ? null : (fallback ?? null)
+        );
         setDecisionPhaseTimeoutWarning(null);
       },
       onGameOver: (payload: GameOverMessage) => {
@@ -299,6 +315,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setIsConnecting(false);
         setError(null);
         updateChoice(null);
+        updateFallback(null);
         setDecisionAutoResolved(null);
         setDecisionPhaseTimeoutWarning(null);
       },
@@ -337,6 +354,11 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           (payload as WebSocketErrorPayload).code
         ) {
           const err = payload as WebSocketErrorPayload;
+          if (err.event === 'ai_fallback_response') {
+            // No outstanding reply means this error belongs to a retired offer.
+            if (!liveFallback.current?.sending) return;
+            liveFallback.current.sending = false;
+          }
           console.warn('Game socket error', err.code, err.event, err.message);
           message = err.message || 'Game error';
         } else {
@@ -361,6 +383,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onDisconnect: (reason: string) => {
         console.warn('Socket disconnected:', reason);
+        if (liveFallback.current) updateFallback(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
@@ -501,7 +524,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice, matchesRematch]);
+  }, [updateChoice, updateFallback, matchesRematch]);
 
   const disconnect = useCallback(() => {
     requestedGame.current = null;
@@ -521,7 +544,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setConnectionStatus('disconnected');
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
-    setAiFallback(null);
+    updateFallback(null);
     setDecisionPhaseTimeoutWarning(null);
     activeRematch.current = null;
     retiredRematches.current.clear();
@@ -530,7 +553,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setRematchLastStatus(null);
     setEvaluationHistory([]);
     setDisconnectedOpponents([]);
-  }, [updateChoice]);
+  }, [updateChoice, updateFallback]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
@@ -735,7 +758,28 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     lastHeartbeatAt,
     decisionAutoResolved,
     aiFallback,
-    respondToAIFallback: (id, action) => connectionRef.current?.respondToAIFallback(id, action),
+    respondToAIFallback: (id, action) => {
+      const pending = liveFallback.current;
+      const connection = connectionRef.current;
+      if (
+        !pending ||
+        pending.sending ||
+        pending.offer !== aiFallback ||
+        pending.offer.offerId !== id ||
+        (pending.offer.retryOnly && action !== 'retry') ||
+        !gameId ||
+        requestedGame.current?.gameId !== gameId ||
+        connection?.status !== 'connected'
+      )
+        return;
+      pending.sending = true;
+      try {
+        connection.respondToAIFallback(id, action);
+      } catch (error) {
+        pending.sending = false;
+        throw error;
+      }
+    },
     decisionPhaseTimeoutWarning,
     pendingRematchRequest,
     requestRematch,

@@ -27,6 +27,7 @@ const mockDisconnect = jest.fn();
 const mockSubmitMove = jest.fn();
 const mockSubmitMoveById = jest.fn();
 const mockRespondToChoice = jest.fn();
+const mockRespondToAIFallback = jest.fn();
 const mockSendChatMessage = jest.fn();
 const mockRequestRematch = jest.fn();
 const mockRespondToRematch = jest.fn();
@@ -44,6 +45,7 @@ jest.mock('../../src/client/services/GameConnection', () => ({
       submitMove: mockSubmitMove,
       submitMoveById: mockSubmitMoveById,
       respondToChoice: mockRespondToChoice,
+      respondToAIFallback: mockRespondToAIFallback,
       sendChatMessage: mockSendChatMessage,
       requestRematch: mockRequestRematch,
       respondToRematch: mockRespondToRematch,
@@ -869,6 +871,159 @@ describe('GameContext', () => {
       act(() => result.current.disconnect());
       act(() => capturedHandlers?.onRematchRequested?.(request));
       expect(result.current.pendingRematchRequest).toBeNull();
+    });
+  });
+
+  describe('AI fallback offer', () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const offer = { playerNumber: 1, aiTier: 7, hostId: 'host', offerId: 'one', reason: 'timeout' };
+    const snapshot = (gameId: string, aiFallback?: typeof offer & { retryOnly?: boolean }) =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp,
+        data: {
+          gameId,
+          gameState: createMockGameState({ id: gameId }),
+          validMoves: [],
+          meta: aiFallback ? { aiFallback } : {},
+        },
+      });
+    async function openOffer() {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      mockConnectionStatus = 'connected';
+      act(() => snapshot('a', offer));
+      return { result, reply: result.current.respondToAIFallback };
+    }
+    afterEach(() => {
+      mockConnectionStatus = 'disconnected';
+    });
+
+    it('sends only the first decision until the server replies', async () => {
+      const { result, reply } = await openOffer();
+      act(() => {
+        reply('one', 'retry');
+        reply('one', 'local');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['one', 'retry']]);
+      expect(result.current.aiFallback).toEqual(offer);
+      act(() => snapshot('a'));
+      expect(result.current.aiFallback).toBeNull();
+    });
+
+    it('keeps a response pending across a repeated snapshot but allows a fresh offer after reconnect', async () => {
+      const { result, reply } = await openOffer();
+      act(() => {
+        reply('one', 'local');
+        snapshot('a', { ...offer });
+      });
+      act(() => {
+        result.current.respondToAIFallback('one', 'retry');
+        capturedHandlers?.onDisconnect('io client disconnect');
+        result.current.respondToAIFallback('one', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['one', 'local']]);
+      act(() => snapshot('a', { ...offer }));
+      act(() => result.current.respondToAIFallback('one', 'retry'));
+      expect(mockRespondToAIFallback).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignores fallback errors received after switching rooms', async () => {
+      const { result, reply } = await openOffer();
+      act(() => reply('one', 'retry'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => {
+        snapshot('b');
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'ACCESS_DENIED',
+          message: 'expired',
+          event: 'ai_fallback_response',
+        });
+      });
+      expect(result.current.error).toBeNull();
+    });
+
+    it('retires the old offer before rendering its replacement', async () => {
+      const { result, reply } = await openOffer();
+      act(() => {
+        snapshot('a', { ...offer, offerId: 'two', retryOnly: true });
+        reply('one', 'local');
+      });
+      act(() => {
+        result.current.respondToAIFallback('one', 'retry');
+        result.current.respondToAIFallback('two', 'local');
+        result.current.respondToAIFallback('two', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['two', 'retry']]);
+    });
+
+    it('never forwards a previous room decision through a reused connection', async () => {
+      const { result, reply } = await openOffer();
+      await act(async () => result.current.connectToGame('b'));
+      act(() => snapshot('b', offer));
+      act(() => {
+        reply('one', 'local');
+        result.current.respondToAIFallback('one', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['one', 'retry']]);
+    });
+
+    it.each(['withdrawal', 'game over', 'leave'])(
+      'rejects a queued reply after %s',
+      async (event) => {
+        const { result, reply } = await openOffer();
+        act(() => {
+          if (event === 'withdrawal') snapshot('a');
+          if (event === 'leave') result.current.disconnect();
+          if (event === 'game over')
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp,
+              data: {
+                gameId: 'a',
+                gameState: createMockGameState({ id: 'a', gameStatus: 'completed' }),
+                gameResult: {
+                  reason: 'draw',
+                  finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+                },
+              },
+            });
+          reply('one', 'retry');
+        });
+        expect(mockRespondToAIFallback).not.toHaveBeenCalled();
+        expect(result.current.aiFallback).toBeNull();
+      }
+    );
+
+    it('reopens a failed send without letting an unrelated error unlock another click', async () => {
+      const { reply } = await openOffer();
+      mockRespondToAIFallback.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+      expect(() => reply('one', 'retry')).toThrow('send failed');
+      act(() => {
+        reply('one', 'local');
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          message: 'other',
+          event: 'chat_message',
+        });
+        reply('one', 'retry');
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          message: 'failed',
+          event: 'ai_fallback_response',
+        });
+        reply('one', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([
+        ['one', 'retry'],
+        ['one', 'local'],
+        ['one', 'retry'],
+      ]);
     });
   });
 
