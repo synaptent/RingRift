@@ -398,25 +398,34 @@ Player P wins by Last Player Standing if all of the following hold:
 
 1. **Round 1:** Over one complete round of turns (each non‑eliminated
    player taking exactly one turn in order):
-   - On P's turn in that round, P has **at least one real action** available
-     and **takes at least one such action**.
+   - On P's turn in that round, P has **at least one real action** available.
    - On every other player's turns that round, those players have **no real
      actions** at the start of their turn (they may have only forced
      eliminations or no actions at all).
 
 2. **Round 2:** After the first round completes (including all
    post-movement processing), on the following round:
-   - P remains the **only player** who has taken any legal real action and
-     takes at least one such action on their turn.
+   - P remains the **only player** who has any legal real action available
+     at the start of their turn.
 
 3. **Round 3:** After the second round completes (including all
    post-movement processing), on the following round:
-   - P remains the **only player** who has taken any legal real action and
-     takes at least one such action on their turn.
+   - P remains the **only player** who has any legal real action available
+     at the start of their turn.
 
-4. **Victory declared:** After the third round completes (including all
-   post-movement processing), P is declared the winner by Last Player
-   Standing. This applies regardless of relative territory or rings eliminated.
+4. **Victory declared:** Victory is checked at the start of P's next turn
+   after the third round completes (including all post-movement processing),
+   once every other player has had a turn since P last acted. If P still has
+   a real action available and no other player with material has one, P is
+   declared the winner by Last Player Standing. This applies regardless of
+   relative territory or rings eliminated. Checking at P's next turn, not at
+   the end of the round, gives every other player a turn after P's final
+   action, so an opponent whom that action re-enabled can show it.
+
+A real action counts when it is **available**, whether or not P takes it:
+LPS asks who can still play. For example, a recovery-eligible player who
+could place but chooses to skip placement and recover still counts as able
+to play.
 
 #### 5.3.3 Temporarily inactive players and recovery
 

@@ -311,7 +311,7 @@ RingRift is a territory control and ring elimination game where you'll build sta
 
 - Eliminate a number of rings equal to two thirds of your starting rings plus one third of your opponents' combined starting rings (threshold varies by player count)
 - Control enough territory to dominate (at least floor(totalSpaces/numPlayers)+1 AND more than all opponents combined)
-- Win by last-player-standing: be the only player with legal actions for **three consecutive full rounds**, taking at least one real action on each of your turns while all other players have no real actions (see Section 13.3 for details)
+- Win by last-player-standing: be the only player with legal actions for **three consecutive full rounds**, having at least one real action available on each of your turns while all other players have no real actions (see Section 13.3 for details)
 
 #### Start With The Simpler Version
 
@@ -1501,6 +1501,8 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 ### 13.3 Last Player Standing
 
+> **Optional rule set, not the default.** explicit-v2 follows the earlier wording of this rule: the win is declared at the end of the third round, and real actions must actually be taken in every round. The default rule below differs on both counts (it checks at the start of P's next turn and counts actions that are available). explicit-v2 also skips one forced-elimination shortcut at the end of line processing. It is enabled only per recording or study, never by default.
+>
 > The private explicit-v2 replay study checks each possible starting seat for three completed rounds. A blocked player with buried rings remains in rotation. For this study the canonical definition of a round takes precedence over the reference to empty seats below. Permanently eliminated seats have no further turns. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
 • **Last-player-standing Victory:** Last Player Standing is a third victory condition, alongside Ring Elimination and Territory victories.
@@ -1509,10 +1511,11 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 • **Full-round condition:** A player P wins by Last Player Standing if all of the following are true:
 
-- **Round 1:** For a complete round of turns (each non-eliminated player taking exactly one turn in order), P has at least one legal real action available and takes at least one such action during their own turn in that round, while on every other player's turns in that same round, those players have **no** legal real action available at the start of their turn (they may have only forced eliminations or no legal actions at all).
-- **Round 2:** After that first round completes (including all post-movement processing), on the following round P remains the only player who has taken any legal real action.
-- **Round 3:** After that second round completes (including all post-movement processing), on the following round P remains the only player who has taken any legal real action.
-- **Victory declared:** After the third round completes (including all post-movement processing), and after every other seat (including empty seats with no stacks and no rings) has recorded its required no-action or forced-elimination moves for that round, P is thus declared the winner, by Last Player Standing. This is the case without regard to their relative position in terms of territory claimed, or rings eliminated. This declaration happens before the first seat begins any action in a subsequent round.
+- **Round 1:** For a complete round of turns (each non-eliminated player taking exactly one turn in order), P has at least one legal real action available at the start of their own turn in that round, while on every other player's turns in that same round, those players have **no** legal real action available at the start of their turn (they may have only forced eliminations or no legal actions at all).
+- **Round 2:** After that first round completes (including all post-movement processing), on the following round P remains the only player who has any legal real action available at the start of their turn.
+- **Round 3:** After that second round completes (including all post-movement processing), on the following round P remains the only player who has any legal real action available at the start of their turn.
+- **Available, not taken:** a real action counts when it is available, whether or not P takes it, because Last Player Standing asks who can still play. For example, a recovery-eligible player who could place but chooses to skip placement and recover still counts as able to play.
+- **Victory declared:** Victory is checked at the start of P's next turn after the third round completes (including all post-movement processing). By then every other seat (including empty seats with no stacks and no rings) has had its turn since P last acted and has recorded its required no-action or forced-elimination moves. If P still has a legal real action available and no other player with material has one, P is declared the winner by Last Player Standing, without regard to their relative position in terms of territory claimed or rings eliminated. Checking at P's next turn, not at the end of the round, gives every other player a turn after P's final action, so an opponent whom that action re-enabled can show it.
 
 - **Temporarily inactive players:** A player is **temporarily inactive** on their own turns when:
 

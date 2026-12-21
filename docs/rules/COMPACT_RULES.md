@@ -504,11 +504,11 @@ A **full round of turns** is one contiguous cycle of turns in player order in wh
 A player `P` wins by last-player-standing if all of the following hold:
 
 - There exists a sequence of **three consecutive full rounds** of turns such that:
-  - On each of `P`'s turns across those rounds, `P` has at least one legal real action available at the start of their action **and takes at least one such action**; and
+  - On each of `P`'s turns across those rounds, `P` has at least one legal real action available at the start of their action (taking it is not required); and
   - On every other player's turns in those same rounds, those players have **no** legal real action available at the start of their action (they may have only forced-elimination actions or no legal actions at all); and
-- After that first round completes, on the following round `P` remains the only player who has taken any legal real action.
-- After the second round completes, on the following round `P` remains the only player who has taken any legal real action.
-- After the third round completes, `P` is declared the winner by last-player-standing.
+- After that first round completes, on the following round `P` remains the only player who has any legal real action available.
+- After the second round completes, on the following round `P` remains the only player who has any legal real action available.
+- Victory is checked at the start of `P`'s next turn after the third round completes, once every other player has had a turn since `P` last acted: if `P` still has a real action available and no other player with material has one, `P` is declared the winner by last-player-standing.
 
 A player is **temporarily inactive** (has no real actions on their own turn, but remains in the game) when:
 
