@@ -1954,6 +1954,96 @@ describe('GameContext - Submit moves', () => {
     mockConnect.mockResolvedValue(undefined);
   });
 
+  describe('move ownership', () => {
+    const move = { type: 'place_ring', to: { x: 3, y: 4 }, player: 1, placementCount: 2 } as const;
+    const timestamp = '2026-01-01T00:00:00Z';
+    function board(gameId: string, patch: Partial<GameState> = {}) {
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp,
+        data: {
+          gameId,
+          gameState: createMockGameState({ id: gameId, ...patch }),
+          validMoves: [],
+        },
+      });
+    }
+    function send(ctx: ReturnType<typeof useGame>) {
+      ctx.submitMove(move);
+      ctx.submitMoveById('line');
+    }
+
+    it.each(['same room', 'different room'])(
+      'drops delayed clicks on a new board in the %s',
+      async (where) => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => board('a'));
+        const old = result.current;
+        const next = where === 'same room' ? 'a' : 'b';
+        if (next === 'b') await act(async () => result.current.connectToGame(next));
+        act(() => {
+          board(next, { currentPhase: 'movement' });
+          send(old);
+        });
+        send(old);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+        send(result.current);
+        expect(mockSubmitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ ...move, moveNumber: 1 })
+        );
+        expect(mockSubmitMoveById).toHaveBeenCalledWith('line');
+      }
+    );
+
+    it.each(['leave', 'disconnect', 'game over', 'paused', 'completed'] as const)(
+      'retires move commands on %s',
+      async (event) => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => board('a'));
+        const old = result.current;
+        act(() => {
+          if (event === 'leave') old.disconnect();
+          else if (event === 'disconnect') capturedHandlers?.onDisconnect('io client disconnect');
+          else if (event === 'game over')
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp,
+              data: {
+                gameId: 'a',
+                gameState: createMockGameState({ id: 'a', gameStatus: 'completed' }),
+                gameResult: {
+                  reason: 'draw',
+                  finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+                },
+              },
+            });
+          else board('a', { gameStatus: event });
+          send(old);
+        });
+        if (event !== 'leave') send(result.current);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps current commands usable after a foreign snapshot and unrelated chat events', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => board('a'));
+      const current = result.current;
+      act(() => {
+        board('b');
+        capturedHandlers?.onChatMessage({ sender: 'player', text: 'hello', timestamp });
+      });
+      send(current);
+      expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+      expect(mockSubmitMoveById).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Submit moves', () => {
     it('should submit moves through connection', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -1972,10 +2062,7 @@ describe('GameContext - Submit moves', () => {
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: {
-              id: 'game-123',
-              moveHistory: [],
-            } as any,
+            gameState: createMockGameState(),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),
@@ -2015,7 +2102,7 @@ describe('GameContext - Submit moves', () => {
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: { id: 'game-123', moveHistory: [] } as any,
+            gameState: createMockGameState(),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),

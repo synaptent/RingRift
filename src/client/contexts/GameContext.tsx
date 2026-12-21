@@ -202,6 +202,9 @@ function hydrateGameState(rawState: GameState | Record<string, unknown>): GameSt
 export function GameProvider({ children }: { children: React.ReactNode }) {
   const [gameId, setGameId] = useState<string | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
+  // Submissions belong to the rendered board. The socket is reused across
+  // rooms and can receive another snapshot before React renders it.
+  const activeBoard = useRef<GameState | null>(null);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -286,7 +289,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           return;
 
         setGameId(data.gameId);
-        setGameState(hydrateGameState(data.gameState));
+        const board = hydrateGameState(data.gameState);
+        activeBoard.current = board.gameStatus === 'active' ? board : null;
+        setGameState(board);
         setValidMoves(Array.isArray(data.validMoves) ? data.validMoves : null);
         setIsConnecting(false);
         setError(null);
@@ -309,6 +314,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         const { data } = payload || ({} as GameOverMessage);
         if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
 
+        activeBoard.current = null;
         setGameId(data.gameId);
         if (data.gameState) {
           setGameState(hydrateGameState(data.gameState));
@@ -389,6 +395,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onDisconnect: (reason: string) => {
         console.warn('Socket disconnected:', reason);
+        activeBoard.current = null;
         if (liveFallback.current) updateFallback(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
@@ -402,6 +409,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       onConnectionStatusChange: (status: ConnectionStatus) => {
         const previous = lastStatusRef.current;
         lastStatusRef.current = status;
+        if (status !== 'connected') activeBoard.current = null;
 
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
@@ -533,6 +541,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   }, [updateChoice, updateFallback, matchesRematch]);
 
   const disconnect = useCallback(() => {
+    activeBoard.current = null;
     requestedGame.current = null;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
@@ -572,6 +581,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       // A retry for this game preserves chat, the board and evaluation history.
       if (!sameGame) disconnect();
       const request = { gameId: targetGameId, failed: false };
+      activeBoard.current = null;
       requestedGame.current = request;
 
       setIsConnecting(true);
@@ -598,6 +608,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      activeBoard.current = null;
       requestedGame.current = null;
       if (connectionRef.current) {
         connectionRef.current.disconnect();
@@ -660,6 +671,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (!gameState || activeBoard.current !== gameState) return;
+
       // Spread all fields from partialMove (includes placementCount, placedOnStack,
       // captureTarget, recoveryOption, etc.) and override auto-generated fields
       const move: Move = {
@@ -688,9 +701,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (!gameState || activeBoard.current !== gameState) return;
       connection.submitMoveById(moveId);
     },
-    [gameId]
+    [gameId, gameState]
   );
 
   const sendChatMessage = useCallback(
