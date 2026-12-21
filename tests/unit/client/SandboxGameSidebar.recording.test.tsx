@@ -256,6 +256,55 @@ describe('recording sync availability', () => {
       jest.useRealTimers();
     });
 
+    describe('unknown queue', () => {
+      it('allows a timed retry after a failed first read without reporting an empty queue', () => {
+        const { rerender } = render(sidebar(0, 'error', Date.now() + 30_000));
+        expect(screen.getByText(/pending count unavailable/i)).toBeVisible();
+        expect(screen.queryByText(/0 games pending/i)).toBeNull();
+        const sync = screen.getByRole('button', { name: 'Sync' });
+        expect(sync).toHaveAccessibleDescription(/sync failed/i);
+        expect(sync).toBeDisabled();
+        act(() => {
+          jest.advanceTimersByTime(29_999);
+        });
+        expect(sync).toBeDisabled();
+        act(() => {
+          jest.advanceTimersByTime(1);
+        });
+        expect(sync).toBeEnabled();
+        expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
+        fireEvent.click(sync);
+        expect(GameSyncService.triggerSync).toHaveBeenCalledTimes(1);
+        rerender(sidebar(0, 'idle'));
+        expect(screen.queryByRole('button', { name: 'Sync' })).toBeNull();
+        expect(screen.queryByText(/pending count unavailable|sync failed/i)).toBeNull();
+      });
+
+      it.each(['offline', 'idle'] as const)('keeps an empty %s queue quiet', (status) => {
+        render(sidebar(0, status));
+        expect(screen.queryByRole('button', { name: 'Sync' })).toBeNull();
+        expect(screen.queryByText(/pending count unavailable|sync failed/i)).toBeNull();
+      });
+
+      it('keeps account sync feedback out of guest and unconfigured sessions', () => {
+        const { rerender } = render(sidebar(0, 'error', null, { isLoggedIn: false }));
+        expect(screen.queryByRole('button', { name: 'Sync' })).toBeNull();
+        mockConfigured.mockReturnValue(false);
+        rerender(sidebar(0, 'error'));
+        expect(screen.queryByRole('button', { name: 'Sync' })).toBeNull();
+        expect(screen.queryByText(/pending count unavailable|sync failed/i)).toBeNull();
+      });
+
+      it('retires a failed count and retry timer when the panel closes', () => {
+        const deadline = Date.now() + 30_000;
+        const { rerender } = render(sidebar(0, 'error', deadline));
+        expect(screen.getByText(/pending count unavailable/i)).toBeVisible();
+        rerender(sidebar(0, 'error', deadline, { showAdvancedSidebarPanels: false }));
+        expect(screen.queryByRole('button', { name: 'Sync' })).toBeNull();
+        expect(jest.getTimerCount()).toBe(0);
+      });
+    });
+
     it('gives a reason and enables a manual retry at the deadline without starting an upload', () => {
       const deadline = Date.now() + 30_000;
       render(sidebar(1, 'error', deadline));

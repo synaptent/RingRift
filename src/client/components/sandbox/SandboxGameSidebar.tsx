@@ -275,9 +275,11 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   onCopyTestFixture,
   onRequestEvaluation,
 }) => {
+  // A failed first read can leave the count at its initial zero.
   const syncConfigured =
     (showAdvancedSidebarPanels || isInReplayMode) &&
-    pendingLocalGames > 0 &&
+    isLoggedIn &&
+    (pendingLocalGames > 0 || syncState?.status === 'error') &&
     getReplayService().isConfigured();
   const retryHelpId = React.useId();
   const syncFailed = syncConfigured && syncState?.status === 'error';
@@ -628,7 +630,7 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
                   {autoSaveGames ? 'ON' : 'OFF'}
                 </button>
               </div>
-              {pendingLocalGames > 0 && !syncConfigured && (
+              {isLoggedIn && pendingLocalGames > 0 && !syncConfigured && (
                 <p className="mt-2 text-[10px] text-slate-300">
                   {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''} saved on this device
                 </p>
@@ -646,12 +648,18 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
                       <span className="w-2 h-2 rounded-full bg-amber-400" />
                     )}
                     <span className="text-[10px] text-amber-400">
-                      {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''}{' '}
-                      {syncState?.status === 'syncing'
-                        ? 'syncing...'
-                        : syncState?.status === 'offline'
-                          ? '(offline)'
-                          : 'pending'}
+                      {pendingLocalGames > 0 ? (
+                        <>
+                          {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''}{' '}
+                          {syncState?.status === 'syncing'
+                            ? 'syncing...'
+                            : syncState?.status === 'offline'
+                              ? '(offline)'
+                              : 'pending'}
+                        </>
+                      ) : (
+                        'Pending count unavailable.'
+                      )}
                       {syncFailed && (
                         <span id={retryHelpId} className="block text-red-300">
                           Sync failed.{' '}
