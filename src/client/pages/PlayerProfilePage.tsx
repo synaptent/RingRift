@@ -46,25 +46,26 @@ interface PublicProfile {
 export default function PlayerProfilePage() {
   const { userId } = useParams<{ userId: string }>();
   const { user: currentUser } = useAuth();
+  if (!userId) return <Navigate to="/leaderboard" replace />;
+  if (currentUser?.id === userId) return <Navigate to="/profile" replace />;
+
+  return <PublicPlayerProfile key={userId} userId={userId} />;
+}
+
+function PublicPlayerProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const isOwnProfile = !!(userId && currentUser?.id === userId);
-
   useDocumentTitle(profile ? `${profile.user.username}'s Profile` : 'Player Profile');
 
   useEffect(() => {
-    if (!userId || isOwnProfile) return;
-
     let cancelled = false;
 
     const fetchProfile = async () => {
       try {
-        setIsLoading(true);
-        setError(null);
         const data = await userApi.getPublicProfile(userId);
-        if (!cancelled) setProfile(data);
+        if (!cancelled && data?.user?.id === userId) setProfile(data);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Failed to load player profile';
         if (!cancelled) setError(message);
@@ -77,16 +78,7 @@ export default function PlayerProfilePage() {
     return () => {
       cancelled = true;
     };
-  }, [userId, isOwnProfile]);
-
-  // If viewing own profile, redirect to /profile
-  if (isOwnProfile) {
-    return <Navigate to="/profile" replace />;
-  }
-
-  if (!userId) {
-    return <Navigate to="/leaderboard" replace />;
-  }
+  }, [userId]);
 
   if (isLoading) {
     return (

@@ -1,13 +1,11 @@
+import { useLayoutEffect } from 'react';
 import { render, screen, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, Link, useParams } from 'react-router-dom';
 import PlayerProfilePage from '../../src/client/pages/PlayerProfilePage';
 import { userApi } from '../../src/client/services/api';
 
 jest.mock('../../src/client/services/api');
-jest.mock('../../src/client/hooks/useDocumentTitle', () => ({
-  useDocumentTitle: jest.fn(),
-}));
 jest.mock('../../src/client/components/RatingHistoryChart', () => ({
   RatingHistoryChart: () => null,
 }));
@@ -52,12 +50,29 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-function renderAt(userId: string) {
+function RouteSnapshot({ record }: { record: (id: string, heading: string | undefined) => void }) {
+  const { userId } = useParams();
+  useLayoutEffect(() => {
+    record(userId ?? '', document.querySelector('h1')?.textContent ?? undefined);
+  }, [record, userId]);
+  return null;
+}
+
+function renderAt(userId: string, record?: (id: string, heading: string | undefined) => void) {
   return render(
-    <MemoryRouter initialEntries={[`/players/${userId}`]}>
-      <Link to="/players/B">go-to-B</Link>
+    <MemoryRouter initialEntries={[`/player/${userId}`]}>
+      <Link to="/player/B">go-to-B</Link>
       <Routes>
-        <Route path="/players/:userId" element={<PlayerProfilePage />} />
+        <Route
+          path="/player/:userId"
+          element={
+            <>
+              <PlayerProfilePage />
+              {record && <RouteSnapshot record={record} />}
+            </>
+          }
+        />
+        <Route path="/profile" element={<h1>My Profile</h1>} />
       </Routes>
     </MemoryRouter>
   );
@@ -172,6 +187,60 @@ describe('PlayerProfilePage stale replies', () => {
     });
 
     expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  describe('public profile identity', () => {
+    async function changePlayer(record?: (id: string, heading: string | undefined) => void) {
+      const { a, b } = setupAB();
+      renderAt('A', record);
+      await act(async () => a.resolve(makeProfile('A', 'Alpha')));
+      expect(document.title).toBe("Alpha's Profile - RingRift");
+      act(() => screen.getByText('go-to-B').click());
+      return b;
+    }
+
+    it('uses a neutral title while the next player loads', async () => {
+      const next = await changePlayer();
+      expect(screen.getByRole('status')).toBeInTheDocument();
+      expect(screen.queryByText('Alpha')).toBeNull();
+      expect(document.title).toBe('Player Profile - RingRift');
+      await act(async () => next.resolve(makeProfile('B', 'Bravo')));
+      expect(document.title).toBe("Bravo's Profile - RingRift");
+    });
+
+    it('never commits the old heading under the new URL', async () => {
+      const record = jest.fn();
+      await changePlayer(record);
+      expect(record).toHaveBeenCalledWith('B', undefined);
+    });
+
+    it('keeps the old name out of the title after the replacement fails', async () => {
+      const next = await changePlayer();
+      await act(async () => next.reject(new Error('Offline')));
+      expect(screen.getByText('Offline')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Back to Leaderboard' })).toHaveAttribute(
+        'href',
+        '/leaderboard'
+      );
+      expect(screen.queryByText('Alpha')).toBeNull();
+      expect(document.title).toBe('Player Profile - RingRift');
+    });
+
+    it('does not display a successful response for a different player', async () => {
+      (userApi.getPublicProfile as jest.Mock).mockResolvedValueOnce(makeProfile('B', 'Bravo'));
+      await act(async () => {
+        renderAt('A');
+      });
+      expect(screen.queryByText('Bravo')).toBeNull();
+      expect(screen.getByText('Player not found')).toBeInTheDocument();
+      expect(document.title).toBe('Player Profile - RingRift');
+    });
+
+    it('redirects to the current account without requesting a public view', async () => {
+      renderAt('me');
+      expect(await screen.findByRole('heading', { name: 'My Profile' })).toBeInTheDocument();
+      expect(userApi.getPublicProfile).not.toHaveBeenCalled();
+    });
   });
 
   it('renders a normal single load', async () => {
