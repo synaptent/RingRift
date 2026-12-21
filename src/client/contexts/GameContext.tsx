@@ -285,6 +285,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setDecisionPhaseTimeoutWarning(null);
       },
       onChoiceRequired: (choice: PlayerChoice) => {
+        if (!isCurrentGame(choice?.gameId)) return;
         setPendingChoice(choice);
         const deadline = choice.timeoutMs ? Date.now() + choice.timeoutMs : null;
         setChoiceDeadline(deadline);
@@ -442,6 +443,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setEvaluationHistory((prev) => [...prev, data]);
       },
       onPlayerDisconnected: (payload: PlayerDisconnectedPayload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Add the disconnected player to our tracking list
         const { player, reconnectionWindowMs } = payload.data;
         setDisconnectedOpponents((prev) => {
@@ -465,6 +467,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         });
       },
       onPlayerReconnected: (payload: PlayerReconnectedPayload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Remove the reconnected player from our tracking list
         const { player } = payload.data;
         setDisconnectedOpponents((prev) => prev.filter((p) => p.id !== player.id));

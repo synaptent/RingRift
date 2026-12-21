@@ -606,6 +606,91 @@ describe('GameContext', () => {
       return result;
     }
 
+    describe('room choices and presence', () => {
+      const choice: PlayerChoice = {
+        id: 'pick',
+        gameId: 'b',
+        type: 'line_order',
+        playerNumber: 1,
+        prompt: 'Choose a line',
+        options: [],
+        timeoutMs: 5000,
+      };
+      const player = { id: 'other', username: 'Opponent' };
+      const lost = (gameId: string) =>
+        capturedHandlers?.onPlayerDisconnected?.({
+          type: 'player_disconnected',
+          data: { gameId, player },
+          timestamp,
+        });
+      const back = (gameId: string) =>
+        capturedHandlers?.onPlayerReconnected?.({
+          type: 'player_reconnected',
+          data: { gameId, player, playerNumber: 2 },
+          timestamp,
+        });
+
+      it('ignores a prompt from the old game before the new board arrives', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onChoiceRequired({ ...choice, gameId: 'a' }));
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+      });
+
+      it('keeps the pending choice and deadline until its own cancellation', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onChoiceRequired(choice));
+        const deadline = result.current.choiceDeadline;
+        expect(deadline).toEqual(expect.any(Number));
+        act(() => capturedHandlers?.onChoiceCanceled('other'));
+        expect(result.current.pendingChoice).toEqual(choice);
+        expect(result.current.choiceDeadline).toBe(deadline);
+        act(() => capturedHandlers?.onChoiceCanceled(choice.id));
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+      });
+
+      it('never replaces a current decision with an old untimed one', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onChoiceRequired(choice));
+        act(() => capturedHandlers?.onChoiceRequired({ ...choice, gameId: 'a', timeoutMs: 0 }));
+        expect(result.current.pendingChoice).toEqual(choice);
+        expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+      });
+
+      it('ignores a disconnect in another game without notifying the player', async () => {
+        const result = await changeRoom();
+        act(() => lost('a'));
+        expect(result.current.disconnectedOpponents).toEqual([]);
+        expect(mockToast).not.toHaveBeenCalled();
+      });
+
+      it('keeps a disconnect visible until the same player returns to this game', async () => {
+        const result = await changeRoom();
+        act(() => lost('b'));
+        expect(result.current.disconnectedOpponents).toMatchObject([player]);
+        act(() => back('a'));
+        expect(result.current.disconnectedOpponents).toMatchObject([player]);
+        expect(mockToast.success).not.toHaveBeenCalled();
+        act(() => back('b'));
+        expect(result.current.disconnectedOpponents).toEqual([]);
+        expect(mockToast.success).toHaveBeenCalledTimes(1);
+      });
+
+      it('drops both presence and choice events after a leave', async () => {
+        const result = await changeRoom();
+        act(() => result.current.disconnect());
+        act(() => {
+          lost('b');
+          back('b');
+          capturedHandlers?.onChoiceRequired(choice);
+        });
+        expect(mockToast).not.toHaveBeenCalled();
+        expect(mockToast.success).not.toHaveBeenCalled();
+        expect(result.current.pendingChoice).toBeNull();
+      });
+    });
+
     it('offers only rematches from the requested game', async () => {
       const result = await changeRoom();
       act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'a' }));
