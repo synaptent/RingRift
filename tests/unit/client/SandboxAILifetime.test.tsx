@@ -35,6 +35,70 @@ const mountLoop = () =>
     })
   );
 
+describe('debugger storage', () => {
+  const key = 'ringrift_freeze_debug_enabled';
+  const previous = Object.getOwnPropertyDescriptor(window, '__FREEZE_DEBUGGER__');
+  const denied = () => {
+    throw new DOMException('Storage denied', 'SecurityError');
+  };
+
+  beforeEach(() => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+    localStorage.removeItem(key);
+    localStorage.removeItem('ringrift_freeze_debug_state');
+    localStorage.removeItem('ringrift_freeze_debug_history');
+    if (previous) Object.defineProperty(window, '__FREEZE_DEBUGGER__', previous);
+    else Reflect.deleteProperty(window, '__FREEZE_DEBUGGER__');
+  });
+
+  it('loads the sandbox loop and permits a session-only toggle when storage is denied', async () => {
+    jest.spyOn(window, 'localStorage', 'get').mockImplementation(denied);
+    await jest.isolateModulesAsync(async () => {
+      const loop = await import('../../../src/client/hooks/useSandboxAILoop');
+      const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+      expect(loop.useSandboxAILoop).toEqual(expect.any(Function));
+      expect(FreezeDebugger.isEnabled()).toBe(false);
+      FreezeDebugger.enable();
+      expect(FreezeDebugger.isEnabled()).toBe(true);
+      FreezeDebugger.disable();
+      expect(FreezeDebugger.isEnabled()).toBe(false);
+    });
+  });
+
+  it('restores an enabled debugger on read-only storage without rewriting the flag', async () => {
+    localStorage.setItem(key, 'true');
+    const writes = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(denied);
+    await jest.isolateModulesAsync(async () => {
+      const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+      expect(FreezeDebugger.isEnabled()).toBe(true);
+      expect(writes).not.toHaveBeenCalled();
+    });
+  });
+
+  it('cancels both watchdogs even if removing the preference fails', async () => {
+    jest.useFakeTimers();
+    await jest.isolateModulesAsync(async () => {
+      const { FreezeDebugger } = await import('../../../src/client/utils/freezeDebugger');
+      FreezeDebugger.enable();
+      expect(localStorage.getItem(key)).toBe('true');
+      const state = game().getGameState();
+      const before = jest.getTimerCount();
+      FreezeDebugger.beforeAITurn(state);
+      expect(jest.getTimerCount()).toBe(before + 2);
+      jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(denied);
+      FreezeDebugger.disable();
+      expect(FreezeDebugger.isEnabled()).toBe(false);
+      expect(jest.getTimerCount()).toBe(before);
+    });
+  });
+});
+
 describe('sandbox AI ownership', () => {
   const originalFetch = global.fetch;
 

@@ -30,6 +30,7 @@ import { serializeGameState } from '../../shared/engine/contracts/serialization'
 const WATCHDOG_WARNING_MS = 2000; // Warn after 2 seconds
 const WATCHDOG_CRITICAL_MS = 5000; // Critical after 5 seconds
 const MAX_HISTORY_SIZE = 10; // Keep last 10 states in memory
+const ENABLED_KEY = 'ringrift_freeze_debug_enabled';
 const LOCALSTORAGE_KEY = 'ringrift_freeze_debug_state';
 const LOCALSTORAGE_HISTORY_KEY = 'ringrift_freeze_debug_history';
 const INDEXEDDB_NAME = 'ringrift_freeze_debug';
@@ -64,7 +65,7 @@ class FreezeDebuggerClass {
   private db: IDBDatabase | null = null;
 
   constructor() {
-    // Auto-enable in development
+    // This singleton loads with the sandbox, even when diagnostics are off.
     if (typeof window !== 'undefined') {
       // Expose globally for console access
       (window as unknown as { __FREEZE_DEBUGGER__: FreezeDebuggerClass }).__FREEZE_DEBUGGER__ =
@@ -73,9 +74,11 @@ class FreezeDebuggerClass {
       // Try to open IndexedDB
       this.initIndexedDB();
 
-      // Check for auto-enable flag
-      if (localStorage.getItem('ringrift_freeze_debug_enabled') === 'true') {
-        this.enable();
+      try {
+        this.enabled = localStorage.getItem(ENABLED_KEY) === 'true';
+      } catch {
+        // Optional storage may be unavailable even at property access.
+        this.enabled = false;
       }
     }
   }
@@ -85,12 +88,16 @@ class FreezeDebuggerClass {
    */
   enable(): void {
     this.enabled = true;
-    localStorage.setItem('ringrift_freeze_debug_enabled', 'true');
+    try {
+      localStorage.setItem(ENABLED_KEY, 'true');
+    } catch {
+      console.warn('Could not persist the freeze debugger setting. Enabled for this session.');
+    }
     console.log(
       '%c🔍 Freeze Debugger ENABLED',
       'background: #2563eb; color: white; padding: 4px 8px; border-radius: 4px;'
     );
-    console.log('State will be saved before each AI turn.');
+    console.log('The debugger will try to save the state before each AI turn.');
     console.log('After a freeze, open a new tab and run: __FREEZE_DEBUGGER__.getLastState()');
   }
 
@@ -99,8 +106,12 @@ class FreezeDebuggerClass {
    */
   disable(): void {
     this.enabled = false;
-    localStorage.removeItem('ringrift_freeze_debug_enabled');
     this.clearWatchdog();
+    try {
+      localStorage.removeItem(ENABLED_KEY);
+    } catch {
+      console.warn('Could not clear the freeze debugger setting. It may resume on reload.');
+    }
     console.log('🔍 Freeze Debugger disabled');
   }
 
@@ -318,10 +329,9 @@ class FreezeDebuggerClass {
     }
   }
 
-  private async initIndexedDB(): Promise<void> {
-    if (typeof indexedDB === 'undefined') return;
-
+  private initIndexedDB(): void {
     try {
+      if (typeof indexedDB === 'undefined') return;
       const request = indexedDB.open(INDEXEDDB_NAME, 1);
 
       request.onerror = () => {
