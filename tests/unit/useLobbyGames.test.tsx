@@ -41,6 +41,9 @@ class FakeSocket {
     this.handlers.set(event, handler);
     return this;
   });
+  // Retain the callback snapshots so fire() can simulate queued delivery even
+  // after the hook removes a listener.
+  off = jest.fn();
   emit = jest.fn();
   disconnect = jest.fn();
   fire(event: string, ...args: unknown[]) {
@@ -841,6 +844,54 @@ describe('useLobbyGames races', () => {
       expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
     });
   });
+});
+
+describe('useLobbyGames retired socket', () => {
+  it('detaches exactly its own six listeners', async () => {
+    const { unmount } = await mount();
+    const old = socket();
+    const registrations = [...old.on.mock.calls];
+    unmount();
+    expect(registrations).toHaveLength(6);
+    expect(old.off.mock.calls).toHaveLength(registrations.length);
+    for (const [event, handler] of registrations) {
+      expect(old.off).toHaveBeenCalledWith(event, handler);
+    }
+  });
+
+  it.each(['account switch', 'unmount'])(
+    'ignores queued seat and connect events after %s',
+    async (reason) => {
+      const { rerender, unmount } = await mount();
+      const old = socket();
+      act(() => old.fire('connect'));
+      if (reason === 'unmount') unmount();
+      else rerender({ id: 'u2' });
+      await act(async () => {
+        old.fire('connect');
+        old.fire('lobby:game_joined', { gameId: 'other-room', playerCount: 2 });
+        old.fire('lobby:my_games_changed');
+      });
+      expect({
+        subscriptions: old.emit.mock.calls,
+        lookups: mockGetGame.mock.calls,
+        refreshes: mockAvailable.mock.calls.length,
+      }).toEqual({
+        subscriptions: [['lobby:subscribe'], ['lobby:unsubscribe']],
+        lookups: [],
+        refreshes: reason === 'unmount' ? 1 : 2,
+      });
+      if (reason === 'account switch') {
+        mockGetGame.mockResolvedValueOnce(makeGame('current-room'));
+        await act(async () => {
+          socket(1).fire('connect');
+          socket(1).fire('lobby:game_joined', { gameId: 'current-room', playerCount: 2 });
+        });
+        expect(mockGetGame.mock.calls).toEqual([['current-room']]);
+        expect(socket(1).emit.mock.calls).toEqual([['lobby:subscribe']]);
+      }
+    }
+  );
 });
 
 describe('useLobbyGames unmount', () => {

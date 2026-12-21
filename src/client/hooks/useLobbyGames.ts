@@ -133,6 +133,7 @@ export function useLobbyGames(userId: string) {
     }
 
     async function refreshSeats({ gameId }: { gameId: string }) {
+      if (closed) return;
       // The count alone cannot identify the new host after a departure.
       const request = Symbol();
       pending.set(gameId, request);
@@ -148,31 +149,50 @@ export function useLobbyGames(userId: string) {
     actions.current = { refresh, remove: replace };
     void refresh();
     const token = localStorage.getItem('token');
-    let socket: Socket<ServerToClientEvents, ClientToServerEvents> | undefined;
-    let stopSession: (() => void) | undefined;
+    let stopSocket: (() => void) | undefined;
     if (token) {
-      socket = io(getSocketBaseUrl(), { transports: ['websocket', 'polling'], auth: { token } });
+      const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(getSocketBaseUrl(), {
+        transports: ['websocket', 'polling'],
+        auth: { token },
+      });
       let subscribed = false;
-      socket.on('connect', () => {
-        socket?.emit('lobby:subscribe');
+      const connected = () => {
+        if (closed) return;
+        socket.emit('lobby:subscribe');
         if (subscribed) void refresh();
         subscribed = true;
-      });
-      stopSession = bindSocketSession(socket, (err) => console.error('Lobby socket error:', err));
+      };
+      const created = (game: Game) => replace(game.id, game);
+      const removed = ({ gameId }: { gameId: string }) => replace(gameId);
+
+      socket.on('connect', connected);
+      const stopSession = bindSocketSession(socket, (err) =>
+        console.error('Lobby socket error:', err)
+      );
       socket.on('lobby:my_games_changed', refresh);
-      socket.on('lobby:game_created', (game) => replace(game.id, game));
+      socket.on('lobby:game_created', created);
       socket.on('lobby:game_joined', refreshSeats);
-      socket.on('lobby:game_started', ({ gameId }) => replace(gameId));
-      socket.on('lobby:game_cancelled', ({ gameId }) => replace(gameId));
+      socket.on('lobby:game_started', removed);
+      socket.on('lobby:game_cancelled', removed);
+
+      stopSocket = () => {
+        socket.off?.('connect', connected);
+        socket.off?.('lobby:my_games_changed', refresh);
+        socket.off?.('lobby:game_created', created);
+        socket.off?.('lobby:game_joined', refreshSeats);
+        socket.off?.('lobby:game_started', removed);
+        socket.off?.('lobby:game_cancelled', removed);
+        stopSession();
+        socket.emit('lobby:unsubscribe');
+        socket.disconnect();
+      };
     }
     return () => {
       closed = true;
       lists?.abort();
       actions.current = null;
       pending.clear();
-      stopSession?.();
-      socket?.emit('lobby:unsubscribe');
-      socket?.disconnect();
+      stopSocket?.();
     };
   }, [session]);
   // Account changes render before the effect clears the previous lists.
