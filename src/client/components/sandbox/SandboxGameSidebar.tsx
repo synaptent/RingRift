@@ -9,6 +9,7 @@ import { GameEventLog } from '../GameEventLog';
 import { SandboxDevTools } from '../SandboxDevTools';
 import { SandboxTouchControlsPanel } from '../SandboxTouchControlsPanel';
 import { GameSyncService } from '../../services/GameSyncService';
+import { getReplayService } from '../../services/ReplayService';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import type { BoardType, GameState, Position, TimeControl } from '../../../shared/types/game';
 import type { HUDViewModel, EventLogViewModel } from '../../adapters/gameViewModels';
@@ -272,6 +273,8 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   onCopyTestFixture,
   onRequestEvaluation,
 }) => {
+  const syncConfigured = pendingLocalGames > 0 && getReplayService().isConfigured();
+
   // Derive sandbox mode notes
   const humanSeatCount =
     gameState?.players.filter((p) => p.type === 'human').length ??
@@ -585,7 +588,12 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
                   {autoSaveGames ? 'ON' : 'OFF'}
                 </button>
               </div>
-              {pendingLocalGames > 0 && (
+              {pendingLocalGames > 0 && !syncConfigured && (
+                <p className="mt-2 text-[10px] text-slate-300">
+                  {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''} saved on this device
+                </p>
+              )}
+              {syncConfigured && (
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     {syncState?.status === 'syncing' ? (
