@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { BackendGameHost } from '../../src/client/pages/BackendGameHost';
@@ -18,6 +18,10 @@ const mockedUseGame = useGame as jest.MockedFunction<typeof useGame>;
 const mockedUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
 
 describe('BackendGameHost', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -37,6 +41,7 @@ describe('BackendGameHost', () => {
       (status) => {
         const connectToGame = jest.fn().mockResolvedValue(undefined);
         const disconnect = jest.fn();
+        if (status === 'connected') jest.useFakeTimers();
         const pending = status === 'connecting' || status === 'reconnecting';
         mockedUseGame.mockReturnValue({
           gameId: null,
@@ -61,6 +66,10 @@ describe('BackendGameHost', () => {
           </MemoryRouter>
         );
         expect(connectToGame).toHaveBeenCalledTimes(1);
+        if (status === 'connected')
+          act(() => {
+            jest.advanceTimersByTime(10_000);
+          });
         if (pending) {
           expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
         } else {
@@ -152,7 +161,8 @@ describe('BackendGameHost', () => {
     expect(connectToGame).toHaveBeenCalledWith('game-err');
   });
 
-  it('shows generic fallback when no gameState is available and no error', () => {
+  it('first board status waits before offering a manual retry and restarts on click', () => {
+    jest.useFakeTimers();
     const connectToGame = jest.fn();
     const disconnect = jest.fn();
 
@@ -181,8 +191,27 @@ describe('BackendGameHost', () => {
       </MemoryRouter>
     );
 
+    expect(screen.getByText(/Connecting to game/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lobby' })).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(9_999);
+    });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText(/Game not available/i)).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(screen.getByText(/Game not available/i)).toBeInTheDocument();
     expect(screen.getByText(/No game state received from server/i)).toBeInTheDocument();
     expect(connectToGame).toHaveBeenCalledWith('game-missing');
+    expect(connectToGame).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(connectToGame).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/Connecting to game/i)).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(connectToGame).toHaveBeenCalledTimes(2);
   });
 });
