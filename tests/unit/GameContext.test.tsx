@@ -668,6 +668,99 @@ describe('GameContext', () => {
         expect(mockToast).not.toHaveBeenCalled();
       });
 
+      describe('connection lifetime', () => {
+        const snapshot = (gameStatus: GameState['gameStatus'] = 'active') =>
+          capturedHandlers?.onGameState({
+            type: 'game_update',
+            timestamp,
+            data: {
+              gameId: 'b',
+              gameState: createMockGameState({ id: 'b', gameStatus }),
+              validMoves: [],
+            },
+          });
+
+        it.each(['completed', 'abandoned', 'finished'] as const)(
+          'ends the wait on a %s snapshot',
+          async (status) => {
+            const result = await changeRoom();
+            act(() => {
+              snapshot();
+              lost('b');
+              snapshot(status);
+            });
+            expect(result.current.disconnectedOpponents).toEqual([]);
+          }
+        );
+
+        it.each(['disconnect', 'reconnecting', 'manual retry'])(
+          'drops stale absence after %s without a return event',
+          async (reason) => {
+            const result = await changeRoom();
+            act(() => {
+              snapshot();
+              lost('b');
+            });
+            expect(result.current.disconnectedOpponents).toMatchObject([player]);
+            if (reason === 'manual retry') {
+              await act(async () => result.current.connectToGame('b'));
+            } else {
+              act(() => {
+                if (reason === 'disconnect') capturedHandlers?.onDisconnect('transport close');
+                else capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+              });
+            }
+            expect(result.current.gameState?.id).toBe('b');
+            act(() => {
+              capturedHandlers?.onConnectionStatusChange?.('connected');
+              snapshot();
+            });
+            expect(result.current.disconnectedOpponents).toEqual([]);
+            expect(mockToast.success).not.toHaveBeenCalledWith(
+              'Opponent reconnected',
+              expect.anything()
+            );
+            act(() => lost('b'));
+            expect(result.current.disconnectedOpponents).toMatchObject([player]);
+          }
+        );
+
+        it('retains fresh events through repeated snapshots and connected callbacks', async () => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+            lost('b');
+            capturedHandlers?.onConnectionStatusChange?.('connected');
+            snapshot();
+            capturedHandlers?.onConnectionStatusChange?.('connected');
+            snapshot();
+          });
+          expect(result.current.disconnectedOpponents).toMatchObject([player]);
+        });
+
+        it('stops waiting for reconnection at game over', async () => {
+          const result = await changeRoom();
+          act(() => {
+            snapshot();
+            lost('b');
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp,
+              data: {
+                gameId: 'b',
+                gameState: createMockGameState({ id: 'b', gameStatus: 'completed' }),
+                gameResult: {
+                  winner: 1,
+                  reason: 'resignation',
+                  finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+                },
+              },
+            });
+          });
+          expect(result.current.disconnectedOpponents).toEqual([]);
+        });
+      });
+
       it('keeps a disconnect visible until the same player returns to this game', async () => {
         const result = await changeRoom();
         act(() => lost('b'));

@@ -122,7 +122,7 @@ interface GameContextType {
   // Opponent connection state (Wave 2.2)
   /**
    * List of players who have disconnected from the game but may still reconnect.
-   * Cleared when game ends or when player_reconnected is received.
+   * Cleared on loss of the room connection, game end, or player_reconnected.
    */
   disconnectedOpponents: DisconnectedPlayer[];
   /**
@@ -206,11 +206,15 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
+  const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
   // Leave the board visible on reconnect, but cancel automatic passes and
   // manual actions until the server sends the next authoritative snapshot.
-  const retireMoves = useCallback(() => {
+  const retireLiveBoard = useCallback(() => {
     activeBoard.current = null;
     setValidMoves(null);
+    // Presence is event-only. A return can be missed while offline, so
+    // discard old notices before the new connection delivers fresh ones.
+    setDisconnectedOpponents([]);
   }, []);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -273,7 +277,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [evaluationHistory, setEvaluationHistory] = useState<PositionEvaluationPayload['data'][]>(
     []
   );
-  const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
   const connectionRef = useRef<GameConnection | null>(null);
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
@@ -297,6 +300,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
         activeBoard.current = board.gameStatus === 'active' ? board : null;
+        if (
+          board.gameStatus === 'completed' ||
+          board.gameStatus === 'finished' ||
+          board.gameStatus === 'abandoned'
+        ) {
+          setDisconnectedOpponents([]);
+        }
         setGameState(board);
         setValidMoves(Array.isArray(data.validMoves) ? data.validMoves : null);
         setIsConnecting(false);
@@ -320,7 +330,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         const { data } = payload || ({} as GameOverMessage);
         if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
 
-        retireMoves();
+        retireLiveBoard();
         setGameId(data.gameId);
         if (data.gameState) {
           setGameState(hydrateGameState(data.gameState));
@@ -400,7 +410,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onDisconnect: (reason: string) => {
         console.warn('Socket disconnected:', reason);
-        retireMoves();
+        retireLiveBoard();
         if (liveFallback.current) updateFallback(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
@@ -414,7 +424,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       onConnectionStatusChange: (status: ConnectionStatus) => {
         const previous = lastStatusRef.current;
         lastStatusRef.current = status;
-        if (status !== 'connected') retireMoves();
+        if (status !== 'connected') retireLiveBoard();
 
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
@@ -543,10 +553,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice, updateFallback, matchesRematch, retireMoves]);
+  }, [updateChoice, updateFallback, matchesRematch, retireLiveBoard]);
 
   const disconnect = useCallback(() => {
-    retireMoves();
+    retireLiveBoard();
     requestedGame.current = null;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
@@ -571,8 +581,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluationHistory([]);
-    setDisconnectedOpponents([]);
-  }, [updateChoice, updateFallback, retireMoves]);
+  }, [updateChoice, updateFallback, retireLiveBoard]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
@@ -584,7 +593,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
       // A retry for this game preserves chat, the board and evaluation history.
       if (!sameGame) disconnect();
-      else retireMoves();
+      else retireLiveBoard();
       const request = { gameId: targetGameId, failed: false };
       requestedGame.current = request;
 
@@ -607,7 +616,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setConnectionStatus('disconnected');
       }
     },
-    [disconnect, getConnection, retireMoves]
+    [disconnect, getConnection, retireLiveBoard]
   );
   // Clean up on unmount
   useEffect(() => {
