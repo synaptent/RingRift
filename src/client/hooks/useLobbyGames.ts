@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createRef, useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type { Game } from '../../shared/types/game';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
@@ -12,8 +12,13 @@ export function useLobbyGames(userId: string) {
   const [activeGames, setActiveGames] = useState<GameSummary[]>([]);
   const [availableGames, setAvailableGames] = useState<Game[]>([]);
   const [isLoadingGames, setLoading] = useState(true);
-  const actions = useRef<LobbyActions | null>(null);
+  // Retired callers must not pick up a new account's action handlers,
+  // including after signing back into the original account.
+  const session = useMemo(() => ({ userId, actions: createRef<LobbyActions>() }), [userId]);
+  const [listOwner, setListOwner] = useState(session);
   useEffect(() => {
+    const { userId, actions } = session;
+    setListOwner(session);
     let closed = false;
     let loading: Set<string> | undefined;
     const pending = new Map<string, symbol>();
@@ -110,12 +115,14 @@ export function useLobbyGames(userId: string) {
       socket?.emit('lobby:unsubscribe');
       socket?.disconnect();
     };
-  }, [userId]);
+  }, [session]);
+  // Account changes render before the effect clears the previous lists.
+  const current = listOwner === session;
   return {
-    availableGames,
-    activeGames,
-    isLoadingGames,
-    fetchAvailableGames: () => actions.current?.refresh(),
-    removeGame: (id: string) => actions.current?.remove(id),
+    availableGames: current ? availableGames : [],
+    activeGames: current ? activeGames : [],
+    isLoadingGames: !current || isLoadingGames,
+    fetchAvailableGames: () => session.actions.current?.refresh(),
+    removeGame: (id: string) => session.actions.current?.remove(id),
   };
 }

@@ -744,6 +744,95 @@ describe('useLobbyGames unmount', () => {
   });
 });
 
+describe('lobby account boundary', () => {
+  it.each(['u2', ''])(
+    'hides private and active rooms in the first frame after switching to "%s"',
+    async (nextId) => {
+      mockOwn.mockResolvedValueOnce(pageOf([makeGame('personal')]));
+      mockActive.mockResolvedValueOnce(summariesOf([makeSummary('active', 'active')]));
+      const frames: ReturnType<typeof useLobbyGames>[] = [];
+      const { result, rerender } = renderHook(
+        ({ id }) => {
+          const state = useLobbyGames(id);
+          if (id === nextId) frames.push(state);
+          return state;
+        },
+        { initialProps: { id: 'u1' } }
+      );
+      await act(async () => {});
+      expect(ids(result.current.availableGames)).toEqual(['personal']);
+      expect(ids(result.current.activeGames)).toEqual(['active']);
+      const request = deferred<{ games: Game[] }>();
+      mockAvailable.mockReturnValueOnce(request.promise);
+      rerender({ id: nextId });
+      expect(frames.length).toBeGreaterThan(0);
+      for (const state of frames) {
+        expect(state.availableGames).toEqual([]);
+        expect(state.activeGames).toEqual([]);
+        expect(state.isLoadingGames).toBe(true);
+      }
+      await act(async () => request.resolve(listOf([makeGame('public')])));
+      expect(ids(result.current.availableGames)).toEqual(['public']);
+      expect(result.current.isLoadingGames).toBe(false);
+    }
+  );
+
+  it.each(['during', 'after'])(
+    'ignores an old removal %s the next account refresh',
+    async (timing) => {
+      const { result, rerender } = renderHook(useLobbyGames, { initialProps: 'u1' });
+      await act(async () => {});
+      const { removeGame } = result.current;
+      const request = deferred<{ games: Game[] }>();
+      mockAvailable.mockReturnValueOnce(request.promise);
+      rerender('u2');
+      if (timing === 'during') act(() => removeGame('same'));
+      await act(async () => request.resolve(listOf([makeGame('same')])));
+      if (timing === 'after') act(() => removeGame('same'));
+      expect(ids(result.current.availableGames)).toEqual(['same']);
+      act(() => result.current.removeGame('same'));
+      expect(result.current.availableGames).toEqual([]);
+    }
+  );
+
+  it.each([false, true])(
+    'does not let old actions refresh a later session, including return to the same id (%s)',
+    async (returning) => {
+      const { result, rerender } = renderHook(useLobbyGames, { initialProps: 'u1' });
+      await act(async () => {});
+      const stale = result.current;
+      await act(async () => rerender('u2'));
+      if (returning) await act(async () => rerender('u1'));
+      const calls = returning ? 3 : 2;
+      await act(async () => {
+        await stale.fetchAvailableGames();
+      });
+      expect(mockAvailable).toHaveBeenCalledTimes(calls);
+      expect(mockOwn).toHaveBeenCalledTimes(calls);
+      expect(mockActive).toHaveBeenCalledTimes(calls);
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      expect(mockAvailable).toHaveBeenCalledTimes(calls + 1);
+    }
+  );
+
+  it('keeps previous handlers working across unrelated same-user renders', async () => {
+    const { result, rerender } = renderHook(useLobbyGames, { initialProps: 'u1' });
+    await act(async () => {});
+    const { fetchAvailableGames, removeGame } = result.current;
+    rerender('u1');
+    mockAvailable.mockResolvedValueOnce(listOf([makeGame('new')]));
+    await act(async () => {
+      await fetchAvailableGames();
+    });
+    expect(ids(result.current.availableGames)).toEqual(['new']);
+    act(() => removeGame('new'));
+    expect(result.current.availableGames).toEqual([]);
+    expect(mockIo).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('useLobbyGames user change', () => {
   it('clears the lists, shows loading and starts a new load and socket for the new user', async () => {
     mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
