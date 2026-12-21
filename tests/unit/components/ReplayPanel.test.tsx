@@ -548,6 +548,72 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     });
   });
 
+  describe('replay end controls', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    async function openRecording() {
+      await act(async () => {
+        render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+      });
+      await act(async () => {
+        const list = mockGameListProps.mock.calls.at(-1)?.[0] as {
+          onSelectGame: (id: string) => void;
+        };
+        list.onSelectGame('game-1');
+      });
+      mockReconstructStateAtMove.mockClear();
+    }
+
+    it.each(['button', 'space'])(
+      'can play from the final frame with %s and restart after completion',
+      async (method) => {
+        await openRecording();
+        expect(screen.getByLabelText('Step forward')).toBeDisabled();
+        expect(screen.getByLabelText('Jump to end')).toBeDisabled();
+        if (method === 'button') {
+          expect(screen.getByLabelText('Play')).toBeEnabled();
+          fireEvent.click(screen.getByLabelText('Play'));
+        } else {
+          fireEvent.keyDown(window, { key: ' ' });
+        }
+        expect(screen.getByLabelText('Pause')).toBeEnabled();
+        expect(screen.getByLabelText('Step backward')).toBeDisabled();
+        act(() => {
+          jest.advanceTimersByTime(1000);
+        });
+        act(() => {
+          jest.advanceTimersByTime(1000);
+        });
+        expect(screen.getByLabelText('Step forward')).toBeDisabled();
+        expect(screen.getByLabelText('Play')).toBeEnabled();
+        fireEvent.click(screen.getByLabelText('Play'));
+        fireEvent.click(screen.getByLabelText('Pause'));
+        act(() => {
+          jest.advanceTimersByTime(3000);
+        });
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1, 2, 0]);
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('does not start playback for an empty recording', async () => {
+      mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+        record: { id: 'game-1', boardType: 'square8', numPlayers: 2, moves: [] },
+        movesForDisplay: [],
+      });
+      await openRecording();
+      expect(screen.getByLabelText('Play')).toBeDisabled();
+      fireEvent.keyDown(window, { key: ' ' });
+      expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+      expect(screen.getByText('Exit Replay')).toBeEnabled();
+    });
+  });
+
   describe('reconstruction recovery', () => {
     function select() {
       const list = mockGameListProps.mock.calls.at(-1)?.[0] as {

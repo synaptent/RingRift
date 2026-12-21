@@ -449,7 +449,7 @@ function AccountReplayPanel({
   }, []);
 
   const togglePlay = useCallback(() => {
-    if (!record) return;
+    if (!record || record.moves.length === 0) return;
 
     if (isPlaying) {
       clearPlaybackTimer();
@@ -779,6 +779,7 @@ function AccountReplayPanel({
                     playbackSpeed={playbackSpeed}
                     isLoading={false}
                     canStepForward={canStepForward}
+                    canRestart={totalMoves > 0 && currentMoveIndex === totalMoves}
                     canStepBackward={canStepBack}
                     onStepForward={stepForward}
                     onStepBackward={stepBack}

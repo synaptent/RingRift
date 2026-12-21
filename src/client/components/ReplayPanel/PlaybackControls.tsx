@@ -14,6 +14,8 @@ export interface PlaybackControlsProps {
   playbackSpeed: PlaybackSpeed;
   isLoading?: boolean;
   canStepForward: boolean;
+  /** The host can rewind on Play when the final position is displayed. */
+  canRestart?: boolean;
   canStepBackward: boolean;
   onStepForward: () => void;
   onStepBackward: () => void;
@@ -34,6 +36,7 @@ export function PlaybackControls({
   playbackSpeed,
   isLoading = false,
   canStepForward,
+  canRestart = false,
   canStepBackward,
   onStepForward,
   onStepBackward,
@@ -44,6 +47,7 @@ export function PlaybackControls({
   onSetSpeed,
   className = '',
 }: PlaybackControlsProps) {
+  const canPlay = canStepForward || (canRestart && !isLoading);
   const progress = totalMoves > 0 ? (currentMove / totalMoves) * 100 : 0;
 
   const handleScrubberChange = useCallback(
@@ -98,10 +102,12 @@ export function PlaybackControls({
         <button
           type="button"
           onClick={onTogglePlay}
-          disabled={!canStepForward && !isPlaying}
+          disabled={!isPlaying && !canPlay}
           className={`${buttonClass} px-3 ${isPlaying ? 'bg-emerald-900/40 border-emerald-500/50' : ''}`}
           aria-label={isPlaying ? 'Pause' : 'Play'}
-          title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+          title={
+            isPlaying ? 'Pause (Space)' : canRestart ? 'Play from start (Space)' : 'Play (Space)'
+          }
         >
           {isPlaying ? '⏸' : '▶'}
         </button>
