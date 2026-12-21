@@ -41,6 +41,22 @@ export function isCompletedPage(data: UserGamesResponse, limit: number, offset =
   );
 }
 
+// The replay list also renders seat counts and sources. Confirm a whole
+// batch before adding it so a retry can reuse the last accepted offset.
+export function isReplayPage(data: UserGamesResponse, limit: number, offset: number): boolean {
+  if (!isCompletedPage(data, limit, offset)) return false;
+  const { games, pagination } = data;
+  const hasMore = offset + games.length < pagination.total;
+  if (pagination.hasMore !== hasMore) return false;
+  return games.every(
+    (game) =>
+      game.playerCount != null &&
+      (game.numPlayers == null || game.numPlayers === game.playerCount) &&
+      typeof game.createdAt === 'string' &&
+      (game.source == null || typeof game.source === 'string')
+  );
+}
+
 // Hosted games store game_completed in the draw category, even when a
 // tiebreak selected a winner. Keep the detailed reason for display.
 export function recordedReason(game: GameSummary) {

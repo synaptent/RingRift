@@ -64,6 +64,69 @@ describe('completed game browser', () => {
       return result;
     }
 
+    describe('verified replay pages', () => {
+      it.each([
+        ['negative moves', { moveCount: -1 }],
+        ['missing moves', { moveCount: undefined }],
+        ['non-numeric moves', { moveCount: '0' }],
+        ['winner outside seats', { winnerSeat: 3 }],
+        ['wrong player alias', { numPlayers: 3 }],
+        ['missing seats', { playerCount: undefined }],
+        ['invalid board', { boardType: 'unknown' }],
+        ['unfinished', { status: 'active' }],
+        ['duplicate', { id: 'good' }],
+        ['path segment', { id: '../game' }],
+        ['non-text date', { createdAt: null }],
+        ['non-text source', { source: {} }],
+        ['non-text reason', { resultReason: { reason: 'timeout' } }],
+      ] as const)(
+        'rejects %s before any row can be selected and permits retry',
+        async (_, patch) => {
+          const bad = rows('good', 'invalid');
+          Object.assign(bad.games[1], patch);
+          list.mockResolvedValueOnce(bad);
+          await act(async () => {
+            render(panel());
+          });
+          expect(screen.queryByText('good')).toBeNull();
+          expect(screen.getByText(/game list changed/i)).toBeVisible();
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+          });
+          expect(screen.getByText('first')).toBeVisible();
+          expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 0]);
+        }
+      );
+
+      it.each([
+        ['row', { moveCount: 1.5 }, {}],
+        ['total', {}, { total: 149 }],
+        ['hasMore', {}, { hasMore: true }],
+        ['limit', {}, { limit: 50 }],
+      ] as const)(
+        'keeps previous results and the request offset on an invalid older %s',
+        async (_, row, pagination) => {
+          const bad = batch(100);
+          Object.assign(bad.games[21], row);
+          Object.assign(bad.pagination, pagination);
+          list
+            .mockResolvedValueOnce(batch(0))
+            .mockResolvedValueOnce(bad)
+            .mockResolvedValueOnce(batch(100));
+          await act(async () => {
+            render(panel());
+          });
+          await loadMore();
+          expect(screen.getByRole('alert')).toHaveTextContent(/older games/i);
+          expect(screen.getByText('g0')).toBeVisible();
+          expect(screen.getByText('1–10 of 100')).toBeVisible();
+          await loadMore();
+          expect(screen.getByText('1–10 of 150')).toBeVisible();
+          expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+        }
+      );
+    });
+
     describe('recording list deadline', () => {
       beforeEach(() => {
         jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { recordedReason } from '../utils/completedGames';
+import { isReplayPage, recordedReason } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
@@ -50,6 +50,7 @@ export interface ReplayPanelProps {
 
 // Number of games to show per page in the list
 const DEFAULT_PAGE_SIZE = 10;
+const REPLAY_BATCH_SIZE = 100;
 
 // Base delay between moves (ms) - divided by playback speed
 const BASE_DELAY_MS = 1000;
@@ -309,21 +310,19 @@ function AccountReplayPanel({
           controller,
           'The completed games request timed out.',
           (signal) =>
-            gameApi.getUserGames(account, { limit: 100, offset, status: 'completed', signal })
+            gameApi.getUserGames(account, {
+              limit: REPLAY_BATCH_SIZE,
+              offset,
+              status: 'completed',
+              signal,
+            })
         );
 
         if (cancelled) return;
-        const { games, pagination } = response;
-        if (
-          !Array.isArray(games) ||
-          games.some((game) => typeof game?.id !== 'string' || !game.id.trim()) ||
-          pagination.offset !== offset ||
-          !Number.isSafeInteger(pagination.total) ||
-          typeof pagination.hasMore !== 'boolean' ||
-          (pagination.hasMore && !games.length)
-        ) {
+        if (!isReplayPage(response, REPLAY_BATCH_SIZE, offset)) {
           throw new Error('The game list changed. Please try again.');
         }
+        const { games, pagination } = response;
 
         // New results can shift the server offsets between requests. Use
         // the raw page boundary for the next read, but show each game once.
