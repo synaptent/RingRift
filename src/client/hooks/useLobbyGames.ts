@@ -83,19 +83,49 @@ function readRoomCard(game: Game): Game | undefined {
   return game;
 }
 
+type ResumeCard = Omit<GameSummary, 'playerCount' | 'moveCount'> & {
+  playerCount: number | '?';
+  moveCount: number | '?';
+};
+
+// Counts are display-only. Keep the link even if an older response omitted
+// a count. The card still needs a timestamp it can format without coercing objects.
+function readResumeCard(game: GameSummary): ResumeCard | undefined {
+  if (!usableRoom(game)) return;
+  const createdAt: unknown = game.createdAt;
+  if (
+    !(
+      createdAt instanceof Date ||
+      typeof createdAt === 'string' ||
+      typeof createdAt === 'number'
+    ) ||
+    !Number.isFinite(new Date(createdAt).getTime())
+  )
+    return;
+
+  const { playerCount, moveCount, maxPlayers } = game;
+  const seats = Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 4 ? maxPlayers : 4;
+  return {
+    ...game,
+    playerCount:
+      Number.isInteger(playerCount) && playerCount > 0 && playerCount <= seats ? playerCount : '?',
+    moveCount: Number.isSafeInteger(moveCount) && moveCount >= 0 ? moveCount : '?',
+  };
+}
+
 // A malformed list should not block its siblings. Distinguish an unreadable
 // active list from a real empty one so it cannot erase a player's resume links.
-function lobbyRows<T extends Game | GameSummary>(
+function lobbyRows<T, Row>(
   list: { games: T[] } | undefined,
   source: 'public' | 'own' | 'active',
-  read: (game: T) => T | undefined = (game) => (usableRoom(game) ? game : undefined)
-): T[] | undefined {
+  read: (game: T) => Row | undefined
+): Row[] | undefined {
   const rows = list?.games;
   if (!Array.isArray(rows)) {
     console.error(`Invalid ${source} lobby list`);
     return;
   }
-  const valid = rows.map(read).filter((game): game is T => game !== undefined);
+  const valid = rows.map(read).filter((game): game is Row => game !== undefined);
   if (valid.length !== rows.length) {
     console.error(`Invalid rows in ${source} lobby list`);
     if (!valid.length) return;
@@ -106,7 +136,7 @@ function lobbyRows<T extends Game | GameSummary>(
 type LobbyActions = { refresh: () => Promise<void>; remove: (id: string) => void };
 
 export function useLobbyGames(userId: string) {
-  const [activeGames, setActiveGames] = useState<GameSummary[]>([]);
+  const [activeGames, setActiveGames] = useState<ResumeCard[]>([]);
   const [availableGames, setAvailableGames] = useState<Game[]>([]);
   const [isLoadingGames, setLoading] = useState(true);
   // Retired callers must not pick up a new account's action handlers,
@@ -169,7 +199,7 @@ export function useLobbyGames(userId: string) {
       lists = undefined;
       loading = undefined;
       if (userId && active.status === 'fulfilled') {
-        const games = lobbyRows(active.value, 'active');
+        const games = lobbyRows(active.value, 'active', readResumeCard);
         if (games) setActiveGames(games.filter((game) => game.status === 'active'));
       }
       if (active.status === 'rejected')

@@ -71,6 +71,45 @@ describe('LobbyPage', () => {
     localStorage.clear();
   });
 
+  it('keeps both resume buttons usable despite damaged active resume metadata', async () => {
+    const active = {
+      status: 'active',
+      playerCount: 2,
+      moveCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+    (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+      games: [
+        createMockGame({
+          ...active,
+          id: 'damaged',
+          playerCount: { seated: 2 },
+          moveCount: { actions: 8 },
+        }),
+        createMockGame({ ...active, id: 'healthy' }),
+      ],
+    });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const rows = screen
+      .getAllByRole('listitem')
+      .filter((row) => within(row).queryByRole('button', { name: 'Resume game' }));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('? players · ? actions');
+    expect(rows[1]).toHaveTextContent('2 players · 0 actions');
+    expect(screen.queryByText(/Invalid Date|undefined|NaN/)).toBeNull();
+    for (const row of rows)
+      fireEvent.click(within(row).getByRole('button', { name: 'Resume game' }));
+    expect(mockNavigate.mock.calls).toEqual([['/game/damaged'], ['/game/healthy']]);
+    expect(gameApi.joinGame).not.toHaveBeenCalled();
+  });
+
   it('keeps adjacent games playable when room card metadata contains an unreadable rating', async () => {
     const games = [
       createMockGame({ id: 'first' }),

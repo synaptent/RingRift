@@ -551,6 +551,85 @@ describe('useLobbyGames malformed lists', () => {
     }
   );
 
+  describe('active resume metadata', () => {
+    it('keeps the link and replaces unreadable counts without changing the API rows', async () => {
+      const healthy = makeSummary('healthy', 'active');
+      const damaged = [
+        { value: 1 },
+        [2],
+        true,
+        '2',
+        -1,
+        0.5,
+        NaN,
+        Infinity,
+        Number.MAX_SAFE_INTEGER + 1,
+      ].map((value, i) =>
+        Object.freeze({ ...healthy, id: 'other' + i, playerCount: value, moveCount: value })
+      );
+      mockActive.mockResolvedValueOnce(
+        summariesOf([...(damaged as unknown as GameSummary[]), healthy])
+      );
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      expect(result.current.activeGames).toEqual([
+        ...damaged.map((row) => ({ ...row, playerCount: '?', moveCount: '?' })),
+        healthy,
+      ]);
+    });
+
+    it('distinguishes missing seats from zero moves and accepts older timestamps', async () => {
+      const game = makeSummary('initial', 'active');
+      const rows = [0, new Date(0), game.createdAt].map((createdAt, i) => ({
+        ...game,
+        id: 'old' + i,
+        createdAt,
+        playerCount: [undefined, 0, 3][i],
+      }));
+      const full = { ...game, maxPlayers: 4, playerCount: 4, moveCount: 40 };
+      mockActive.mockResolvedValueOnce(summariesOf([...(rows as unknown as GameSummary[]), full]));
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      expect(result.current.activeGames).toEqual([
+        ...rows.map((row) => ({ ...row, playerCount: '?' })),
+        full,
+      ]);
+    });
+
+    it('keeps prior links on an unreadable date batch, accepts good neighbors and respects a real empty list', async () => {
+      const previous = makeSummary('previous', 'active');
+      const healthy = makeSummary('current', 'active');
+      const invalid = [
+        null,
+        false,
+        [],
+        { toString: null },
+        'not a date',
+        new Date(NaN),
+        Number.MAX_VALUE,
+      ].map((createdAt, i) => ({
+        ...previous,
+        id: 'invalid' + i,
+        createdAt,
+      })) as unknown as GameSummary[];
+      mockActive.mockResolvedValueOnce(summariesOf([previous]));
+      const { result } = renderHook(() => useLobbyGames('u1'));
+      await act(async () => {});
+      for (const [batch, expected] of [
+        [invalid, [previous]],
+        [invalid.concat(healthy), [healthy]],
+        [[], []],
+      ] as const) {
+        mockActive.mockResolvedValueOnce(summariesOf([...batch]));
+        await act(async () => {
+          await result.current.fetchAvailableGames();
+        });
+        if (batch.length) expectListError('active');
+        expect(result.current.activeGames).toEqual(expected);
+      }
+    });
+  });
+
   it.each([undefined, null])('retains the active list for an absent body (%s)', async (body) => {
     mockActive.mockResolvedValueOnce(summariesOf([makeSummary('previous', 'active')]));
     const { result } = await mount();
