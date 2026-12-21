@@ -78,6 +78,19 @@ const DEFAULT_PREFERENCES: SoundPreferences = {
   turnStartSound: true,
 };
 
+function normalizePreferences(input: unknown, fallback = DEFAULT_PREFERENCES): SoundPreferences {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return fallback;
+  const { muted, volume, turnStartSound } = input as Partial<SoundPreferences>;
+  return {
+    muted: typeof muted === 'boolean' ? muted : fallback.muted,
+    volume:
+      typeof volume === 'number' && Number.isFinite(volume)
+        ? Math.max(0, Math.min(1, volume))
+        : fallback.volume,
+    turnStartSound: typeof turnStartSound === 'boolean' ? turnStartSound : fallback.turnStartSound,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Audio Generation (Procedural sounds - no external files needed)
 // ---------------------------------------------------------------------------
@@ -335,10 +348,7 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
     if (typeof window === 'undefined') return DEFAULT_PREFERENCES;
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored) as Partial<SoundPreferences>;
-        return { ...DEFAULT_PREFERENCES, ...parsed };
-      }
+      if (stored) return normalizePreferences(JSON.parse(stored));
     } catch {
       // Ignore parse errors
     }
@@ -416,12 +426,12 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
   }, []);
 
   const setVolume = useCallback((volume: number) => {
-    setPreferences((prev) => ({ ...prev, volume: Math.max(0, Math.min(1, volume)) }));
+    setPreferences((prev) => normalizePreferences({ volume }, prev));
   }, []);
 
   const setPreference = useCallback(
     <K extends keyof SoundPreferences>(key: K, value: SoundPreferences[K]) => {
-      setPreferences((prev) => ({ ...prev, [key]: value }));
+      setPreferences((prev) => normalizePreferences({ [key]: value }, prev));
     },
     []
   );
