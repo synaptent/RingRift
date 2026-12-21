@@ -571,11 +571,21 @@ function AccountReplayPanel({
     if (!inReplayMode) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
         return;
+      if (!['ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'Escape'].includes(e.key)) return;
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
+
+      const target = e.target;
+      if (target instanceof Element) {
+        if (
+          target.closest(
+            'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="grid"], [role="combobox"], [role="listbox"], [role="textbox"]'
+          )
+        )
+          return;
+        // Native activation needs the default Space action, including on Exit Replay.
+        if (e.key === ' ' && target.closest('button, summary, [role="button"]')) return;
       }
 
       switch (e.key) {

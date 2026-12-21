@@ -656,6 +656,86 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
     });
 
+    describe('replay shortcut ownership', () => {
+      beforeEach(async () => {
+        await act(async () => {
+          select();
+        });
+        mockReconstructStateAtMove.mockClear();
+      });
+
+      it('leaves Space on Exit Replay available for native activation', () => {
+        const exit = screen.getByRole('button', { name: 'Exit Replay' });
+        exit.focus();
+        expect(fireEvent.keyDown(exit, { key: ' ' })).toBe(true);
+        expect(screen.getByLabelText('Play')).toBeEnabled();
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+        fireEvent.click(exit);
+        expect(screen.getByTestId('game-list')).toBeVisible();
+      });
+
+      it.each(['metaKey', 'altKey', 'ctrlKey', 'shiftKey', 'isComposing'])(
+        'leaves %s navigation alone',
+        (modifier) => {
+          expect(fireEvent.keyDown(window, { key: 'ArrowLeft', [modifier]: true })).toBe(true);
+          expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+        }
+      );
+
+      it('ignores an already handled Home key', () => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Home',
+          bubbles: true,
+          cancelable: true,
+        });
+        event.preventDefault();
+        fireEvent(window, event);
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+        expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '1');
+      });
+
+      it('does not exit behind a modal and resumes shortcuts after dismissal', () => {
+        const overlay = render(
+          <div role="dialog" aria-modal="true">
+            <button>Close</button>
+          </div>
+        );
+        expect(fireEvent.keyDown(screen.getByText('Close'), { key: 'Escape' })).toBe(true);
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+        overlay.unmount();
+        expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(false);
+        expect(screen.getByTestId('game-list')).toBeVisible();
+      });
+
+      it.each(['selector', 'summary', 'edit child', 'slider', 'grid'])(
+        'respects focused %s controls',
+        (name) => {
+          const { getByTestId } = render(
+            <>
+              <select data-testid="selector">
+                <option>Size</option>
+              </select>
+              <details>
+                <summary data-testid="summary">Options</summary>
+              </details>
+              <div contentEditable suppressContentEditableWarning>
+                <span data-testid="edit child">Note</span>
+              </div>
+              <div data-testid="slider" role="slider" tabIndex={0} aria-valuenow={4} />
+              <div role="grid">
+                <div data-testid="grid" role="gridcell" tabIndex={0} />
+              </div>
+            </>
+          );
+          expect(
+            fireEvent.keyDown(getByTestId(name), { key: name === 'summary' ? ' ' : 'Home' })
+          ).toBe(true);
+          expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+          expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '1');
+        }
+      );
+    });
+
     it('passes an explicit opening highlight index before the first move', async () => {
       await act(async () => {
         select();
