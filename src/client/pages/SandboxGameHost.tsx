@@ -127,6 +127,10 @@ const SANDBOX_SESSION_RECORD_STORAGE_KEY = 'ringrift_sandbox_session_record';
 // document. Clear the old session only once, before recording new games.
 let resetAfterReload = false;
 
+// SandboxProvider retains the engine across route changes. A rematch or a
+// freshly loaded scenario gets a new engine, even if it reuses a game ID.
+const recordedCompletions = new WeakSet<ClientSandboxEngine>();
+
 function loadSandboxSessionRecord(): SandboxSessionRecord {
   if (typeof window === 'undefined') {
     return { wins: 0, losses: 0 };
@@ -1106,10 +1110,9 @@ export const SandboxGameHost: React.FC = () => {
   }, [sandboxGameState?.history.length, sandboxGameState?.id]);
 
   // Track victory for onboarding and telemetry (separate from announcements)
-  const prevVictoryRef = useRef<boolean>(false);
   useEffect(() => {
-    if (sandboxVictoryResult && !prevVictoryRef.current) {
-      prevVictoryRef.current = true;
+    if (sandboxEngine && sandboxVictoryResult && !recordedCompletions.has(sandboxEngine)) {
+      recordedCompletions.add(sandboxEngine);
 
       if (sandboxGameStartedAtRef.current !== null) {
         setSandboxGameDurationMs(Math.max(0, Date.now() - sandboxGameStartedAtRef.current));
@@ -1142,12 +1145,7 @@ export const SandboxGameHost: React.FC = () => {
         });
       }
     }
-
-    // Reset victory ref when starting a new game
-    if (!sandboxVictoryResult && prevVictoryRef.current) {
-      prevVictoryRef.current = false;
-    }
-  }, [sandboxVictoryResult, humanSeat, markGameCompleted, lastLoadedScenario]);
+  }, [sandboxEngine, sandboxVictoryResult, humanSeat, markGameCompleted, lastLoadedScenario]);
 
   // Update replay sharing availability when victory occurs
   useEffect(() => {

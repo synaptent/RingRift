@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 import * as announcements from '../../src/client/components/ScreenReaderAnnouncer';
 import * as persistence from '../../src/client/hooks/useSandboxPersistence';
 import * as sounds from '../../src/client/hooks/useGameSoundEffects';
+import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
+import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
 import { createTestGameState, createTestPlayer } from '../utils/fixtures';
 import { SandboxGameHost } from '../../src/client/pages/SandboxGameHost';
 import { useSandbox } from '../../src/client/contexts/SandboxContext';
@@ -196,7 +198,7 @@ describe('SandboxGameHost', () => {
       engine.getVictoryResult.mockReturnValue(result);
       sandboxValue.sandboxStateVersion++;
       rerender(host());
-      return { sound, announce, turnSeat, isYourTurn, unmount };
+      return { sound, announce, turnSeat, isYourTurn, unmount, remount: () => render(host()) };
     }
 
     describe('sandbox session record', () => {
@@ -246,6 +248,43 @@ describe('SandboxGameHost', () => {
         sessionStorage.setItem(key, '{');
         finishGame(['ai', 'human'], 2, 2);
         expect(record()).toEqual({ wins: 1, losses: 0 });
+      });
+
+      it.each([
+        [1, 1, 0],
+        [2, 0, 1],
+      ])('counts the result for seat %i only once across route changes', (winner, wins, losses) => {
+        const completed = mockedUseFirstTimePlayer().markGameCompleted;
+        const first = finishGame(['human', 'ai'], 1, winner);
+        expect(record()).toEqual({ wins, losses });
+        first.unmount();
+        const returned = first.remount();
+        expect(record()).toEqual({ wins, losses });
+        expect(screen.getByText(`${wins}W-${losses}L`)).toBeInTheDocument();
+        expect(completed).toHaveBeenCalledTimes(1);
+        returned.unmount();
+
+        // Each fresh engine gets its own result even with the same fixture ID.
+        finishGame(['human', 'ai'], 1, winner);
+        expect(record()).toEqual({ wins: wins * 2, losses: losses * 2 });
+        expect(completed).toHaveBeenCalledTimes(2);
+      });
+
+      it('emits only one scenario completion for the retained engine', () => {
+        const useActual = scenarios.useSandboxScenarios;
+        const scenario = { id: 'fixture', name: 'Example', source: 'curated' };
+        jest.spyOn(scenarios, 'useSandboxScenarios').mockImplementation((args) => ({
+          ...useActual(args),
+          lastLoadedScenario: scenario,
+        }));
+        const log = jest
+          .spyOn(telemetry, 'logSandboxScenarioCompleted')
+          .mockResolvedValue(undefined);
+        const first = finishGame(['human', 'ai'], 1, 1);
+        expect(log).toHaveBeenCalledTimes(1);
+        first.unmount();
+        first.remount();
+        expect(log).toHaveBeenCalledTimes(1);
       });
 
       it('counts solo losses in a later seat and ignores draws', () => {
