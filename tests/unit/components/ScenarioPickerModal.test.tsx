@@ -186,6 +186,64 @@ describe('ScenarioPickerModal', () => {
   });
 
   describe('loading state', () => {
+    it('allows loading a device save while the scenario catalog is pending', async () => {
+      mockLoadCuratedScenarios.mockReturnValueOnce(new Promise(() => {}));
+      const { user } = await renderOpenModal();
+      await user.click(screen.getByText(/My Scenarios/));
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Load' }));
+      expect(mockOnSelectScenario).toHaveBeenCalledWith(mockCustomScenarios[0]);
+    });
+
+    it('keeps the imported card when the catalog arrives later', async () => {
+      let finish!: (scenarios: LoadableScenario[]) => void;
+      mockLoadCuratedScenarios.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      const imported = createMockScenario('imported', 'Local study');
+      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(imported);
+      const { user, baseElement } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const input = baseElement.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error('Missing scenario file input');
+      await act(async () => {
+        fireEvent.change(input, {
+          target: { files: [new File(['{}'], 'study.json')] },
+        });
+      });
+      await act(async () => finish(mockCuratedScenarios));
+      expect(screen.getByText('Local study')).toBeVisible();
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+    });
+
+    it.each(['resolve', 'reject'])(
+      'ignores an older catalog after reopening (%s)',
+      async (outcome) => {
+        let finish!: () => void;
+        mockLoadCuratedScenarios.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            finish = () => (outcome === 'resolve' ? resolve([]) : reject(new Error('old catalog')));
+          })
+        );
+        const { rerender } = await renderOpenModal();
+        const picker = (isOpen: boolean) => (
+          <ScenarioPickerModal
+            isOpen={isOpen}
+            onClose={mockOnClose}
+            onSelectScenario={mockOnSelectScenario}
+          />
+        );
+        rerender(picker(false));
+        rerender(picker(true));
+        expect(await screen.findByText('Ring Placement Tutorial')).toBeVisible();
+        await act(async () => finish());
+        expect(screen.queryByText('Failed to load scenarios')).toBeNull();
+        expect(screen.getByText('Ring Placement Tutorial')).toBeVisible();
+      }
+    );
+
     it('should show loading state while scenarios load', async () => {
       // Make loading slow
       mockLoadCuratedScenarios.mockImplementation(() => new Promise(() => {}));

@@ -50,27 +50,34 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    const loadAll = async () => {
+    let cancelled = false;
+    const loadCatalog = async () => {
       setLoading(true);
       setError(null);
       try {
+        // Device saves need no network. Preserve any imports or deletions
+        // made before the catalog downloads finish.
+        setScenarios({ curated: [], vectors: [], custom: loadCustomScenarios() });
         const [curated, vectors] = await Promise.all([
           loadCuratedScenarios(),
           loadVectorScenarios(),
         ]);
-        const custom = loadCustomScenarios();
-        setScenarios({ curated, vectors, custom });
+        if (!cancelled) setScenarios((prev) => ({ ...prev, curated, vectors }));
       } catch (err) {
+        if (cancelled) return;
         setError('Failed to load scenarios');
         if (process.env.NODE_ENV !== 'test') {
           console.error('Failed to load scenarios:', err);
         }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
-    loadAll();
+    void loadCatalog();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
   const handleDelete = useCallback((id: string) => {
@@ -243,7 +250,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 
       {/* Scenario List */}
       <div className="flex-1 overflow-y-auto p-4">
-        {loading ? (
+        {loading && activeTab !== 'custom' ? (
           <div className="text-center text-slate-400 py-8">Loading scenarios...</div>
         ) : filteredScenarios.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
