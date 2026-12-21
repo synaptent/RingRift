@@ -508,6 +508,41 @@ describe('sandboxAI', () => {
       expect(getSandboxAiDiagnostics()[1]?.source).toBe('unavailable');
     });
 
+    it.each([
+      { aiTier: 3 },
+      { difficulty: '3' },
+      { aiTier: 7, difficulty: 3, fallbackUsed: false },
+      { fallbackUsed: 'true' },
+      { fallbackReason: { reason: 'model_unavailable' } },
+    ])(
+      'requires a retry before applying a legal reply with invalid metadata %o',
+      async (evidence) => {
+        const { run, hooks, move, policy, state } = fixture('ring_placement', 'place_ring');
+        hooks.getAIDifficulty = () => 7;
+        const confirm = jest.spyOn(window, 'confirm').mockImplementation(() => {
+          expect(hooks.applyCanonicalMove).not.toHaveBeenCalled();
+          return false;
+        });
+        globalThis.fetch = jest
+          .fn()
+          .mockResolvedValueOnce({ ok: true, json: async () => ({ move, ...evidence }) })
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ move, aiTier: 7, difficulty: 7, fallbackUsed: false }),
+          });
+        try {
+          await run();
+          expect(confirm).toHaveBeenCalledTimes(1);
+          expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+          expect(hooks.applyCanonicalMove).toHaveBeenCalledTimes(1);
+          expect(policy.localAfterMove(state.players[0].id)).toBeUndefined();
+          expect(getSandboxAiDiagnostics()[1]).toMatchObject({ source: 'service', difficulty: 7 });
+        } finally {
+          confirm.mockRestore();
+        }
+      }
+    );
+
     it('still reports a completed service decision', async () => {
       const { run, hooks, move } = fixture('ring_placement', 'place_ring');
       globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ move }) });

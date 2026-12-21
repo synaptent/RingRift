@@ -27,9 +27,8 @@
  * sandboxServiceMove.ts:61-69). Likewise an array `searchStatsSummary` is returned as is
  * (run; :96-99), although the declared type is `Record<string, unknown> | null`.
  *
- * NOTE(owner): a response `difficulty` sent as a string (for example '7') is dropped without
- * a trace: the key is absent from the result and no `difficulty_mismatch` is derived (run;
- * :74-78, :86). Only finite numbers take part.
+ * Only finite numbers are reported as played difficulty. An explicit conflicting or
+ * malformed tier blocks automatic acceptance, even when a legal move is supplied.
  *
  * NOTE(owner): `evaluation` is the one field with no fallback: when the body has none, the
  * result still carries the key `evaluation` with value `undefined` (run; :83). Callers that
@@ -706,10 +705,10 @@ describe('result mapping', () => {
     expect(result.evaluation).toBeUndefined();
   });
 
-  it('a response difficulty sent as a string is dropped and raises no mismatch', async () => {
+  it('a string difficulty is omitted from telemetry but still raises a mismatch', async () => {
     const result = await callWith({ difficulty: '3' });
     expect('difficulty' in result).toBe(false);
-    expect(result.fallbackReason).toBeNull();
+    expect(result.fallbackReason).toBe('difficulty_mismatch');
   });
 });
 
@@ -746,17 +745,17 @@ describe('fallbackReason', () => {
       body: { fallbackReason: '', fallbackUsed: true, difficulty: 3 },
       expected: 'service_degraded',
     },
-    { label: 'numeric text', body: { fallbackReason: 5 }, expected: null },
+    { label: 'numeric text', body: { fallbackReason: 5 }, expected: 'service_degraded' },
     { label: 'null text', body: { fallbackReason: null }, expected: null },
-    { label: 'object text', body: { fallbackReason: { a: 1 } }, expected: null },
+    { label: 'object text', body: { fallbackReason: { a: 1 } }, expected: 'service_degraded' },
     {
       label: 'numeric text with fallbackUsed',
       body: { fallbackReason: 5, fallbackUsed: true },
       expected: 'service_degraded',
     },
     { label: 'fallbackUsed true', body: { fallbackUsed: true }, expected: 'service_degraded' },
-    { label: "fallbackUsed 'true'", body: { fallbackUsed: 'true' }, expected: null },
-    { label: 'fallbackUsed 1', body: { fallbackUsed: 1 }, expected: null },
+    { label: "fallbackUsed 'true'", body: { fallbackUsed: 'true' }, expected: 'service_degraded' },
+    { label: 'fallbackUsed 1', body: { fallbackUsed: 1 }, expected: 'service_degraded' },
     { label: 'fallbackUsed false', body: { fallbackUsed: false }, expected: null },
     {
       label: "fallbackUsed 'true' with a mismatch",
@@ -770,10 +769,53 @@ describe('fallbackReason', () => {
     },
     { label: 'difficulty equal (7 vs 7)', body: { difficulty: 7 }, expected: null },
     { label: 'difficulty absent', body: {}, expected: null },
-    { label: 'difficulty NaN', body: { difficulty: NaN }, expected: null },
-    { label: 'difficulty Infinity', body: { difficulty: Infinity }, expected: null },
-    { label: "difficulty the string '3'", body: { difficulty: '3' }, expected: null },
+    { label: 'difficulty NaN', body: { difficulty: NaN }, expected: 'difficulty_mismatch' },
+    {
+      label: 'difficulty Infinity',
+      body: { difficulty: Infinity },
+      expected: 'difficulty_mismatch',
+    },
+    {
+      label: "difficulty the string '3'",
+      body: { difficulty: '3' },
+      expected: 'difficulty_mismatch',
+    },
     { label: 'difficulty null', body: { difficulty: null }, expected: null },
+    {
+      label: 'matching full reply',
+      body: { aiTier: 7, difficulty: 7, fallbackUsed: false, fallbackReason: null },
+      expected: null,
+    },
+    { label: 'matching echo only', body: { aiTier: 7 }, expected: null },
+    {
+      label: 'legacy null fields',
+      body: { aiTier: null, difficulty: null, fallbackUsed: null },
+      expected: null,
+    },
+    { label: 'different echo alone', body: { aiTier: 3 }, expected: 'difficulty_mismatch' },
+    {
+      label: 'echo disagrees with service',
+      body: { aiTier: 3, difficulty: 7 },
+      expected: 'difficulty_mismatch',
+    },
+    {
+      label: 'different level despite clean flag',
+      body: { aiTier: 7, difficulty: 3, fallbackUsed: false },
+      expected: 'difficulty_mismatch',
+    },
+    { label: 'malformed echo', body: { aiTier: '7' }, expected: 'difficulty_mismatch' },
+    { label: 'out of range', body: { difficulty: 11 }, expected: 'difficulty_mismatch' },
+    {
+      label: 'blank reason with flag',
+      body: { fallbackReason: '  ', fallbackUsed: true },
+      expected: 'service_degraded',
+    },
+    {
+      label: 'malformed false flag',
+      body: { fallbackUsed: 'false' },
+      expected: 'service_degraded',
+    },
+    { label: 'malformed difficulty', body: { difficulty: true }, expected: 'difficulty_mismatch' },
     {
       label: 'difficulty 0 against requested 7',
       body: { difficulty: 0 },

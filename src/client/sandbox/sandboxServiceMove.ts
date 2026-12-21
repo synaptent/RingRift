@@ -95,10 +95,20 @@ export async function tryRequestSandboxAIMove(
     const number = (field: unknown) =>
       typeof field === 'number' && Number.isFinite(field) ? field : null;
     const difficulty = number(data.difficulty);
+    // aiTier is the proxy's requested level. difficulty is the service's
+    // reported level. Older replies may omit either. Compare the raw fields
+    // before telemetry normalization can hide a malformed value.
+    const tierMismatch = [data.aiTier, data.difficulty].some(
+      (tier) => tier != null && tier !== payload.difficulty
+    );
+    const reason = text(data.fallbackReason);
+    const invalidFlag = data.fallbackUsed != null && typeof data.fallbackUsed !== 'boolean';
+    const invalidReason = data.fallbackReason != null && reason !== '' && !reason?.trim();
     const fallbackReason =
-      text(data.fallbackReason) ||
+      (reason?.trim() ? reason : null) ||
       (data.fallbackUsed === true ? 'service_degraded' : null) ||
-      (difficulty !== null && difficulty !== payload.difficulty ? 'difficulty_mismatch' : null);
+      (tierMismatch ? 'difficulty_mismatch' : null) ||
+      (invalidFlag || invalidReason ? 'service_degraded' : null);
 
     return {
       fallbackReason,
