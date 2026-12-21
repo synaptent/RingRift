@@ -254,15 +254,32 @@ class GameSyncServiceImpl {
       if (session !== this.session) return;
       if (this.interruptedStatus) break;
       try {
-        // Older sandboxes all used a shared placeholder. The IndexedDB key is
-        // stable across retries and unique per recording. Leave the original intact.
-        const recordedId = game.metadata.gameId || game.finalState.id;
+        // A receipt for one identity cannot justify deleting a different recording.
+        // Older saves may omit IDs, but every ID they do provide must agree.
+        const ids = [game.metadata.gameId, game.finalState.id, game.initialState.id].filter(
+          (id) => id != null && id !== ''
+        );
+        const [recordedId] = ids;
+        if (ids.some((id) => typeof id !== 'string' || id.trim() !== id || id !== recordedId)) {
+          console.warn(
+            '[GameSyncService] Inconsistent recording identity, keeping local copy:',
+            game.id
+          );
+          failedCount++;
+          continue;
+        }
+
+        // The local key is stable across retries and unique even for old sandbox-local records.
         const legacy = !recordedId || recordedId === 'sandbox-local';
         const gameId = legacy ? game.id : recordedId;
         const result = await replayService.storeGame({
           gameId,
-          initialState: legacy ? { ...game.initialState, id: gameId } : game.initialState,
-          finalState: legacy ? { ...game.finalState, id: gameId } : game.finalState,
+          initialState:
+            game.initialState.id === gameId
+              ? game.initialState
+              : { ...game.initialState, id: gameId },
+          finalState:
+            game.finalState.id === gameId ? game.finalState : { ...game.finalState, id: gameId },
           moves: game.moves as Record<string, unknown>[],
           metadata: {
             ...game.metadata,

@@ -741,6 +741,79 @@ describe('GameSyncService', () => {
     onlineSpy.mockRestore();
   });
 
+  describe('recording identity', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      warn.mockRestore();
+    });
+
+    it.each(['metadata', 'final', 'initial', 'placeholder'])(
+      'preserves the original on a conflicting %s ID',
+      async (source) => {
+        const [row] = pendingUpload();
+        if (source === 'metadata') row.metadata.gameId = 'other-game';
+        if (source === 'initial') row.initialState = { ...row.initialState, id: 'other-game' };
+        if (source === 'final') row.finalState = { ...row.finalState, id: 'other-game' };
+        if (source === 'placeholder') row.metadata.gameId = 'sandbox-local';
+        await GameSyncService.triggerSync();
+        expect(mockStoreGame).not.toHaveBeenCalled();
+        expect(localGameStorage.markGameSynced).not.toHaveBeenCalled();
+        expect(localGameStorage.deleteGame).not.toHaveBeenCalled();
+        expect(GameSyncService.getState()).toMatchObject({
+          pendingCount: 1,
+          consecutiveFailures: 1,
+          status: 'error',
+          lastSuccessfulSync: null,
+        });
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/identity/i), row.id);
+      }
+    );
+
+    it('continues with the healthy neighbors of a conflicted record', async () => {
+      const [, conflict] = pendingUpload('conflict', 'last');
+      conflict.metadata.gameId = 'last';
+      localGameStorage.getPendingCount.mockResolvedValueOnce(1);
+      await GameSyncService.triggerSync();
+      expect(mockStoreGame.mock.calls.map(([request]) => request.gameId)).toEqual([
+        'only-copy',
+        'last',
+      ]);
+      expect(localGameStorage.markGameSynced.mock.calls).toEqual([['only-copy'], ['last']]);
+      expect(localGameStorage.deleteGame.mock.calls).toEqual([['only-copy'], ['last']]);
+      expect(GameSyncService.getState()).toMatchObject({
+        pendingCount: 1,
+        consecutiveFailures: 0,
+        status: 'idle',
+        lastSuccessfulSync: expect.any(Date),
+      });
+    });
+
+    it.each(['metadata', 'final', 'both'])(
+      'keeps the agreed ID supplied by %s when syncing',
+      async (source) => {
+        const [row] = pendingUpload();
+        row.id = 'local-key';
+        if (source === 'final') delete row.metadata.gameId;
+        if (source === 'metadata') row.finalState = { ...row.finalState, id: '' };
+        await GameSyncService.triggerSync();
+        expect(mockStoreGame).toHaveBeenCalledWith(
+          expect.objectContaining({
+            gameId: 'only-copy',
+            initialState: expect.objectContaining({ id: 'only-copy' }),
+            finalState: expect.objectContaining({ id: 'only-copy' }),
+            metadata: expect.objectContaining({ gameId: 'only-copy' }),
+          })
+        );
+        if (source === 'metadata') expect(row.finalState.id).toBe('');
+        if (source === 'final') expect(row.metadata.gameId).toBeUndefined();
+        expect(localGameStorage.deleteGame.mock.calls).toEqual([['local-key']]);
+      }
+    );
+  });
+
   it('gives each legacy sandbox-local recording its own stable offline ID', async () => {
     const pendingGames = ['local-a', 'local-b'].map((id) => ({
       id,
