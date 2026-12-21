@@ -913,6 +913,11 @@ class AIFactory:
             heuristic_profile_id=heuristic_profile_id,
             nn_model_id=nn_model_id,
             use_neural_net=profile["use_neural_net"],
+            # The requested seat count must reach the AI: networks that load
+            # eagerly from this config (NeuralNetAI via Gumbel or PolicyOnly)
+            # look up a 2p checkpoint when it is absent. 2p requests keep the
+            # field default.
+            num_players=max(2, min(4, num_players)),
         )
 
         return cls.create(
@@ -1404,6 +1409,7 @@ class AIFactory:
                 gumbel_simulation_budget=simulation_budget,
                 use_neural_net=neural_net is not None,
                 allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
             mcts = GumbelMCTSAI(player_number, config, board_type_enum)
             if neural_net is not None:
