@@ -376,8 +376,9 @@ export const gameApi = {
     );
   },
 
-  async getGame(gameId: string): Promise<Game> {
-    const response = await api.get(`/games/${gameId}`);
+  async getGame(gameId: string, signal?: AbortSignal): Promise<Game> {
+    const url = `/games/${gameId}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data?.game ?? response.data;
   },
 

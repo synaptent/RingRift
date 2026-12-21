@@ -6,6 +6,8 @@ import { extractErrorMessage } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
 import { CopyInviteLinkButton } from '../CopyInviteLinkButton';
 
+const DETAIL_TIMEOUT_MS = 15_000;
+
 type WaitingRoomProps = {
   gameId: string;
   players: Player[];
@@ -42,12 +44,18 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   // Seats arrive live. Fetch the invite and capacity separately so a reload
   // or a change of host works without relying on the create-game route.
   useEffect(() => {
-    let closed = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setFailed(false);
+    const timer = setTimeout(() => {
+      // Show Retry even if a transport ignores cancellation.
+      controller.abort();
+      setFailed(true);
+    }, DETAIL_TIMEOUT_MS);
     gameApi
-      .getGame(gameId)
+      .getGame(gameId, signal)
       .then((game) => {
-        if (closed) return;
+        if (signal.aborted) return;
         if (
           game?.id !== gameId ||
           game.status !== 'waiting' ||
@@ -60,10 +68,12 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
         setDetails(game);
       })
       .catch(() => {
-        if (!closed) setFailed(true);
-      });
+        if (!signal.aborted) setFailed(true);
+      })
+      .finally(() => clearTimeout(timer));
     return () => {
-      closed = true;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [gameId, hostId, players.length, retry]);
 

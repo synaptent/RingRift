@@ -173,6 +173,19 @@ describe('Client Game API Service', () => {
     });
   });
 
+  it('passes the waiting detail signal to Axios only when supplied', async () => {
+    const { signal } = new AbortController();
+    const game = { id: 'room' };
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: { data: { game } } })
+      .mockResolvedValueOnce({ data: game });
+    await expect(gameApi.getGame(game.id, signal)).resolves.toEqual(game);
+    expect(mockedAxios.get.mock.calls[0]?.[0]).toBe('/games/room');
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.signal === signal).toBe(true);
+    await expect(gameApi.getGame(game.id)).resolves.toEqual(game);
+    expect(mockedAxios.get.mock.calls[1]).toEqual(['/games/room']);
+  });
+
   describe('public seat', () => {
     const game = { id: 'game-123', status: 'waiting' };
 

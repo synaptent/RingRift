@@ -76,6 +76,89 @@ it('a failed waiting-room departure never retries as an active resignation', asy
   expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
 });
 
+describe('waiting detail deadline', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('lets the host retry a hung read without accepting a late invite', async () => {
+    let finish!: (game: Game) => void;
+    get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    render(view([host]));
+    act(() => {
+      jest.advanceTimersByTime(14_999);
+    });
+    expect(screen.queryByText(/could not refresh/i)).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByText(/could not refresh/i)).toBeVisible();
+    expect(get.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[1]?.[1]?.aborted).toBe(false);
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    await act(async () => finish({ ...details, inviteCode: 'retired' }));
+    act(() => {
+      jest.advanceTimersByTime(15_000);
+    });
+    expect(screen.queryByText(/retired|could not refresh/i)).toBeNull();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('cancels a replaced read and removes its timer on unmount', async () => {
+    let fail!: (error: Error) => void;
+    get
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        })
+      )
+      .mockReturnValueOnce(new Promise(() => {}));
+    const { rerender, unmount } = render(view([host]));
+    act(() => {
+      jest.advanceTimersByTime(5_000);
+    });
+    rerender(view([host, guest]));
+    expect(get.mock.calls[0]?.[1]?.aborted).toBe(true);
+    await act(async () => fail(new Error('old request')));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
+    expect(screen.queryByText(/could not refresh/i)).toBeNull();
+    expect(get.mock.calls[1]?.[1]?.aborted).toBe(false);
+    unmount();
+    expect(get.mock.calls[1]?.[1]?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the live roster and confirmed invite while a later read stalls', async () => {
+    const { rerender } = render(view([host]));
+    await act(async () => {});
+    expect(screen.getByText(/1 of 3 seats filled/)).toBeVisible();
+    get.mockReturnValueOnce(new Promise(() => {}));
+    rerender(view([host, guest]));
+    act(() => {
+      jest.advanceTimersByTime(15_000);
+    });
+    expect(screen.getByText(/2 of 3 seats filled/)).toBeVisible();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+});
+
 describe('waiting room departure', () => {
   function Location() {
     return (
