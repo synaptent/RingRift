@@ -101,6 +101,48 @@ describe('invite lifecycle', () => {
     });
     return { promise, resolve };
   }
+  describe('invalid invite data', () => {
+    it.each([
+      { id: undefined },
+      { id: ' ', players: [me] },
+      { id: 'wrong/room', players: [me] },
+      { id: null, status: 'active', allowSpectators: true },
+      { players: undefined },
+      { players: [null] },
+      { players: [{ id: '' }] },
+      { players: [me, null] },
+      { allowSpectators: 'false', status: 'active' },
+      { maxPlayers: 2, playerCount: 3 },
+    ])(
+      'keeps invalid details out of navigation, seat requests and spectating (case %#)',
+      async (overrides) => {
+        read.mockResolvedValue({ ...waiting, ...overrides } as unknown as Lookup);
+        await act(async () => {
+          render(visit());
+        });
+        expect(submit).not.toHaveBeenCalled();
+        expect(screen.getByText('Cannot Join Game')).toBeVisible();
+        expect(screen.getByText(/could not verify the invitation/i)).toBeVisible();
+        expect(screen.queryByText(/Board |undefined|Cannot read/)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Spectate' })).toBeNull();
+      }
+    );
+
+    it('does not follow a broken join reply or publish a malformed recovery seat', async () => {
+      read
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValueOnce({ ...waiting, players: [me, null] } as unknown as Lookup);
+      submit.mockResolvedValueOnce({} as { id: string });
+      await act(async () => {
+        render(visit());
+      });
+      expect(screen.getByText('Cannot Join Game')).toBeVisible();
+      expect(screen.queryByText(/Board |undefined|Cannot read/)).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('invite read deadline', () => {
     beforeEach(() => {
       jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });

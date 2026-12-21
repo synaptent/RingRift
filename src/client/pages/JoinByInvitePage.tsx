@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -8,6 +9,34 @@ import { Button } from '../components/ui/Button';
 import { extractErrorMessage } from '../utils/errorReporting';
 
 const INVITE_READ_TIMEOUT_MS = 15_000;
+
+// Validate every seat before using membership to join or navigate. The
+// player count includes reserved AI seats in addition to the human roster.
+const inviteDetails = z
+  .object({
+    id: z.string().regex(/^[A-Za-z0-9._~-]{3,64}$/),
+    inviteCode: InviteCodeSchema,
+    boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+    status: z.string().min(1),
+    maxPlayers: z.number().int().min(2).max(4),
+    playerCount: z.number().int().nonnegative(),
+    allowSpectators: z.boolean(),
+    players: z
+      .array(
+        z.object({
+          id: z
+            .string()
+            .min(1)
+            .refine((id) => id === id.trim()),
+        })
+      )
+      .max(4),
+  })
+  .refine(
+    ({ players, playerCount, maxPlayers }) =>
+      players.length <= playerCount && playerCount <= maxPlayers
+  );
+type InviteInfo = z.infer<typeof inviteDetails>;
 
 export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
@@ -34,7 +63,6 @@ function InviteAttempt({
 }) {
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
-  type InviteInfo = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
   const [isJoining, setIsJoining] = useState(false);
   useEffect(() => {
@@ -67,7 +95,15 @@ function InviteAttempt({
         timer = setTimeout(cancelLookup, INVITE_READ_TIMEOUT_MS);
       });
       try {
-        return await Promise.race([gameApi.getGameByInvite(code, controller.signal), stopped]);
+        const reply = await Promise.race([
+          gameApi.getGameByInvite(code, controller.signal),
+          stopped,
+        ]);
+        const parsed = inviteDetails.safeParse(reply);
+        if (!parsed.success) {
+          throw new Error('Could not verify the invitation. Please reopen the link.');
+        }
+        return parsed.data;
       } finally {
         clearTimeout(timer);
         cancelLookup = undefined;
@@ -99,7 +135,7 @@ function InviteAttempt({
       if (resolveSeat(info)) return;
       try {
         const result = await gameApi.joinByInvite(code);
-        if (!cancelled && result.id === info.id) {
+        if (!cancelled && result?.id === info.id) {
           navigate('/game/' + info.id, { replace: true });
         } else if (!cancelled) throw new Error('The invitation changed. Please reopen the link.');
       } catch (error) {
