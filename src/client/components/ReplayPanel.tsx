@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
@@ -571,22 +572,7 @@ function AccountReplayPanel({
     if (!inReplayMode) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
-        return;
-      if (!['ArrowLeft', 'ArrowRight', ' ', 'Home', 'End', 'Escape'].includes(e.key)) return;
-      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
-
-      const target = e.target;
-      if (target instanceof Element) {
-        if (
-          target.closest(
-            'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="grid"], [role="combobox"], [role="listbox"], [role="textbox"]'
-          )
-        )
-          return;
-        // Native activation needs the default Space action, including on Exit Replay.
-        if (e.key === ' ' && target.closest('button, summary, [role="button"]')) return;
-      }
+      if (!shouldHandlePlaybackKey(e, 'sidebar')) return;
 
       switch (e.key) {
         case 'ArrowLeft':

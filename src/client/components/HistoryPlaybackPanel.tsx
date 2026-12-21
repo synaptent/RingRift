@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useEffectEvent, useState, type ChangeEvent } from 'react';
+import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 
 export interface HistoryPlaybackPanelProps {
   /** Total number of moves in the history */
@@ -153,17 +154,7 @@ export function HistoryPlaybackPanel({
     if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      // A hidden sidebar timeline must never steal keys from a modal.
-      if (!reviewOnly && document.querySelector('[aria-modal="true"]')) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.isContentEditable
-      )
-        return;
-      if (e.key === ' ' && target?.tagName === 'BUTTON') return;
+      if (!shouldHandlePlaybackKey(e, reviewOnly ? 'review' : 'sidebar')) return;
 
       switch (e.key) {
         case 'ArrowLeft':

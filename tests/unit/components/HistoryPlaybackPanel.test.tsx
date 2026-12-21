@@ -361,6 +361,92 @@ describe('HistoryPlaybackPanel', () => {
     });
   });
 
+  describe('history shortcut ownership', () => {
+    it.each(['select', 'slider', 'grid', 'listbox', 'combobox', 'textbox', 'editor'])(
+      'leaves navigation to the %s while at the live board',
+      (kind) => {
+        const { getByTestId } = render(
+          <>
+            <HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} />
+            {kind === 'select' ? (
+              <select data-testid="target">
+                <option>Board size</option>
+              </select>
+            ) : kind === 'editor' ? (
+              <div contentEditable suppressContentEditableWarning>
+                <span data-testid="target">Notes</span>
+              </div>
+            ) : (
+              <div role={kind} tabIndex={0} data-testid="target" />
+            )}
+          </>
+        );
+        const target = getByTestId('target');
+        for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+          expect(fireEvent.keyDown(target, { key })).toBe(true);
+        }
+        expect(defaultProps.onEnterHistoryView).not.toHaveBeenCalled();
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['summary', 'nested button', 'custom button'])('preserves Space on %s', (name) => {
+      const { getByTestId } = render(
+        <>
+          <HistoryPlaybackPanel {...defaultProps} />
+          <details>
+            <summary data-testid="summary">Advanced panels</summary>
+          </details>
+          <button>
+            <span data-testid="nested button">Save</span>
+          </button>
+          <div role="button" tabIndex={0} data-testid="custom button">
+            Options
+          </div>
+        </>
+      );
+      expect(fireEvent.keyDown(getByTestId(name), { key: ' ' })).toBe(true);
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+    });
+
+    it.each(['shiftKey', 'isComposing'])('does not seek on %s navigation', (modifier) => {
+      render(<HistoryPlaybackPanel {...defaultProps} />);
+      expect(fireEvent.keyDown(window, { key: 'ArrowLeft', [modifier]: true })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+    });
+
+    it('leaves Escape to an open native dialog', () => {
+      render(
+        <>
+          <HistoryPlaybackPanel {...defaultProps} />
+          <dialog open>Settings</dialog>
+        </>
+      );
+      expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(true);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
+    it('retains timeline shortcuts inside a review dialog, outside the focused controls', () => {
+      render(
+        <div role="dialog" aria-modal="true">
+          <h2 tabIndex={-1}>Review</h2>
+          <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+        </div>
+      );
+      const title = screen.getByText('Review');
+      for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ']) {
+        expect(fireEvent.keyDown(title, { key })).toBe(false);
+      }
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[4], [6], [0], [10]]);
+      expect(screen.getByLabelText('Pause')).toBeEnabled();
+      expect(fireEvent.keyDown(screen.getByLabelText('Move scrubber'), { key: 'Home' })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(4);
+      expect(fireEvent.keyDown(title, { key: 'Escape' })).toBe(false);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('keyboard shortcuts', () => {
     it('ArrowLeft triggers step back', () => {
       render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={5} />);
