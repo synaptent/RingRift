@@ -167,7 +167,8 @@ export function registerUserGamesRoute(router: Router): void {
         withQueryTimeoutStrict(
           prisma.game.findMany({
             where: whereClause,
-            orderBy: { createdAt: 'desc' },
+            // Equal creation times must have the same order on both sides of a page boundary.
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: limit,
             skip: offset,
             include: {
