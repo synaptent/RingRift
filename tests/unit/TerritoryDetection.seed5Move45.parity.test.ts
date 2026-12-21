@@ -5,6 +5,7 @@ import {
   Territory,
   positionToString,
 } from '../../src/shared/types/game';
+import { hashGameState } from '../../src/shared/engine/core';
 import { runSandboxAITrace } from '../utils/traces';
 import { BoardManager } from '../../src/server/game/BoardManager';
 import {
@@ -74,6 +75,15 @@ describe('Territory detection parity at seed 5 territory decision step', () => {
     }
 
     const stateBefore = engine.getGameState();
+
+    // applyCanonicalMove can return silently, so prove the replay reached the
+    // exact decision under test and not an earlier or drifted position.
+    const targetEntry = trace.entries[targetIndex];
+    expect(stateBefore.currentPhase).toBe(targetEntry.phaseBefore);
+    expect(stateBefore.currentPlayer).toBe(targetEntry.actor);
+    expect(targetEntry.stateHashBefore).toBeDefined();
+    expect(hashGameState(stateBefore)).toBe(targetEntry.stateHashBefore);
+
     const movingPlayer = stateBefore.currentPlayer;
 
     const normalize = (regions: Territory[]) =>
