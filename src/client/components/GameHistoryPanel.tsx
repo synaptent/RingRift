@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { z } from 'zod';
+import { readWithDeadline } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -276,7 +277,7 @@ export function GameHistoryPanel({
     latestOnError.current = onError;
   }, [onError]);
 
-  const replayRequest = useRef(0);
+  const replayRequest = useRef<AbortController | null>(null);
   useEffect(() => {
     setHistory(null);
     setReplayOpen(false);
@@ -284,9 +285,6 @@ export function GameHistoryPanel({
     setReplayError(null);
     setReplayRecord(null);
     setReplayMoves([]);
-    return () => {
-      replayRequest.current += 1;
-    };
   }, [gameId, historyRevision, reloadVersion]);
 
   // Refresh the expanded panel on a live update, game change or explicit retry.
@@ -294,13 +292,19 @@ export function GameHistoryPanel({
     if (collapsed || !gameId) return;
 
     let cancelled = false;
+    const controller = new AbortController();
+    setReplayLoading(false);
 
     async function fetchHistory() {
       setLoading(true);
       setError(null);
 
       try {
-        const data = await gameApi.getGameHistory(gameId);
+        const data = await readWithDeadline(
+          controller,
+          'The move history request timed out.',
+          (signal) => gameApi.getGameHistory(gameId, signal)
+        );
         if (cancelled) return;
         if (data?.gameId !== gameId) {
           throw new Error('The move history does not match this game.');
@@ -326,6 +330,10 @@ export function GameHistoryPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
+      // Pending metadata belongs to this particular expanded history.
+      replayRequest.current?.abort();
+      replayRequest.current = null;
     };
   }, [gameId, collapsed, historyRevision, reloadVersion]);
 
@@ -355,13 +363,14 @@ export function GameHistoryPanel({
     }
   }, [replayRecord, replayOpen, currentMoveIndex, isViewingHistory]);
 
+  const retryMetadata = replayOpen && !replayRecord && !!replayError;
   const handleToggleReplay = async () => {
     if (!history || history.moves.length === 0) {
       return;
     }
 
     // Simple toggle when already initialized
-    if (replayOpen) {
+    if (replayOpen && !retryMetadata) {
       setReplayOpen(false);
       return;
     }
@@ -372,12 +381,17 @@ export function GameHistoryPanel({
       return;
     }
 
-    const request = ++replayRequest.current;
+    const request = new AbortController();
+    replayRequest.current?.abort();
+    replayRequest.current = request;
+    setReplayOpen(false);
     setReplayLoading(true);
     setReplayError(null);
 
     try {
-      const details = await gameApi.getGameDetails(gameId);
+      const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
+        gameApi.getGameDetails(gameId, signal)
+      );
       if (request !== replayRequest.current) return;
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
       setReplayRecord(record);
@@ -393,7 +407,10 @@ export function GameHistoryPanel({
       setReplayError(message);
       latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {
-      if (request === replayRequest.current) setReplayLoading(false);
+      if (request === replayRequest.current) {
+        replayRequest.current = null;
+        setReplayLoading(false);
+      }
     }
   };
 
@@ -477,14 +494,16 @@ export function GameHistoryPanel({
                   disabled={replayLoading}
                   data-testid="open-replay-button"
                 >
-                  {replayOpen ? 'Hide replay' : 'Replay'}
+                  {retryMetadata ? 'Retry replay' : replayOpen ? 'Hide replay' : 'Replay'}
                 </button>
               </div>
 
-              {replayOpen && (
+              {(replayOpen || replayLoading) && (
                 <div className="mt-2 space-y-3" data-testid="backend-replay-panel">
                   {replayLoading && (
-                    <div className="text-[11px] text-slate-400">Preparing replay…</div>
+                    <div role="status" className="text-[11px] text-slate-400">
+                      Preparing replay…
+                    </div>
                   )}
 
                   {replayError && !replayLoading && (

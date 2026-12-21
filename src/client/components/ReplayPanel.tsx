@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
@@ -48,33 +49,6 @@ export interface ReplayPanelProps {
 
 // Number of games to show per page in the list
 const DEFAULT_PAGE_SIZE = 10;
-const REPLAY_READ_TIMEOUT_MS = 15_000;
-
-// Register before starting the transport. A stalled adapter may ignore abort.
-async function readWithDeadline<T>(
-  controller: AbortController,
-  message: string,
-  read: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  const { signal } = controller;
-  const timer = setTimeout(() => controller.abort(), REPLAY_READ_TIMEOUT_MS);
-  const stopped = new Promise<never>((_, reject) => {
-    signal.addEventListener(
-      'abort',
-      () => {
-        // Dispose of the timer during unmount, before the next promise turn.
-        clearTimeout(timer);
-        reject(new Error(message));
-      },
-      { once: true }
-    );
-  });
-  try {
-    return await Promise.race([read(signal), stopped]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 // Base delay between moves (ms) - divided by playback speed
 const BASE_DELAY_MS = 1000;
