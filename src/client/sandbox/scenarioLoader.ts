@@ -84,6 +84,30 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
   };
 }
 
+// The picker waits for both remote catalogs before reading device saves.
+// Bound the full response even if the transport ignores cancellation.
+const CATALOG_TIMEOUT_MS = 8_000;
+
+async function readCatalog<T>(url: string): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Scenario download timed out.'));
+      controller.abort();
+    }, CATALOG_TIMEOUT_MS);
+  });
+  try {
+    const download = fetch(url, { signal: controller.signal }).then((response) => {
+      if (!response.ok) throw new Error(`Scenario download failed (${response.status}).`);
+      return response.json() as Promise<T>;
+    });
+    return await Promise.race([download, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Load scenario bundles from vector files.
  * Fetches from /scenarios/vectors/ directory.
@@ -93,45 +117,45 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
 export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
   const scenarios: LoadableScenario[] = [];
 
-  for (const filename of VECTOR_FILES) {
-    try {
-      const response = await fetch(`/scenarios/vectors/${filename}`);
-      if (!response.ok) {
-        console.warn(`Vector file not found: ${filename}`);
-        continue;
-      }
-
-      const bundle: VectorBundle = await response.json();
-      if (!Array.isArray(bundle?.vectors)) {
-        console.warn(`Missing or invalid vector list in ${filename}`);
-        continue;
-      }
-
-      let skipped = 0;
-      for (const vector of bundle.vectors) {
-        // Check the fields used by conversion, search and rendering here.
-        // Position validation still happens when a scenario is selected.
-        const state = vector?.input?.state;
-        if (
-          typeof vector?.id !== 'string' ||
-          !vector.id.trim() ||
-          typeof state?.board?.type !== 'string' ||
-          !Array.isArray(state.players) ||
-          typeof vector.description !== 'string' ||
-          typeof vector.category !== 'string' ||
-          vector.category in Object.prototype ||
-          (vector.tags != null &&
-            (!Array.isArray(vector.tags) || !vector.tags.every((tag) => typeof tag === 'string')))
-        ) {
-          skipped++;
-          continue;
-        }
-        scenarios.push(vectorToScenario(vector));
-      }
-      if (skipped) console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
-    } catch (err) {
-      console.warn(`Failed to load vector file: ${filename}`, err);
+  // Start the fixed set together so delays do not add up. Settled results
+  // are in catalog order even if a later file arrives first.
+  const files = await Promise.allSettled(
+    VECTOR_FILES.map((filename) => readCatalog<VectorBundle>(`/scenarios/vectors/${filename}`))
+  );
+  for (const [index, file] of files.entries()) {
+    const filename = VECTOR_FILES[index];
+    if (file.status === 'rejected') {
+      console.warn(`Failed to load vector file: ${filename}`, file.reason);
+      continue;
     }
+    const bundle = file.value;
+    if (!Array.isArray(bundle?.vectors)) {
+      console.warn(`Missing or invalid vector list in ${filename}`);
+      continue;
+    }
+
+    let skipped = 0;
+    for (const vector of bundle.vectors) {
+      // Check the fields used by conversion, search and rendering here.
+      // Position validation still happens when a scenario is selected.
+      const state = vector?.input?.state;
+      if (
+        typeof vector?.id !== 'string' ||
+        !vector.id.trim() ||
+        typeof state?.board?.type !== 'string' ||
+        !Array.isArray(state.players) ||
+        typeof vector.description !== 'string' ||
+        typeof vector.category !== 'string' ||
+        vector.category in Object.prototype ||
+        (vector.tags != null &&
+          (!Array.isArray(vector.tags) || !vector.tags.every((tag) => typeof tag === 'string')))
+      ) {
+        skipped++;
+        continue;
+      }
+      scenarios.push(vectorToScenario(vector));
+    }
+    if (skipped) console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
   }
 
   return scenarios;
@@ -145,13 +169,7 @@ export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
  */
 export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
   try {
-    const response = await fetch('/scenarios/curated.json');
-    if (!response.ok) {
-      console.warn('Curated scenarios file not found');
-      return [];
-    }
-
-    const bundle: CuratedScenarioBundle = await response.json();
+    const bundle = await readCatalog<CuratedScenarioBundle>('/scenarios/curated.json');
     if (!Array.isArray(bundle?.scenarios)) {
       console.warn('Curated scenario list is missing or invalid');
       return [];

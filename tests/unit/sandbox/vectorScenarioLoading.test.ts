@@ -1,8 +1,10 @@
 import {
   filterScenarios,
   loadVectorScenarios,
+  loadAllScenarios,
   vectorToScenario,
 } from '../../../src/client/sandbox/scenarioLoader';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import type { ContractTestVector } from '../../../src/client/sandbox/scenarioTypes';
 
 describe('vector file isolation', () => {
@@ -92,5 +94,79 @@ describe('vector file isolation', () => {
     fetchStub.mockResolvedValueOnce(response({ vectors }));
     await expect(loadVectorScenarios()).resolves.toStrictEqual(vectors.map(vectorToScenario));
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  describe('catalog deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+    });
+
+    it('preserves file order and skips only stalled downloads, including stalled bodies', async () => {
+      const stuck = new Promise<never>(() => {});
+      fetchStub
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) =>
+              setTimeout(() => resolve(response({ vectors: [before] })), 500)
+            )
+        )
+        .mockReturnValueOnce(stuck)
+        .mockResolvedValueOnce(response({ vectors: [later] }))
+        .mockResolvedValueOnce({ ok: true, json: () => stuck });
+      const done = jest.fn();
+      const loading = loadVectorScenarios().then(done);
+      await jest.advanceTimersByTimeAsync(8_000);
+      expect(done).toHaveBeenCalledTimes(1);
+      await loading;
+      expect(done.mock.calls[0][0]).toMatchObject([{ id: before.id }, { id: later.id }]);
+      expect(fetchStub.mock.calls.map(([, options]) => options.signal.aborted)).toEqual([
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+      ]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('returns device saves and working vectors even if the curated request hangs', async () => {
+      localStorage.setItem(
+        CUSTOM_SCENARIOS_STORAGE_KEY,
+        JSON.stringify([
+          {
+            id: 'local',
+            name: 'Saved',
+            tags: [],
+            boardType: 'hex8',
+            playerCount: 2,
+            source: 'custom',
+          },
+        ])
+      );
+      fetchStub.mockImplementation((url: string) => {
+        if (url === '/scenarios/curated.json') return new Promise<never>(() => {});
+        return Promise.resolve(
+          response({ vectors: url.endsWith('/placement.vectors.json') ? [before] : [] })
+        );
+      });
+      const done = jest.fn();
+      const loading = loadAllScenarios().then(done);
+      await jest.advanceTimersByTimeAsync(8_000);
+      expect(done).toHaveBeenCalledTimes(1);
+      await loading;
+      expect(done.mock.calls[0][0]).toMatchObject({
+        curated: [],
+        custom: [{ id: 'local' }],
+        vectors: [{ id: before.id }],
+      });
+      expect(jest.getTimerCount()).toBe(0);
+    });
   });
 });

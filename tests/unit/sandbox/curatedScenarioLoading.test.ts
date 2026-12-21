@@ -91,7 +91,50 @@ describe('curated catalog', () => {
     const bundle = JSON.parse(readFileSync(file, 'utf8')) as { scenarios: unknown[] };
     expect(bundle.scenarios.length).toBeGreaterThan(0);
     await expect(load(bundle)).resolves.toStrictEqual(bundle.scenarios);
-    expect(globalThis.fetch).toHaveBeenCalledWith('/scenarios/curated.json');
+    expect(globalThis.fetch).toHaveBeenCalledWith('/scenarios/curated.json', {
+      signal: expect.objectContaining({ aborted: false }),
+    });
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  describe('catalog deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['fetch', 'body'])('bounds the entire read when the %s hangs', async (stage) => {
+      const stuck = new Promise<never>(() => {});
+      const fetchStub = jest
+        .fn()
+        .mockImplementation(() =>
+          stage === 'fetch'
+            ? stuck
+            : new Promise((resolve) =>
+                setTimeout(() => resolve({ ok: true, json: () => stuck }), 5_000)
+              )
+        );
+      globalThis.fetch = fetchStub;
+      const done = jest.fn();
+      const loading = loadCuratedScenarios().then(done);
+      await jest.advanceTimersByTimeAsync(7_999);
+      expect(done).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(done).toHaveBeenCalledWith([]);
+      await loading;
+      expect(fetchStub.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('clears the deadline after a complete read without aborting it', async () => {
+      await expect(load({ scenarios: [valid] })).resolves.toEqual([valid]);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(globalThis.fetch).toHaveBeenCalledWith('/scenarios/curated.json', {
+        signal: expect.objectContaining({ aborted: false }),
+      });
+    });
   });
 });
