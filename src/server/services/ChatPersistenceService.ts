@@ -112,7 +112,7 @@ export class ChatPersistenceService {
   }
 
   /**
-   * Get all chat messages for a game, ordered by creation time.
+   * Get the most recent messages for a game in chronological order.
    *
    * @param gameId - The game ID to fetch messages for
    * @param limit - Maximum number of messages to return (default: 100)
@@ -128,7 +128,7 @@ export class ChatPersistenceService {
     try {
       const messages = await prisma.chatMessage.findMany({
         where: { gameId },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: effectiveLimit,
         include: {
           user: {
@@ -139,7 +139,7 @@ export class ChatPersistenceService {
         },
       });
 
-      return messages.map((m) => this.toDTO(m));
+      return messages.map((m) => this.toDTO(m)).reverse();
     } catch (error) {
       logger.error('Failed to fetch chat messages', { error, gameId });
       throw error;

@@ -229,6 +229,40 @@ describe('ChatPersistenceService', () => {
   describe('getMessagesForGame', () => {
     const gameId = 'game-123';
 
+    it.each([
+      { limit: undefined, count: 100 },
+      { limit: 4, count: 4 },
+      { limit: 500, count: 100 },
+    ])('returns the recent chat window oldest first for limit $limit', async ({ limit, count }) => {
+      const rows = Array.from({ length: 150 }, (_, i) => ({
+        id: String(i + 1).padStart(3, '0'),
+        gameId,
+        userId: 'player',
+        user: { username: 'Player' },
+        message: String(i + 1),
+        // Include timestamp ties across the cutoff.
+        createdAt: new Date(Math.floor(i / 3) * 1000),
+      }));
+      type Order = { createdAt?: 'asc' | 'desc'; id?: 'asc' | 'desc' };
+      mockPrismaClient?.chatMessage.findMany.mockImplementationOnce(
+        async ({ orderBy, take }: { orderBy: Order | Order[]; take: number }) => {
+          const keys = Array.isArray(orderBy) ? orderBy : [orderBy];
+          const sorted = [...rows].sort((a, b) => {
+            for (const key of keys) {
+              const diff = key.createdAt
+                ? a.createdAt.getTime() - b.createdAt.getTime()
+                : a.id.localeCompare(b.id);
+              if (diff) return (key.createdAt ?? key.id) === 'desc' ? -diff : diff;
+            }
+            return 0;
+          });
+          return sorted.slice(0, take);
+        }
+      );
+      const result = await service.getMessagesForGame(gameId, limit);
+      expect(result.map((row) => row.id)).toEqual(rows.slice(-count).map((row) => row.id));
+    });
+
     it('should throw when database is not available', async () => {
       mockPrismaClient = null;
 
@@ -250,7 +284,7 @@ describe('ChatPersistenceService', () => {
 
       expect(mockPrismaClient!.chatMessage.findMany).toHaveBeenCalledWith({
         where: { gameId },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 100,
         include: {
           user: {
@@ -321,7 +355,7 @@ describe('ChatPersistenceService', () => {
           user: { username: 'bob' },
         },
       ];
-      mockPrismaClient!.chatMessage.findMany.mockResolvedValueOnce(mockMessages);
+      mockPrismaClient?.chatMessage.findMany.mockResolvedValueOnce([...mockMessages].reverse());
 
       const result = await service.getMessagesForGame(gameId);
 
