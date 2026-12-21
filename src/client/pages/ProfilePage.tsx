@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
@@ -42,11 +43,11 @@ interface BoardStats {
 }
 
 function resultForPlayer(game: GameSummary, userId: string) {
-  if (game.winnerId === userId) return 'Victory';
-  if (game.status === 'completed' && !game.winnerId && game.winnerSeat == null) return 'Draw';
-  return 'Defeat';
+  const result = historyResult(game, userId);
+  return result === 'Win' ? 'Victory' : result === 'Draw' ? 'Draw' : 'Defeat';
 }
 
+const PROFILE_GAME_LIMIT = 100;
 const BOARD_LABELS: Record<string, string> = {
   square8: 'Square 8x8',
   square19: 'Square 19x19',
@@ -95,7 +96,7 @@ function AccountProfile({ userId }: { userId: string }) {
             userApi.getStats(signal)
           ).catch(() => null),
           readWithDeadline(games, 'Recent games request timed out.', (signal) =>
-            gameApi.getUserGames(userId, { limit: 100, status: 'completed', signal })
+            gameApi.getUserGames(userId, { limit: PROFILE_GAME_LIMIT, status: 'completed', signal })
           ).catch(() => null),
         ]);
         if (!current) return;
@@ -118,7 +119,10 @@ function AccountProfile({ userId }: { userId: string }) {
           );
         setRatingHistory(usableHistory ? history : null);
 
-        const page = Array.isArray(userGamesData?.games) ? userGamesData : null;
+        const page =
+          userGamesData && isProfileHistory(userGamesData, PROFILE_GAME_LIMIT)
+            ? userGamesData
+            : null;
         const completedGames = page?.games ?? [];
         setGamePage(page);
 
@@ -496,7 +500,7 @@ function AccountProfile({ userId }: { userId: string }) {
                     )}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {new Date(game.createdAt).toLocaleDateString()}
+                    {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
                   </div>
                 </div>
                 <Link

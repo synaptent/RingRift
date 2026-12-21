@@ -3,7 +3,7 @@ import type { GameSummary, UserGamesResponse } from '../services/api';
 
 // Reject the whole page before showing or exporting a misleading partial result.
 // Older games can lack dates, player counts or a human winner (AI victories).
-const completedGame = z
+const profileGame = z
   .object({
     id: z
       .string()
@@ -15,7 +15,7 @@ const completedGame = z
     playerCount: z.number().int().positive().nullish(),
     winnerId: z.string().regex(/^\S+$/).nullish(),
     winnerSeat: z.number().int().positive().nullish(),
-    moveCount: z.number().int().nonnegative().safe(),
+    moveCount: z.number().int().nonnegative().safe().optional(),
     isRated: z.boolean().optional(),
     outcome: z.string().nullish(),
     resultReason: z.string().nullish(),
@@ -25,14 +25,44 @@ const completedGame = z
       (game.playerCount ?? 0) <= game.maxPlayers && (game.winnerSeat ?? 0) <= game.maxPlayers
   );
 
+// The paged browser and downloads display move counts. The older profile
+// projection did not always include them or full pagination metadata.
+const completedGame = profileGame.refine((row) => row.moveCount !== undefined);
+
+function validRows(rows: GameSummary[], limit: number, schema: z.ZodType) {
+  return (
+    Array.isArray(rows) &&
+    rows.length <= limit &&
+    rows.every((row) => schema.safeParse(row).success) &&
+    new Set(rows.map((row) => row.id)).size === rows.length
+  );
+}
+
+const profilePagination = z
+  .object({
+    offset: z.literal(0).optional(),
+    total: z.number().int().nonnegative().safe().optional(),
+    limit: z.number().int().positive().safe().optional(),
+    hasMore: z.boolean().optional(),
+  })
+  .optional();
+
+export function isProfileHistory(data: UserGamesResponse, limit: number): boolean {
+  const rows = data?.games;
+  if (!validRows(rows, limit, profileGame)) return false;
+  const meta = profilePagination.safeParse(data.pagination);
+  if (!meta.success) return false;
+  const { total, hasMore, limit: pageSize } = meta.data ?? {};
+  if (pageSize !== undefined && rows.length > pageSize) return false;
+  if (!rows.length) return !total && !hasMore;
+  return total === undefined || total >= rows.length;
+}
+
 export function isCompletedPage(data: UserGamesResponse, limit: number, offset = 0): boolean {
   const rows = data?.games;
   const pagination = data?.pagination;
   return (
-    Array.isArray(rows) &&
-    rows.length <= limit &&
-    rows.every((row) => completedGame.safeParse(row).success) &&
-    new Set(rows.map((row) => row.id)).size === rows.length &&
+    validRows(rows, limit, completedGame) &&
     pagination?.offset === offset &&
     pagination.limit === limit &&
     Number.isSafeInteger(pagination.total) &&

@@ -375,6 +375,76 @@ describe('ProfilePage games request outcomes', () => {
     expect(screen.queryByText('Could not load games')).not.toBeInTheDocument();
   });
 
+  describe('corrupt history isolation', () => {
+    const valid = createMockGame({ id: 'valid', moveCount: 3 });
+    it.each([
+      ['non-game', null],
+      ['blank game ID', createMockGame({ id: '' })],
+      ['duplicate game', valid],
+      ['not completed', createMockGame({ status: 'active', maxPlayers: 4 })],
+      ['impossible room size', createMockGame({ maxPlayers: 99 })],
+      ['winner outside room', createMockGame({ winnerId: null, winnerSeat: 4 })],
+      ['malformed move count', createMockGame({ moveCount: -1 })],
+      ['unknown board', createMockGame({ boardType: 'unknown' })],
+      ['malformed reason', createMockGame({ resultReason: {} })],
+    ])('makes game data unavailable for %s without losing the loaded user', async (_, bad) => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [valid, bad],
+        pagination: { offset: 0, total: 2, limit: 100, hasMore: false },
+      });
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.getByRole('heading', { name: 'TestUser' })).toBeInTheDocument();
+      expect(screen.getByText('Edit Profile')).toBeEnabled();
+      expect(screen.getAllByText('Could not load games')).toHaveLength(3);
+      expect(screen.queryByText('Failed to load profile data')).not.toBeInTheDocument();
+      expect(screen.getByText('First Victory')).toBeInTheDocument();
+      expect(screen.queryByText('Crowd Pleaser')).not.toBeInTheDocument();
+      expect(screen.queryByText('Locked')).not.toBeInTheDocument();
+      expect(screen.queryByText(/win \(/)).not.toBeInTheDocument();
+      expect(screen.queryByText('View Game')).not.toBeInTheDocument();
+    });
+
+    it.each([{ total: 5 }, { hasMore: true }, { total: -1 }, { offset: 1 }, { hasMore: 'false' }])(
+      'never treats a contradictory empty page as a new player %j',
+      async (pagination) => {
+        (gameApi.getUserGames as jest.Mock).mockResolvedValue({ games: [], pagination });
+        await act(async () => {
+          renderPage();
+        });
+        expect(screen.getAllByText('Could not load games')).toHaveLength(3);
+        expect(screen.queryByText('No games played yet')).not.toBeInTheDocument();
+      }
+    );
+
+    it('still initializes and saves the username after invalid history', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({ games: [null] });
+      (authApi.updateProfile as jest.Mock).mockResolvedValueOnce(
+        createMockUser({ username: 'Renamed' })
+      );
+      renderPage();
+      fireEvent.click(await screen.findByText('Edit Profile'));
+      expect(screen.getByLabelText('Username')).toHaveValue('TestUser');
+      fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Renamed' } });
+      fireEvent.click(screen.getByText('Save Changes'));
+      expect(await screen.findByText('Renamed')).toBeInTheDocument();
+      expect(authApi.updateProfile).toHaveBeenCalledWith({ username: 'Renamed' });
+      expect(screen.getAllByText('Could not load games')).toHaveLength(3);
+    });
+
+    it('keeps a valid legacy result with an unreadable date', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame({ createdAt: null })],
+      });
+      await act(async () => {
+        renderPage();
+      });
+      expect(screen.getByText('View Game')).toHaveAttribute('href', '/game/game-1');
+      expect(screen.getByText('Date unavailable')).toBeInTheDocument();
+    });
+  });
+
   describe('achievement coverage', () => {
     it.each([{ total: 101, hasMore: false }, { hasMore: true }])(
       'does not lock unknown history achievements on partial data %j',
