@@ -144,8 +144,11 @@ export class SelfPlayGameService {
         if (entry.isDirectory()) {
           this.findDatabasesRecursive(fullPath, results, maxDepth - 1);
         } else if (entry.name === 'games.db' || entry.name.endsWith('.db')) {
+          // Scanning a directory must not pin every file in the playback cache.
+          const cached = this.dbCache.get(fullPath);
+          let db = cached;
           try {
-            const db = this.getDb(fullPath);
+            db ??= new Database(fullPath, { readonly: true });
             const countResult = db.prepare('SELECT COUNT(*) as count FROM games').get() as {
               count: number;
             };
@@ -173,6 +176,8 @@ export class SelfPlayGameService {
             });
           } catch {
             // Skip invalid databases
+          } finally {
+            if (!cached) db?.close();
           }
         }
       }

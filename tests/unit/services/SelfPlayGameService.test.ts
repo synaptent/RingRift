@@ -207,6 +207,61 @@ describe('SelfPlayGameService', () => {
     service.closeAll();
   });
 
+  describe('archive discovery', () => {
+    let root: string;
+    let archive: string;
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(tmpdir(), 'selfplay-list-'));
+      const games = path.join(root, 'data', 'games');
+      fs.mkdirSync(games, { recursive: true });
+      archive = path.join(games, 'recordings.db');
+      fs.copyFileSync(testDbPath, archive);
+      const empty = new Database(path.join(games, 'empty.db'));
+      try {
+        empty.exec('CREATE TABLE games (created_at TEXT)');
+      } finally {
+        empty.close();
+      }
+      new Database(path.join(games, 'unrelated.db')).close();
+      fs.writeFileSync(path.join(games, 'broken.db'), 'not a database');
+    });
+
+    afterEach(() => {
+      service.closeAll();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it('releases readers after a match, an empty result or a query error', () => {
+      const prepare = jest.spyOn(Database.prototype, 'prepare');
+      try {
+        expect(service.listDatabases(root)).toEqual([
+          expect.objectContaining({ path: archive, gameCount: 3 }),
+        ]);
+        const readers = new Set(prepare.mock.contexts);
+        expect(readers.size).toBeGreaterThanOrEqual(3);
+        expect([...readers].filter((reader) => reader.open).map((reader) => reader.name)).toEqual(
+          []
+        );
+        expect(service['dbCache'].size).toBe(0);
+      } finally {
+        prepare.mockRestore();
+      }
+    });
+
+    it('leaves a reader already used by the player open across repeated scans', () => {
+      const games = service.listGames(archive);
+      const cached = service['dbCache'].get(archive);
+      expect(cached?.open).toBe(true);
+      expect(service.listDatabases(root)).toHaveLength(1);
+      expect(service.listDatabases(root)).toHaveLength(1);
+      expect(cached?.open).toBe(true);
+      expect(service.listGames(archive)).toEqual(games);
+      expect(service['dbCache'].get(archive)).toBe(cached);
+      expect(service['dbCache'].size).toBe(1);
+    });
+  });
+
   describe('listGames', () => {
     it('lists all games from the database', () => {
       const games = service.listGames(testDbPath);
