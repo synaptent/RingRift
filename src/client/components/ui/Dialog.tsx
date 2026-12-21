@@ -3,11 +3,52 @@ import React, { useEffect, useEffectEvent, useRef } from 'react';
 const FOCUSABLE_SELECTORS =
   'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
 
-let nextDialogId = 1;
-let openDialogStack: number[] = [];
+interface DialogLayer {
+  container: HTMLElement;
+  opener: HTMLElement | null;
+}
 
-function isTopmostDialog(dialogId: number) {
-  return openDialogStack.length > 0 && openDialogStack[openDialogStack.length - 1] === dialogId;
+const openDialogs: DialogLayer[] = [];
+let originalOverflow = '';
+
+function registerDialog(container: HTMLElement): DialogLayer {
+  const layer = { container, opener: document.activeElement as HTMLElement | null };
+  if (openDialogs.length === 0) {
+    originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+  }
+  openDialogs.push(layer);
+  return layer;
+}
+
+function releaseDialog(layer: DialogLayer) {
+  const index = openDialogs.indexOf(layer);
+  if (index < 0) return;
+  const above = openDialogs[index + 1];
+  openDialogs.splice(index, 1);
+
+  if (above) {
+    // The underlying game can end or navigate away while Help is still open.
+    // Transfer its return path without moving focus out of the active dialog.
+    if (!above.opener?.isConnected || layer.container.contains(above.opener)) {
+      above.opener = layer.opener;
+    }
+    return;
+  }
+
+  const current = openDialogs[openDialogs.length - 1];
+  if (!current) document.body.style.overflow = originalOverflow;
+  const { opener } = layer;
+  if (opener?.isConnected && (!current || current.container.contains(opener))) {
+    opener.focus();
+  }
+  if (current && !current.container.contains(document.activeElement)) {
+    // A live game may have removed or disabled the original trigger.
+    for (const node of current.container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)) {
+      node.focus();
+      if (document.activeElement === node) break;
+    }
+  }
 }
 
 export interface DialogProps {
@@ -67,24 +108,6 @@ export function Dialog({
   children,
 }: DialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const dialogIdRef = useRef<number>(0);
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-  const previousBodyOverflowRef = useRef<string | null>(null);
-
-  if (dialogIdRef.current === 0) {
-    dialogIdRef.current = nextDialogId++;
-  }
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const dialogId = dialogIdRef.current;
-    openDialogStack = [...openDialogStack, dialogId];
-
-    return () => {
-      openDialogStack = openDialogStack.filter((id) => id !== dialogId);
-    };
-  }, [isOpen]);
 
   // Live choices rerender with the countdown. Read the current props without
   // restoring focus or unlocking scroll until the dialog actually closes.
@@ -96,15 +119,9 @@ export function Dialog({
   });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !dialogRef.current) return;
 
-    const dialogId = dialogIdRef.current;
-
-    if (typeof document !== 'undefined') {
-      previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
-      previousBodyOverflowRef.current = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-    }
+    const layer = registerDialog(dialogRef.current);
 
     const focusDialog = () => {
       const initial = initialTarget();
@@ -124,7 +141,7 @@ export function Dialog({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
 
-      if (!isTopmostDialog(dialogId)) return;
+      if (openDialogs[openDialogs.length - 1] !== layer) return;
 
       if (event.key === 'Escape') {
         handleEscape(event);
@@ -165,11 +182,7 @@ export function Dialog({
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
 
-      if (typeof document !== 'undefined') {
-        document.body.style.overflow = previousBodyOverflowRef.current ?? '';
-      }
-
-      previouslyFocusedRef.current?.focus();
+      releaseDialog(layer);
     };
   }, [isOpen]);
 
