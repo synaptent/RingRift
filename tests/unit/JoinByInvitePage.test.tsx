@@ -96,10 +96,12 @@ describe('invite lifecycle', () => {
   type Lookup = Awaited<ReturnType<typeof gameApi.getGameByInvite>>;
   function pending<T>() {
     let resolve!: (value: T) => void;
-    const promise = new Promise<T>((done) => {
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<T>((done, fail) => {
       resolve = done;
+      reject = fail;
     });
-    return { promise, resolve };
+    return { promise, resolve, reject };
   }
   describe('invalid invite data', () => {
     it.each([
@@ -257,6 +259,74 @@ describe('invite lifecycle', () => {
       expect(submit).not.toHaveBeenCalled();
     });
 
+    describe('invite write limit', () => {
+      it.each(['member', 'unconfirmed', 'offline'])(
+        'checks the seat once after an unanswered join (%s)',
+        async (recovery) => {
+          const join = pending<{ id: string }>();
+          read.mockResolvedValueOnce(waiting);
+          if (recovery === 'offline') read.mockReturnValueOnce(pending<Lookup>().promise);
+          else
+            read.mockResolvedValueOnce({
+              ...waiting,
+              players: recovery === 'member' ? [me] : [],
+              playerCount: 2,
+            });
+          submit.mockReturnValueOnce(join.promise);
+          await act(async () => {
+            render(visit());
+          });
+          await act(async () => {
+            jest.advanceTimersByTime(29_999);
+          });
+          expect(read).toHaveBeenCalledTimes(1);
+          expect(screen.getByText('Joining game...')).toBeVisible();
+          await act(async () => {
+            jest.advanceTimersByTime(1);
+          });
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(submit.mock.calls[0][1]?.aborted).toBe(true);
+          expect(read.mock.calls[0][1]?.aborted).toBe(false);
+          if (recovery === 'offline') {
+            expect(screen.getByText('Joining game...')).toBeVisible();
+            await act(async () => {
+              jest.advanceTimersByTime(15_000);
+            });
+            expect(read.mock.calls[1][1]?.aborted).toBe(true);
+            expect(screen.queryByText(/Players:/)).toBeNull();
+          }
+          const result =
+            recovery === 'member' ? 'Board expected' : /could not confirm your seat.*lobby/i;
+          expect(screen.getByText(result)).toBeVisible();
+          await act(async () => {
+            if (recovery === 'unconfirmed') join.reject(new Error('Late rejection'));
+            else join.resolve({ id: 'expected' });
+          });
+          expect(screen.getByText(result)).toBeVisible();
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(submit).toHaveBeenCalledTimes(1);
+          expect(jest.getTimerCount()).toBe(0);
+        }
+      );
+
+      it('aborts the pending submission on departure without checking the seat', async () => {
+        read.mockResolvedValueOnce(waiting);
+        submit.mockReturnValueOnce(pending<{ id: string }>().promise);
+        await act(async () => {
+          render(visit());
+        });
+        fireEvent.click(screen.getByText('Leave'));
+        expect(submit.mock.calls[0][1]?.aborted).toBe(true);
+        expect(jest.getTimerCount()).toBe(0);
+        await act(async () => {
+          jest.advanceTimersByTime(60_000);
+        });
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Elsewhere')).toBeVisible();
+      });
+    });
+
     it('clears a completed lookup deadline while a single write is pending', async () => {
       const join = pending<{ id: string }>();
       read.mockResolvedValueOnce(waiting);
@@ -264,16 +334,20 @@ describe('invite lifecycle', () => {
       await act(async () => {
         render(visit());
       });
-      expect(jest.getTimerCount()).toBe(0);
+      // Only the longer write deadline remains.
+      expect(jest.getTimerCount()).toBe(1);
       await act(async () => {
         jest.advanceTimersByTime(16_000);
       });
+      expect(read.mock.calls[0][1]?.aborted).toBe(false);
+      expect(submit.mock.calls[0][1]?.aborted).toBe(false);
       expect(submit).toHaveBeenCalledTimes(1);
       expect(read).toHaveBeenCalledTimes(1);
       await act(async () => {
         join.resolve({ id: waiting.id });
       });
       expect(screen.getByText('Board expected')).toBeVisible();
+      expect(jest.getTimerCount()).toBe(0);
     });
   });
 

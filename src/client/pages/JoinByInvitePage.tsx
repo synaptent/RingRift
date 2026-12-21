@@ -9,6 +9,7 @@ import { Button } from '../components/ui/Button';
 import { extractErrorMessage } from '../utils/errorReporting';
 
 const INVITE_READ_TIMEOUT_MS = 15_000;
+const INVITE_JOIN_TIMEOUT_MS = 30_000;
 
 // Validate every seat before using membership to join or navigate. The
 // player count includes reserved AI seats in addition to the human roster.
@@ -76,38 +77,43 @@ function InviteAttempt({
     }
 
     let cancelled = false;
-    // Bound both seat checks. The join itself can commit server-side even
-    // when its response is lost, so a read deadline must never retry it.
-    let cancelLookup: (() => void) | undefined;
-    async function lookup(code: string) {
+    // The initial read, single submission and any recovery read are sequential.
+    // Each needs its own deadline, even if the transport ignores cancellation.
+    let cancelRequest: (() => void) | undefined;
+    async function bounded<T>(
+      send: (signal: AbortSignal) => Promise<T>,
+      timeout: number,
+      message: string
+    ) {
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const stopped = new Promise<never>((_, reject) => {
-        cancelLookup = () => {
+        cancelRequest = () => {
           clearTimeout(timer);
-          reject(
-            new Error(
-              'The invitation took too long to load. Check your connection and reopen the link.'
-            )
-          );
+          reject(new Error(message));
           controller.abort();
         };
-        timer = setTimeout(cancelLookup, INVITE_READ_TIMEOUT_MS);
+        timer = setTimeout(cancelRequest, timeout);
       });
       try {
-        const reply = await Promise.race([
-          gameApi.getGameByInvite(code, controller.signal),
-          stopped,
-        ]);
-        const parsed = inviteDetails.safeParse(reply);
-        if (!parsed.success) {
-          throw new Error('Could not verify the invitation. Please reopen the link.');
-        }
-        return parsed.data;
+        return await Promise.race([send(controller.signal), stopped]);
       } finally {
         clearTimeout(timer);
-        cancelLookup = undefined;
+        cancelRequest = undefined;
       }
+    }
+
+    async function lookup(code: string) {
+      const reply = await bounded(
+        (signal) => gameApi.getGameByInvite(code, signal),
+        INVITE_READ_TIMEOUT_MS,
+        'The invitation took too long to load. Check your connection and reopen the link.'
+      );
+      const parsed = inviteDetails.safeParse(reply);
+      if (!parsed.success) {
+        throw new Error('Could not verify the invitation. Please reopen the link.');
+      }
+      return parsed.data;
     }
 
     function resolveSeat(info: InviteInfo) {
@@ -134,7 +140,11 @@ function InviteAttempt({
       const info = await lookup(code);
       if (resolveSeat(info)) return;
       try {
-        const result = await gameApi.joinByInvite(code);
+        const result = await bounded(
+          (signal) => gameApi.joinByInvite(code, signal),
+          INVITE_JOIN_TIMEOUT_MS,
+          'Could not confirm your seat. Check your games in the lobby.'
+        );
         if (!cancelled && result?.id === info.id) {
           navigate('/game/' + info.id, { replace: true });
         } else if (!cancelled) throw new Error('The invitation changed. Please reopen the link.');
@@ -157,7 +167,7 @@ function InviteAttempt({
     });
     return () => {
       cancelled = true;
-      cancelLookup?.();
+      cancelRequest?.();
     };
   }, [inviteCode, userId, navigate]);
 

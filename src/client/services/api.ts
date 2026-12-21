@@ -444,8 +444,9 @@ export const gameApi = {
     );
   },
 
-  async joinByInvite(inviteCode: string): Promise<{ id: string }> {
-    const response = await api.post(`/games/invite/${inviteCode}/join`);
+  async joinByInvite(inviteCode: string, signal?: AbortSignal): Promise<{ id: string }> {
+    const url = `/games/invite/${inviteCode}/join`;
+    const response = signal ? await api.post(url, undefined, { signal }) : await api.post(url);
     return confirmedGame(
       response.data,
       'Could not confirm your seat. Check your games in the lobby.'

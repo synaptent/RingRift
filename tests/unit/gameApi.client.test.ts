@@ -123,6 +123,18 @@ describe('Client Game API Service', () => {
     ]);
   });
 
+  it('sends the invite write limit signal as transport config with no body', async () => {
+    const { signal } = new AbortController();
+    const game = { id: 'room' };
+    mockedAxios.post.mockResolvedValueOnce({ data: { data: { game } } });
+    await expect(gameApi.joinByInvite('abcdefgh', signal)).resolves.toEqual(game);
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    const [url, body, config] = mockedAxios.post.mock.calls[0];
+    expect(url).toBe('/games/invite/abcdefgh/join');
+    expect(body).toBeUndefined();
+    expect(config?.signal === signal).toBe(true);
+  });
+
   it('forwards the invite read deadline signal only on the lookup', async () => {
     const { signal } = new AbortController();
     const game = { id: 'game-123' };
