@@ -263,6 +263,46 @@ describe('SelfPlayGameService', () => {
       expect(offsetGames).toHaveLength(allGames.length - 1);
     });
 
+    it('keeps pages stable for equal creation times when a timestamp index is added', () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'selfplay-pages-'));
+      const archive = path.join(dir, 'games.db');
+      try {
+        fs.copyFileSync(testDbPath, archive);
+        const db = new Database(archive);
+        try {
+          const insert = db.prepare(`
+            INSERT INTO games (game_id, board_type, num_players, created_at)
+            SELECT ?, board_type, num_players, created_at FROM games WHERE game_id = 'game-001'
+          `);
+          for (const id of ['game-005', 'game-007', 'game-004', 'game-006']) insert.run(id);
+          const pages = () =>
+            [0, 3, 6].map((offset) =>
+              service.listGames(archive, { limit: 3, offset }).map((row) => row.gameId)
+            );
+          const before = pages();
+          service.closeAll();
+          db.exec('CREATE INDEX game_time ON games(created_at)');
+          const after = pages();
+          expect(after).toEqual(before);
+          expect(before).toEqual([
+            ['game-007', 'game-006', 'game-005'],
+            ['game-004', 'game-003', 'game-002'],
+            ['game-001'],
+          ]);
+        } finally {
+          db.close();
+        }
+      } finally {
+        service.closeAll();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns the remaining games for an offset without a limit', () => {
+      const all = service.listGames(testDbPath);
+      expect(service.listGames(testDbPath, { offset: 2 })).toEqual(all.slice(2));
+    });
+
     it('combines multiple filters', () => {
       const games = service.listGames(testDbPath, {
         boardType: 'square8',

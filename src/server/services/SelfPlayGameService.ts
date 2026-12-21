@@ -224,11 +224,16 @@ export class SelfPlayGameService {
       sql += options.hasWinner ? ' AND winner IS NOT NULL' : ' AND winner IS NULL';
     }
 
-    sql += ' ORDER BY created_at DESC';
+    // Batch recordings can share a timestamp. Keep page boundaries
+    // independent of which index SQLite uses for that archive.
+    sql += ' ORDER BY created_at DESC, game_id DESC';
 
     if (options.limit) {
       sql += ' LIMIT ?';
       params.push(options.limit);
+    } else if (options.offset) {
+      // SQLite requires a LIMIT before OFFSET. A negative limit is unbounded.
+      sql += ' LIMIT -1';
     }
 
     if (options.offset) {
