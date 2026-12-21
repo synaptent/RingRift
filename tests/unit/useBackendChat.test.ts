@@ -109,6 +109,31 @@ describe('useBackendChat', () => {
       expect(result.current.chatInput).toBe('');
     });
 
+    it.each([
+      ['null', 'a\0b'],
+      ['high surrogate', 'a\uD83Db'],
+      ['low surrogate', 'a\uDE00b'],
+    ])('retains invalid message text containing a %s for correction', (_, text) => {
+      const send = jest.fn();
+      const { result } = renderHook(() => useBackendChat([], send));
+      const draft = '  ' + text + ' ';
+      act(() => result.current.setChatInput(draft));
+      act(() => result.current.handleSubmit(submit()));
+      expect(send).not.toHaveBeenCalled();
+      expect(result.current.chatInput).toBe(draft);
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringMatching(/character/i),
+        expect.anything()
+      );
+
+      const corrected = '🙂\n👩‍💻';
+      act(() => result.current.setChatInput(corrected));
+      act(() => result.current.handleSubmit(submit()));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(corrected);
+      expect(result.current.chatInput).toBe('');
+    });
+
     it('measures and sends only the trimmed text', () => {
       const send = jest.fn();
       const { result } = renderHook(() => useBackendChat([], send));
