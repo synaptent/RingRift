@@ -190,6 +190,12 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
       interactionHandler: options.interactionHandler,
     });
 
+    // Copy AI trace reads this page-global buffer. Start a new one without
+    // mutating the previous game's entries or discarding them on reset.
+    if (sandboxDiagnosticsEnabled && typeof window !== 'undefined') {
+      window.__RINGRIFT_SANDBOX_TRACE__ = [];
+    }
+
     setSandboxLastProgressAt(null);
     setSandboxStallWarning(null);
     setSandboxEngine(engine);
@@ -273,7 +279,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   // trace buffer and surface any "stall" entries as a UI banner so that
   // AI-vs-AI stalls are visible and debuggable from the /sandbox route.
   useEffect(() => {
-    if (!sandboxDiagnosticsEnabled) {
+    if (!sandboxDiagnosticsEnabled || !sandboxEngine) {
       return;
     }
 
@@ -282,31 +288,16 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     }
 
     const POLL_INTERVAL_MS = 1000;
-    // Type-safe access to debug globals on window
-    const windowWithDebug = window as Window & { __RINGRIFT_SANDBOX_TRACE__?: unknown[] };
-    let lastSeenStallTimestamp = 0;
+    let lastSeenStall: unknown;
 
     const id = window.setInterval(() => {
-      const trace = windowWithDebug.__RINGRIFT_SANDBOX_TRACE__ ?? [];
-      if (!Array.isArray(trace) || trace.length === 0) {
-        return;
-      }
-
-      const latestStall = [...trace].reverse().find((entry) => {
-        const entryRecord = entry as unknown as Record<string, unknown> | null | undefined;
-        return entryRecord && entryRecord.kind === 'stall';
-      });
-      if (!latestStall) {
-        return;
-      }
-
-      const stall = latestStall as unknown as Record<string, unknown>;
-      const ts = typeof stall.timestamp === 'number' ? stall.timestamp : Date.now();
-      if (ts <= lastSeenStallTimestamp) {
-        return;
-      }
-
-      lastSeenStallTimestamp = ts;
+      // The writer appends a stall immediately after its turn. A subsequent
+      // turn supersedes it, even if both arrived between polls.
+      const trace = window.__RINGRIFT_SANDBOX_TRACE__;
+      if (!Array.isArray(trace)) return;
+      const latest = trace[trace.length - 1];
+      if (latest?.kind !== 'stall' || latest === lastSeenStall) return;
+      lastSeenStall = latest;
 
       setSandboxStallWarning(
         (prev) =>
@@ -318,7 +309,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     return () => {
       window.clearInterval(id);
     };
-  }, [sandboxDiagnosticsEnabled]);
+  }, [sandboxDiagnosticsEnabled, sandboxEngine]);
 
   // Test-only hook: in non-production builds, expose a minimal E2E helper on
   // window so that Playwright tests can seed a sandbox stall warning and AI

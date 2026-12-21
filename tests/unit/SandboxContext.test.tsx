@@ -677,6 +677,69 @@ describe('SandboxContext', () => {
         expect(result.current.sandboxStallWarning).toBeNull();
       });
 
+      describe('stall trace', () => {
+        const prior = window.__RINGRIFT_SANDBOX_TRACE__;
+        const stall = {
+          kind: 'stall',
+          timestamp: 1000,
+          boardType: 'square8',
+          playerNumber: 1,
+          currentPhaseBefore: 'movement',
+          currentPhaseAfter: 'movement',
+          gameStatusBefore: 'active',
+          gameStatusAfter: 'active',
+          beforeHash: 'unchanged',
+          afterHash: 'unchanged',
+          lastAIMoveType: null,
+          lastAIMovePlayer: null,
+        } as const;
+
+        beforeEach(() => {
+          mockIsSandboxDiagnostics.mockReturnValue(true);
+          window.__RINGRIFT_SANDBOX_TRACE__ = [];
+        });
+
+        afterEach(() => {
+          if (prior) window.__RINGRIFT_SANDBOX_TRACE__ = prior;
+          else delete window.__RINGRIFT_SANDBOX_TRACE__;
+        });
+
+        it('does not display or export a stall left by an earlier provider', () => {
+          const oldTrace = [stall];
+          window.__RINGRIFT_SANDBOX_TRACE__ = oldTrace;
+          const { advance } = watch('ai');
+          expect(advance(1000)).toBeNull();
+          expect(window.__RINGRIFT_SANDBOX_TRACE__).toEqual([]);
+          expect(oldTrace).toEqual([stall]);
+        });
+
+        it('ignores an unobserved stall on reset and accepts a new one on restart', () => {
+          const { advance, create, result } = watch('ai');
+          window.__RINGRIFT_SANDBOX_TRACE__?.push(stall);
+          act(() => result.current.resetSandboxEngine());
+          expect(advance(1000)).toBeNull();
+          act(() => {
+            create();
+          });
+          expect(advance(1000)).toBeNull();
+          window.__RINGRIFT_SANDBOX_TRACE__?.push({ ...stall });
+          expect(advance(1000)).toMatch(/stall detected by diagnostics/);
+          act(() => result.current.setSandboxStallWarning(null));
+          expect(advance(2000)).toBeNull();
+        });
+
+        it('does not surface a stall superseded by a successful turn before polling', () => {
+          const { advance } = watch('ai');
+          window.__RINGRIFT_SANDBOX_TRACE__?.push(stall, {
+            ...stall,
+            kind: 'ai_turn',
+            afterHash: 'advanced',
+            timestamp: 1001,
+          });
+          expect(advance(1000)).toBeNull();
+        });
+      });
+
       it('does not carry progress or a warning to a replacement board', () => {
         const { state, advance, create, result } = watch('human');
         state.currentPlayer = 2;
