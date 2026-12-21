@@ -16,13 +16,24 @@ from app.ai.policy_only_ai import PolicyOnlyAI
 from app.models import AIConfig, AIType, BoardType
 
 
+@pytest.fixture(autouse=True)
+def _no_nnue_override(monkeypatch):
+    """Isolate from RINGRIFT_POLICY_ONLY_USE_NNUE in the caller's environment."""
+    monkeypatch.delenv("RINGRIFT_POLICY_ONLY_USE_NNUE", raising=False)
+
+
 def _build(fn):
     seen = []
 
     def fake_ensure(self, board_type, num_players=None):
         seen.append((board_type, num_players))
 
-    with patch.object(NeuralNetAI, "_ensure_model_initialized", fake_ensure):
+    def fail_nnue(self, config):
+        raise AssertionError("_load_nnue_policy called with NNUE override off")
+
+    with patch.object(NeuralNetAI, "_ensure_model_initialized", fake_ensure), patch.object(
+        PolicyOnlyAI, "_load_nnue_policy", fail_nnue
+    ):
         ai = fn()
     return ai, seen
 
