@@ -1166,6 +1166,21 @@ describe('GameContext', () => {
       expect(mockToast.success).toHaveBeenCalledWith('Rematch accepted!');
     });
 
+    it('announces a decline in the current room without assigning it to a seat', async () => {
+      const result = await changeRoom();
+      act(() => {
+        capturedHandlers?.onRematchRequested?.(request);
+        capturedHandlers?.onRematchResponse?.({
+          gameId: 'b',
+          requestId: request.id,
+          status: 'declined',
+        });
+      });
+      expect(result.current.rematchLastStatus).toBe('declined');
+      expect(result.current.pendingRematchRequest).toBeNull();
+      expect(mockToast).toHaveBeenCalledWith('Rematch declined', expect.anything());
+    });
+
     it('offers only rematches from the requested game', async () => {
       const result = await changeRoom();
       act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'a' }));

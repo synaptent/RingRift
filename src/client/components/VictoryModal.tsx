@@ -653,7 +653,7 @@ function RematchSection({
   if (rematchStatus?.status === 'declined') {
     return (
       <div className="px-6 py-3 bg-red-900/50 border border-red-600 rounded-lg text-red-200 text-center">
-        Opponent declined the rematch
+        Rematch declined
       </div>
     );
   }

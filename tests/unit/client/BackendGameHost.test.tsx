@@ -75,6 +75,7 @@ let mockFallback: import('../../../src/shared/types/websocket').AIFallbackMeta |
 const mockRequestRematch = jest.fn();
 const mockAcceptRematch = jest.fn();
 const mockDeclineRematch = jest.fn();
+let mockRematchLastStatus: 'declined' | null = null;
 let mockRematchGameId: string | null = null;
 let mockRematchOffer: import('../../../src/shared/types/websocket').RematchRequestPayload | null =
   null;
@@ -87,7 +88,7 @@ jest.mock('@/client/contexts/GameContext', () => ({
     acceptRematch: mockAcceptRematch,
     declineRematch: mockDeclineRematch,
     rematchGameId: mockRematchGameId,
-    rematchLastStatus: null,
+    rematchLastStatus: mockRematchLastStatus,
   }),
 }));
 
@@ -364,6 +365,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     setIsMobile(false);
 
+    mockRematchLastStatus = null;
     mockRematchGameId = null;
     mockRematchOffer = null;
     mockFallbackStatus = 'idle';
@@ -766,11 +768,11 @@ describe('BackendGameHost (React host behaviour)', () => {
         finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
       };
     }
-    function offer() {
+    function offer(requesterId = 'user-2') {
       mockRematchOffer = {
         id: 'offer',
-        requesterId: 'user-2',
-        requesterUsername: 'Opponent',
+        requesterId,
+        requesterUsername: requesterId === 'user-1' ? 'Alice' : 'Opponent',
         gameId: 'game-123',
         expiresAt: new Date(Date.now() + 60000).toISOString(),
       };
@@ -799,6 +801,28 @@ describe('BackendGameHost (React host behaviour)', () => {
       render(<BackendGameHost gameId="another" />);
       expect(mockNavigate).not.toHaveBeenCalled();
     });
+    it.each(['user-1', 'user-2'])(
+      'reports a decline without guessing the actor (requester %s)',
+      (requesterId) => {
+        finished(true);
+        offer(requesterId);
+        const view = render(<BackendGameHost gameId="game-123" />);
+        if (requesterId === 'user-1') {
+          expect(screen.getByRole('dialog')).toHaveTextContent('Waiting for opponent');
+        } else {
+          fireEvent.click(screen.getByText('Decline'));
+          expect(mockDeclineRematch).toHaveBeenCalledWith('offer');
+        }
+        mockRematchOffer = null;
+        mockRematchLastStatus = 'declined';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        const result = screen.getByRole('dialog');
+        expect(result).not.toHaveTextContent(/opponent declined/i);
+        expect(result).toHaveTextContent('Rematch declined');
+        expect(screen.queryByRole('button', { name: 'Decline' })).not.toBeInTheDocument();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
     it('keeps the request and response actions and redirect for seated players', () => {
       finished(true);
       const view = render(<BackendGameHost gameId="game-123" />);

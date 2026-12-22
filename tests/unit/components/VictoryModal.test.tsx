@@ -1173,7 +1173,7 @@ describe('VictoryModal – rematch states', () => {
       />
     );
 
-    expect(screen.getByText('Opponent declined the rematch')).toBeInTheDocument();
+    expect(screen.getByText('Rematch declined')).toBeInTheDocument();
   });
 
   it('shows expired message with request button when rematch expired', () => {
