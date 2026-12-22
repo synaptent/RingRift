@@ -127,6 +127,14 @@ class RoundRobinScheduler(TournamentScheduler):
             shuffle_order: Whether to shuffle match order.
             seed: Random seed for reproducibility.
         """
+        if (
+            isinstance(games_per_pairing, bool)
+            or not isinstance(games_per_pairing, int)
+            or games_per_pairing < 1
+        ):
+            raise ValueError(
+                f"games_per_pairing must be a positive integer, got {games_per_pairing!r}"
+            )
         self.games_per_pairing = games_per_pairing
         self.shuffle_order = shuffle_order
         self.seed = seed
@@ -150,6 +158,14 @@ class RoundRobinScheduler(TournamentScheduler):
         Returns:
             List of generated matches.
         """
+        if (
+            isinstance(num_players, bool)
+            or not isinstance(num_players, int)
+            or num_players not in (2, 3, 4)
+        ):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+        if len(set(agent_ids)) != len(agent_ids):
+            raise ValueError("agent_ids must not contain duplicate IDs")
         if len(agent_ids) < num_players:
             raise ValueError(
                 f"Need at least {num_players} agents for {num_players}-player matches"
@@ -274,6 +290,8 @@ class SwissScheduler(TournamentScheduler):
             rounds: Number of Swiss rounds to play.
             seed: Random seed for reproducibility.
         """
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+            raise ValueError(f"rounds must be a positive integer, got {rounds!r}")
         self.rounds = rounds
         self.seed = seed
         self._matches: dict[str, Match] = {}
@@ -281,6 +299,8 @@ class SwissScheduler(TournamentScheduler):
         self._pairings_history: dict[tuple[str, str], int] = {}
         self._current_round = 0
         self._rng = random.Random(seed)
+        self._agent_ids: list[str] = []
+        self._board_type: BoardType | None = None
 
     def generate_matches(
         self,
@@ -296,6 +316,13 @@ class SwissScheduler(TournamentScheduler):
         """
         if num_players != 2:
             raise ValueError("Swiss system currently only supports 2-player matches")
+        if len(agent_ids) < 2:
+            raise ValueError("Need at least 2 agents for Swiss tournament")
+        if len(set(agent_ids)) != len(agent_ids):
+            raise ValueError("agent_ids must not contain duplicate IDs")
+
+        self._agent_ids = list(agent_ids)
+        self._board_type = board_type
 
         # Initialize scores
         for agent_id in agent_ids:
@@ -320,47 +347,59 @@ class SwissScheduler(TournamentScheduler):
         paired = set()
         now = datetime.now()
 
-        # Greedy pairing: pair top unpaired with next best unpaired
+        # Greedy pairing: prefer opponents played < 2 times, falling back to
+        # least-played unpaired opponent so small pools still pair cleanly.
         for agent in sorted_agents:
             if agent in paired:
                 continue
 
-            # Find best opponent not yet paired and not played too often
-            for opponent in sorted_agents:
-                if opponent == agent or opponent in paired:
-                    continue
+            candidates = [o for o in sorted_agents if o != agent and o not in paired]
+            if not candidates:
+                continue
 
+            chosen_opponent = None
+            for opponent in candidates:
                 pair_key = tuple(sorted([agent, opponent]))
-                times_played = self._pairings_history.get(pair_key, 0)
-
-                # Avoid re-pairing if possible
-                if times_played < 2:  # Allow max 2 games between same pair
-                    match = Match(
-                        match_id=str(uuid4()),
-                        agent_ids=[agent, opponent],
-                        board_type=board_type,
-                        round_number=self._current_round,
-                        scheduled_at=now,
-                    )
-                    matches.append(match)
-                    self._matches[match.match_id] = match
-                    paired.add(agent)
-                    paired.add(opponent)
-                    self._pairings_history[pair_key] = times_played + 1
+                if self._pairings_history.get(pair_key, 0) < 2:
+                    chosen_opponent = opponent
                     break
+            if chosen_opponent is None:
+                chosen_opponent = min(
+                    candidates,
+                    key=lambda o: self._pairings_history.get(tuple(sorted([agent, o])), 0),
+                )
+
+            pair_key = tuple(sorted([agent, chosen_opponent]))
+            times_played = self._pairings_history.get(pair_key, 0)
+            match = Match(
+                match_id=str(uuid4()),
+                agent_ids=[agent, chosen_opponent],
+                board_type=board_type,
+                round_number=self._current_round,
+                scheduled_at=now,
+            )
+            matches.append(match)
+            self._matches[match.match_id] = match
+            paired.add(agent)
+            paired.add(chosen_opponent)
+            self._pairings_history[pair_key] = times_played + 1
 
         self._current_round += 1
         return matches
 
     def generate_next_round(
         self,
-        agent_ids: list[str],
-        board_type: BoardType,
+        agent_ids: list[str] | None = None,
+        board_type: BoardType | None = None,
     ) -> list[Match]:
         """Generate next round based on current scores."""
         if self._current_round >= self.rounds:
             return []
-        return self._generate_round(agent_ids, board_type)
+        resolved_agents = agent_ids if agent_ids is not None else self._agent_ids
+        resolved_board = board_type if board_type is not None else self._board_type
+        if not resolved_agents or resolved_board is None:
+            raise ValueError("generate_matches() must be called before generate_next_round()")
+        return self._generate_round(resolved_agents, resolved_board)
 
     def update_scores(self, match_id: str, result: dict) -> None:
         """Update scores after a match."""
@@ -371,9 +410,9 @@ class SwissScheduler(TournamentScheduler):
         agent_a, agent_b = match.agent_ids
         winner = result.get("winner")
 
-        if winner == 0:  # Agent A wins
+        if winner == 0 or winner == agent_a:  # Agent A wins
             self._scores[agent_a] = self._scores.get(agent_a, 0) + 1.0
-        elif winner == 1:  # Agent B wins
+        elif winner == 1 or winner == agent_b:  # Agent B wins
             self._scores[agent_b] = self._scores.get(agent_b, 0) + 1.0
         else:  # Draw
             self._scores[agent_a] = self._scores.get(agent_a, 0) + 0.5
@@ -395,7 +434,7 @@ class SwissScheduler(TournamentScheduler):
 
     def mark_match_completed(self, match_id: str, result: dict) -> None:
         match = self._matches.get(match_id)
-        if match:
+        if match and match.status != MatchStatus.COMPLETED:
             match.status = MatchStatus.COMPLETED
             match.completed_at = datetime.now()
             match.result = result
