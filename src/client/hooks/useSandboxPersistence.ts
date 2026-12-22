@@ -353,6 +353,12 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
           error
         );
 
+        // Opting out cannot recall an upload already sent. Do not start a
+        // second, syncable write if the player has since disabled recording.
+        if (recordingDisabled.has(engine)) {
+          setRecordingStatus(recording, 'idle');
+          return;
+        }
         await saveLocally(false);
       }
     };

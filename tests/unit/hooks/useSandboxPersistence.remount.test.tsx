@@ -233,6 +233,57 @@ describe('retained recording choice', () => {
       expect(mockUpload).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])(
+      'does not start a syncable fallback after opt-out during an upload (returned %s)',
+      async (remount) => {
+        const board = fixture();
+        let fail!: (result: { success: boolean }) => void;
+        mockUpload.mockReturnValueOnce(
+          new Promise((resolve) => {
+            fail = resolve;
+          })
+        );
+        const first = board.mount(true);
+        board.finish();
+        first.rerender();
+        expect(mockUpload).toHaveBeenCalledTimes(1);
+        expect(first.result.current.gameSaveStatus).toBe('saving');
+        act(() => first.result.current.setAutoSaveGames(false));
+        if (remount) first.unmount();
+        const view = remount ? board.mount(true) : first;
+        expect(view.result.current.autoSaveGames).toBe(false);
+        await act(async () => fail({ success: false }));
+        expect(storeGameLocally).not.toHaveBeenCalled();
+        expect(view.result.current.gameSaveStatus).toBe('idle');
+        expect(mockUpload).toHaveBeenCalledTimes(1);
+        await act(async () => view.result.current.setAutoSaveGames(true));
+        expect(mockUpload).toHaveBeenCalledTimes(2);
+        expect(view.result.current.gameSaveStatus).toBe('saved');
+      }
+    );
+
+    it('keeps the receipt for an upload that succeeded after opt-out', async () => {
+      const board = fixture();
+      let finish!: (result: { success: boolean }) => void;
+      mockUpload.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      const first = board.mount(true);
+      board.finish();
+      first.rerender();
+      act(() => first.result.current.setAutoSaveGames(false));
+      first.unmount();
+      await act(async () => finish({ success: true }));
+      const back = board.mount(true);
+      expect(back.result.current.autoSaveGames).toBe(false);
+      expect(back.result.current.gameSaveStatus).toBe('saved');
+      act(() => back.result.current.setAutoSaveGames(true));
+      expect(mockUpload).toHaveBeenCalledTimes(1);
+      expect(storeGameLocally).not.toHaveBeenCalled();
+    });
+
     it('keeps a late local fallback separate from a new engine with the same ID', async () => {
       const board = fixture();
       let fail!: (result: { success: boolean }) => void;
