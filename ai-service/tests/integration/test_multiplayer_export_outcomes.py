@@ -1,0 +1,219 @@
+"""3p/4p exports keep only games that replay to a result under the current rules.
+
+Losing seats are ranked from the final position, so a replay that stops early
+or never reaches a result has no usable value target (audit of 22 Dec 2026:
+half of the stopped hex8 4p games ranked the losers wrongly).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from app.ai.random_ai import RandomAI
+from app.db.game_replay import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import AIConfig, BoardType, GamePhase, GameStatus, MoveType
+from app.training.export_cache import _get_cache_key
+from app.training.export_core import compute_multi_player_values, resolve_multiplayer_outcome
+from app.training.initial_state import create_initial_state
+from app.training.parallel_encoding import _encode_single_game
+from app.utils.checksum_utils import compute_string_checksum
+from app.utils.numpy_utils import safe_load_npz
+from scripts.export_replay_dataset import main as export_main
+
+
+def _play(num_players: int, seed: int, max_moves: int = 3000):
+    initial = create_initial_state(board_type=BoardType.HEX8, num_players=num_players)
+    ais = {
+        p: RandomAI(p, AIConfig(difficulty=1, randomness=0.0, rng_seed=seed + p * 17))
+        for p in range(1, num_players + 1)
+    }
+    state, moves = initial, []
+    while state.game_status == GameStatus.ACTIVE and len(moves) < max_moves:
+        move = ais[state.current_player].select_move(state)
+        state = GameEngine.apply_move(state, move, trace_mode=True)
+        moves.append(move)
+    return initial, moves, state
+
+
+@pytest.fixture(scope="module")
+def finished_4p():
+    initial, moves, final = _play(4, seed=5)
+    assert final.game_status == GameStatus.COMPLETED
+    return initial, moves, final
+
+
+@pytest.fixture(autouse=True)
+def _no_cluster_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_manifest():
+        raise RuntimeError("tests must not touch the real cluster manifest")
+
+    monkeypatch.setattr("app.distributed.cluster_manifest.get_cluster_manifest", no_manifest)
+
+
+def _export_sequential(tmp_path: Path, initial, moves, final, winner: int, players: int, *extra: str):
+    """Values and move numbers from the sequential exporter, or None when nothing was written."""
+    db_path, out = tmp_path / "games.db", tmp_path / "experimental_out.npz"
+    GameReplayDB(str(db_path)).store_game(
+        game_id="g",
+        initial_state=initial,
+        final_state=final.model_copy(update={"winner": winner, "game_status": GameStatus.COMPLETED}),
+        moves=moves,
+        metadata={"source": "test", "termination_reason": "territory"},
+        store_history_entries=False,  # old records need not replay
+        snapshot_interval=0,
+    )
+    export_main(
+        [
+            "--db", str(db_path), "--board-type", "hex8", "--num-players", str(players),
+            "--output", str(out), "--encoder-version", "v2", "--board-aware-encoding",
+            "--single-threaded", "--allow-noncanonical", "--no-strict", "--min-moves", "2", *extra,
+        ]
+    )
+    if not out.exists():
+        return None
+    with safe_load_npz(out) as data:
+        return data["values_mp"][:, :4], data["move_numbers"]
+
+
+def _export_parallel(initial, moves, winner: int, players: int):
+    result = _encode_single_game(
+        game_data={"game_id": "g", "initial_state": initial, "moves": moves, "final_state": None, "winner": winner},
+        board_type_str="hex8", num_players=players, encoder_version="v2", feature_version=2,
+        history_length=3, sample_every=1, use_board_aware_encoding=True,
+    )
+    if not result.samples:
+        return None, result.error
+    return (
+        np.stack([s.values_mp for s in result.samples]),
+        np.asarray([s.move_number for s in result.samples]),
+    ), result.error
+
+
+def test_game_that_ends_earlier_now_is_cut_and_labelled_from_the_replay(tmp_path, finished_4p) -> None:
+    """Old rules played on past the end and stored another winner."""
+    initial, moves, final = finished_4p
+    stored = final.winner % 4 + 1
+    recorded = [*moves, *moves[:6]]
+    expected = compute_multi_player_values(final, num_players=4)
+
+    sequential = _export_sequential(tmp_path, initial, recorded, final, stored, 4)
+    parallel, error = _export_parallel(initial, recorded, stored, 4)
+
+    assert error is None
+    for values, move_numbers in (sequential, parallel):
+        np.testing.assert_allclose(values, np.tile(expected, (len(values), 1)), atol=1e-6)
+        assert move_numbers.max() < len(moves)
+    np.testing.assert_array_equal(sequential[1], parallel[1])
+
+
+def test_game_that_hits_an_illegal_move_is_skipped(tmp_path, finished_4p) -> None:
+    initial, moves, final = finished_4p
+    at = next(i for i, m in enumerate(moves) if i > 20 and m.type == MoveType.PLACE_RING)
+    broken = [*moves[:at], moves[at].model_copy(update={"placement_count": 0}), *moves[at + 1 :]]
+
+    assert _export_sequential(tmp_path, initial, broken, final, final.winner, 4) is None
+    parallel, error = _export_parallel(initial, broken, final.winner, 4)
+    assert parallel is None
+    assert error == "replay_unusable:illegal_move"
+
+
+def test_game_that_never_reaches_a_result_is_skipped(tmp_path) -> None:
+    initial, moves, final = _play(4, seed=101, max_moves=10)
+
+    assert _export_sequential(tmp_path, initial, moves, final, 2, 4) is None
+    parallel, error = _export_parallel(initial, moves, 2, 4)
+    assert parallel is None
+    assert error == "replay_unusable:undecided"
+
+
+def test_two_player_cut_off_game_still_uses_the_stored_winner(tmp_path) -> None:
+    initial, moves, final = _play(2, seed=101, max_moves=10)
+
+    sequential = _export_sequential(tmp_path, initial, moves, final, 2, 2)
+    parallel, _ = _export_parallel(initial, moves, 2, 2)
+    for values, _ in (sequential, parallel):
+        np.testing.assert_allclose(values, np.tile([-1.0, 1.0, 0.0, 0.0], (len(values), 1)))
+
+
+def test_move_index_limit_shortens_samples_but_not_the_label(tmp_path, finished_4p) -> None:
+    initial, moves, final = finished_4p
+    values, move_numbers = _export_sequential(
+        tmp_path, initial, moves, final, final.winner, 4, "--max-move-index", "15"
+    )
+    assert move_numbers.max() <= 15
+    np.testing.assert_allclose(
+        values, np.tile(compute_multi_player_values(final, num_players=4), (len(values), 1)), atol=1e-6
+    )
+
+
+def test_win_declared_before_the_last_payment_keeps_the_stored_winner(finished_4p) -> None:
+    """Old records stop once the winner is over the threshold, with a payment still due."""
+    _, _, final = finished_4p
+    seat = final.winner
+    owing = final.model_copy(
+        update={
+            "game_status": GameStatus.ACTIVE,
+            "winner": None,
+            "current_phase": GamePhase.TERRITORY_PROCESSING,
+            "players": [
+                p.model_copy(update={"eliminated_rings": final.victory_threshold})
+                if p.player_number == seat
+                else p.model_copy(update={"eliminated_rings": 1})
+                for p in final.players
+            ],
+        }
+    )
+
+    resolved, reason = resolve_multiplayer_outcome(owing, seat, 4)
+    assert reason is None
+    assert resolved.winner == seat
+    assert owing.winner is None  # the replayed state itself is left alone
+
+    assert resolve_multiplayer_outcome(owing, seat % 4 + 1, 4) == (None, "undecided")
+    still_to_move = owing.model_copy(update={"current_phase": GamePhase.MOVEMENT})
+    assert resolve_multiplayer_outcome(still_to_move, seat, 4) == (None, "undecided")
+    assert resolve_multiplayer_outcome(owing, seat, 4, stopped_by="illegal_move") == (None, "illegal_move")
+
+
+def test_only_seat_with_material_left_has_won(finished_4p) -> None:
+    """Old records also stop once nobody else has a ring left, mid-turn."""
+    initial, moves, _ = finished_4p
+    state = initial
+    for move in moves:
+        state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        if state.board.stacks:
+            last_with_stacks = state
+    seat, stack = next(
+        (s.controlling_player, s) for s in last_with_stacks.board.stacks.values()
+    )
+    alone = last_with_stacks.model_copy(deep=True)
+    alone.game_status, alone.winner = GameStatus.ACTIVE, None
+    alone.current_phase = GamePhase.LINE_PROCESSING
+    alone.board.collapsed_spaces.clear()
+    key = next(k for k, s in last_with_stacks.board.stacks.items() if s is stack)
+    alone.board.stacks = {key: stack.model_copy(update={"rings": [seat], "stack_height": 1, "cap_height": 1})}
+    for player in alone.players:
+        player.rings_in_hand = 0
+        player.eliminated_rings = 5
+
+    resolved, reason = resolve_multiplayer_outcome(alone, seat, 4)
+    assert reason is None
+    assert resolved.winner == seat
+    assert resolve_multiplayer_outcome(alone, seat % 4 + 1, 4) == (None, "undecided")
+
+
+def test_out_of_range_stored_winner_is_skipped(finished_4p) -> None:
+    _, _, final = finished_4p
+    assert resolve_multiplayer_outcome(final, 7, 4) == (None, "invalid_winner")
+
+
+def test_cached_multiplayer_exports_with_old_labels_are_not_reused(tmp_path) -> None:
+    out = str(tmp_path / "out.npz")
+    old = {n: compute_string_checksum(f"hex8_{n}p_{out}", algorithm="md5", truncate=16) for n in (2, 3, 4)}
+    assert _get_cache_key("hex8", 2, out) == old[2]
+    assert _get_cache_key("hex8", 3, out) != old[3]
+    assert _get_cache_key("hex8", 4, out) != old[4]
