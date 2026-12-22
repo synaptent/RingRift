@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import os
+import re
 import sqlite3
 import threading
 from collections.abc import Generator
@@ -62,12 +64,52 @@ except ImportError:
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 # Thread-local storage for database connections
 _local = threading.local()
+
+_SAFE_PRAGMA_VALUE_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _validate_timeout(
+    timeout: float,
+    name: str = "timeout",
+    *,
+    positive_only: bool = False,
+) -> float:
+    """Validate that a timeout value is a finite real number within bounds."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {timeout!r}")
+    value = float(timeout)
+    if not math.isfinite(value) or (value <= 0.0 if positive_only else value < 0.0):
+        bound = "> 0" if positive_only else ">= 0"
+        raise ValueError(f"{name} must be finite and {bound}, got {timeout!r}")
+    return value
+
+
+def _is_connection_alive(conn: sqlite3.Connection) -> bool:
+    """Return True if a SQLite connection is still open and usable."""
+    try:
+        conn.execute("SELECT 1")
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def _format_pragma_value(value: Any) -> str | None:
+    """Validate and format a SQLite PRAGMA value, returning None if unsafe."""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(value) if math.isfinite(value) else None
+    if isinstance(value, str) and _SAFE_PRAGMA_VALUE_RE.fullmatch(value):
+        return value
+    return None
 
 
 # =============================================================================
@@ -83,6 +125,7 @@ class ConnectionSlot:
     acquired_at: float
     thread_id: int
     thread_name: str
+    acquired_monotonic: float = 0.0
 
 
 class SQLiteConnectionLimiter:
@@ -124,10 +167,10 @@ class SQLiteConnectionLimiter:
     )
 
     # Singleton instance
-    _instance: "SQLiteConnectionLimiter | None" = None
+    _instance: SQLiteConnectionLimiter | None = None
     _instance_lock = threading.Lock()
 
-    def __new__(cls) -> "SQLiteConnectionLimiter":
+    def __new__(cls) -> SQLiteConnectionLimiter:
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -168,56 +211,68 @@ class SQLiteConnectionLimiter:
         Note:
             Call release() when done to free the slot.
         """
+        timeout = _validate_timeout(timeout, "timeout")
         if self._disabled:
             return True
 
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
+        emit_backpressure = False
+        emit_warning_count: int | None = None
 
         with self._condition:
             # Wait for available slot
             while len(self._active_slots) >= self.MAX_CONNECTIONS:
-                remaining = deadline - time.time()
+                remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     self._total_timeouts += 1
                     logger.warning(
                         f"SQLite connection limit timeout ({self.MAX_CONNECTIONS} connections, "
                         f"waited {timeout:.1f}s for {db_path})"
                     )
-                    self._emit_backpressure_event(db_path, timeout)
-                    return False
+                    emit_backpressure = True
+                    break
 
                 self._condition.wait(timeout=remaining)
 
-            # Acquire slot
-            slot_id = self._next_slot_id
-            self._next_slot_id += 1
+            if not emit_backpressure:
+                # Acquire slot
+                slot_id = self._next_slot_id
+                self._next_slot_id += 1
 
-            current_thread = threading.current_thread()
-            slot = ConnectionSlot(
-                db_path=db_path,
-                acquired_at=time.time(),
-                thread_id=current_thread.ident or 0,
-                thread_name=current_thread.name,
-            )
-            self._active_slots[slot_id] = slot
-            self._total_acquired += 1
-
-            # Track slot for this thread (for release)
-            if not hasattr(self._thread_local, "slot_stack"):
-                self._thread_local.slot_stack = []
-            self._thread_local.slot_stack.append(slot_id)
-
-            # Warn at threshold
-            current_count = len(self._active_slots)
-            if current_count >= self.WARN_THRESHOLD and not self._warned_at_threshold:
-                self._warned_at_threshold = True
-                logger.warning(
-                    f"SQLite connections at {current_count}/{self.MAX_CONNECTIONS} "
-                    f"(warning threshold {self.WARN_THRESHOLD})"
+                current_thread = threading.current_thread()
+                slot = ConnectionSlot(
+                    db_path=db_path,
+                    acquired_at=time.time(),
+                    thread_id=current_thread.ident or 0,
+                    thread_name=current_thread.name,
+                    acquired_monotonic=time.monotonic(),
                 )
-                self._emit_warning_event(current_count)
+                self._active_slots[slot_id] = slot
+                self._total_acquired += 1
 
-            return True
+                # Track slot for this thread (for release)
+                if not hasattr(self._thread_local, "slot_stack"):
+                    self._thread_local.slot_stack = []
+                self._thread_local.slot_stack.append(slot_id)
+
+                # Warn at threshold
+                current_count = len(self._active_slots)
+                if current_count >= self.WARN_THRESHOLD and not self._warned_at_threshold:
+                    self._warned_at_threshold = True
+                    logger.warning(
+                        f"SQLite connections at {current_count}/{self.MAX_CONNECTIONS} "
+                        f"(warning threshold {self.WARN_THRESHOLD})"
+                    )
+                    emit_warning_count = current_count
+
+        if emit_backpressure:
+            self._emit_backpressure_event(db_path, timeout)
+            return False
+
+        if emit_warning_count is not None:
+            self._emit_warning_event(emit_warning_count)
+
+        return True
 
     def release(self) -> None:
         """Release the most recently acquired connection slot."""
@@ -251,15 +306,21 @@ class SQLiteConnectionLimiter:
         Returns:
             List of dicts with leak details (db_path, thread_name, age_seconds)
         """
+        threshold_seconds = _validate_timeout(threshold_seconds, "threshold_seconds")
         if self._disabled:
             return []
 
         leaks = []
         now = time.time()
+        now_mono = time.monotonic()
 
         with self._lock:
             for slot_id, slot in list(self._active_slots.items()):
-                age = now - slot.acquired_at
+                age = (
+                    now_mono - slot.acquired_monotonic
+                    if slot.acquired_monotonic > 0.0
+                    else now - slot.acquired_at
+                )
                 if age > threshold_seconds:
                     leaks.append({
                         "slot_id": slot_id,
@@ -327,11 +388,16 @@ class SQLiteConnectionLimiter:
     def get_stats(self) -> dict:
         """Get connection limiter statistics."""
         with self._lock:
+            utilization_pct = (
+                round(len(self._active_slots) / self.MAX_CONNECTIONS * 100, 1)
+                if self.MAX_CONNECTIONS > 0
+                else 0.0
+            )
             return {
                 "active_connections": len(self._active_slots),
                 "max_connections": self.MAX_CONNECTIONS,
                 "warn_threshold": self.WARN_THRESHOLD,
-                "utilization_pct": round(len(self._active_slots) / self.MAX_CONNECTIONS * 100, 1),
+                "utilization_pct": utilization_pct,
                 "total_acquired": self._total_acquired,
                 "total_timeouts": self._total_timeouts,
                 "total_leaks_detected": self._total_leaks_detected,
@@ -342,12 +408,18 @@ class SQLiteConnectionLimiter:
         """Get details of all active connections."""
         with self._lock:
             now = time.time()
+            now_mono = time.monotonic()
             return [
                 {
                     "slot_id": slot_id,
                     "db_path": slot.db_path,
                     "thread_name": slot.thread_name,
-                    "age_seconds": round(now - slot.acquired_at, 1),
+                    "age_seconds": round(
+                        now_mono - slot.acquired_monotonic
+                        if slot.acquired_monotonic > 0.0
+                        else now - slot.acquired_at,
+                        1,
+                    ),
                 }
                 for slot_id, slot in self._active_slots.items()
             ]
@@ -357,17 +429,20 @@ class SQLiteConnectionLimiter:
         try:
             from app.coordination.safe_event_emitter import safe_emit_event
 
+            with self._lock:
+                active_count = len(self._active_slots)
+
             safe_emit_event(
                 "sqlite_backpressure",  # DataEventType.SQLITE_BACKPRESSURE.value
                 {
                     "db_path": db_path,
                     "wait_time": wait_time,
-                    "active_connections": len(self._active_slots),
+                    "active_connections": active_count,
                     "max_connections": self.MAX_CONNECTIONS,
                 },
                 source="sqlite_connection_limiter",
             )
-        except (ImportError, Exception):
+        except (ImportError, RuntimeError, TypeError, ValueError, OSError):
             pass  # Event emission is optional
 
     def _emit_warning_event(self, current_count: int) -> None:
@@ -384,7 +459,7 @@ class SQLiteConnectionLimiter:
                 },
                 source="sqlite_connection_limiter",
             )
-        except (ImportError, Exception):
+        except (ImportError, RuntimeError, TypeError, ValueError, OSError):
             pass  # Event emission is optional
 
 
@@ -533,10 +608,14 @@ def apply_pragmas(
         if pragma not in ALLOWED_PRAGMAS:
             logger.warning(f"Skipping disallowed PRAGMA: {pragma}")
             continue
+        formatted_value = _format_pragma_value(value)
+        if formatted_value is None:
+            logger.warning(f"Skipping unsafe PRAGMA value for {pragma}: {value!r}")
+            continue
         try:
-            conn.execute(f"PRAGMA {pragma}={value}")
+            conn.execute(f"PRAGMA {pragma}={formatted_value}")
         except sqlite3.OperationalError as e:
-            logger.debug(f"PRAGMA {pragma}={value} failed: {e}")
+            logger.debug(f"PRAGMA {pragma}={formatted_value} failed: {e}")
 
 
 class ThreadLocalConnectionPool:
@@ -585,7 +664,10 @@ class ThreadLocalConnectionPool:
             custom_pragmas: Additional PRAGMA settings
         """
         self._db_path = Path(db_path)
-        self._timeout = timeout if timeout is not None else SQLITE_TIMEOUT
+        self._timeout = _validate_timeout(
+            timeout if timeout is not None else SQLITE_TIMEOUT,
+            "timeout",
+        )
         self._profile = profile
         self._row_factory = row_factory
         self._custom_pragmas = custom_pragmas
@@ -600,7 +682,15 @@ class ThreadLocalConnectionPool:
         Raises:
             sqlite3.OperationalError: If connection fails
         """
-        if not hasattr(self._local, "conn") or self._local.conn is None:
+        existing = getattr(self._local, "conn", None)
+        if existing is not None and not _is_connection_alive(existing):
+            with suppress(Exception):
+                existing.close()
+            self._local.conn = None
+
+        if getattr(self._local, "conn", None) is None:
+            if str(self._db_path) != ":memory:":
+                self._db_path.parent.mkdir(parents=True, exist_ok=True)
             self._local.conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=self._timeout,
@@ -718,6 +808,8 @@ def get_db_connection(
     """
     if timeout is None:
         timeout = SQLITE_SHORT_TIMEOUT if quick else SQLITE_TIMEOUT
+    else:
+        timeout = _validate_timeout(timeout, "timeout")
 
     conn = sqlite3.connect(str(db_path), timeout=timeout)
     if row_factory:
@@ -751,6 +843,8 @@ def safe_transaction(
     """
     if timeout is None:
         timeout = SQLITE_TIMEOUT
+    else:
+        timeout = _validate_timeout(timeout, "timeout")
 
     conn = sqlite3.connect(
         str(db_path),
@@ -762,8 +856,10 @@ def safe_transaction(
     try:
         yield conn
         conn.commit()
-    except sqlite3.Error:
-        conn.rollback()
+    except BaseException:
+        if conn.in_transaction:
+            with suppress(sqlite3.Error):
+                conn.rollback()
         raise
     finally:
         conn.close()
@@ -787,6 +883,7 @@ def exclusive_db_lock(
     Yields:
         SQLite connection with EXCLUSIVE transaction
     """
+    timeout = _validate_timeout(timeout, "timeout")
     conn = sqlite3.connect(str(db_path), timeout=timeout)
 
     try:
@@ -794,8 +891,10 @@ def exclusive_db_lock(
         conn.execute("BEGIN EXCLUSIVE")
         yield conn
         conn.commit()
-    except sqlite3.Error:
-        conn.rollback()
+    except BaseException:
+        if conn.in_transaction:
+            with suppress(sqlite3.Error):
+                conn.rollback()
         raise
     finally:
         conn.close()
@@ -860,21 +959,26 @@ class TransactionManager:
         max_retries: int = 3,
         retry_delay: float = 0.5,
     ):
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+            raise ValueError(f"max_retries must be a non-negative integer, got {max_retries!r}")
         self.db_path = Path(db_path)
         self.max_retries = max_retries
-        self.retry_delay = retry_delay
+        self.retry_delay = _validate_timeout(retry_delay, "retry_delay")
 
     @contextmanager
     def transaction(self) -> Generator[sqlite3.Connection]:
-        """Execute a transaction with retry logic."""
-        import time
-
-        last_error = None
+        """Execute a transaction with retry logic on connection acquisition."""
+        conn: sqlite3.Connection | None = None
+        last_error: sqlite3.OperationalError | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                with safe_transaction(self.db_path) as conn:
-                    yield conn
-                return
+                conn = sqlite3.connect(
+                    str(self.db_path),
+                    timeout=SQLITE_TIMEOUT,
+                    isolation_level=None,
+                )
+                conn.row_factory = sqlite3.Row
+                break
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower() and attempt < self.max_retries:
                     last_error = e
@@ -882,17 +986,43 @@ class TransactionManager:
                 else:
                     raise
 
-        if last_error:
-            raise last_error
+        if conn is None:
+            if last_error is not None:
+                raise last_error
+            raise sqlite3.OperationalError(f"Failed to connect to {self.db_path}")
+
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def execute_with_retry(
         self,
         query: str,
         params: tuple = (),
-    ) -> sqlite3.Cursor:
-        """Execute a single query with retry logic."""
-        with self.transaction() as conn:
-            return conn.execute(query, params)
+    ) -> list[sqlite3.Row]:
+        """Execute a single query with retry logic and return fetched rows."""
+        last_error: sqlite3.OperationalError | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with safe_transaction(self.db_path) as conn:
+                    return conn.execute(query, params).fetchall()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower() and attempt < self.max_retries:
+                    last_error = e
+                    time.sleep(self.retry_delay * (attempt + 1))
+                else:
+                    raise
+
+        if last_error is not None:
+            raise last_error
+        return []
 
 
 # Convenience function for common pattern
@@ -925,13 +1055,16 @@ def load_state_safely(
     """
     path = Path(state_path)
     if not path.exists():
-        return default or {}
+        return dict(default) if default is not None else {}
 
     try:
         with open(path) as f:
-            return json.load(f)
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            return dict(default) if default is not None else {}
+        return loaded
     except (OSError, json.JSONDecodeError):
-        return default or {}
+        return dict(default) if default is not None else {}
 
 
 # =============================================================================
@@ -990,7 +1123,7 @@ class DatabaseRegistry:
 
         self._initialized = True
         self._base_path: Path | None = None
-        self._connections: dict[str, sqlite3.Connection] = {}
+        self._connections: dict[tuple[str, int], sqlite3.Connection] = {}
         self._pool_lock = threading.RLock()
         self._custom_paths: dict[str, Path] = {}
         self._schema_versions: dict[str, int] = {}
@@ -1005,8 +1138,10 @@ class DatabaseRegistry:
             Path(__file__).parent.parent.parent,  # ai-service/app/distributed -> ai-service
             Path.cwd() / "ai-service",
             Path.cwd(),
-            Path(os.getenv("RINGRIFT_AI_SERVICE_PATH", "")),
         ]
+        env_path = os.getenv("RINGRIFT_AI_SERVICE_PATH", "").strip()
+        if env_path:
+            candidates.append(Path(env_path))
 
         for candidate in candidates:
             if candidate and (candidate / "data").exists():
@@ -1060,16 +1195,14 @@ class DatabaseRegistry:
         """
         # Check custom paths first
         if identifier in self._custom_paths:
-            relative = self._custom_paths[identifier]
+            full_path = self.get_base_path() / self._custom_paths[identifier]
         elif identifier in self.KNOWN_DATABASES:
-            relative = Path(self.KNOWN_DATABASES[identifier])
+            full_path = self.get_base_path() / Path(self.KNOWN_DATABASES[identifier])
         else:
             # Treat as a literal path
-            return Path(identifier)
+            full_path = Path(identifier)
 
-        full_path = self.get_base_path() / relative
-
-        if create_dirs:
+        if create_dirs and str(full_path) != ":memory:":
             full_path.parent.mkdir(parents=True, exist_ok=True)
 
         return full_path
@@ -1090,24 +1223,30 @@ class DatabaseRegistry:
         Returns:
             SQLite connection
         """
+        timeout = _validate_timeout(timeout, "timeout")
         path = self.get_path(identifier)
-        key = str(path)
+        key = (str(path), threading.get_ident())
 
         with self._pool_lock:
-            if key not in self._connections or not check_same_thread:
-                conn = sqlite3.connect(
-                    str(path),
-                    timeout=timeout,
-                    check_same_thread=check_same_thread,
-                )
-                conn.row_factory = sqlite3.Row
+            if check_same_thread and key in self._connections:
+                existing = self._connections[key]
+                if _is_connection_alive(existing):
+                    return existing
+                with suppress(Exception):
+                    existing.close()
+                del self._connections[key]
 
-                if check_same_thread:
-                    self._connections[key] = conn
+            conn = sqlite3.connect(
+                str(path),
+                timeout=timeout,
+                check_same_thread=check_same_thread,
+            )
+            conn.row_factory = sqlite3.Row
 
-                return conn
+            if check_same_thread:
+                self._connections[key] = conn
 
-            return self._connections[key]
+            return conn
 
     @contextmanager
     def connection(
@@ -1126,6 +1265,7 @@ class DatabaseRegistry:
         Yields:
             SQLite connection with auto-commit/rollback
         """
+        timeout = _validate_timeout(timeout, "timeout")
         if new_connection:
             path = self.get_path(identifier)
             conn = sqlite3.connect(str(path), timeout=timeout)
@@ -1133,8 +1273,10 @@ class DatabaseRegistry:
             try:
                 yield conn
                 conn.commit()
-            except sqlite3.Error:
-                conn.rollback()
+            except BaseException:
+                if conn.in_transaction:
+                    with suppress(sqlite3.Error):
+                        conn.rollback()
                 raise
             finally:
                 conn.close()
@@ -1143,8 +1285,10 @@ class DatabaseRegistry:
             try:
                 yield conn
                 conn.commit()
-            except sqlite3.Error:
-                conn.rollback()
+            except BaseException:
+                if conn.in_transaction:
+                    with suppress(sqlite3.Error):
+                        conn.rollback()
                 raise
 
     def close_all(self) -> None:
@@ -1164,8 +1308,9 @@ class DatabaseRegistry:
         Returns:
             Schema version (0 if not set)
         """
-        if identifier in self._schema_versions:
-            return self._schema_versions[identifier]
+        cache_key = str(self.get_path(identifier, create_dirs=False))
+        if cache_key in self._schema_versions:
+            return self._schema_versions[cache_key]
 
         try:
             with self.connection(identifier, new_connection=True) as conn:
@@ -1173,7 +1318,7 @@ class DatabaseRegistry:
                     "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1"
                 ).fetchone()
                 version = result[0] if result else 0
-                self._schema_versions[identifier] = version
+                self._schema_versions[cache_key] = version
                 return version
         except sqlite3.OperationalError:
             return 0
@@ -1189,6 +1334,7 @@ class DatabaseRegistry:
             identifier: Database identifier
             version: Schema version number
         """
+        cache_key = str(self.get_path(identifier, create_dirs=False))
         with self.connection(identifier, new_connection=True) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_version (
@@ -1200,7 +1346,7 @@ class DatabaseRegistry:
                 "INSERT OR REPLACE INTO schema_version (version) VALUES (?)",
                 (version,)
             )
-            self._schema_versions[identifier] = version
+        self._schema_versions[cache_key] = version
 
     def list_databases(self) -> dict[str, Path]:
         """List all known databases and their paths.
@@ -1344,9 +1490,16 @@ def set_query_timeout(conn: sqlite3.Connection, timeout_seconds: float = 10.0,
         check_interval: Check every N SQLite VM instructions (10000 is
             a good balance between overhead and responsiveness).
     """
-    _start = time.time()
+    timeout_seconds = _validate_timeout(
+        timeout_seconds,
+        "timeout_seconds",
+        positive_only=True,
+    )
+    if isinstance(check_interval, bool) or not isinstance(check_interval, int) or check_interval < 1:
+        raise ValueError(f"check_interval must be an integer >= 1, got {check_interval!r}")
+    _start = time.monotonic()
     conn.set_progress_handler(
-        lambda: 1 if (time.time() - _start) > timeout_seconds else 0,
+        lambda: 1 if (time.monotonic() - _start) > timeout_seconds else 0,
         check_interval,
     )
 
@@ -1372,12 +1525,9 @@ def timed_query(conn: sqlite3.Connection, timeout_seconds: float = 10.0,
     Yields:
         The same connection with timeout protection applied.
     """
-    _start = time.time()
-    conn.set_progress_handler(
-        lambda: 1 if (time.time() - _start) > timeout_seconds else 0,
-        check_interval,
-    )
+    set_query_timeout(conn, timeout_seconds=timeout_seconds, check_interval=check_interval)
     try:
         yield conn
     finally:
-        conn.set_progress_handler(None, 0)
+        with suppress(sqlite3.Error):
+            conn.set_progress_handler(None, 0)
