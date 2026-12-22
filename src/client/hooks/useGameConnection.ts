@@ -75,6 +75,60 @@ export interface GameConnectionState extends ConnectionHealth, ConnectionActions
 /** Heartbeat staleness threshold in milliseconds */
 const HEARTBEAT_STALE_THRESHOLD_MS = 8000;
 
+function computeConnectionHealth(
+  connectionStatus: ConnectionStatus,
+  lastHeartbeatAt: number | null
+): ConnectionHealth {
+  const now = Date.now();
+  const timeSinceHeartbeat =
+    lastHeartbeatAt !== null && Number.isFinite(lastHeartbeatAt)
+      ? Math.max(0, now - lastHeartbeatAt)
+      : null;
+  const isStale =
+    timeSinceHeartbeat !== null &&
+    timeSinceHeartbeat > HEARTBEAT_STALE_THRESHOLD_MS &&
+    connectionStatus === 'connected';
+
+  const isHealthy = connectionStatus === 'connected' && !isStale;
+  const isDisconnected = connectionStatus === 'disconnected';
+
+  let statusLabel: string;
+  switch (connectionStatus) {
+    case 'connected':
+      statusLabel = isStale ? 'Awaiting update…' : 'Connected';
+      break;
+    case 'connecting':
+      statusLabel = 'Connecting…';
+      break;
+    case 'reconnecting':
+      statusLabel = 'Reconnecting…';
+      break;
+    case 'disconnected':
+    default:
+      statusLabel = 'Disconnected';
+  }
+
+  let statusColorClass: string;
+  if (isHealthy) {
+    statusColorClass = 'text-emerald-300';
+  } else if (connectionStatus === 'reconnecting' || isStale) {
+    statusColorClass = 'text-amber-300';
+  } else {
+    statusColorClass = 'text-rose-300';
+  }
+
+  return {
+    status: connectionStatus,
+    isConnecting: connectionStatus === 'connecting' || connectionStatus === 'reconnecting',
+    isHealthy,
+    isStale,
+    isDisconnected,
+    statusLabel,
+    statusColorClass,
+    timeSinceHeartbeat,
+  };
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Hook Implementation
 // ═══════════════════════════════════════════════════════════════════════════
@@ -119,55 +173,10 @@ export function useGameConnection(): GameConnectionState {
   } = useGame();
 
   // Derive connection health
-  const connectionHealth = useMemo((): ConnectionHealth => {
-    const now = Date.now();
-    const timeSinceHeartbeat = lastHeartbeatAt ? now - lastHeartbeatAt : null;
-    const isStale =
-      timeSinceHeartbeat !== null &&
-      timeSinceHeartbeat > HEARTBEAT_STALE_THRESHOLD_MS &&
-      connectionStatus === 'connected';
-
-    const isHealthy = connectionStatus === 'connected' && !isStale;
-    const isDisconnected = connectionStatus === 'disconnected';
-
-    // Status label
-    let statusLabel: string;
-    switch (connectionStatus) {
-      case 'connected':
-        statusLabel = isStale ? 'Awaiting update…' : 'Connected';
-        break;
-      case 'connecting':
-        statusLabel = 'Connecting…';
-        break;
-      case 'reconnecting':
-        statusLabel = 'Reconnecting…';
-        break;
-      case 'disconnected':
-      default:
-        statusLabel = 'Disconnected';
-    }
-
-    // Color class
-    let statusColorClass: string;
-    if (isHealthy) {
-      statusColorClass = 'text-emerald-300';
-    } else if (connectionStatus === 'reconnecting' || isStale) {
-      statusColorClass = 'text-amber-300';
-    } else {
-      statusColorClass = 'text-rose-300';
-    }
-
-    return {
-      status: connectionStatus,
-      isConnecting: connectionStatus === 'connecting' || connectionStatus === 'reconnecting',
-      isHealthy,
-      isStale,
-      isDisconnected,
-      statusLabel,
-      statusColorClass,
-      timeSinceHeartbeat,
-    };
-  }, [connectionStatus, lastHeartbeatAt]);
+  const connectionHealth = useMemo(
+    (): ConnectionHealth => computeConnectionHealth(connectionStatus, lastHeartbeatAt),
+    [connectionStatus, lastHeartbeatAt]
+  );
 
   // Stable action references
   const stableConnectToGame = useCallback(
@@ -214,53 +223,10 @@ export function useGameConnection(): GameConnectionState {
 export function useConnectionStatus(): ConnectionHealth {
   const { connectionStatus, lastHeartbeatAt } = useGame();
 
-  return useMemo((): ConnectionHealth => {
-    const now = Date.now();
-    const timeSinceHeartbeat = lastHeartbeatAt ? now - lastHeartbeatAt : null;
-    const isStale =
-      timeSinceHeartbeat !== null &&
-      timeSinceHeartbeat > HEARTBEAT_STALE_THRESHOLD_MS &&
-      connectionStatus === 'connected';
-
-    const isHealthy = connectionStatus === 'connected' && !isStale;
-    const isDisconnected = connectionStatus === 'disconnected';
-
-    let statusLabel: string;
-    switch (connectionStatus) {
-      case 'connected':
-        statusLabel = isStale ? 'Awaiting update…' : 'Connected';
-        break;
-      case 'connecting':
-        statusLabel = 'Connecting…';
-        break;
-      case 'reconnecting':
-        statusLabel = 'Reconnecting…';
-        break;
-      case 'disconnected':
-      default:
-        statusLabel = 'Disconnected';
-    }
-
-    let statusColorClass: string;
-    if (isHealthy) {
-      statusColorClass = 'text-emerald-300';
-    } else if (connectionStatus === 'reconnecting' || isStale) {
-      statusColorClass = 'text-amber-300';
-    } else {
-      statusColorClass = 'text-rose-300';
-    }
-
-    return {
-      status: connectionStatus,
-      isConnecting: connectionStatus === 'connecting' || connectionStatus === 'reconnecting',
-      isHealthy,
-      isStale,
-      isDisconnected,
-      statusLabel,
-      statusColorClass,
-      timeSinceHeartbeat,
-    };
-  }, [connectionStatus, lastHeartbeatAt]);
+  return useMemo(
+    (): ConnectionHealth => computeConnectionHealth(connectionStatus, lastHeartbeatAt),
+    [connectionStatus, lastHeartbeatAt]
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -282,17 +248,8 @@ export function useConnectionStatus(): ConnectionHealth {
 export function useIsConnected(): boolean {
   const { connectionStatus, lastHeartbeatAt } = useGame();
 
-  return useMemo(() => {
-    if (connectionStatus !== 'connected') return false;
-
-    // Check for stale heartbeat
-    if (lastHeartbeatAt) {
-      const timeSinceHeartbeat = Date.now() - lastHeartbeatAt;
-      if (timeSinceHeartbeat > HEARTBEAT_STALE_THRESHOLD_MS) {
-        return false;
-      }
-    }
-
-    return true;
-  }, [connectionStatus, lastHeartbeatAt]);
+  return useMemo(
+    () => computeConnectionHealth(connectionStatus, lastHeartbeatAt).isHealthy,
+    [connectionStatus, lastHeartbeatAt]
+  );
 }
