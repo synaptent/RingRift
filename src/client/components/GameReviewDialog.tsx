@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import type { Move, BoardType } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+import { serializeGameNotation, type NotationMode } from '../../shared/engine/gameNotation';
 import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -41,6 +42,9 @@ export function GameReviewDialog({
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
+  const [showExport, setShowExport] = useState(false);
+  const [exportMode, setExportMode] = useState<NotationMode>('canonical');
+  const [copyFeedback, setCopyFeedback] = useState('');
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     let current = true;
@@ -85,6 +89,46 @@ export function GameReviewDialog({
   const board = review?.boardAt(step);
   const last = review?.moves[step - 1];
   const issue = error || (review && !board ? 'The board for this step is unavailable.' : '');
+  const exportedNotation = useMemo(() => {
+    if (!showExport || !review || !board) return '';
+    const maxPlayer = review.moves.reduce(
+      (max, m) => (Number.isInteger(m.player) ? Math.max(max, m.player) : max),
+      2
+    );
+    return serializeGameNotation(
+      {
+        boardType: board.type,
+        numPlayers: Math.max(2, Math.min(4, maxPlayer)),
+        moves: review.moves,
+      },
+      { mode: exportMode }
+    );
+  }, [showExport, review, board, exportMode]);
+
+  const handleCopyNotation = async () => {
+    if (!exportedNotation) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(exportedNotation);
+        setCopyFeedback('Copied');
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    setCopyFeedback('Select & copy below');
+  };
+
+  const handleDownloadNotation = () => {
+    if (!exportedNotation || !board) return;
+    const blob = new Blob([exportedNotation], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ringrift-${board.type}.rgn`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   return (
     <Dialog
       isOpen
@@ -102,9 +146,23 @@ export function GameReviewDialog({
         >
           Game review
         </h2>
-        <Button variant="secondary" size="sm" onClick={onBack}>
-          {backLabel}
-        </Button>
+        <div className="flex items-center gap-2">
+          {review && board && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setShowExport((v) => !v);
+                setCopyFeedback('');
+              }}
+            >
+              {showExport ? 'Hide notation' : 'Export notation'}
+            </Button>
+          )}
+          <Button variant="secondary" size="sm" onClick={onBack}>
+            {backLabel}
+          </Button>
+        </div>
       </div>
       <div className="px-3 pb-4 space-y-2">
         {issue ? (
@@ -157,6 +215,63 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            {showExport && exportedNotation && (
+              <section
+                aria-label="Export game notation"
+                data-testid="review-notation-export"
+                className="space-y-2 rounded-xl border border-slate-700 bg-slate-900/80 p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="font-semibold text-slate-200">RGN Notation</span>
+                    <button
+                      type="button"
+                      aria-pressed={exportMode === 'canonical'}
+                      onClick={() => setExportMode('canonical')}
+                      className={`rounded px-2 py-0.5 text-[11px] ${
+                        exportMode === 'canonical'
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Canonical
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={exportMode === 'display'}
+                      onClick={() => setExportMode('display')}
+                      className={`rounded px-2 py-0.5 text-[11px] ${
+                        exportMode === 'display'
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Compact
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void handleCopyNotation()}
+                    >
+                      {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={handleDownloadNotation}>
+                      Download .rgn
+                    </Button>
+                  </div>
+                </div>
+                <textarea
+                  readOnly
+                  aria-label="Exported RingRift Game Notation"
+                  data-testid="review-notation-text"
+                  rows={6}
+                  value={exportedNotation}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2 font-mono text-xs text-slate-200"
+                />
+              </section>
+            )}
           </>
         )}
       </div>
