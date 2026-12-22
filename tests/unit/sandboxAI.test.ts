@@ -541,6 +541,66 @@ describe('sandboxAI', () => {
       }
     });
 
+    it.each([true, false])(
+      'isolates traces without an opponent signal (enabled=%s)',
+      async (enabled) => {
+        const previous = window.__RINGRIFT_SANDBOX_TRACE__;
+        const env = jest.replaceProperty(process, 'env', {
+          ...process.env,
+          RINGRIFT_ENABLE_SANDBOX_AI_STALL_DIAGNOSTICS: enabled ? '1' : '0',
+        });
+        delete window.__RINGRIFT_SANDBOX_TRACE__;
+        try {
+          await jest.isolateModulesAsync(async () => {
+            const { maybeRunAITurnSandbox: runTurn } =
+              await import('../../src/client/sandbox/sandboxAI');
+            const step = async () => {
+              const { hooks, move } = fixture('movement', 'no_movement_action');
+              delete hooks.opponents;
+              const turn = runTurn(hooks, createMockRng());
+              await jest.advanceTimersByTimeAsync(0);
+              await turn;
+              expect(hooks.applyCanonicalMove).toHaveBeenCalledWith(move);
+            };
+            await step();
+            const original = window.__RINGRIFT_SANDBOX_TRACE__;
+            if (!enabled) {
+              expect(original).toBeUndefined();
+              return;
+            }
+            expect(original).toEqual([expect.objectContaining({ kind: 'ai_turn' })]);
+            const saved = JSON.stringify(original);
+            const { hooks } = fixture('ring_placement', 'place_ring');
+            delete hooks.opponents;
+            let release!: () => void;
+            const pending = new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            globalThis.fetch = jest.fn().mockImplementation(async () => {
+              await pending;
+              return { ok: false };
+            });
+            const turn = runTurn(hooks, createMockRng());
+            await jest.advanceTimersByTimeAsync(0);
+            expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+            window.__RINGRIFT_SANDBOX_TRACE__ = [];
+            release();
+            await turn;
+            expect(window.__RINGRIFT_SANDBOX_TRACE__).toEqual([]);
+            expect(JSON.stringify(original)).toBe(saved);
+            await step();
+            expect(window.__RINGRIFT_SANDBOX_TRACE__).toEqual([
+              expect.objectContaining({ kind: 'ai_turn' }),
+            ]);
+          });
+        } finally {
+          env.restore();
+          if (previous) window.__RINGRIFT_SANDBOX_TRACE__ = previous;
+          else delete window.__RINGRIFT_SANDBOX_TRACE__;
+        }
+      }
+    );
+
     it('keeps a pending turn without a policy out of replacement AI metadata', async () => {
       const { hooks } = fixture('ring_placement', 'place_ring');
       delete hooks.opponents;

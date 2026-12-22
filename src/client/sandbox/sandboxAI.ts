@@ -222,10 +222,8 @@ declare global {
  * used for debugging AI stalls. In non-browser builds this returns
  * null so the rest of the code can no-op.
  *
- * NOTE: The stall-diagnostics flag still guards additional console
- * logging and warning spam, but the trace buffer itself is now always
- * available so that "Copy AI trace" never returns an empty array in
- * normal dev runs.
+ * Called only when stall diagnostics are enabled. The array identifies
+ * the board whose turns may be recorded in it.
  */
 function getSandboxTraceBuffer(): SandboxAITurnTraceEntry[] | null {
   if (typeof window === 'undefined') {
@@ -641,6 +639,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
   // are directly comparable.
   const policy = hooks.opponents?.();
   const signal = policy?.signal;
+  const traceBuffer = SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED ? getSandboxTraceBuffer() : null;
   const beforeStateForHistory = hooks.getGameState();
   const beforeHashForHistory = hashGameState(beforeStateForHistory);
 
@@ -2302,10 +2301,9 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       }
     }
 
-    // A replacement game may already own the page's trace buffer.
-    if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && debugIsAiTurn && !signal?.aborted) {
-      const traceBuffer = getSandboxTraceBuffer();
-      if (traceBuffer) {
+    // Even a turn without a cancellation signal can outlive its board.
+    if (traceBuffer && debugIsAiTurn && !signal?.aborted) {
+      if (traceBuffer === window.__RINGRIFT_SANDBOX_TRACE__) {
         const turnEntry: SandboxAITurnTraceEntry = {
           kind: 'ai_turn',
           timestamp: Date.now(),
