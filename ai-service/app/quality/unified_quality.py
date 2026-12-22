@@ -21,9 +21,12 @@ The unified scorer provides:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -49,24 +52,41 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 # Event emission for quality updates (optional integration)
+safe_emit_event_async: Callable[..., Any] | None
 try:
-    import asyncio
-    from collections import deque
-
     from app.coordination.event_emission_helpers import safe_emit_event_async
     HAS_QUALITY_EVENTS = True
 except ImportError:
     HAS_QUALITY_EVENTS = False
     safe_emit_event_async = None
-    deque = None  # type: ignore
 
 # Event emission for quality distribution changes (Phase 5, December 2025)
+emit_quality_distribution_changed_safe: Callable[..., Any] | None
 try:
     from app.distributed.event_helpers import emit_quality_distribution_changed_safe
     HAS_DISTRIBUTION_EVENTS = True
 except ImportError:
     HAS_DISTRIBUTION_EVENTS = False
-    emit_quality_distribution_changed_safe = None  # type: ignore
+    emit_quality_distribution_changed_safe = None
+
+
+def _finite_float(value: Any, default: float) -> float:
+    """Coerce value to a finite float, falling back to default on None/bool/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return default
+    return numeric if math.isfinite(numeric) else default
+
+
+def _safe_sigmoid(x: float) -> float:
+    """Overflow-safe logistic sigmoid 1 / (1 + exp(-x))."""
+    if not math.isfinite(x):
+        return 0.5
+    clamped = max(-700.0, min(700.0, x))
+    return 1.0 / (1.0 + math.exp(-clamped))
 
 
 class QualityCategory(str, Enum):
@@ -257,6 +277,7 @@ class UnifiedQualityScorer:
     """
 
     _instance: UnifiedQualityScorer | None = None
+    _instance_lock: threading.Lock = threading.Lock()
 
     def __init__(
         self,
@@ -274,7 +295,7 @@ class UnifiedQualityScorer:
 
         # Phase 5: Distribution tracking for QUALITY_DISTRIBUTION_CHANGED events
         # Track recent quality scores per config to detect distribution shifts
-        self._quality_history: dict[str, deque] = {} if deque else {}
+        self._quality_history: dict[str, deque[float]] = {}
         self._last_distribution: dict[str, dict[str, float]] = {}
         self._distribution_window: int = 100  # Games to track per config
         self._distribution_shift_threshold: float = 0.1  # 10% shift triggers event
@@ -286,13 +307,16 @@ class UnifiedQualityScorer:
     ) -> UnifiedQualityScorer:
         """Get singleton instance of the scorer."""
         if cls._instance is None:
-            cls._instance = cls(weights=weights)
+            with cls._instance_lock:
+                if cls._instance is None:
+                    cls._instance = cls(weights=weights)
         return cls._instance
 
     @classmethod
     def reset_instance(cls) -> None:
         """Reset singleton (mainly for testing)."""
-        cls._instance = None
+        with cls._instance_lock:
+            cls._instance = None
 
     def set_elo_lookup(self, lookup: Callable[[str], float]) -> None:
         """Set the Elo lookup function."""
@@ -319,13 +343,17 @@ class UnifiedQualityScorer:
         lookup = elo_lookup or self.elo_lookup
         w = self.weights
 
-        game_id = game_data.get("game_id", "")
-        game_length = game_data.get("total_moves", 0) or game_data.get("move_count", 0) or 0
+        game_id = game_data.get("game_id", "") or ""
+        raw_moves = game_data.get("total_moves")
+        if raw_moves is None:
+            raw_moves = game_data.get("move_count", 0)
+        game_length = max(0, int(_finite_float(raw_moves, 0.0)))
         winner = game_data.get("winner")
-        termination_reason = game_data.get("termination_reason", "")
-        source = game_data.get("source", "")
-        created_at = game_data.get("created_at", 0.0)
-        model_version = game_data.get("model_version", "")
+        termination_reason = game_data.get("termination_reason") or ""
+        source = game_data.get("source") or ""
+        raw_created_at = game_data.get("created_at", 0.0)
+        created_at = _finite_float(raw_created_at, 0.0)
+        model_version = game_data.get("model_version") or ""
 
         # Determine if decisive
         is_decisive = winner is not None and winner != -1
@@ -346,13 +374,16 @@ class UnifiedQualityScorer:
                 w.optimal_game_length - w.min_game_length,
                 w.max_game_length - w.optimal_game_length
             )
-            length_score = 1.0 - (distance / max_distance) * 0.5
+            if max_distance <= 0:
+                length_score = 1.0 if distance == 0 else 0.5
+            else:
+                length_score = max(0.0, min(1.0, 1.0 - (distance / max_distance) * 0.5))
 
         # Compute phase balance score (from game data if available)
-        phase_balance_score = game_data.get("phase_balance_score", 0.7)
+        phase_balance_score = max(0.0, min(1.0, _finite_float(game_data.get("phase_balance_score"), 0.7)))
 
         # Compute diversity score (from game data if available)
-        diversity_score = game_data.get("diversity_score", 0.7)
+        diversity_score = max(0.0, min(1.0, _finite_float(game_data.get("diversity_score"), 0.7)))
 
         # Compute source reputation score (simplified)
         source_reputation_score = 0.8 if source else 0.5
@@ -365,16 +396,20 @@ class UnifiedQualityScorer:
 
         if lookup and model_version:
             try:
-                player_elo = lookup(model_version)
+                player_elo = _finite_float(lookup(model_version), 0.0)
                 if player_elo > 0:
                     avg_elo = player_elo
                     min_elo = player_elo
                     max_elo = player_elo
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
                 logger.debug(f"Elo lookup failed for {model_version}: {e}")
 
-        # Compute Elo score (normalized)
-        elo_score = max(0.0, min(1.0, (avg_elo - w.min_elo) / (w.max_elo - w.min_elo)))
+        # Compute Elo score (normalized, safe against degenerate bounds)
+        elo_span = w.max_elo - w.min_elo
+        if elo_span > 0:
+            elo_score = max(0.0, min(1.0, (avg_elo - w.min_elo) / elo_span))
+        else:
+            elo_score = 1.0 if avg_elo >= w.max_elo else 0.0
 
         # Compute weighted quality score
         quality_score = (
@@ -384,7 +419,7 @@ class UnifiedQualityScorer:
             w.diversity_weight * diversity_score +
             w.source_reputation_weight * source_reputation_score
         )
-        quality_score = max(0.0, min(1.0, quality_score))
+        quality_score = max(0.0, min(1.0, _finite_float(quality_score, 0.0)))
 
         # Create GameQuality object
         quality = GameQuality(
@@ -403,7 +438,7 @@ class UnifiedQualityScorer:
             is_decisive=is_decisive,
             termination_reason=termination_reason,
             model_version=model_version,
-            created_at=created_at if isinstance(created_at, float) else 0.0,
+            created_at=created_at,
             quality_score=quality_score,
         )
 
@@ -461,32 +496,40 @@ class UnifiedQualityScorer:
         """
         w = self.weights
 
-        # Get quality score
+        # Get quality score (sanitized to finite values)
         if isinstance(quality, GameQuality):
-            quality_score = quality.quality_score
-            created_at = quality.created_at
+            quality_score = _finite_float(quality.quality_score, 0.0)
+            created_at = _finite_float(quality.created_at, 0.0)
         else:
-            quality_score = float(quality)
+            quality_score = _finite_float(quality, 0.0)
             created_at = 0.0
 
-        # Compute recency if not provided
-        if recency_hours is None and created_at > 0:
-            recency_hours = (time.time() - created_at) / 3600.0
-        elif recency_hours is None:
-            recency_hours = 0.0
+        safe_priority = max(0.0, _finite_float(base_priority, 1.0))
 
-        # Recency factor with exponential decay
+        # Compute recency if not provided; clamp negative ages (future timestamps / clock skew) to 0
+        if recency_hours is None and created_at > 0:
+            effective_recency = max(0.0, (time.time() - created_at) / 3600.0)
+        elif recency_hours is None:
+            effective_recency = 0.0
+        else:
+            effective_recency = max(0.0, _finite_float(recency_hours, 0.0))
+
+        # Recency factor with overflow-safe exponential decay
         half_life = w.recency_half_life_hours
-        recency_factor = math.exp(-recency_hours * math.log(2) / half_life)
+        if not math.isfinite(half_life) or half_life <= 0:
+            recency_factor = 1.0 if effective_recency == 0.0 else 0.0
+        else:
+            exponent = max(-700.0, -effective_recency * math.log(2) / half_life)
+            recency_factor = math.exp(exponent)
 
         # Combine factors
         weight = (
             w.quality_weight * quality_score +
             w.recency_weight * recency_factor +
-            w.priority_weight * base_priority
+            w.priority_weight * safe_priority
         )
 
-        return max(0.0, weight)
+        return max(0.0, _finite_float(weight, 0.0))
 
     def compute_sync_priority(
         self,
@@ -506,21 +549,22 @@ class UnifiedQualityScorer:
         """
         w = self.weights
 
-        # Normalize Elo
-        elo_normalized = max(0.0, min(1.0,
-            (quality.avg_player_elo - w.min_elo) / (w.max_elo - w.min_elo)
-        ))
+        # Normalize Elo (safe against degenerate bounds)
+        avg_elo = _finite_float(quality.avg_player_elo, w.default_elo)
+        elo_span = w.max_elo - w.min_elo
+        if elo_span > 0:
+            elo_normalized = max(0.0, min(1.0, (avg_elo - w.min_elo) / elo_span))
+        else:
+            elo_normalized = 1.0 if avg_elo >= w.max_elo else 0.0
 
-        # Normalize length
+        # Normalize length (safe against degenerate bounds)
+        length_span = w.max_game_length - w.min_game_length
         if quality.game_length < w.min_game_length:
             length_normalized = 0.0
-        elif quality.game_length > w.max_game_length:
+        elif quality.game_length > w.max_game_length or length_span <= 0:
             length_normalized = 1.0
         else:
-            length_normalized = (
-                (quality.game_length - w.min_game_length) /
-                (w.max_game_length - w.min_game_length)
-            )
+            length_normalized = (quality.game_length - w.min_game_length) / length_span
 
         # Decisive factor
         decisive_normalized = w.decisive_bonus if quality.is_decisive else w.draw_credit
@@ -532,11 +576,12 @@ class UnifiedQualityScorer:
             w.sync_decisive_weight * decisive_normalized
         )
 
-        # Add urgency bonus (older unsynced games get priority)
-        urgency_bonus = min(0.2, urgency_hours / 24.0 * 0.2)
+        # Add urgency bonus (clamp negative urgency_hours to 0)
+        safe_urgency = max(0.0, _finite_float(urgency_hours, 0.0))
+        urgency_bonus = min(0.2, safe_urgency / 24.0 * 0.2)
         priority += urgency_bonus
 
-        return max(0.0, min(1.0, priority))
+        return max(0.0, min(1.0, _finite_float(priority, 0.0)))
 
     def compute_elo_weight(
         self,
@@ -555,17 +600,20 @@ class UnifiedQualityScorer:
         Returns:
             Weight multiplier (typically 0.5 - 2.0)
         """
+        min_weight = 0.5
+        max_weight = 2.0
+
+        if not (math.isfinite(player_elo) and math.isfinite(opponent_elo)):
+            return (min_weight + max_weight) / 2.0
 
         # Elo difference (positive = opponent is stronger)
         elo_diff = opponent_elo - player_elo
 
-        # Sigmoid transformation
+        # Overflow-safe sigmoid transformation
         scale = 400.0  # Standard Elo scale
-        sigmoid = 1.0 / (1.0 + math.exp(-elo_diff / scale))
+        sigmoid = _safe_sigmoid(elo_diff / scale)
 
         # Map to weight range (0.5 - 2.0 by default)
-        min_weight = 0.5
-        max_weight = 2.0
         weight = min_weight + sigmoid * (max_weight - min_weight)
 
         return weight
@@ -594,19 +642,28 @@ class UnifiedQualityScorer:
         Returns:
             List of sample weights
         """
+        if not math.isfinite(elo_scale) or elo_scale <= 0:
+            raise ValueError(f"elo_scale must be finite and > 0, got {elo_scale}")
+        if not (math.isfinite(min_weight) and math.isfinite(max_weight)) or min_weight < 0 or min_weight > max_weight:
+            raise ValueError(
+                f"min_weight ({min_weight}) and max_weight ({max_weight}) must be finite with 0 <= min_weight <= max_weight"
+            )
         if not opponent_elos:
             return []
 
+        model_elo_valid = math.isfinite(model_elo)
         weights = []
         for opp_elo in opponent_elos:
-            elo_diff = opp_elo - model_elo
-            sigmoid = 1.0 / (1.0 + math.exp(-elo_diff / elo_scale))
+            if model_elo_valid and math.isfinite(opp_elo):
+                sigmoid = _safe_sigmoid((opp_elo - model_elo) / elo_scale)
+            else:
+                sigmoid = 0.5
             weight = min_weight + sigmoid * (max_weight - min_weight)
             weights.append(weight)
 
         if normalize and weights:
             mean_weight = sum(weights) / len(weights)
-            if mean_weight > 0:
+            if mean_weight > 0 and math.isfinite(mean_weight):
                 weights = [w / mean_weight for w in weights]
 
         return weights
@@ -637,7 +694,9 @@ class UnifiedQualityScorer:
             config_key: Configuration key (e.g., "hex8_2p")
             quality_score: Quality score for this game (0-1)
         """
-        if not HAS_DISTRIBUTION_EVENTS or deque is None:
+        if not HAS_DISTRIBUTION_EVENTS or emit_quality_distribution_changed_safe is None:
+            return
+        if not math.isfinite(quality_score):
             return
 
         # Initialize history for this config if needed
@@ -711,11 +770,13 @@ class UnifiedQualityScorer:
         Returns:
             Freshness score (0-1, where 1 = newest)
         """
-        if game_timestamp is None:
+        if game_timestamp is None or not math.isfinite(game_timestamp):
             return 0.5  # Neutral if unknown
 
         if current_time is None:
             current_time = time.time()
+        elif not math.isfinite(current_time):
+            return 0.5
 
         age_hours = (current_time - game_timestamp) / 3600
         if age_hours < 0:
@@ -723,7 +784,10 @@ class UnifiedQualityScorer:
 
         # Exponential decay using recency half-life from weights
         half_life = self.weights.recency_half_life_hours
-        freshness = math.exp(-age_hours * math.log(2) / half_life)
+        if not math.isfinite(half_life) or half_life <= 0:
+            return 1.0 if age_hours == 0 else 0.0
+        exponent = max(-700.0, -age_hours * math.log(2) / half_life)
+        freshness = math.exp(exponent)
         return max(0.0, min(1.0, freshness))
 
 
