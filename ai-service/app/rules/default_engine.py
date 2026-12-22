@@ -28,13 +28,29 @@ from .validators.placement import PlacementValidator
 from .validators.recovery import RecoveryValidator
 from .validators.territory import TerritoryValidator
 
-
 _NO_ACTION_REQUIREMENTS = {
     MoveType.NO_PLACEMENT_ACTION: (GamePhase.RING_PLACEMENT, PhaseRequirementType.NO_PLACEMENT_ACTION_REQUIRED),
     MoveType.NO_MOVEMENT_ACTION: (GamePhase.MOVEMENT, PhaseRequirementType.NO_MOVEMENT_ACTION_REQUIRED),
     MoveType.NO_LINE_ACTION: (GamePhase.LINE_PROCESSING, PhaseRequirementType.NO_LINE_ACTION_REQUIRED),
     MoveType.NO_TERRITORY_ACTION: (GamePhase.TERRITORY_PROCESSING, PhaseRequirementType.NO_TERRITORY_ACTION_REQUIRED),
 }
+
+_DEFAULT_PLACEMENT_MUTATOR = PlacementMutator
+_DEFAULT_MOVEMENT_MUTATOR = MovementMutator
+_DEFAULT_CAPTURE_MUTATOR = CaptureMutator
+_DEFAULT_LINE_MUTATOR = LineMutator
+_DEFAULT_TERRITORY_MUTATOR = TerritoryMutator
+_DEFAULT_RECOVERY_MUTATOR = RecoveryMutator
+_ZOBRIST = None
+
+
+def _get_zobrist():
+    global _ZOBRIST
+    if _ZOBRIST is None:
+        from app.core.zobrist import ZobristHash
+
+        _ZOBRIST = ZobristHash()
+    return _ZOBRIST
 
 
 class DefaultRulesEngine(RulesEngine):
@@ -167,10 +183,12 @@ class DefaultRulesEngine(RulesEngine):
 
         moves = GameEngine.get_valid_moves(state, player)
         requirement = None
+        synthesized_move: Move | None = None
         if not moves or self._force_bookkeeping_moves:
             requirement = GameEngine.get_phase_requirement(state, player)
             if requirement is not None and not moves:
-                moves = [GameEngine.synthesize_bookkeeping_move(requirement, state)]
+                synthesized_move = GameEngine.synthesize_bookkeeping_move(requirement, state)
+                moves = [synthesized_move]
 
         filtered_moves: list[Move] = []
         for move in moves:
@@ -188,9 +206,10 @@ class DefaultRulesEngine(RulesEngine):
         # a pending phase requirement, ensure we return exactly one matching
         # bookkeeping move.
         if requirement is not None:
-            expected = GameEngine.synthesize_bookkeeping_move(
-                requirement,
-                state,
+            expected = (
+                synthesized_move
+                if synthesized_move is not None
+                else GameEngine.synthesize_bookkeeping_move(requirement, state)
             )
             if not moves:
                 raise RuntimeError(
@@ -285,7 +304,11 @@ class DefaultRulesEngine(RulesEngine):
         # RR-CANON-R073: Post-movement capture is optional; the active player
         # may explicitly decline via SKIP_CAPTURE to proceed to line_processing.
         if move.type == MoveType.SKIP_CAPTURE:
-            return state.current_phase == GamePhase.CAPTURE and move.player == state.current_player
+            return (
+                getattr(state, "game_status", GameStatus.ACTIVE) == GameStatus.ACTIVE
+                and state.current_phase == GamePhase.CAPTURE
+                and move.player == state.current_player
+            )
 
         # Recovery skip is surfaced directly by the canonical move generator
         # when recovery is legal but the player declines it.
@@ -356,9 +379,14 @@ class DefaultRulesEngine(RulesEngine):
         canonical GameEngine.apply_move result; callers are responsible for
         asserting equivalence where appropriate.
         """
-        from app.core.zobrist import ZobristHash
         from app.board_manager import BoardManager
         from app.game_engine import GameEngine
+
+        if move.type in (MoveType.RESIGN, MoveType.TIMEOUT):
+            from app.rules.recorded_departure import apply_recorded_departure, enabled
+
+            if enabled(state):
+                return apply_recorded_departure(state, move)
 
         # --- 1. Copy-on-write for board and state ---
         board = state.board
@@ -375,7 +403,7 @@ class DefaultRulesEngine(RulesEngine):
         new_state.move_history = list(state.move_history)
 
         # --- 2. Zobrist hash initialisation ---
-        zobrist = ZobristHash()
+        zobrist = _get_zobrist()
         if new_state.zobrist_hash is None:
             new_state.zobrist_hash = zobrist.compute_initial_hash(new_state)
 
@@ -399,27 +427,47 @@ class DefaultRulesEngine(RulesEngine):
         if move.type == MoveType.SWAP_SIDES:
             pass
         elif move.type == MoveType.PLACE_RING:
-            PlacementMutator().apply(new_state, move)
+            (
+                self.mutators[0]
+                if PlacementMutator is _DEFAULT_PLACEMENT_MUTATOR
+                else PlacementMutator()
+            ).apply(new_state, move)
         elif move.type == MoveType.SKIP_PLACEMENT:
             # No board change; phase update will advance the turn.
             pass
         elif move.type == MoveType.MOVE_STACK:
-            MovementMutator().apply(new_state, move)
+            (
+                self.mutators[1]
+                if MovementMutator is _DEFAULT_MOVEMENT_MUTATOR
+                else MovementMutator()
+            ).apply(new_state, move)
         elif move.type == MoveType.RECOVERY_SLIDE:
-            RecoveryMutator().apply(new_state, move)
+            (
+                self.mutators[5]
+                if RecoveryMutator is _DEFAULT_RECOVERY_MUTATOR
+                else RecoveryMutator()
+            ).apply(new_state, move)
         elif move.type in (
             MoveType.OVERTAKING_CAPTURE,
             MoveType.CHAIN_CAPTURE,
             MoveType.CONTINUE_CAPTURE_SEGMENT,
         ):
-            CaptureMutator().apply(new_state, move)
+            (
+                self.mutators[2]
+                if CaptureMutator is _DEFAULT_CAPTURE_MUTATOR
+                else CaptureMutator()
+            ).apply(new_state, move)
         elif move.type in (
             MoveType.PROCESS_LINE,
             MoveType.CHOOSE_LINE_REWARD,
             MoveType.LINE_FORMATION,
             MoveType.CHOOSE_LINE_OPTION,
         ):
-            LineMutator().apply(new_state, move)
+            (
+                self.mutators[3]
+                if LineMutator is _DEFAULT_LINE_MUTATOR
+                else LineMutator()
+            ).apply(new_state, move)
         elif move.type in (
             MoveType.PROCESS_TERRITORY_REGION,
             MoveType.ELIMINATE_RINGS_FROM_STACK,
@@ -431,7 +479,11 @@ class DefaultRulesEngine(RulesEngine):
                 # helper used by GameEngine.apply_move.
                 GameEngine._apply_forced_elimination(new_state, move)
             else:
-                TerritoryMutator().apply(new_state, move)
+                (
+                    self.mutators[4]
+                    if TerritoryMutator is _DEFAULT_TERRITORY_MUTATOR
+                    else TerritoryMutator()
+                ).apply(new_state, move)
         elif move.type == MoveType.FORCED_ELIMINATION:
             GameEngine._apply_forced_elimination(new_state, move)
         elif move.type in (
@@ -485,8 +537,8 @@ class DefaultRulesEngine(RulesEngine):
         # S-invariant check: S should never decrease.
         # Bookkeeping moves (NO_*_ACTION) may have ΔS=0, but S must never go down.
         after_snapshot = BoardManager.compute_progress_snapshot(new_state)
-        s_before = before_snapshot['S']
-        s_after = after_snapshot['S']
+        s_before = before_snapshot.S
+        s_after = after_snapshot.S
         if s_after < s_before:
             # S-invariant violation detected - this is a rules bug!
             import logging
@@ -500,8 +552,8 @@ class DefaultRulesEngine(RulesEngine):
                 move.player,
                 state.current_phase.value if hasattr(state.current_phase, 'value') else str(state.current_phase),
                 new_state.current_phase.value if hasattr(new_state.current_phase, 'value') else str(new_state.current_phase),
-                before_snapshot['markers'], before_snapshot['collapsed'], before_snapshot['eliminated'],
-                after_snapshot['markers'], after_snapshot['collapsed'], after_snapshot['eliminated'],
+                before_snapshot.markers, before_snapshot.collapsed, before_snapshot.eliminated,
+                after_snapshot.markers, after_snapshot.collapsed, after_snapshot.eliminated,
             )
 
         GameEngine._check_victory(new_state)
@@ -552,7 +604,11 @@ class DefaultRulesEngine(RulesEngine):
             # in-place without affecting callers or the canonical path.
             mutator_state = state.model_copy(deep=True)
 
-            placement_mutator = PlacementMutator()
+            placement_mutator = (
+                self.mutators[0]
+                if PlacementMutator is _DEFAULT_PLACEMENT_MUTATOR
+                else PlacementMutator()
+            )
             placement_mutator.apply(mutator_state, move)
 
             # Contract: board + players must be identical to the canonical
@@ -648,7 +704,11 @@ class DefaultRulesEngine(RulesEngine):
             # board / player side-effects as GameEngine._apply_move_stack /
             # GameEngine.apply_move for MOVE_STACK.
             mutator_state = state.model_copy(deep=True)
-            movement_mutator = MovementMutator()
+            movement_mutator = (
+                self.mutators[1]
+                if MovementMutator is _DEFAULT_MOVEMENT_MUTATOR
+                else MovementMutator()
+            )
             movement_mutator.apply(mutator_state, move)
 
             extra_moves = (
@@ -745,7 +805,11 @@ class DefaultRulesEngine(RulesEngine):
             # board / player side-effects as GameEngine._apply_chain_capture /
             # GameEngine.apply_move for capture segments.
             mutator_state = state.model_copy(deep=True)
-            capture_mutator = CaptureMutator()
+            capture_mutator = (
+                self.mutators[2]
+                if CaptureMutator is _DEFAULT_CAPTURE_MUTATOR
+                else CaptureMutator()
+            )
             capture_mutator.apply(mutator_state, move)
 
             move_desc = self._describe_move(move)
@@ -827,7 +891,11 @@ class DefaultRulesEngine(RulesEngine):
             # GameEngine._apply_line_formation / GameEngine.apply_move for
             # line-processing decisions.
             mutator_state = state.model_copy(deep=True)
-            line_mutator = LineMutator()
+            line_mutator = (
+                self.mutators[3]
+                if LineMutator is _DEFAULT_LINE_MUTATOR
+                else LineMutator()
+            )
             line_mutator.apply(mutator_state, move)
 
             # In some scenarios, a line-processing move can be the last
@@ -941,7 +1009,11 @@ class DefaultRulesEngine(RulesEngine):
             # GameEngine._apply_forced_elimination as wired inside
             # GameEngine.apply_move for these move types.
             mutator_state = state.model_copy(deep=True)
-            territory_mutator = TerritoryMutator()
+            territory_mutator = (
+                self.mutators[4]
+                if TerritoryMutator is _DEFAULT_TERRITORY_MUTATOR
+                else TerritoryMutator()
+            )
             territory_mutator.apply(mutator_state, move)
 
             # GameEngine.apply_move may trigger additional host-level forced
