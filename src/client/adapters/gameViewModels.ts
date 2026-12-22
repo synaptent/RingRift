@@ -39,6 +39,7 @@ import {
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
 } from '../../shared/engine/core';
+import { hasAnyRecoveryMove } from '../../shared/engine/aggregates/RecoveryAggregate';
 import {
   formatPosition as sharedFormatPosition,
   type MoveNotationOptions,
@@ -975,6 +976,22 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       label: 'Now Move It',
       description: 'Move the stack you just placed (it must travel at least its height)',
       actionHint: 'Click a highlighted space to move, or click the stack again to add a ring',
+    };
+  }
+
+  // A player who controls no stacks can still slide a marker (RR-CANON-R110).
+  // The ordinary movement prompt asks for a stack they do not have.
+  if (
+    gameState.gameStatus === 'active' &&
+    gameState.currentPhase === 'movement' &&
+    hasAnyRecoveryMove(gameState, gameState.currentPlayer)
+  ) {
+    phase = {
+      ...phase,
+      label: 'Slide a Marker',
+      description: 'No stacks left to move — slide a marker one space instead',
+      actionHint: 'Click one of your markers, then a highlighted space',
+      spectatorHint: 'Player is choosing a marker to slide',
     };
   }
 

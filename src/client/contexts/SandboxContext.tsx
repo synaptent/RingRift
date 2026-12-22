@@ -188,6 +188,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     const engine = new ClientSandboxEngine({
       config: sandboxConfig,
       interactionHandler: options.interactionHandler,
+      onAutoAdvance: () => setSandboxStateVersion((v) => v + 1),
     });
 
     setSandboxEngine(engine);
