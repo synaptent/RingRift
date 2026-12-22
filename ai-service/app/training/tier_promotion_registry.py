@@ -38,8 +38,10 @@ See Also:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import tempfile
 from typing import Any
 
 from app.config import ladder_config
@@ -62,13 +64,51 @@ def _get_registry_path(board: str, num_players: int) -> str:
 
 def _board_str_to_enum(board: str) -> BoardType:
     """Convert board string to BoardType enum."""
+    if isinstance(board, BoardType):
+        return board
     mapping = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
+        "hex8": BoardType.HEX8,
+        "hex_8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
         "hex": BoardType.HEXAGONAL,
     }
-    return mapping.get(board.lower(), BoardType.SQUARE8)
+    return mapping.get(str(board).strip().lower(), BoardType.SQUARE8)
+
+
+def _atomic_write_json(path: str, payload: dict[str, Any]) -> None:
+    """Persist JSON atomically via temp file + os.replace with allow_nan=False."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    serialized = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".tier_registry_",
+        suffix=".tmp",
+        dir=parent or ".",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(serialized)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
+def _load_registry_json(path: str) -> dict[str, Any]:
+    """Load and validate a JSON object from *path*."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Invalid tier registry JSON in {path}: expected JSON object/dict, got {type(data).__name__}"
+        )
+    return data
 
 
 def _default_square8_two_player_registry() -> dict[str, Any]:
@@ -93,8 +133,7 @@ def load_square8_two_player_registry(
     if not os.path.exists(registry_path):
         return _default_square8_two_player_registry()
 
-    with open(registry_path, encoding="utf-8") as f:
-        return json.load(f)
+    return _load_registry_json(registry_path)
 
 
 def save_square8_two_player_registry(
@@ -103,16 +142,11 @@ def save_square8_two_player_registry(
 ) -> None:
     """Persist the Square-8 2-player candidate registry to disk.
 
-    The JSON is written with indentation and sorted keys for stable,
+    The JSON is written atomically with indentation and sorted keys for stable,
     human-auditable diffs.
     """
     registry_path = path or DEFAULT_SQUARE8_2P_REGISTRY_PATH
-    registry_dir = os.path.dirname(registry_path)
-    if registry_dir:
-        os.makedirs(registry_dir, exist_ok=True)
-
-    with open(registry_path, "w", encoding="utf-8") as f:
-        json.dump(registry, f, indent=2, sort_keys=True)
+    _atomic_write_json(registry_path, registry)
 
 
 def _status_from_decision(decision: str) -> str:
@@ -315,8 +349,7 @@ def load_config_registry(
     if not os.path.exists(registry_path):
         return _default_config_registry(board, num_players)
 
-    with open(registry_path, encoding="utf-8") as f:
-        return json.load(f)
+    return _load_registry_json(registry_path)
 
 
 def save_config_registry(
@@ -327,7 +360,7 @@ def save_config_registry(
 ) -> None:
     """Persist the candidate registry for a specific board/player configuration.
 
-    The JSON is written with indentation and sorted keys for stable,
+    The JSON is written atomically with indentation and sorted keys for stable,
     human-auditable diffs.
 
     Args:
@@ -337,12 +370,7 @@ def save_config_registry(
         path: Optional override path for the registry file.
     """
     registry_path = path or _get_registry_path(board, num_players)
-    registry_dir = os.path.dirname(registry_path)
-    if registry_dir:
-        os.makedirs(registry_dir, exist_ok=True)
-
-    with open(registry_path, "w", encoding="utf-8") as f:
-        json.dump(registry, f, indent=2, sort_keys=True)
+    _atomic_write_json(registry_path, registry)
 
 
 def get_current_ladder_model_for_config_tier(
@@ -545,7 +573,7 @@ def get_all_promoted_candidates() -> list[dict[str, Any]]:
     promoted = []
 
     for config_key, registry in registries.items():
-        for tier_name, tier_data in registry.get("tiers", {}).items():
+        for _tier_name, tier_data in registry.get("tiers", {}).items():
             for candidate in tier_data.get("candidates", []):
                 if candidate.get("status") == "gated_promote":
                     # Add config context

@@ -21,6 +21,9 @@ def _z_for_confidence(confidence: float) -> float:
     except (TypeError, ValueError):
         c = 0.95
 
+    if math.isnan(c):
+        c = 0.95
+
     if c <= 0.0:
         return 0.0
 
@@ -51,6 +54,9 @@ def wilson_score_interval(
     if total <= 0:
         return (0.0, 0.0)
 
+    if isinstance(wins, bool) or not math.isfinite(float(wins)) or wins < 0 or wins > total:
+        raise ValueError(f"wins must be in [0, {total}], got {wins}")
+
     z = _z_for_confidence(confidence)
 
     p_hat = wins / float(total)
@@ -58,9 +64,8 @@ def wilson_score_interval(
 
     denominator = 1.0 + (z ** 2) / n
     center = (p_hat + (z ** 2) / (2.0 * n)) / denominator
-    spread = (z / denominator) * math.sqrt(
-        (p_hat * (1.0 - p_hat) / n) + (z ** 2) / (4.0 * n ** 2)
-    )
+    variance_term = max(0.0, (p_hat * (1.0 - p_hat) / n) + (z ** 2) / (4.0 * n ** 2))
+    spread = (z / denominator) * math.sqrt(variance_term)
 
     lower = max(0.0, center - spread)
     upper = min(1.0, center + spread)
