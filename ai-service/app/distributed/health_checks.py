@@ -39,6 +39,8 @@ Resource Monitoring (for P2P stability):
 from __future__ import annotations
 
 import logging
+import math
+import socket
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -124,8 +126,7 @@ except ImportError:
 
 # Event router for health/recovery events (Phase 10 consolidation)
 try:
-    from app.coordination.event_router import get_router
-    from app.coordination.event_router import DataEventType
+    from app.coordination.event_router import DataEventType, get_router
     HAS_EVENT_BUS = True
 except ImportError:
     HAS_EVENT_BUS = False
@@ -220,7 +221,7 @@ def check_file_descriptors() -> dict[str, Any]:
             "message": message,
         }
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to check file descriptors: {e}")
         return {
             "count": -1,
@@ -251,16 +252,19 @@ def check_socket_connections() -> dict[str, Any]:
         proc = psutil.Process()
         connections = proc.connections(kind="all")
 
-        # Count by type
+        # Count by type (check AF_UNIX first since Unix sockets also use SOCK_STREAM/SOCK_DGRAM)
+        af_unix = getattr(socket, "AF_UNIX", None)
         by_type: dict[str, int] = {"tcp": 0, "udp": 0, "unix": 0, "other": 0}
         for conn in connections:
-            conn_type = conn.type.name.lower() if hasattr(conn.type, 'name') else str(conn.type)
-            if "tcp" in conn_type or conn.type == 1:  # SOCK_STREAM
+            family = getattr(conn, "family", None)
+            family_name = family.name.lower() if hasattr(family, "name") else ""
+            conn_type = conn.type.name.lower() if hasattr(conn.type, "name") else str(conn.type)
+            if (af_unix is not None and family == af_unix) or "unix" in family_name or "unix" in conn_type:
+                by_type["unix"] += 1
+            elif "tcp" in conn_type or conn.type == 1:  # SOCK_STREAM
                 by_type["tcp"] += 1
             elif "udp" in conn_type or conn.type == 2:  # SOCK_DGRAM
                 by_type["udp"] += 1
-            elif "unix" in conn_type:
-                by_type["unix"] += 1
             else:
                 by_type["other"] += 1
 
@@ -315,7 +319,7 @@ def check_socket_connections() -> dict[str, Any]:
             "message": message,
         }
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to check socket connections: {e}")
         return {
             "total": -1,
@@ -400,12 +404,12 @@ class HealthChecker:
             )
 
         # Check game count
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(str(self.merged_db_path), timeout=5)
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM games")
             game_count = cursor.fetchone()[0]
-            conn.close()
 
             return ComponentHealth(
                 name=name,
@@ -415,13 +419,16 @@ class HealthChecker:
                 last_activity=mtime,
                 details={"game_count": game_count, "age_seconds": age},
             )
-        except Exception as e:
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             return ComponentHealth(
                 name=name,
                 healthy=False,
                 status="error",
                 message=f"Failed to read merged database: {e}",
             )
+        finally:
+            if conn is not None:
+                conn.close()
 
     def check_training(self) -> ComponentHealth:
         """Check training component health."""
@@ -437,9 +444,16 @@ class HealthChecker:
                 message="No training runs yet",
             )
 
-        # Find most recent run
-        runs = list(runs_dir.iterdir())
-        if not runs:
+        # Find most recent run directory (ignore loose files like .DS_Store)
+        runs_with_mtime: list[tuple[float, Path]] = []
+        for entry in runs_dir.iterdir():
+            try:
+                if entry.is_dir():
+                    runs_with_mtime.append((entry.stat().st_mtime, entry))
+            except OSError:
+                continue
+
+        if not runs_with_mtime:
             return ComponentHealth(
                 name=name,
                 healthy=True,
@@ -447,8 +461,7 @@ class HealthChecker:
                 message="No training runs yet",
             )
 
-        latest_run = max(runs, key=lambda p: p.stat().st_mtime)
-        mtime = latest_run.stat().st_mtime
+        mtime, latest_run = max(runs_with_mtime, key=lambda item: item[0])
         age = time.time() - mtime
 
         # Check for training report
@@ -458,9 +471,13 @@ class HealthChecker:
             try:
                 with open(report_path) as f:
                     report = json.load(f)
-                success = report.get("success", False)
-                status = "ok" if success else "warning"
-                message = f"Last run: {latest_run.name} ({'success' if success else 'failed'})"
+                if not isinstance(report, dict):
+                    status = "warning"
+                    message = f"Last run: {latest_run.name} (report unreadable)"
+                else:
+                    success = bool(report.get("success", False))
+                    status = "ok" if success else "warning"
+                    message = f"Last run: {latest_run.name} ({'success' if success else 'failed'})"
             except (json.JSONDecodeError, OSError, ValueError):
                 status = "warning"
                 message = f"Last run: {latest_run.name} (report unreadable)"
@@ -470,7 +487,7 @@ class HealthChecker:
 
         return ComponentHealth(
             name=name,
-            healthy=status != "error",
+            healthy=status == "ok",
             status=status,
             message=message,
             last_activity=mtime,
@@ -489,6 +506,7 @@ class HealthChecker:
                 message="Elo database not found",
             )
 
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(str(self.elo_db_path), timeout=5)
             cursor = conn.cursor()
@@ -499,8 +517,7 @@ class HealthChecker:
             """)
             row = cursor.fetchone()
 
-            if row[0] is None:
-                conn.close()
+            if row is None or row[0] is None:
                 return ComponentHealth(
                     name=name,
                     healthy=True,
@@ -508,23 +525,38 @@ class HealthChecker:
                     message="No evaluations yet",
                 )
 
-            # Parse timestamp
+            # Parse timestamp (naive SQLite CURRENT_TIMESTAMP strings are UTC)
             last_match = row[0]
+            last_match_ts: float | None = None
             if isinstance(last_match, str):
                 try:
                     dt = datetime.fromisoformat(last_match.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
                     last_match_ts = dt.timestamp()
                 except ValueError:
-                    last_match_ts = 0
-            else:
-                last_match_ts = last_match
-
-            age = time.time() - last_match_ts
+                    last_match_ts = None
+            elif (
+                isinstance(last_match, (int, float))
+                and not isinstance(last_match, bool)
+                and math.isfinite(float(last_match))
+            ):
+                last_match_ts = float(last_match)
 
             # Count total matches
             cursor.execute("SELECT COUNT(*) FROM match_history")
             match_count = cursor.fetchone()[0]
-            conn.close()
+
+            if last_match_ts is None or not math.isfinite(last_match_ts):
+                return ComponentHealth(
+                    name=name,
+                    healthy=False,
+                    status="warning",
+                    message=f"Evaluation timestamp invalid ({last_match!r})",
+                    details={"match_count": match_count},
+                )
+
+            age = time.time() - last_match_ts
 
             if age > self.EVALUATION_STALE_THRESHOLD:
                 return ComponentHealth(
@@ -545,13 +577,16 @@ class HealthChecker:
                 details={"match_count": match_count, "age_seconds": age},
             )
 
-        except Exception as e:
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             return ComponentHealth(
                 name=name,
                 healthy=False,
                 status="error",
                 message=f"Failed to read Elo database: {e}",
             )
+        finally:
+            if conn is not None:
+                conn.close()
 
     def check_coordinator(self) -> ComponentHealth:
         """Check cluster coordinator health."""
@@ -565,6 +600,7 @@ class HealthChecker:
                 message="No coordination database (standalone mode)",
             )
 
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(str(self.coordinator_db_path), timeout=5)
             cursor = conn.cursor()
@@ -579,7 +615,6 @@ class HealthChecker:
                 WHERE last_heartbeat < datetime('now', '-1 hour')
             """)
             stale_count = cursor.fetchone()[0]
-            conn.close()
 
             if stale_count > 0:
                 return ComponentHealth(
@@ -598,13 +633,16 @@ class HealthChecker:
                 details={"task_count": task_count},
             )
 
-        except Exception as e:
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             return ComponentHealth(
                 name=name,
                 healthy=False,
                 status="error",
                 message=f"Failed to read coordinator database: {e}",
             )
+        finally:
+            if conn is not None:
+                conn.close()
 
     def check_coordinators(self) -> ComponentHealth:
         """Check coordinator manager health via metrics collection.
@@ -625,7 +663,9 @@ class HealthChecker:
         try:
             # Collect metrics from all coordinators (sync version for health checks)
             metrics = collect_all_coordinator_metrics_sync()
-            coordinators = metrics.get("coordinators", {})
+            coordinators = metrics.get("coordinators", {}) if isinstance(metrics, dict) else {}
+            if not isinstance(coordinators, dict):
+                coordinators = {}
 
             if not coordinators:
                 return ComponentHealth(
@@ -637,18 +677,22 @@ class HealthChecker:
 
             # Check status of each coordinator
             error_coordinators = []
+            degraded_coordinators = []
             running_coordinators = []
 
             for coord_name, stats in coordinators.items():
-                status = stats.get("status", "unknown")
+                status = stats.get("status", "unknown") if isinstance(stats, dict) else "unknown"
                 if status == "error":
                     error_coordinators.append(coord_name)
+                elif status in ("warning", "degraded", "unhealthy"):
+                    degraded_coordinators.append(coord_name)
                 elif status in ("running", "ready"):
                     running_coordinators.append(coord_name)
 
             details = {
                 "coordinators": list(coordinators.keys()),
                 "running": running_coordinators,
+                "degraded": degraded_coordinators,
                 "errors": error_coordinators,
             }
 
@@ -658,6 +702,15 @@ class HealthChecker:
                     healthy=False,
                     status="error",
                     message=f"Coordinators in error: {', '.join(error_coordinators)}",
+                    details=details,
+                )
+
+            if degraded_coordinators:
+                return ComponentHealth(
+                    name=name,
+                    healthy=False,
+                    status="warning",
+                    message=f"Coordinators degraded: {', '.join(degraded_coordinators)}",
                     details=details,
                 )
 
@@ -678,7 +731,7 @@ class HealthChecker:
                 details=details,
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return ComponentHealth(
                 name=name,
                 healthy=False,
@@ -701,37 +754,42 @@ class HealthChecker:
 
             issues = []
 
-            # Memory thresholds - 80% max
-            if mem.percent > MEMORY_CRITICAL_THRESHOLD:
+            # Memory thresholds - 80% max (flag non-finite readings explicitly)
+            if not isinstance(mem.percent, (int, float)) or not math.isfinite(mem.percent):
+                issues.append(f"Memory invalid reading: {mem.percent!r}")
+            elif mem.percent > MEMORY_CRITICAL_THRESHOLD:
                 issues.append(f"Memory critical: {mem.percent:.1f}%")
             elif mem.percent > MEMORY_WARNING_THRESHOLD:
                 issues.append(f"Memory high: {mem.percent:.1f}%")
 
             # Disk thresholds - 70% max (tighter because cleanup takes time)
-            if disk.percent > DISK_CRITICAL_THRESHOLD:
+            if not isinstance(disk.percent, (int, float)) or not math.isfinite(disk.percent):
+                issues.append(f"Disk invalid reading: {disk.percent!r}")
+            elif disk.percent > DISK_CRITICAL_THRESHOLD:
                 issues.append(f"Disk critical: {disk.percent:.1f}%")
             elif disk.percent > DISK_WARNING_THRESHOLD:
                 issues.append(f"Disk high: {disk.percent:.1f}%")
 
             # CPU thresholds - 80% max
-            if cpu_percent > CPU_CRITICAL_THRESHOLD:
+            if not isinstance(cpu_percent, (int, float)) or not math.isfinite(cpu_percent):
+                issues.append(f"CPU invalid reading: {cpu_percent!r}")
+            elif cpu_percent > CPU_CRITICAL_THRESHOLD:
                 issues.append(f"CPU critical: {cpu_percent:.1f}%")
             elif cpu_percent > CPU_WARNING_THRESHOLD:
                 issues.append(f"CPU high: {cpu_percent:.1f}%")
 
             # File descriptor check - prevents "too many open files" crash
             fd_check = check_file_descriptors()
-            if fd_check["status"] == "critical":
-                issues.append(fd_check["message"])
-            elif fd_check["status"] == "warning":
+            if fd_check["status"] in ("critical", "warning", "unknown"):
                 issues.append(fd_check["message"])
 
             # Socket connection check - detects connection leaks
             socket_check = check_socket_connections()
-            if socket_check["status"] == "critical":
-                issues.extend([i for i in socket_check["issues"] if "critical" in i.lower()])
-            elif socket_check["status"] == "warning":
-                issues.extend(socket_check["issues"])
+            if socket_check["status"] in ("critical", "warning", "unknown"):
+                if socket_check.get("issues"):
+                    issues.extend(socket_check["issues"])
+                elif socket_check.get("message"):
+                    issues.append(socket_check["message"])
 
             details = {
                 "memory_percent": mem.percent,
@@ -762,7 +820,7 @@ class HealthChecker:
                 details=details,
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return ComponentHealth(
                 name=name,
                 healthy=False,
@@ -788,11 +846,13 @@ class HealthChecker:
             issues = []
 
             # Aggregate issues from both checks
-            if fd_check["status"] in ("warning", "critical"):
+            if fd_check["status"] in ("warning", "critical", "unknown"):
                 issues.append(fd_check["message"])
 
             if socket_check["issues"]:
                 issues.extend(socket_check["issues"])
+            elif socket_check["status"] == "unknown" and socket_check.get("message"):
+                issues.append(socket_check["message"])
 
             # Determine overall status
             if fd_check["status"] == "critical" or socket_check["status"] == "critical":
@@ -800,6 +860,9 @@ class HealthChecker:
                 healthy = False
             elif fd_check["status"] == "warning" or socket_check["status"] == "warning":
                 status = "warning"
+                healthy = False
+            elif fd_check["status"] == "unknown" or socket_check["status"] == "unknown":
+                status = "unknown"
                 healthy = False
             else:
                 status = "ok"
@@ -829,7 +892,7 @@ class HealthChecker:
                 details=details,
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return ComponentHealth(
                 name=name,
                 healthy=False,
@@ -864,8 +927,8 @@ def format_health_report(summary: HealthSummary) -> str:
         lines.append(f"\n[{status_icon}] {component.name.upper()}")
         lines.append(f"    Status: {component.status}")
         lines.append(f"    Message: {component.message}")
-        if component.last_activity:
-            age = time.time() - component.last_activity
+        if component.last_activity is not None and math.isfinite(component.last_activity):
+            age = max(0.0, time.time() - component.last_activity)
             lines.append(f"    Last activity: {age/60:.0f} minutes ago")
 
     if summary.issues:
@@ -916,6 +979,13 @@ class HealthRecoveryIntegration:
             auto_recover: Whether to automatically trigger recovery
             check_interval: Seconds between health checks
         """
+        if (
+            isinstance(check_interval, bool)
+            or not isinstance(check_interval, (int, float))
+            or not math.isfinite(check_interval)
+            or check_interval <= 0
+        ):
+            raise ValueError(f"check_interval must be finite and > 0, got {check_interval!r}")
         self.recovery_manager = recovery_manager
         self.notifier = notifier
         self.auto_recover = auto_recover
@@ -935,15 +1005,23 @@ class HealthRecoveryIntegration:
         """
         summary = self.checker.check_all()
 
-        if summary.healthy:
-            # Reset failure counters on healthy check
+        unhealthy_components = [
+            c for c in summary.components if c.status in ("error", "warning")
+        ]
+
+        if summary.healthy and not unhealthy_components:
+            # Reset failure counters when all components are healthy without warnings
             self._consecutive_failures.clear()
             return summary
 
-        # Process each unhealthy component
+        # Reset counters for components that have recovered
         for component in summary.components:
-            if component.status in ("error", "warning"):
-                await self._handle_unhealthy_component(component)
+            if component.status == "ok":
+                self._consecutive_failures.pop(component.name, None)
+
+        # Process each unhealthy/warning component
+        for component in unhealthy_components:
+            await self._handle_unhealthy_component(component)
 
         return summary
 
@@ -967,8 +1045,8 @@ class HealthRecoveryIntegration:
             logger.debug(f"[Health→Recovery] {component_name} in recovery cooldown")
             return
 
-        # Trigger recovery based on component and failure count
-        if self.auto_recover and self.recovery_manager:
+        # Trigger recovery/escalation based on component and failure count
+        if self.auto_recover and (self.recovery_manager is not None or self.notifier is not None):
             await self._trigger_recovery(component, failures)
 
     async def _trigger_recovery(
@@ -978,9 +1056,22 @@ class HealthRecoveryIntegration:
     ) -> None:
         """Trigger appropriate recovery action."""
         component_name = component.name
-        self._last_recovery_attempt[component_name] = time.time()
         recovery_action = None
         recovery_success = False
+
+        # Determine whether any concrete recovery/notification action applies
+        # before burning cooldown or emitting RECOVERY_INITIATED.
+        details = component.details or {}
+        should_act = (
+            (component_name == "coordinator" and failure_count >= 2 and details.get("stale_count", 0) > 0)
+            or (component_name == "data_sync" and failure_count >= 3)
+            or component_name == "resources"
+            or failure_count >= 5
+        )
+        if not should_act:
+            return
+
+        self._last_recovery_attempt[component_name] = time.time()
 
         try:
             # Emit RECOVERY_INITIATED event
@@ -991,12 +1082,11 @@ class HealthRecoveryIntegration:
 
             if component_name == "coordinator" and failure_count >= 2:
                 # Stale tasks - try to recover stuck jobs
-                details = component.details or {}
                 stale_count = details.get("stale_count", 0)
                 if stale_count > 0:
                     logger.info(f"[Health→Recovery] Attempting to recover {stale_count} stale jobs")
                     recovery_action = "cleanup_stale_jobs"
-                    if hasattr(self.recovery_manager, 'cleanup_stale_jobs'):
+                    if self.recovery_manager and hasattr(self.recovery_manager, "cleanup_stale_jobs"):
                         await self.recovery_manager.cleanup_stale_jobs()
                         recovery_success = True
 
@@ -1004,7 +1094,7 @@ class HealthRecoveryIntegration:
                 # Data sync stale - restart sync daemon
                 logger.info("[Health→Recovery] Data sync stale, triggering sync restart")
                 recovery_action = "restart_data_sync"
-                if hasattr(self.recovery_manager, 'restart_data_sync'):
+                if self.recovery_manager and hasattr(self.recovery_manager, "restart_data_sync"):
                     await self.recovery_manager.restart_data_sync()
                     recovery_success = True
 
@@ -1034,6 +1124,7 @@ class HealthRecoveryIntegration:
                 recovery_action = "escalate_to_human"
                 if self.notifier:
                     await self._notify_escalation(component, failure_count)
+                    recovery_success = True
 
             # Emit RECOVERY_COMPLETED or RECOVERY_FAILED
             if recovery_action and HAS_EVENT_BUS:
@@ -1047,7 +1138,7 @@ class HealthRecoveryIntegration:
                     action=recovery_action, success=recovery_success
                 )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[Health→Recovery] Recovery failed for {component_name}: {e}")
             # Emit RECOVERY_FAILED event
             if HAS_EVENT_BUS:
@@ -1103,11 +1194,11 @@ class HealthRecoveryIntegration:
                 message=f"Component has failed {failure_count} consecutive times. "
                         f"Manual intervention may be required.",
                 details={
+                    **(component.details or {}),
                     "component": component.name,
                     "status": component.status,
                     "message": component.message,
                     "failure_count": failure_count,
-                    **component.details
                 }
             )
 
@@ -1121,18 +1212,21 @@ class HealthRecoveryIntegration:
             f"(interval={self.check_interval}s, auto_recover={self.auto_recover})"
         )
 
-        while self._running:
-            try:
-                summary = await self.check_and_recover()
-                if not summary.healthy:
-                    logger.info(
-                        f"[Health→Recovery] Check complete: "
-                        f"{len(summary.issues)} issues, {len(summary.warnings)} warnings"
-                    )
-            except Exception as e:
-                logger.error(f"[Health→Recovery] Health check error: {e}")
+        try:
+            while self._running:
+                try:
+                    summary = await self.check_and_recover()
+                    if not summary.healthy:
+                        logger.info(
+                            f"[Health→Recovery] Check complete: "
+                            f"{len(summary.issues)} issues, {len(summary.warnings)} warnings"
+                        )
+                except Exception as e:  # noqa: BLE001
+                    logger.error(f"[Health→Recovery] Health check error: {e}")
 
-            await asyncio.sleep(self.check_interval)
+                await asyncio.sleep(self.check_interval)
+        finally:
+            self._running = False
 
     def stop_monitoring(self) -> None:
         """Stop background health monitoring."""
