@@ -152,6 +152,10 @@ class HarnessConfig:
                 HarnessType.MINIMAX, HarnessType.MAXN, HarnessType.BRS
             ) else None,
         }
+        if self.harness_type in (HarnessType.GUMBEL_MCTS, HarnessType.MAXN, HarnessType.BRS):
+            # 2: MaxN and BRS receive the candidate model, and Gumbel honours
+            # simulations. Older results must not share a rating with these.
+            key_params["harness_version"] = 2
         # Remove None values
         key_params = {k: v for k, v in key_params.items() if v is not None}
         param_str = str(sorted(key_params.items()))
@@ -290,6 +294,11 @@ class AIHarness(ABC):
         """
         start_time = time.perf_counter()
 
+        # Reset per-move distributions so a move without distributions cannot
+        # inherit stale data from the previous evaluation.
+        self._last_visit_distribution = None
+        self._last_policy_distribution = None
+
         # Ensure underlying AI is created for this player
         if self._underlying_ai is None:
             self._underlying_ai = self._create_underlying_ai(player_number)
@@ -299,11 +308,20 @@ class AIHarness(ABC):
 
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
 
-        # Assemble full metadata
+        # Assemble full metadata (copy distributions to prevent external mutation
+        # of cached harness state)
         metadata = EvaluationMetadata(
             value_estimate=impl_metadata.get("value_estimate", 0.0),
-            visit_distribution=self._last_visit_distribution,
-            policy_distribution=self._last_policy_distribution,
+            visit_distribution=(
+                dict(self._last_visit_distribution)
+                if self._last_visit_distribution is not None
+                else None
+            ),
+            policy_distribution=(
+                dict(self._last_policy_distribution)
+                if self._last_policy_distribution is not None
+                else None
+            ),
             search_depth=impl_metadata.get("search_depth"),
             nodes_visited=impl_metadata.get("nodes_visited", 0),
             time_ms=elapsed_ms,
@@ -312,7 +330,7 @@ class AIHarness(ABC):
             model_id=self.config.model_id,
             config_hash=self.config.get_config_hash(),
             simulations=impl_metadata.get("simulations"),
-            extra=impl_metadata.get("extra", {}),
+            extra=dict(impl_metadata.get("extra", {})),
         )
 
         return move, metadata

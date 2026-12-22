@@ -943,7 +943,7 @@ class HexNeuralNet_v5_Heavy(nn.Module):
     def __init__(
         self,
         board_size: int = 9,
-        hex_radius: int = 4,
+        hex_radius: int | None = None,
         in_channels: int = 14,
         global_features: int = 20,
         num_filters: int = 160,
@@ -960,6 +960,8 @@ class HexNeuralNet_v5_Heavy(nn.Module):
         use_geometry_encoding: bool = False,
     ):
         super().__init__()
+        if hex_radius is None:
+            hex_radius = (board_size - 1) // 2
         self.board_size = board_size
         self.hex_radius = hex_radius
         self.num_filters = num_filters
@@ -1044,19 +1046,22 @@ class HexNeuralNet_v5_Heavy(nn.Module):
         self.policy_fc2 = nn.Linear(512, self.policy_size)
 
     def _build_edge_index(self) -> torch.Tensor:
-        """Build edge index for hex board (6-connected)."""
+        """Build edge index for valid hex board cells (6-connected)."""
         edges = []
         size = self.board_size
+        valid = self.hex_mask
 
         # 6 hex directions
         hex_dirs = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]
 
         for y in range(size):
             for x in range(size):
+                if not valid[y, x]:
+                    continue
                 node_idx = y * size + x
                 for dx, dy in hex_dirs:
                     nx, ny = x + dx, y + dy
-                    if 0 <= nx < size and 0 <= ny < size:
+                    if 0 <= nx < size and 0 <= ny < size and valid[ny, nx]:
                         neighbor_idx = ny * size + nx
                         edges.append([node_idx, neighbor_idx])
 
@@ -1149,9 +1154,16 @@ def create_v5_heavy_model(
         "square19": {"board_size": 19, "policy_size": POLICY_SIZE_19x19},
         "hex8": {"board_size": 9, "hex_radius": 4, "is_hex": True},
         "hexagonal": {"board_size": 25, "hex_radius": 12, "is_hex": True},
+        "hex": {"board_size": 25, "hex_radius": 12, "is_hex": True},
     }
 
-    config = configs.get(board_type, configs["square8"])
+    raw_bt = board_type.value if hasattr(board_type, "value") else str(board_type)
+    bt_key = raw_bt.strip().lower()
+    if bt_key not in configs:
+        raise ValueError(
+            f"Unknown board_type {board_type!r}; expected one of 'square8', 'square19', 'hex8', 'hexagonal'"
+        )
+    config = dict(configs[bt_key])
     is_hex = config.pop("is_hex", False)
     config.update(kwargs)
     config["num_players"] = num_players

@@ -25,6 +25,35 @@ from .constants import (
 )
 
 
+def _build_hex_policy_indices(
+    board_size: int,
+    num_ring_counts: int,
+    movement_channels: int,
+    placement_span: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Vectorized construction of placement and movement policy scatter indices.
+
+    Bit-exact with the legacy nested-loop layout:
+      placement_idx[r, y, x] = (y * W + x) * num_ring_counts + r
+      movement_idx[c, y, x]  = placement_span + (y * W + x) * movement_channels + c
+    """
+    H = W = board_size
+    placement_idx = (
+        torch.arange(H * W * num_ring_counts, dtype=torch.long)
+        .view(H, W, num_ring_counts)
+        .permute(2, 0, 1)
+        .contiguous()
+    )
+    movement_idx = (
+        placement_span
+        + torch.arange(H * W * movement_channels, dtype=torch.long)
+        .view(H, W, movement_channels)
+        .permute(2, 0, 1)
+        .contiguous()
+    )
+    return placement_idx, movement_idx
+
+
 class HexNeuralNet_v2(nn.Module):
     """
     High-capacity CNN for hexagonal boards (96GB memory target).
@@ -89,14 +118,17 @@ class HexNeuralNet_v2(nn.Module):
         value_intermediate: int = 128,
         num_players: int = 4,
         se_reduction: int = 16,
-        hex_radius: int = 12,
+        hex_radius: int | None = None,
     ) -> None:
         super().__init__()
+        if hex_radius is None:
+            hex_radius = (board_size - 1) // 2
         self.in_channels = in_channels
         self.global_features = global_features
         self.num_res_blocks = num_res_blocks
         self.num_filters = num_filters
         self.board_size = board_size
+        self.hex_radius = hex_radius
         self.policy_size = policy_size
         self.num_players = num_players
 
@@ -250,14 +282,17 @@ class HexNeuralNet_v2_Lite(nn.Module):
         value_intermediate: int = 64,
         num_players: int = 4,
         se_reduction: int = 16,
-        hex_radius: int = 12,
+        hex_radius: int | None = None,
     ) -> None:
         super().__init__()
+        if hex_radius is None:
+            hex_radius = (board_size - 1) // 2
         self.in_channels = in_channels
         self.global_features = global_features
         self.num_res_blocks = num_res_blocks
         self.num_filters = num_filters
         self.board_size = board_size
+        self.hex_radius = hex_radius
         self.policy_size = policy_size
         self.num_players = num_players
 
@@ -404,17 +439,20 @@ class HexNeuralNet_v3(nn.Module):
         value_intermediate: int = 128,
         num_players: int = 4,
         se_reduction: int = 16,
-        hex_radius: int = 12,
+        hex_radius: int | None = None,
         num_ring_counts: int = 3,  # Ring count options (1, 2, 3)
         num_directions: int = NUM_HEX_DIRS,  # 6 hex directions
         max_distance: int | None = None,  # Computed from board_size if None
     ) -> None:
         super().__init__()
+        if hex_radius is None:
+            hex_radius = (board_size - 1) // 2
         self.in_channels = in_channels
         self.global_features = global_features
         self.num_res_blocks = num_res_blocks
         self.num_filters = num_filters
         self.board_size = board_size
+        self.hex_radius = hex_radius
         self.num_players = num_players
 
         # Spatial policy dimensions
@@ -480,32 +518,13 @@ class HexNeuralNet_v3(nn.Module):
         Placement indexing: idx = y * W * 3 + x * 3 + ring_count
         Movement indexing: idx = placement_span + y * W * dirs * dists + x * dirs * dists + dir * dists + (dist - 1)
         """
-        H, W = board_size, board_size
-
-        # Placement indices: [3, H, W] → flat index in [0, placement_span)
-        placement_idx = torch.zeros(self.num_ring_counts, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for r in range(self.num_ring_counts):
-                    placement_idx[r, y, x] = y * W * self.num_ring_counts + x * self.num_ring_counts + r
+        placement_idx, movement_idx = _build_hex_policy_indices(
+            board_size,
+            self.num_ring_counts,
+            self.movement_channels,
+            self.placement_span,
+        )
         self.register_buffer("placement_idx", placement_idx)
-
-        # Movement indices: [144, H, W] → flat index in [placement_span, special_base)
-        movement_idx = torch.zeros(self.movement_channels, H, W, dtype=torch.long)
-        movement_base = self.placement_span
-        for y in range(H):
-            for x in range(W):
-                for d in range(self.num_directions):
-                    for dist_minus_1 in range(self.max_distance):
-                        channel = d * self.max_distance + dist_minus_1
-                        flat_idx = (
-                            movement_base
-                            + y * W * self.num_directions * self.max_distance
-                            + x * self.num_directions * self.max_distance
-                            + d * self.max_distance
-                            + dist_minus_1
-                        )
-                        movement_idx[channel, y, x] = flat_idx
         self.register_buffer("movement_idx", movement_idx)
 
     def _masked_global_avg_pool(
@@ -708,17 +727,20 @@ class HexNeuralNet_v3_Lite(nn.Module):
         value_intermediate: int = 64,
         num_players: int = 4,
         se_reduction: int = 8,
-        hex_radius: int = 12,
+        hex_radius: int | None = None,
         num_ring_counts: int = 3,
         num_directions: int = NUM_HEX_DIRS,
         max_distance: int | None = None,  # Computed from board_size if None
     ) -> None:
         super().__init__()
+        if hex_radius is None:
+            hex_radius = (board_size - 1) // 2
         self.in_channels = in_channels
         self.global_features = global_features
         self.num_res_blocks = num_res_blocks
         self.num_filters = num_filters
         self.board_size = board_size
+        self.hex_radius = hex_radius
         self.num_players = num_players
 
         # Spatial policy dimensions
@@ -769,30 +791,13 @@ class HexNeuralNet_v3_Lite(nn.Module):
 
     def _register_policy_indices(self, board_size: int) -> None:
         """Pre-compute index tensors for scattering spatial logits."""
-        H, W = board_size, board_size
-
-        placement_idx = torch.zeros(self.num_ring_counts, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for r in range(self.num_ring_counts):
-                    placement_idx[r, y, x] = y * W * self.num_ring_counts + x * self.num_ring_counts + r
+        placement_idx, movement_idx = _build_hex_policy_indices(
+            board_size,
+            self.num_ring_counts,
+            self.movement_channels,
+            self.placement_span,
+        )
         self.register_buffer("placement_idx", placement_idx)
-
-        movement_idx = torch.zeros(self.movement_channels, H, W, dtype=torch.long)
-        movement_base = self.placement_span
-        for y in range(H):
-            for x in range(W):
-                for d in range(self.num_directions):
-                    for dist_minus_1 in range(self.max_distance):
-                        channel = d * self.max_distance + dist_minus_1
-                        flat_idx = (
-                            movement_base
-                            + y * W * self.num_directions * self.max_distance
-                            + x * self.num_directions * self.max_distance
-                            + d * self.max_distance
-                            + dist_minus_1
-                        )
-                        movement_idx[channel, y, x] = flat_idx
         self.register_buffer("movement_idx", movement_idx)
 
     def _masked_global_avg_pool(
@@ -961,14 +966,17 @@ class HexNeuralNet_v3_Flat(nn.Module):
         value_intermediate: int = 128,
         num_players: int = 4,
         se_reduction: int = 16,
-        hex_radius: int = 12,
+        hex_radius: int | None = None,
     ) -> None:
         super().__init__()
+        if hex_radius is None:
+            hex_radius = (board_size - 1) // 2
         self.in_channels = in_channels
         self.global_features = global_features
         self.num_res_blocks = num_res_blocks
         self.num_filters = num_filters
         self.board_size = board_size
+        self.hex_radius = hex_radius
         self.policy_size = policy_size
         self.num_players = num_players
 
@@ -1237,30 +1245,13 @@ class HexNeuralNet_v4(nn.Module):
 
         # Compute placement span based on actual board size
         placement_span = H * W * self.num_ring_counts
-
-        # Placement indices: [3, H, W] → flat index in [0, placement_span-1]
-        placement_idx = torch.zeros(self.num_ring_counts, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for r in range(self.num_ring_counts):
-                    placement_idx[r, y, x] = y * W * self.num_ring_counts + x * self.num_ring_counts + r
+        placement_idx, movement_idx = _build_hex_policy_indices(
+            board_size,
+            self.num_ring_counts,
+            self.movement_channels,
+            placement_span,
+        )
         self.register_buffer("placement_idx", placement_idx)
-
-        # Movement indices: [movement_channels, H, W] → flat index in [placement_span, ...]
-        movement_idx = torch.zeros(self.movement_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for d in range(self.num_directions):
-                    for dist_minus_1 in range(self.max_distance):
-                        channel = d * self.max_distance + dist_minus_1
-                        flat_idx = (
-                            placement_span  # Movement base = after placements
-                            + y * W * self.num_directions * self.max_distance
-                            + x * self.num_directions * self.max_distance
-                            + d * self.max_distance
-                            + dist_minus_1
-                        )
-                        movement_idx[channel, y, x] = flat_idx
         self.register_buffer("movement_idx", movement_idx)
 
         # Store special base index for use in forward pass

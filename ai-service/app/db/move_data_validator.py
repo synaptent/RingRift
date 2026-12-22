@@ -215,6 +215,16 @@ class MoveDataValidator:
             )
 
         try:
+            if not MoveDataValidator.has_games_table(conn):
+                return DatabaseValidationResult(
+                    db_path=db_path,
+                    valid_count=0,
+                    invalid_count=0,
+                    total_games=0,
+                    has_game_moves_table=False,
+                    errors=["Database is missing required games table."],
+                )
+
             # Check if game_moves table exists
             has_moves_table = MoveDataValidator.has_game_moves_table(conn)
             total_games = MoveDataValidator._count_games(conn)
@@ -243,7 +253,7 @@ class MoveDataValidator:
                     return DatabaseValidationResult(
                         db_path=db_path,
                         valid_count=0,
-                        invalid_count=0,
+                        invalid_count=total_games,
                         total_games=total_games,
                         has_game_moves_table=False,
                         has_inline_moves=False,
@@ -368,23 +378,34 @@ class MoveDataValidator:
             if "moves" not in columns:
                 return 0
 
-            # Count games with non-empty moves JSON array
-            # We estimate move count by looking for arrays with enough elements
-            # A proper count would require parsing JSON which is slow for large DBs
-            # Use LENGTH as a heuristic: min 5 moves * ~500 bytes/move = ~2500 chars
-            min_length = min_moves * 200  # Conservative estimate
+            # Prefer SQLite JSON1 json_array_length for exact element counting.
+            try:
+                cursor = conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM games
+                    WHERE moves IS NOT NULL
+                      AND json_valid(moves)
+                      AND json_type(moves) = 'array'
+                      AND json_array_length(moves) >= ?
+                    """,
+                    (min_moves,),
+                )
+                return cursor.fetchone()[0]
+            except sqlite3.OperationalError:
+                # Fallback when SQLite JSON1 extension is unavailable
+                import json
 
-            cursor = conn.execute(
-                """
-                SELECT COUNT(*)
-                FROM games
-                WHERE moves IS NOT NULL
-                  AND LENGTH(moves) > ?
-                  AND moves LIKE '[%'
-                """,
-                (min_length,),
-            )
-            return cursor.fetchone()[0]
+                cursor = conn.execute("SELECT moves FROM games WHERE moves IS NOT NULL")
+                count = 0
+                for (raw_moves,) in cursor:
+                    try:
+                        parsed = json.loads(raw_moves)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(parsed, list) and len(parsed) >= min_moves:
+                        count += 1
+                return count
 
         except sqlite3.OperationalError as e:
             logger.debug(f"Error counting inline moves: {e}")
@@ -475,6 +496,8 @@ def validate_database_for_training(
     result = MoveDataValidator.validate_database(db_path)
 
     if strict and not result.is_valid:
+        if result.errors and "not found" in result.errors[0].lower():
+            raise ValueError(result.errors[0])
         if not result.has_game_moves_table:
             raise ValueError(
                 f"Database {db_path} is metadata-only (no game_moves table). "
