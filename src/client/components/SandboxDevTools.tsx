@@ -1,4 +1,3 @@
-import React from 'react';
 import { EvaluationPanel } from './EvaluationPanel';
 import { GameState } from '../../shared/types/game';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
@@ -123,7 +122,9 @@ export function SandboxDevTools({
 
           {(() => {
             const byPlayer = getSandboxAiDiagnostics();
-            const aiPlayers = gameState.players.filter((p) => p.type === 'ai');
+            const aiPlayers = Array.isArray(gameState.players)
+              ? gameState.players.filter((p) => p.type === 'ai')
+              : [];
 
             if (aiPlayers.length === 0) {
               return <p className="text-xs text-slate-400">No AI players in this sandbox.</p>;
@@ -132,12 +133,21 @@ export function SandboxDevTools({
             return (
               <div className="space-y-2">
                 {aiPlayers.map((player) => {
+                  const rawDifficulty = Array.isArray(aiDifficulties)
+                    ? aiDifficulties[player.playerNumber - 1]
+                    : undefined;
                   const configuredDifficulty =
-                    aiDifficulties[player.playerNumber - 1] ?? DEFAULT_AI_DIFFICULTY;
+                    typeof rawDifficulty === 'number' && Number.isFinite(rawDifficulty)
+                      ? rawDifficulty
+                      : DEFAULT_AI_DIFFICULTY;
                   const meta = byPlayer[player.playerNumber];
+                  const parsedDate =
+                    meta && typeof meta.timestamp === 'number' && Number.isFinite(meta.timestamp)
+                      ? new Date(meta.timestamp)
+                      : null;
                   const timeLabel =
-                    meta && typeof meta.timestamp === 'number'
-                      ? new Date(meta.timestamp).toLocaleTimeString()
+                    parsedDate && Number.isFinite(parsedDate.getTime())
+                      ? parsedDate.toLocaleTimeString()
                       : '';
 
                   return (
@@ -280,7 +290,10 @@ export function SandboxDevTools({
                           const tier = asRecord(tierRaw) ?? {};
 
                           const difficulty =
-                            typeof tier['difficulty'] === 'number' ? tier['difficulty'] : undefined;
+                            typeof tier['difficulty'] === 'number' &&
+                            Number.isFinite(tier['difficulty'])
+                              ? tier['difficulty']
+                              : undefined;
                           const aiType =
                             typeof tier['ai_type'] === 'string' ? tier['ai_type'] : undefined;
                           const useNeuralNet =
@@ -333,7 +346,7 @@ export function SandboxDevTools({
                               key={`${String(difficulty ?? 'unknown')}_${index}`}
                               className="border-b border-slate-900/60"
                             >
-                              <td className="px-2 py-1">{difficulty}</td>
+                              <td className="px-2 py-1">{difficulty ?? '—'}</td>
                               <td className="px-2 py-1">{aiType ?? '—'}</td>
                               <td className="px-2 py-1">
                                 {useNeuralNet === true
