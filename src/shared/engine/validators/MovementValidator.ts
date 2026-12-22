@@ -22,11 +22,18 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
     return { valid: false, reason: 'Position off board', code: 'INVALID_POSITION' };
   }
 
+  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
+  const hexAltKey = (pos: { x: number; y: number; z?: number }): string =>
+    typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y}`;
+
   const fromKey = positionToString(action.from);
   const toKey = positionToString(action.to);
 
-  // 4. Stack Ownership
-  const stack = state.board.stacks.get(fromKey);
+  // 4. Stack Ownership (support 2D/3D hex key representations)
+  let stack = state.board.stacks.get(fromKey);
+  if (!stack && isHex) {
+    stack = state.board.stacks.get(hexAltKey(action.from));
+  }
   if (!stack) {
     return { valid: false, reason: 'No stack at starting position', code: 'NO_STACK' };
   }
@@ -35,14 +42,27 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 5. Collapsed Space Check
-  if (state.board.collapsedSpaces.has(toKey)) {
+  if (
+    state.board.collapsedSpaces.has(toKey) ||
+    (isHex && state.board.collapsedSpaces.has(hexAltKey(action.to)))
+  ) {
     return { valid: false, reason: 'Cannot move to collapsed space', code: 'COLLAPSED_SPACE' };
   }
 
   // 6. Direction Check
   const dx = action.to.x - action.from.x;
   const dy = action.to.y - action.from.y;
-  const dz = (action.to.z || 0) - (action.from.z || 0);
+  const fromZ = isHex
+    ? typeof action.from.z === 'number'
+      ? action.from.z
+      : -action.from.x - action.from.y
+    : 0;
+  const toZ = isHex
+    ? typeof action.to.z === 'number'
+      ? action.to.z
+      : -action.to.x - action.to.y
+    : 0;
+  const dz = isHex ? toZ - fromZ : 0;
 
   const directions = getMovementDirectionsForBoardType(state.board.type);
   let validDirection = false;
@@ -77,7 +97,9 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 7. Minimum Distance Check
-  const distance = calculateDistance(state.board.type, action.from, action.to);
+  const distance = isHex
+    ? (Math.abs(dx) + Math.abs(dy) + Math.abs(dz)) / 2
+    : calculateDistance(state.board.type, action.from, action.to);
   if (distance < stack.stackHeight) {
     return {
       valid: false,
@@ -88,27 +110,37 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
 
   // 8. Path Check (excluding start and end)
   const path = getPathPositions(action.from, action.to);
-  // Remove start and end
-  const innerPath = path.slice(1, -1);
 
-  for (const pos of innerPath) {
-    const key = positionToString(pos);
+  for (let i = 1; i < path.length - 1; i++) {
+    const stepPos = path[i];
+    const key = positionToString(stepPos);
+    const altKey = isHex ? hexAltKey(stepPos) : undefined;
 
     // Cannot pass through collapsed spaces
-    if (state.board.collapsedSpaces.has(key)) {
+    if (
+      state.board.collapsedSpaces.has(key) ||
+      (altKey !== undefined && state.board.collapsedSpaces.has(altKey))
+    ) {
       return { valid: false, reason: 'Path blocked by collapsed space', code: 'PATH_BLOCKED' };
     }
 
     // Cannot pass through other stacks (unless capturing, which is a different action)
-    const pathStack = state.board.stacks.get(key);
+    const pathStack =
+      state.board.stacks.get(key) ??
+      (altKey !== undefined ? state.board.stacks.get(altKey) : undefined);
     if (pathStack && pathStack.stackHeight > 0) {
       return { valid: false, reason: 'Path blocked by stack', code: 'PATH_BLOCKED' };
     }
   }
 
   // 9. Landing Check
-  const landingStack = state.board.stacks.get(toKey);
-  const landingMarker = state.board.markers.get(toKey);
+  const toAltKey = isHex ? hexAltKey(action.to) : undefined;
+  const landingStack =
+    state.board.stacks.get(toKey) ??
+    (toAltKey !== undefined ? state.board.stacks.get(toAltKey) : undefined);
+  const landingMarker =
+    state.board.markers.get(toKey) ??
+    (toAltKey !== undefined ? state.board.markers.get(toAltKey) : undefined);
 
   // Can land on empty space
   if (!landingStack && !landingMarker) {

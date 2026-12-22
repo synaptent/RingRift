@@ -75,9 +75,15 @@ export function validateEliminateStack(
     return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
   }
 
-  // 3. Stack existence and ownership
-  const key = positionToString(action.stackPosition);
-  const stack = state.board.stacks.get(key);
+  // 3. Stack existence and ownership (support both 2D and 3D hex stack keys)
+  const pos = action.stackPosition;
+  const key = positionToString(pos);
+  let stack = state.board.stacks.get(key);
+  if (!stack && (state.board.type === 'hexagonal' || state.board.type === 'hex8')) {
+    const altKey =
+      typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y}`;
+    stack = state.board.stacks.get(altKey);
+  }
 
   if (!stack) {
     return { valid: false, reason: 'Stack not found', code: 'STACK_NOT_FOUND' };

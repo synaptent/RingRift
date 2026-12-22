@@ -38,11 +38,15 @@ export function mutateProcessTerritory(
 
   // 1. Determine border markers for this region
   const borderMarkers = getBorderMarkerPositionsForRegion(newState.board, region.spaces);
-  const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
+  const processedKeys = new Set<string>();
 
   // 2. Process each space in the region
   for (const pos of region.spaces) {
     const key = positionToString(pos);
+    if (processedKeys.has(key)) {
+      continue;
+    }
+    processedKeys.add(key);
 
     // Eliminate any stack inside the region
     const stack = newState.board.stacks.get(key);
@@ -54,18 +58,22 @@ export function mutateProcessTerritory(
     // Remove any marker at this position
     newState.board.markers.delete(key);
 
-    // Collapse the space to the processing player's territory
+    // Collapse the space to the processing player's territory (avoid double-counting)
+    const wasCollapsed = newState.board.collapsedSpaces.has(key);
     newState.board.collapsedSpaces.set(key, player);
-    territoryGain++;
+    if (!wasCollapsed) {
+      territoryGain++;
+    }
   }
 
   // 3. Collapse all border markers to the processing player's territory
   for (const pos of borderMarkers) {
     const key = positionToString(pos);
-    if (regionKeySet.has(key)) {
-      // Skip if already processed as region space
+    if (processedKeys.has(key)) {
+      // Skip if already processed as region space or duplicate border marker
       continue;
     }
+    processedKeys.add(key);
 
     // Remove any marker at this position
     newState.board.markers.delete(key);
@@ -77,9 +85,12 @@ export function mutateProcessTerritory(
       newState.board.stacks.delete(key);
     }
 
-    // Collapse the space to the processing player's territory
+    // Collapse the space to the processing player's territory (avoid double-counting)
+    const wasCollapsed = newState.board.collapsedSpaces.has(key);
     newState.board.collapsedSpaces.set(key, player);
-    territoryGain++;
+    if (!wasCollapsed) {
+      territoryGain++;
+    }
   }
 
   // 4. Remove the territory entry since it's now collapsed
@@ -125,14 +136,20 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
   const eliminationContext: EliminationContext =
     (action.eliminationContext as EliminationContext) ?? 'forced';
 
+  // For recovery buried-ring extraction (RR-CANON-R113), the recovering player
+  // (action.playerId) extracts their own buried ring from a stack controlled by
+  // another player (topRingOwner !== action.playerId).
+  const creditedPlayer = eliminationContext === 'recovery' ? action.playerId : topRingOwner;
+
   // DELEGATE TO EliminationAggregate for canonical elimination semantics
   // Per RR-CANON-R022, R122, R145, R100:
   // - 'line': Eliminate exactly ONE ring from the top (any controlled stack is eligible)
   // - 'territory': Eliminate entire cap (any controlled stack eligible, including height-1)
   // - 'forced': Eliminate entire cap (any controlled stack is eligible)
+  // - 'recovery': Extract 1 buried ring belonging to action.playerId
   const eliminationResult = eliminateFromStack({
     context: eliminationContext,
-    player: topRingOwner,
+    player: creditedPlayer,
     stackPosition: action.stackPosition,
     board: state.board,
   });
@@ -154,14 +171,14 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
   };
 
   // Update player's eliminatedRings count
-  const player = newState.players.find((p) => p.playerNumber === topRingOwner);
+  const player = newState.players.find((p) => p.playerNumber === creditedPlayer);
   if (player) {
     player.eliminatedRings += eliminationResult.ringsEliminated;
   }
 
-  // Update total rings eliminated
+  // Update total rings eliminated (guard undefined against NaN)
   newState.totalRingsEliminated =
-    (state as GameState & { totalRingsEliminated: number }).totalRingsEliminated +
+    ((state as GameState & { totalRingsEliminated?: number }).totalRingsEliminated || 0) +
     eliminationResult.ringsEliminated;
 
   newState.lastMoveAt = new Date();

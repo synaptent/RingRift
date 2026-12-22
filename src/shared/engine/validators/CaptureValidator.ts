@@ -24,6 +24,9 @@ export function validateCapture(
 
   // 3. Position Validity
   if (
+    !action.from ||
+    !action.to ||
+    !action.captureTarget ||
     !isValidPosition(action.from, state.board.type, state.board.size) ||
     !isValidPosition(action.to, state.board.type, state.board.size) ||
     !isValidPosition(action.captureTarget, state.board.type, state.board.size)

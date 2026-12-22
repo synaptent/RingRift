@@ -55,7 +55,7 @@ export function mutateMovement(state: GameState, action: MoveStackAction): GameS
     const newRings = stack.rings.slice(1); // Remove first element (the top)
 
     // Update elimination counts
-    newState.totalRingsEliminated++;
+    newState.totalRingsEliminated = (newState.totalRingsEliminated || 0) + 1;
     newState.board.eliminatedRings[topRingOwner] =
       (newState.board.eliminatedRings[topRingOwner] || 0) + 1;
 

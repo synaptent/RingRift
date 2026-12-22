@@ -33,6 +33,13 @@ export function applyPlacementOnBoard(
   // removed before writing the stack, mirroring BoardManager.setStack
   // semantics on the backend and sandbox marker behaviour.
   newBoard.markers.delete(posKey);
+  if (board.type === 'hexagonal' || board.type === 'hex8') {
+    const altKey =
+      typeof position.z === 'number'
+        ? `${position.x},${position.y}`
+        : `${position.x},${position.y},${-position.x - position.y}`;
+    newBoard.markers.delete(altKey);
+  }
 
   const existingStack = newBoard.stacks.get(posKey);
   const placementRings = new Array(effectiveCount).fill(playerId);

@@ -17,6 +17,10 @@ export function mutateTurnChange(state: GameState): GameState {
   // But here we just rotate player and reset phase.
 
   const numPlayers = state.players.length;
+  if (numPlayers === 0) {
+    newState.lastMoveAt = new Date();
+    return newState;
+  }
   const nextPlayer = (state.currentPlayer % numPlayers) + 1; // 1-based player IDs
 
   // Skip eliminated players?

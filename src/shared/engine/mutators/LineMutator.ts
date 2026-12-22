@@ -44,6 +44,16 @@ export function mutateChooseLineReward(
   }
 }
 
+function getHexPositionKeys(pos: Position, boardType: string): string[] {
+  const primary = positionToString(pos);
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    const alt =
+      typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y}`;
+    return [primary, alt];
+  }
+  return [primary];
+}
+
 function executeCollapse(
   state: GameState,
   positionsToCollapse: Position[],
@@ -70,13 +80,31 @@ function executeCollapse(
   const player = newState.players.find((p) => p.playerNumber === newState.currentPlayer);
   if (!player) throw new Error('LineMutator: Player not found');
 
+  const boardType = newState.board.type;
+  const collapsedKeys = new Set<string>();
+  let newlyCollapsedCount = 0;
+
   // 1. Remove stacks/markers at collapsed positions and mark as collapsed
   for (const pos of positionsToCollapse) {
     const key = positionToString(pos);
+    const keysToTry = getHexPositionKeys(pos, boardType);
+    if (keysToTry.some((k) => collapsedKeys.has(k))) {
+      continue;
+    }
+    for (const k of keysToTry) {
+      collapsedKeys.add(k);
+    }
 
-    // Remove stack if any
-    const stack = newState.board.stacks.get(key);
-    if (stack) {
+    // Remove stack if any (supports 2D and 3D hex key formats)
+    let foundStackKey: string | undefined;
+    for (const k of keysToTry) {
+      if (newState.board.stacks.has(k)) {
+        foundStackKey = k;
+        break;
+      }
+    }
+    const stack = foundStackKey ? newState.board.stacks.get(foundStackKey) : undefined;
+    if (stack && foundStackKey) {
       // RR-CANON-R122 / Complete Rules Q7: any rings occupying newly collapsed
       // line spaces are permanently eliminated and credited to the acting player.
       const eliminatedCount = stack.rings.length;
@@ -85,23 +113,30 @@ function executeCollapse(
         (newState.board.eliminatedRings[newState.currentPlayer] || 0) + eliminatedCount;
       newState.totalRingsEliminated = (newState.totalRingsEliminated || 0) + eliminatedCount;
       newState.totalRingsInPlay -= eliminatedCount;
-      newState.board.stacks.delete(key);
+      newState.board.stacks.delete(foundStackKey);
     }
 
-    // Remove marker if any
-    if (newState.board.markers.has(key)) {
-      newState.board.markers.delete(key);
+    // Remove marker if any (supports 2D and 3D hex key formats)
+    for (const k of keysToTry) {
+      if (newState.board.markers.has(k)) {
+        newState.board.markers.delete(k);
+        break;
+      }
     }
 
-    // Mark as collapsed territory
+    // Mark as collapsed territory without double-counting already-collapsed spaces
+    const wasCollapsed = keysToTry.some((k) => newState.board.collapsedSpaces.has(k));
     newState.board.collapsedSpaces.set(key, newState.currentPlayer);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
   // Update the player's territorySpaces to reflect newly collapsed spaces.
   // Per canonical rules, when a turn action causes collapse, that territory
   // is credited to the player taking the action.
-  if (positionsToCollapse.length > 0) {
-    player.territorySpaces += positionsToCollapse.length;
+  if (newlyCollapsedCount > 0) {
+    player.territorySpaces += newlyCollapsedCount;
   }
 
   // 2. Line self-elimination cost / reward is handled as a separate
@@ -119,8 +154,6 @@ function executeCollapse(
 
   // We also need to check if other lines are broken by this collapse.
   // A line is broken if any of its positions are now collapsed.
-  const collapsedKeys = new Set(positionsToCollapse.map((p) => positionToString(p)));
-
   newState.board.formedLines = newState.board.formedLines.filter((l) => {
     for (const pos of l.positions) {
       if (collapsedKeys.has(positionToString(pos))) {
