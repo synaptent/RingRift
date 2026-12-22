@@ -767,7 +767,7 @@ class StreamingDataLoader:
         if len(indices) > 0:
             indices_arr = np.asarray(indices, dtype=np.int64)
             values_arr = np.asarray(values, dtype=np.float32)
-            policy[indices_arr] = values_arr
+            np.add.at(policy, indices_arr, values_arr)  # moves can share a slot
         return policy
 
     def _batch_sparse_to_dense_policies(
@@ -782,7 +782,7 @@ class StreamingDataLoader:
         This is significantly faster than per-sample conversion because it:
         1. Pre-allocates the full batch array once
         2. Concatenates all indices/values with batch offsets
-        3. Uses single vectorized numpy assignment
+        3. Uses a single vectorized numpy add
 
         For a batch of 64 with ~100 policy entries each, this is ~5-8% faster
         than per-sample loops due to reduced Python overhead.
@@ -802,12 +802,13 @@ class StreamingDataLoader:
                 policy_idx_parts.append(np.asarray(indices, dtype=np.int64))
                 value_parts.append(np.asarray(values, dtype=np.float32))
 
-        # Single vectorized assignment if we have any non-empty policies
+        # Single vectorized add if we have any non-empty policies
         if batch_idx_parts:
             all_batch_idx = np.concatenate(batch_idx_parts)
             all_policy_idx = np.concatenate(policy_idx_parts)
             all_values = np.concatenate(value_parts)
-            policies[all_batch_idx, all_policy_idx] = all_values
+            # Moves can share a slot, so add instead of assign
+            np.add.at(policies, (all_batch_idx, all_policy_idx), all_values)
 
         return policies
 

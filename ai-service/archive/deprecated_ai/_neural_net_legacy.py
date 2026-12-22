@@ -3377,6 +3377,16 @@ class NeuralNetAI(BaseAI):
                 num_players = getattr(config, "num_players", None)
             self._ensure_model_initialized(board_type, num_players)
 
+    @property
+    def per_player_value_heads_trained(self) -> bool:
+        """Whether the loaded network has one trained value column per seat."""
+        return getattr(self.model, "per_player_value_heads_trained", False) is True
+
+    def _restore_value_head_marker(self, metadata: Any) -> None:
+        from app.training.model_versioning import restore_value_head_marker
+
+        restore_value_head_marker(self.model, metadata)
+
     def _record_loaded_checkpoint(self, path: str, digest: str | None) -> None:
         """Keep the identity of the weights that entered this module."""
         if not digest or _runtime_digest(path) != digest:
@@ -4641,6 +4651,7 @@ class NeuralNetAI(BaseAI):
             # wrong architectures, leaving random-initialized layers. (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V5-Heavy weights from %s", model_path)
             except RuntimeError as e:
@@ -4842,6 +4853,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V3 weights from %s", model_path)
             except RuntimeError as e:
@@ -4981,6 +4993,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V4 weights from %s", model_path)
             except RuntimeError as e:
@@ -5583,6 +5596,7 @@ class NeuralNetAI(BaseAI):
                         raise RuntimeError(msg)
 
                 self.model.load_state_dict(state_dict)
+                self._restore_value_head_marker(metadata)
                 # Mar 2026: Re-apply device after load_state_dict — PyTorch MPS
                 # doesn't reliably preserve device placement during load, causing
                 # "Input type (MPSFloatType) and weight type (torch.FloatTensor)"
@@ -5657,6 +5671,7 @@ class NeuralNetAI(BaseAI):
                         if isinstance(state_dict, dict):
                             state_dict = _strip_module_prefix(state_dict)
                         self.model.load_state_dict(state_dict)
+                        self._restore_value_head_marker(metadata)
                         self.model.to(self.device)
                         self.model.eval()
                         logger.info(

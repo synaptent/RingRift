@@ -933,6 +933,8 @@ def train_model(
     value_criterion = nn.MSELoss()
     nn.KLDivLoss(reduction="batchmean")
     use_multi_player_loss = multi_player
+    # Saved with the checkpoint, so search reads the value columns as trained
+    getattr(model, "module", model).per_player_value_heads_trained = bool(multi_player)
 
     checkpoint_services = initialize_checkpoint_services(
         config=config,
