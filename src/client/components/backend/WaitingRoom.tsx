@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
+import { InviteCodeSchema } from '../../../shared/validation/schemas';
 import { gameApi } from '../../services/api';
 import { extractErrorMessage } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
 import { CopyInviteLinkButton } from '../CopyInviteLinkButton';
+
+const DETAIL_TIMEOUT_MS = 15_000;
 
 type WaitingRoomProps = {
   gameId: string;
@@ -13,8 +16,22 @@ type WaitingRoomProps = {
   boardLabel: string;
 };
 
-export function WaitingRoom({ gameId, players, userId, boardLabel }: WaitingRoomProps) {
+export function WaitingRoom(props: WaitingRoomProps) {
+  return <RoomSession key={JSON.stringify([props.gameId, props.userId])} {...props} />;
+}
+
+function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) {
   const navigate = useNavigate();
+  const active = useRef(false);
+
+  // A successful departure may arrive after the player has opened a different room.
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
   const [details, setDetails] = useState<Game>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -28,15 +45,26 @@ export function WaitingRoom({ gameId, players, userId, boardLabel }: WaitingRoom
   // Seats arrive live. Fetch the invite and capacity separately so a reload
   // or a change of host works without relying on the create-game route.
   useEffect(() => {
-    let closed = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setFailed(false);
+    const timer = setTimeout(() => {
+      // Show Retry even if a transport ignores cancellation.
+      controller.abort();
+      setFailed(true);
+    }, DETAIL_TIMEOUT_MS);
     gameApi
-      .getGame(gameId)
+      .getGame(gameId, signal)
       .then((game) => {
-        if (closed) return;
+        if (signal.aborted) return;
         if (
           game?.id !== gameId ||
           game.status !== 'waiting' ||
+          !Number.isInteger(game.maxPlayers) ||
+          game.maxPlayers < Math.max(2, players.length) ||
+          game.maxPlayers > 4 ||
+          typeof game.allowSpectators !== 'boolean' ||
+          (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) ||
           (game.player1Id ?? game.player1?.id) !== hostId
         ) {
           setDetails(undefined);
@@ -46,15 +74,19 @@ export function WaitingRoom({ gameId, players, userId, boardLabel }: WaitingRoom
         setDetails(game);
       })
       .catch(() => {
-        if (!closed) setFailed(true);
-      });
+        if (!signal.aborted) setFailed(true);
+      })
+      .finally(() => clearTimeout(timer));
     return () => {
-      closed = true;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [gameId, hostId, players.length, retry]);
 
   const current =
-    details?.id === gameId && (details.player1Id ?? details.player1?.id) === hostId
+    details?.id === gameId &&
+    details.maxPlayers >= players.length &&
+    (details.player1Id ?? details.player1?.id) === hostId
       ? details
       : undefined;
   const invite =
@@ -65,8 +97,9 @@ export function WaitingRoom({ gameId, players, userId, boardLabel }: WaitingRoom
     setError('');
     try {
       await gameApi.leaveGame(gameId, 'waiting');
-      navigate('/lobby', { replace: true });
+      if (active.current) navigate('/lobby', { replace: true });
     } catch (reason) {
+      if (!active.current) return;
       setError(
         extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
       );

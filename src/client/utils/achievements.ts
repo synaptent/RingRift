@@ -16,6 +16,8 @@ export interface AchievementDef {
   description: string;
   icon: string;
   rarity: 'common' | 'rare' | 'epic' | 'legendary';
+  /** A negative check is conclusive only with the full game history. */
+  requiresGameHistory?: boolean;
   check: (user: User, games: GameSummary[]) => boolean;
 }
 
@@ -83,6 +85,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
   },
   {
     id: 'board_explorer',
+    requiresGameHistory: true,
     name: 'Board Explorer',
     description: 'Play on all 4 board types',
     icon: '🗺️',
@@ -94,6 +97,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
   },
   {
     id: 'multiplayer_win',
+    requiresGameHistory: true,
     name: 'Crowd Pleaser',
     description: 'Win a 4-player game',
     icon: '👥',

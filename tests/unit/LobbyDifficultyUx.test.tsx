@@ -56,6 +56,8 @@ const mockSocket = {
 
 function setupLobbyWithNoGames(openForm = true) {
   (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+  (gameApi.getGames as jest.Mock).mockResolvedValue({ games: [] });
+  (gameApi.getUserGames as jest.Mock).mockResolvedValue({ games: [] });
   (gameApi.createGame as jest.Mock).mockResolvedValue({
     id: 'calibration-game-1',
     boardType: 'square8',

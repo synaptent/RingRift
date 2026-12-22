@@ -1,23 +1,40 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
+
+const MANUAL_LINK_DELAY_MS = 1500;
 
 export function CopyInviteLinkButton({ inviteCode }: { inviteCode: string }) {
   const url = window.location.origin + '/join/' + encodeURIComponent(inviteCode);
-  const [copied, setCopied] = useState('');
-  const [manual, setManual] = useState('');
+  return <InviteCopy key={url} url={url} />;
+}
+
+function InviteCopy({ url }: { url: string }) {
+  const latest = useRef(0);
+  const [feedback, setFeedback] = useState<{ status: 'pending' | 'copied' } | null>(null);
+  // Once shown, keep the input mounted even if permission is granted later.
+  // The player may already be selecting the link.
+  const [showLink, setShowLink] = useState(false);
+
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(''), 2000);
+    if (!feedback) return;
+    const timer =
+      feedback.status === 'copied'
+        ? window.setTimeout(() => setFeedback(null), 2000)
+        : window.setTimeout(() => setShowLink(true), MANUAL_LINK_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [feedback]);
+
   async function copy() {
+    const attempt = ++latest.current;
+    setFeedback({ status: 'pending' });
     try {
       await navigator.clipboard.writeText(url);
-      setManual('');
-      setCopied(url);
+      if (attempt === latest.current) setFeedback({ status: 'copied' });
     } catch {
-      setCopied('');
-      setManual(url);
+      if (attempt === latest.current) {
+        setFeedback(null);
+        setShowLink(true);
+      }
     }
   }
   return (
@@ -29,9 +46,9 @@ export function CopyInviteLinkButton({ inviteCode }: { inviteCode: string }) {
         onClick={copy}
         title="Copy invite link to clipboard"
       >
-        {copied === url ? 'Copied!' : 'Copy Invite Link'}
+        {feedback?.status === 'copied' ? 'Copied!' : 'Copy Invite Link'}
       </Button>
-      {manual === url && (
+      {showLink && (
         <label className="block text-sm text-slate-200">
           Select and copy this link
           <input

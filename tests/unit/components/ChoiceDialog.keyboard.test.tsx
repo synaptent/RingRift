@@ -1,4 +1,5 @@
 import React from 'react';
+import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ChoiceDialog } from '../../../src/client/components/ChoiceDialog';
@@ -34,6 +35,29 @@ const lineOrderChoice: LineOrderChoice = {
 };
 
 describe('ChoiceDialog keyboard + cancel interactions', () => {
+  it('keeps the selected line under the keyboard when the countdown updates', async () => {
+    const user = userEvent.setup();
+    const onSelectOption = jest.fn();
+    const deadline = Date.now() + 12000;
+    const choice = (remaining: number) => (
+      <ChoiceDialog
+        choice={lineOrderChoice}
+        deadline={deadline}
+        timeRemainingMs={remaining}
+        onSelectOption={onSelectOption}
+      />
+    );
+    const { rerender } = render(choice(12000));
+    const [, second] = screen.getAllByRole('option');
+    await user.keyboard('{ArrowDown}');
+    rerender(choice(11750));
+    expect(second).toHaveFocus();
+    expect(second).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{Enter}');
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    expect(onSelectOption).toHaveBeenCalledWith(lineOrderChoice, lineOrderChoice.options[1]);
+  });
+
   it('cycles option focus with arrow keys and respects Escape to cancel', async () => {
     const onSelectOption = jest.fn();
     const onCancel = jest.fn();

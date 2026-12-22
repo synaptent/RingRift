@@ -1,8 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
+import { readWithDeadline } from '../utils/replayRead';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { authApi, gameApi, userApi, type GameSummary } from '../services/api';
+import {
+  authApi,
+  gameApi,
+  userApi,
+  type GameSummary,
+  type UserGamesResponse,
+} from '../services/api';
 import { User } from '../../shared/types/user';
 import type { GameResult } from '../../shared/types/game';
 import { ProfileSkeleton } from '../components/Skeleton';
@@ -31,8 +39,15 @@ interface BoardStats {
   label: string;
   played: number;
   won: number;
+  drawn: number;
 }
 
+function resultForPlayer(game: GameSummary, userId: string) {
+  const result = historyResult(game, userId);
+  return result === 'Win' ? 'Victory' : result === 'Draw' ? 'Draw' : 'Defeat';
+}
+
+const PROFILE_GAME_LIMIT = 100;
 const BOARD_LABELS: Record<string, string> = {
   square8: 'Square 8x8',
   square19: 'Square 19x19',
@@ -42,88 +57,126 @@ const BOARD_LABELS: Record<string, string> = {
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
-  const { user: currentUser } = useAuth();
+  const { user } = useAuth();
+  // Keep loaded data, edit drafts and pending saves within one account.
+  return user ? <AccountProfile key={user.id} userId={user.id} /> : <ProfileSkeleton />;
+}
+
+function AccountProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<User | null>(null);
 
-  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[]>([]);
-  const [allGames, setAllGames] = useState<GameSummary[]>([]);
+  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>(null);
+  const [gamePage, setGamePage] = useState<UserGamesResponse | null>(null);
+  const allGames = gamePage?.games ?? [];
+  const pagination = gamePage?.pagination;
+  const hasKnownTotal =
+    pagination && Number.isSafeInteger(pagination.total) && pagination.total > allGames.length;
+  const gamesLoadFailed = gamePage === null;
   const recentGames = allGames.slice(0, 5);
   const [achievements, setAchievements] = useState<UnlockedAchievement[]>([]);
   const [boardStats, setBoardStats] = useState<BoardStats[]>([]);
+  const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
-  const [gamesLoadFailed, setGamesLoadFailed] = useState(false);
 
   useEffect(() => {
-    fetchProfileData();
-  }, []);
+    let current = true;
+    const account = new AbortController();
+    const ratings = new AbortController();
+    const games = new AbortController();
+    const cancelReads = () => {
+      account.abort();
+      ratings.abort();
+      games.abort();
+    };
+    async function fetchProfileData() {
+      try {
+        const [userData, statsData, userGamesData] = await Promise.all([
+          readWithDeadline(account, 'Profile request timed out.', (signal) =>
+            authApi.getProfile(signal)
+          ),
+          readWithDeadline(ratings, 'Ratings request timed out.', (signal) =>
+            userApi.getStats(signal)
+          ).catch(() => null),
+          readWithDeadline(games, 'Recent games request timed out.', (signal) =>
+            gameApi.getUserGames(userId, { limit: PROFILE_GAME_LIMIT, status: 'completed', signal })
+          ).catch(() => null),
+        ]);
+        if (!current) return;
+        if (userData.id !== userId) {
+          setError('Failed to load profile data');
+          return;
+        }
+        setProfile(userData);
 
-  const fetchProfileData = async () => {
-    try {
-      setIsLoading(true);
-      const userId = currentUser?.id;
-      let gamesFailed = false;
-      const [userData, statsData, userGamesData] = await Promise.all([
-        authApi.getProfile(),
+        // Reserve [] for an explicitly empty history. A partial chart can misstate the trend.
+        const history = statsData?.stats?.ratingHistory;
+        const usableHistory =
+          Array.isArray(history) &&
+          history.every(
+            (point) =>
+              typeof point?.date === 'string' &&
+              Number.isFinite(Date.parse(point.date)) &&
+              Number.isFinite(point.rating) &&
+              Number.isFinite(point.change)
+          );
+        setRatingHistory(usableHistory ? history : null);
 
-        userApi.getStats().catch(() => null),
-        userId
-          ? gameApi.getUserGames(userId, { limit: 100, status: 'completed' }).catch(() => {
-              gamesFailed = true;
-              return {
-                games: [],
-                pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
-              };
-            })
-          : Promise.resolve({
-              games: [] as GameSummary[],
-              pagination: { total: 0, limit: 100, offset: 0, hasMore: false },
-            }),
-      ]);
-      setProfile(userData);
-      setGamesLoadFailed(gamesFailed);
+        const page =
+          userGamesData && isProfileHistory(userGamesData, PROFILE_GAME_LIMIT)
+            ? userGamesData
+            : null;
+        const completedGames = page?.games ?? [];
+        setGamePage(page);
 
-      // The server sends `{ stats: { ratingHistory } }`; a failed or malformed reply means no history.
-      const history = statsData?.stats?.ratingHistory;
-      setRatingHistory(Array.isArray(history) ? history : []);
+        // Compute per-board stats
+        const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
+        for (const g of completedGames) {
+          const bt = g.boardType;
+          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
+          const result = resultForPlayer(g, userData.id);
+          entry.played++;
+          if (result === 'Victory') entry.won++;
+          if (result === 'Draw') entry.drawn++;
+          statsMap.set(bt, entry);
+        }
+        const computed: BoardStats[] = [];
+        for (const [bt, s] of statsMap) {
+          computed.push({ boardType: bt, label: BOARD_LABELS[bt] ?? bt, ...s });
+        }
+        computed.sort((a, b) => b.played - a.played);
+        setBoardStats(computed);
 
-      const completedGames = userGamesData.games ?? [];
-      setAllGames(completedGames);
+        // Compute achievements
+        setAchievements(computeAchievements(userData, completedGames));
 
-      // Compute per-board stats
-      const statsMap = new Map<string, { played: number; won: number }>();
-      for (const g of completedGames) {
-        const bt = g.boardType;
-        const entry = statsMap.get(bt) || { played: 0, won: 0 };
-        entry.played++;
-        if (g.winnerId === userData.id) entry.won++;
-        statsMap.set(bt, entry);
+        setEditForm({ username: userData.username ?? '' });
+      } catch (err) {
+        if (!current) return;
+        cancelReads();
+        console.error('Failed to fetch profile:', err);
+        setError('Failed to load profile data');
+      } finally {
+        if (current) setIsLoading(false);
       }
-      const computed: BoardStats[] = [];
-      for (const [bt, s] of statsMap) {
-        computed.push({ boardType: bt, label: BOARD_LABELS[bt] ?? bt, ...s });
-      }
-      computed.sort((a, b) => b.played - a.played);
-      setBoardStats(computed);
-
-      // Compute achievements
-      setAchievements(computeAchievements(userData, completedGames));
-
-      setEditForm({ username: userData.username ?? '' });
-    } catch (err) {
-      console.error('Failed to fetch profile:', err);
-      setError('Failed to load profile data');
-    } finally {
-      setIsLoading(false);
     }
-  };
+    void fetchProfileData();
+    return () => {
+      current = false;
+      cancelReads();
+    };
+  }, [userId, attempt]);
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const updatedUser = await authApi.updateProfile({ username: editForm.username });
+      if (updatedUser.id !== userId) {
+        setError('Failed to update profile');
+        return;
+      }
       setProfile(updatedUser);
       setIsEditing(false);
       setError(null);
@@ -139,12 +192,30 @@ export default function ProfilePage() {
   if (!profile) {
     return (
       <div className="container mx-auto px-4 py-8 text-center text-red-400">
-        {error || 'Profile not found'}
+        <p role="alert" className="mb-4">
+          {error || 'Profile not found'}
+        </p>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            setIsLoading(true);
+            setError(null);
+            setAttempt((previous) => previous + 1);
+          }}
+        >
+          Try again
+        </Button>
       </div>
     );
   }
 
   const totalAchievements = ACHIEVEMENT_DEFS.length;
+  const partialHistory = hasKnownTotal || pagination?.hasMore;
+  const remaining = ACHIEVEMENT_DEFS.filter((def) => !achievements.some((a) => a.id === def.id));
+  const unconfirmed = partialHistory ? remaining.filter((def) => def.requiresGameHistory) : [];
+  const locked = remaining.filter((def) => !unconfirmed.includes(def));
+  const progressKnown = !gamesLoadFailed && unconfirmed.length === 0;
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
@@ -160,7 +231,7 @@ export default function ProfilePage() {
                 Member since {new Date(profile.createdAt).toLocaleDateString()}
               </p>
             </div>
-            {!isEditing && currentUser?.id === profile.id && (
+            {!isEditing && userId === profile.id && (
               <Button type="button" variant="secondary" onClick={() => setIsEditing(true)}>
                 Edit Profile
               </Button>
@@ -235,7 +306,13 @@ export default function ProfilePage() {
 
               {/* Rating History Chart */}
               <div className="mt-6">
-                <RatingHistoryChart history={ratingHistory} currentRating={profile.rating} />
+                {ratingHistory === null ? (
+                  <p className="text-red-400 text-sm" role="alert">
+                    Could not load rating history
+                  </p>
+                ) : (
+                  <RatingHistoryChart history={ratingHistory} currentRating={profile.rating} />
+                )}
               </div>
             </>
           )}
@@ -257,6 +334,13 @@ export default function ProfilePage() {
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
             <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            {partialHistory && (
+              <p className="text-sm text-slate-400 mb-4">
+                {hasKnownTotal
+                  ? `Based on your most recent ${allGames.length} of ${pagination.total} completed games.`
+                  : 'Based on your most recent completed games only.'}
+              </p>
+            )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {boardStats.map((bs) => {
                 const wr = bs.played > 0 ? Math.round((bs.won / bs.played) * 100) : 0;
@@ -273,7 +357,8 @@ export default function ProfilePage() {
                     <div className="flex items-baseline gap-2 mt-1">
                       <span className="text-sm font-semibold text-emerald-400">{wr}%</span>
                       <span className="text-xs text-slate-500">
-                        win ({bs.won}W / {bs.played - bs.won}L)
+                        win ({bs.won}W / {bs.drawn > 0 && `${bs.drawn}D / `}
+                        {bs.played - bs.won - bs.drawn}L)
                       </span>
                     </div>
                   </div>
@@ -289,7 +374,7 @@ export default function ProfilePage() {
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-bold text-white">Achievements</h2>
-            {!gamesLoadFailed && (
+            {progressKnown && (
               <span className="text-sm text-slate-400">
                 {achievements.length}/{totalAchievements}
               </span>
@@ -297,7 +382,7 @@ export default function ProfilePage() {
           </div>
 
           {/* Progress bar */}
-          {!gamesLoadFailed && (
+          {progressKnown && (
             <div className="w-full bg-slate-900 rounded-full h-2 mb-5">
               <div
                 className="bg-emerald-500 h-2 rounded-full transition-all duration-500"
@@ -312,8 +397,14 @@ export default function ProfilePage() {
             </p>
           )}
 
+          {unconfirmed.length > 0 && (
+            <p className="text-sm text-slate-400 mb-3">
+              Older games may confirm {unconfirmed.map((def) => def.name).join(' and ')}.
+            </p>
+          )}
+
           {achievements.length === 0 ? (
-            gamesLoadFailed ? null : (
+            progressKnown && (
               <p className="text-slate-500 text-sm text-center py-4">
                 Play games to unlock achievements!
               </p>
@@ -340,28 +431,24 @@ export default function ProfilePage() {
           )}
 
           {/* Locked achievements preview */}
-          {!gamesLoadFailed && achievements.length < totalAchievements && (
+          {!gamesLoadFailed && locked.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-700">
               <p className="text-xs text-slate-500 mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
-                {ACHIEVEMENT_DEFS.filter((def) => !achievements.some((a) => a.id === def.id))
-                  .slice(0, 6)
-                  .map((def) => (
-                    <div
-                      key={def.id}
-                      className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30 opacity-50"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-base grayscale">{def.icon}</span>
-                        <span className="text-xs text-slate-500">{def.name}</span>
-                      </div>
+                {locked.slice(0, 6).map((def) => (
+                  <div
+                    key={def.id}
+                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30 opacity-50"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base grayscale">{def.icon}</span>
+                      <span className="text-xs text-slate-500">{def.name}</span>
                     </div>
-                  ))}
-                {totalAchievements - achievements.length > 6 && (
+                  </div>
+                ))}
+                {locked.length > 6 && (
                   <div className="px-3 py-2 flex items-center">
-                    <span className="text-xs text-slate-600">
-                      +{totalAchievements - achievements.length - 6} more
-                    </span>
+                    <span className="text-xs text-slate-600">+{locked.length - 6} more</span>
                   </div>
                 )}
               </div>
@@ -396,11 +483,13 @@ export default function ProfilePage() {
       ) : (
         <div className="space-y-3">
           {recentGames.map((game) => {
-            const isWinner = game.winnerId === profile.id;
-            const isDraw = game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
-            const reasonLabel = game.resultReason
-              ? formatVictoryReason(game.resultReason as GameResult['reason'])
-              : null;
+            const result = resultForPlayer(game, profile.id);
+            // Draw already describes the result. A structural tiebreak still
+            // has a separate game_completed reason, even for a draw category.
+            const reasonLabel =
+              game.resultReason && game.resultReason !== 'draw'
+                ? formatVictoryReason(game.resultReason as GameResult['reason'])
+                : null;
 
             return (
               <div
@@ -411,10 +500,14 @@ export default function ProfilePage() {
                   <div className="flex items-center gap-2 mb-1">
                     <span
                       className={`text-sm font-bold ${
-                        isWinner ? 'text-emerald-400' : isDraw ? 'text-slate-400' : 'text-red-400'
+                        result === 'Victory'
+                          ? 'text-emerald-400'
+                          : result === 'Draw'
+                            ? 'text-slate-400'
+                            : 'text-red-400'
                       }`}
                     >
-                      {isWinner ? 'Victory' : isDraw ? 'Draw' : 'Defeat'}
+                      {result}
                     </span>
                     <span className="text-slate-500 text-xs">•</span>
                     <span className="text-slate-300 text-sm">
@@ -428,7 +521,7 @@ export default function ProfilePage() {
                     )}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {new Date(game.createdAt).toLocaleDateString()}
+                    {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
                   </div>
                 </div>
                 <Link
