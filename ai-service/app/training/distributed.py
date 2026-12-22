@@ -61,9 +61,13 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import socket
+import tempfile
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,7 +78,6 @@ logger = logging.getLogger(__name__)
 # Phase 21.2 (December 2025): Runtime deprecation warning
 # The DistributedTrainer class is deprecated in favor of UnifiedDistributedTrainer.
 # Helper functions (setup_distributed, is_main_process, etc.) remain canonical.
-import warnings
 warnings.warn(
     "app.training.distributed is deprecated for DistributedTrainer. "
     "Use 'from app.training.distributed_unified import UnifiedDistributedTrainer' instead. "
@@ -100,6 +103,16 @@ except ImportError:
 
 from app.utils.torch_utils import safe_load_checkpoint
 
+_CHECKPOINT_STEP_RE = re.compile(r"^checkpoint_(\d+)\.pt$")
+
+
+def _parse_env_int(name: str, default: int) -> int:
+    """Parse an integer environment variable, treating empty/whitespace values as unset."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return int(raw.strip())
+
 
 @dataclass
 class DistributedConfig:
@@ -119,6 +132,30 @@ class DistributedConfig:
     find_unused_parameters: bool = False
     broadcast_buffers: bool = True
     bucket_cap_mb: int = 25
+
+    def __post_init__(self) -> None:
+        if isinstance(self.world_size, bool) or self.world_size < 1:
+            raise ValueError(f"world_size must be >= 1, got {self.world_size!r}")
+        if isinstance(self.rank, bool) or not 0 <= self.rank < self.world_size:
+            raise ValueError(
+                f"rank must satisfy 0 <= rank < world_size ({self.world_size}), got {self.rank!r}"
+            )
+        if isinstance(self.local_rank, bool) or self.local_rank < 0:
+            raise ValueError(f"local_rank must be >= 0, got {self.local_rank!r}")
+        if isinstance(self.master_port, bool) or not 1 <= self.master_port <= 65535:
+            raise ValueError(
+                f"master_port must be in [1, 65535], got {self.master_port!r}"
+            )
+        if isinstance(self.gradient_sync_every, bool) or self.gradient_sync_every < 1:
+            raise ValueError(
+                f"gradient_sync_every must be >= 1, got {self.gradient_sync_every!r}"
+            )
+        if isinstance(self.checkpoint_interval, bool) or self.checkpoint_interval < 0:
+            raise ValueError(
+                f"checkpoint_interval must be >= 0, got {self.checkpoint_interval!r}"
+            )
+        if isinstance(self.bucket_cap_mb, bool) or self.bucket_cap_mb <= 0:
+            raise ValueError(f"bucket_cap_mb must be > 0, got {self.bucket_cap_mb!r}")
 
 
 @dataclass
@@ -172,44 +209,46 @@ class DistributedTrainer:
         config = self.config
         os.environ["MASTER_ADDR"] = config.master_addr
         os.environ["MASTER_PORT"] = str(config.master_port)
+        initialized_here = False
 
         try:
-            if config.init_method:
-                dist.init_process_group(
-                    backend=config.backend,
-                    init_method=config.init_method,
-                    world_size=config.world_size,
-                    rank=config.rank,
-                )
-            else:
-                dist.init_process_group(
-                    backend=config.backend,
-                    world_size=config.world_size,
-                    rank=config.rank,
-                )
+            if not dist.is_initialized():
+                if config.init_method:
+                    dist.init_process_group(
+                        backend=config.backend,
+                        init_method=config.init_method,
+                        world_size=config.world_size,
+                        rank=config.rank,
+                    )
+                else:
+                    dist.init_process_group(
+                        backend=config.backend,
+                        world_size=config.world_size,
+                        rank=config.rank,
+                    )
+                initialized_here = True
 
-            if torch.cuda.is_available() and config.backend == "nccl":
+            device = self._get_device()
+            if device.type == "cuda":
                 torch.cuda.set_device(config.local_rank)
-                device = torch.device(f"cuda:{config.local_rank}")
-            else:
-                device = torch.device("cpu")
 
             self.model = self.model.to(device)
 
             if config.use_sync_batchnorm and config.world_size > 1:
                 self.model = nn.SyncBatchNorm.convert_sync_batchnorm(self.model)
 
+            is_cuda = device.type == "cuda"
             self.ddp_model = DDP(
                 self.model,
-                device_ids=[config.local_rank] if torch.cuda.is_available() else None,
-                output_device=config.local_rank if torch.cuda.is_available() else None,
+                device_ids=[config.local_rank] if is_cuda else None,
+                output_device=config.local_rank if is_cuda else None,
                 find_unused_parameters=config.find_unused_parameters,
                 broadcast_buffers=config.broadcast_buffers,
                 bucket_cap_mb=config.bucket_cap_mb,
             )
 
             self.is_initialized = True
-            self._register_node()
+            self._register_node(device)
 
             if config.auto_resume:
                 self._try_resume()
@@ -217,25 +256,33 @@ class DistributedTrainer:
             logger.info(f"[Distributed] Initialized rank {config.rank}/{config.world_size}")
             return True
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError, TypeError, AttributeError) as e:
+            if initialized_here and dist.is_initialized():
+                try:
+                    dist.destroy_process_group()
+                except (RuntimeError, OSError) as cleanup_err:
+                    logger.debug(f"[Distributed] Failed to destroy process group after error: {cleanup_err}")
+            self.is_initialized = False
             logger.error(f"[Distributed] Setup failed: {e}")
             return False
 
-    def _register_node(self):
+    def _register_node(self, device: torch.device | None = None):
         config = self.config
+        resolved_device = device if device is not None else self._get_device()
         self.nodes[config.rank] = NodeInfo(
             node_id=f"node_{config.rank}",
             hostname=socket.gethostname(),
             rank=config.rank,
             local_rank=config.local_rank,
-            device=f"cuda:{config.local_rank}" if torch.cuda.is_available() else "cpu",
+            device=str(resolved_device),
             status="active",
             last_heartbeat=time.time(),
         )
 
     def cleanup(self):
         if self.is_initialized:
-            dist.destroy_process_group()
+            if dist.is_initialized():
+                dist.destroy_process_group()
             self.is_initialized = False
 
     def train_step(self, batch: tuple[torch.Tensor, ...], loss_fn: Callable) -> float:
@@ -246,41 +293,66 @@ class DistributedTrainer:
         inputs = batch[0]
         targets = batch[1] if len(batch) > 1 else None
 
+        sync_every = self.config.gradient_sync_every
+        if self.optimizer and self.step_count % sync_every == 0:
+            self.optimizer.zero_grad()
+
         outputs = self.ddp_model(inputs)
         loss = loss_fn(outputs, targets) if targets is not None else loss_fn(outputs)
 
-        if self.optimizer:
-            self.optimizer.zero_grad()
-        loss.backward()
-
-        if self.optimizer and self.step_count % self.config.gradient_sync_every == 0:
-            self.optimizer.step()
+        scaled_loss = loss / sync_every if sync_every > 1 else loss
+        scaled_loss.backward()
 
         self.step_count += 1
 
-        if self.step_count % self.config.checkpoint_interval == 0:
+        if self.optimizer and self.step_count % sync_every == 0:
+            self.optimizer.step()
+
+        if (
+            self.config.checkpoint_interval > 0
+            and self.step_count % self.config.checkpoint_interval == 0
+        ):
             self.save_checkpoint()
 
-        return loss.item()
+        return float(loss.item())
 
     def save_checkpoint(self, path: Path | None = None):
         if self.config.rank != 0:
             return
-        path = path or (self.checkpoint_dir / f"checkpoint_{self.step_count}.pt")
+        path = Path(path) if path is not None else (self.checkpoint_dir / f"checkpoint_{self.step_count}.pt")
+        path.parent.mkdir(parents=True, exist_ok=True)
         checkpoint = {
             "step_count": self.step_count,
             "model_state_dict": self.model.state_dict(),
         }
         if self.optimizer:
             checkpoint["optimizer_state_dict"] = self.optimizer.state_dict()
-        torch.save(checkpoint, path)
+
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            torch.save(checkpoint, tmp_path)
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
         logger.info(f"[Distributed] Checkpoint saved to {path}")
 
     def _try_resume(self):
-        checkpoints = sorted(self.checkpoint_dir.glob("checkpoint_*.pt"))
-        if not checkpoints:
+        candidates: list[tuple[int, Path]] = []
+        for ckpt_path in self.checkpoint_dir.glob("checkpoint_*.pt"):
+            match = _CHECKPOINT_STEP_RE.match(ckpt_path.name)
+            if match is not None:
+                candidates.append((int(match.group(1)), ckpt_path))
+        if not candidates:
             return
-        latest = checkpoints[-1]
+        candidates.sort(key=lambda item: item[0])
+        latest = candidates[-1][1]
         try:
             checkpoint = safe_load_checkpoint(latest, map_location=self._get_device(), warn_on_unsafe=False)
             self.model.load_state_dict(checkpoint["model_state_dict"])
@@ -288,7 +360,7 @@ class DistributedTrainer:
             if self.optimizer and "optimizer_state_dict" in checkpoint:
                 self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
             logger.info(f"[Distributed] Resumed from {latest}")
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.warning(f"[Distributed] Failed to resume: {e}")
 
     def _get_device(self) -> torch.device:
@@ -347,12 +419,21 @@ def setup_distributed(
 
     # Auto-detect from environment
     if local_rank == -1:
-        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        local_rank = _parse_env_int("LOCAL_RANK", 0)
 
     if rank is None:
-        rank = int(os.environ.get("RANK", 0))
+        rank = _parse_env_int("RANK", 0)
     if world_size is None:
-        world_size = int(os.environ.get("WORLD_SIZE", 1))
+        world_size = _parse_env_int("WORLD_SIZE", 1)
+
+    if isinstance(world_size, bool) or world_size < 1:
+        raise ValueError(f"world_size must be >= 1, got {world_size!r}")
+    if isinstance(rank, bool) or not 0 <= rank < world_size:
+        raise ValueError(
+            f"rank must satisfy 0 <= rank < world_size ({world_size}), got {rank!r}"
+        )
+    if isinstance(local_rank, bool) or local_rank < 0:
+        raise ValueError(f"local_rank must be >= 0, got {local_rank!r}")
 
     if world_size == 1:
         logger.info("Single process, skipping distributed setup")
@@ -413,7 +494,7 @@ def is_distributed() -> bool:
 
 def get_local_rank() -> int:
     """Get local rank from environment variable."""
-    return int(os.environ.get("LOCAL_RANK", 0))
+    return _parse_env_int("LOCAL_RANK", 0)
 
 
 def synchronize() -> None:
@@ -432,6 +513,10 @@ def reduce_tensor(tensor: torch.Tensor, op: str = "sum") -> torch.Tensor:
     Returns:
         Reduced tensor
     """
+    valid_ops = ("sum", "mean", "max", "min")
+    if op not in valid_ops:
+        raise ValueError(f"Unknown reduce op: {op!r}. Expected one of {valid_ops}")
+
     if not is_distributed():
         return tensor
 
@@ -441,12 +526,16 @@ def reduce_tensor(tensor: torch.Tensor, op: str = "sum") -> torch.Tensor:
         "max": dist.ReduceOp.MAX,
         "min": dist.ReduceOp.MIN,
     }
-    reduce_op = ops.get(op, dist.ReduceOp.SUM)
+    reduce_op = ops[op]
 
     dist.all_reduce(tensor, op=reduce_op)
 
     if op == "mean":
-        tensor.div_(get_world_size())
+        world_size = max(get_world_size(), 1)
+        if tensor.is_floating_point():
+            tensor.div_(world_size)
+        else:
+            tensor = tensor.float().div_(world_size)
 
     return tensor
 
@@ -549,14 +638,28 @@ def wrap_model_ddp(
     if not HAS_TORCH_DISTRIBUTED or not dist.is_initialized():
         return model
 
+    resolved_device = torch.device(device)
+
     # Move to device first
-    model = model.to(device)
+    model = model.to(resolved_device)
+
+    if resolved_device.type == "cuda":
+        device_idx = (
+            resolved_device.index
+            if resolved_device.index is not None
+            else torch.cuda.current_device()
+        )
+        device_ids: list[int] | None = [device_idx]
+        output_device: int | None = device_idx
+    else:
+        device_ids = None
+        output_device = None
 
     # Wrap with DDP
     ddp_model = DDP(
         model,
-        device_ids=[device.index] if device.type == "cuda" else None,
-        output_device=device.index if device.type == "cuda" else None,
+        device_ids=device_ids,
+        output_device=output_device,
         find_unused_parameters=find_unused_parameters,
         broadcast_buffers=broadcast_buffers,
     )
@@ -602,21 +705,24 @@ def scale_learning_rate(
     Returns:
         Scaled learning rate
     """
+    if isinstance(base_lr, bool) or not math.isfinite(base_lr) or base_lr < 0.0:
+        raise ValueError(f"base_lr must be a finite float >= 0.0, got {base_lr!r}")
+
+    if scale_type not in ("linear", "sqrt", "none"):
+        raise ValueError(f"Unknown scale_type: {scale_type}. Use 'linear', 'sqrt', or 'none'")
+
     if world_size is None:
         world_size = get_world_size()
 
-    if scale_type == "none":
-        return base_lr
+    if isinstance(world_size, bool) or world_size < 1:
+        raise ValueError(f"world_size must be >= 1, got {world_size!r}")
 
-    if world_size <= 1:
-        return base_lr
+    if scale_type == "none" or world_size == 1:
+        return float(base_lr)
 
     if scale_type == "sqrt":
-        return base_lr * (world_size ** 0.5)
-    elif scale_type == "linear":
-        return base_lr * world_size
-    else:
-        raise ValueError(f"Unknown scale_type: {scale_type}. Use 'linear', 'sqrt', or 'none'")
+        return float(base_lr) * (world_size ** 0.5)
+    return float(base_lr) * world_size
 
 
 class DistributedMetrics:
@@ -638,10 +744,17 @@ class DistributedMetrics:
 
     def update(self, name: str, value: float, count: int = 1):
         """Update a metric with a new value."""
+        if isinstance(count, bool) or count < 0:
+            raise ValueError(f"count must be >= 0, got {count!r}")
+        if count == 0:
+            return
+        if isinstance(value, bool) or not math.isfinite(value):
+            logger.debug(f"[DistributedMetrics] Ignoring non-finite metric {name}={value!r}")
+            return
         if name not in self._sums:
             self._sums[name] = 0.0
             self._counts[name] = 0
-        self._sums[name] += value * count
+        self._sums[name] += float(value) * count
         self._counts[name] += count
 
     def add(self, name: str, value: float, count: int = 1):
@@ -650,23 +763,25 @@ class DistributedMetrics:
 
     def reduce_all(self) -> dict[str, float]:
         """Reduce metrics across all processes and return averages."""
-        if not HAS_TORCH_DISTRIBUTED or not dist.is_initialized():
+        if not is_distributed():
             return {k: v / max(self._counts[k], 1) for k, v in self._sums.items()}
 
-        result = {}
-        for name, value in self._sums.items():
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        result: dict[str, float] = {}
+        for name in sorted(self._sums.keys()):
+            value = self._sums[name]
             count = self._counts[name]
 
             # Create tensors for reduction
-            value_tensor = torch.tensor([value], dtype=torch.float64, device="cuda" if torch.cuda.is_available() else "cpu")
-            count_tensor = torch.tensor([count], dtype=torch.float64, device="cuda" if torch.cuda.is_available() else "cpu")
+            value_tensor = torch.tensor([value], dtype=torch.float64, device=device)
+            count_tensor = torch.tensor([count], dtype=torch.float64, device=device)
 
-            # All-reduce sum
-            dist.all_reduce(value_tensor, op=dist.ReduceOp.SUM)
-            dist.all_reduce(count_tensor, op=dist.ReduceOp.SUM)
+            # All-reduce sum via canonical helper
+            value_tensor = reduce_tensor(value_tensor, op="sum")
+            count_tensor = reduce_tensor(count_tensor, op="sum")
 
             # Compute average
-            result[name] = value_tensor.item() / max(count_tensor.item(), 1)
+            result[name] = value_tensor.item() / max(count_tensor.item(), 1.0)
 
         return result
 
