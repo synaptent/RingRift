@@ -163,14 +163,16 @@ export class GameError extends Error {
     code: GameErrorCode,
     message: string,
     context: Record<string, unknown> = {},
-    isFatal: boolean = false
+    isFatal: boolean = false,
+    timestamp?: Date
   ) {
     super(message);
     this.name = 'GameError';
     this.code = code;
     this.context = context;
     this.isFatal = isFatal;
-    this.timestamp = new Date();
+    this.timestamp =
+      timestamp instanceof Date && !Number.isNaN(timestamp.getTime()) ? timestamp : new Date();
 
     // Maintain proper prototype chain
     Object.setPrototypeOf(this, GameError.prototype);
@@ -178,7 +180,9 @@ export class GameError extends Error {
 
   /** Get HTTP status code for this error */
   get httpStatus(): number {
-    return ERROR_HTTP_STATUS[this.code] ?? 500;
+    return Object.prototype.hasOwnProperty.call(ERROR_HTTP_STATUS, this.code)
+      ? ERROR_HTTP_STATUS[this.code]
+      : 500;
   }
 
   /** Serialize to a JSON-safe object for API responses */
@@ -195,7 +199,17 @@ export class GameError extends Error {
 
   /** Create from a JSON representation */
   static fromJSON(json: GameErrorJSON): GameError {
-    return new GameError(json.code as GameErrorCode, json.message, json.context, json.isFatal);
+    const parsedTimestamp =
+      typeof json.timestamp === 'string' ? new Date(json.timestamp) : undefined;
+    const validTimestamp =
+      parsedTimestamp && !Number.isNaN(parsedTimestamp.getTime()) ? parsedTimestamp : undefined;
+    return new GameError(
+      json.code as GameErrorCode,
+      json.message,
+      json.context,
+      json.isFatal,
+      validTimestamp
+    );
   }
 }
 
