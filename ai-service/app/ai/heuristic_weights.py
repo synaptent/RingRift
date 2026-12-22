@@ -25,8 +25,13 @@ profile.
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 from collections.abc import Mapping
+from typing import Any
+
+logger = logging.getLogger(__name__)
 
 HeuristicWeights = dict[str, float]
 
@@ -679,6 +684,24 @@ BOARD_PROFILE_MAP: dict[tuple, str] = {
 }
 
 
+_BOARD_TYPE_CANONICAL: dict[str, str] = {
+    "square8": "square8",
+    "sq8": "square8",
+    "square19": "square19",
+    "sq19": "square19",
+    "hex8": "hex8",
+    "hexagonal": "hexagonal",
+    "hex": "hexagonal",
+}
+
+
+def _normalize_board_type_name(board_type: Any) -> str:
+    """Normalize a board type string or Enum into canonical lowercase form."""
+    raw = board_type.value if hasattr(board_type, "value") else board_type
+    norm = str(raw).strip().lower()
+    return _BOARD_TYPE_CANONICAL.get(norm, norm)
+
+
 def get_weights_for_player_count(
     num_players: int,
     fallback_profile: str = "heuristic_v1_balanced",
@@ -699,7 +722,7 @@ def get_weights_for_player_count(
     Returns
     -------
     HeuristicWeights
-        The weight profile to use.
+        A defensive copy of the selected weight profile.
 
     Example
     -------
@@ -708,12 +731,12 @@ def get_weights_for_player_count(
     """
     profile_id = PLAYER_COUNT_PROFILE_MAP.get(num_players)
     if profile_id and profile_id in HEURISTIC_WEIGHT_PROFILES:
-        return HEURISTIC_WEIGHT_PROFILES[profile_id]
-    return HEURISTIC_WEIGHT_PROFILES.get(fallback_profile, HEURISTIC_V1_BALANCED)
+        return dict(HEURISTIC_WEIGHT_PROFILES[profile_id])
+    return dict(HEURISTIC_WEIGHT_PROFILES.get(fallback_profile, HEURISTIC_V1_BALANCED))
 
 
 def get_weights_for_board(
-    board_type: str,
+    board_type: Any,
     num_players: int,
     fallback_profile: str = "heuristic_v1_balanced",
 ) -> HeuristicWeights:
@@ -732,7 +755,7 @@ def get_weights_for_board(
     Parameters
     ----------
     board_type:
-        Board type identifier (e.g., "square8", "square19", "hex8", "hexagonal").
+        Board type identifier or Enum (e.g., "square8", "square19", "hex8", "hexagonal").
     num_players:
         Number of players in the game (2, 3, or 4).
     fallback_profile:
@@ -741,7 +764,7 @@ def get_weights_for_board(
     Returns
     -------
     HeuristicWeights
-        The weight profile to use.
+        A defensive copy of the selected weight profile.
 
     Example
     -------
@@ -749,21 +772,22 @@ def get_weights_for_board(
     >>> weights = get_weights_for_board("square19", 2)  # Returns 19x19 2p optimized
     >>> weights = get_weights_for_board("square8", 3)   # Falls back to 3p profile
     """
+    norm_board = _normalize_board_type_name(board_type)
     # First check for board-type + player-count specific profile
-    board_profile_id = BOARD_PROFILE_MAP.get((board_type, num_players))
+    board_profile_id = BOARD_PROFILE_MAP.get((norm_board, num_players))
     if board_profile_id and board_profile_id in HEURISTIC_WEIGHT_PROFILES:
-        return HEURISTIC_WEIGHT_PROFILES[board_profile_id]
+        return dict(HEURISTIC_WEIGHT_PROFILES[board_profile_id])
 
     # Fall back to player-count specific profile
     player_profile_id = PLAYER_COUNT_PROFILE_MAP.get(num_players)
     if player_profile_id and player_profile_id in HEURISTIC_WEIGHT_PROFILES:
-        return HEURISTIC_WEIGHT_PROFILES[player_profile_id]
+        return dict(HEURISTIC_WEIGHT_PROFILES[player_profile_id])
 
-    return HEURISTIC_WEIGHT_PROFILES.get(fallback_profile, HEURISTIC_V1_BALANCED)
+    return dict(HEURISTIC_WEIGHT_PROFILES.get(fallback_profile, HEURISTIC_V1_BALANCED))
 
 
 def get_weights(profile_id: str) -> HeuristicWeights:
-    """Return the weight profile for ``profile_id``.
+    """Return a defensive copy of the weight profile for ``profile_id``.
 
     Callers should treat a missing id as "no override" and fall back to
     whatever defaults their caller provides (typically the balanced profile
@@ -772,7 +796,8 @@ def get_weights(profile_id: str) -> HeuristicWeights:
     compatible with earlier versions that did not know about personas.
     """
 
-    return HEURISTIC_WEIGHT_PROFILES.get(profile_id, {})
+    profile = HEURISTIC_WEIGHT_PROFILES.get(profile_id)
+    return dict(profile) if profile is not None else {}
 
 
 # Mapping from difficulty level to weight profile for PURE heuristic AI
@@ -822,15 +847,15 @@ def get_pure_heuristic_profile(difficulty: int) -> str:
 
 
 def get_pure_heuristic_weights(difficulty: int) -> HeuristicWeights:
-    """Get the weight dict for pure heuristic AI at a given difficulty.
+    """Get a defensive copy of the weight dict for pure heuristic AI at a given difficulty.
 
     Convenience wrapper around get_pure_heuristic_profile + get_weights.
     """
     profile_id = get_pure_heuristic_profile(difficulty)
-    return HEURISTIC_WEIGHT_PROFILES.get(profile_id, HEURISTIC_V1_BALANCED)
+    return dict(HEURISTIC_WEIGHT_PROFILES.get(profile_id, HEURISTIC_V1_BALANCED))
 
 
-def get_profile_key(board_type: str, num_players: int) -> str:
+def get_profile_key(board_type: Any, num_players: int) -> str:
     """Get the canonical profile key for a board×player combination.
 
     This is the standard profile key format used by CMA-ES training scripts
@@ -839,7 +864,7 @@ def get_profile_key(board_type: str, num_players: int) -> str:
     Parameters
     ----------
     board_type:
-        Board type identifier: "square8", "square19", "hex8", "hexagonal", or "hex".
+        Board type identifier or Enum: "square8", "square19", "hex8", "hexagonal", or "hex".
     num_players:
         Number of players (2, 3, or 4).
 
@@ -855,7 +880,8 @@ def get_profile_key(board_type: str, num_players: int) -> str:
     >>> get_profile_key("hexagonal", 3)
     'heuristic_v1_hex_3p'
     """
-    board_abbrev = BOARD_ABBREV.get(board_type, board_type[:3])
+    norm_board = _normalize_board_type_name(board_type)
+    board_abbrev = BOARD_ABBREV.get(norm_board, norm_board[:3])
     return f"heuristic_v1_{board_abbrev}_{num_players}p"
 
 
@@ -936,13 +962,51 @@ def load_trained_profiles_if_available(
             ):
                 alias_targets.append((board_profile_id, legacy_profile_id))
 
-    with open(path, encoding="utf-8") as f:
-        payload = json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        logger.warning("Failed to load trained heuristic profiles from %s: %s", path, exc)
+        return {}
+
+    if not isinstance(payload, dict):
+        logger.warning("Ignoring non-object trained heuristic profiles payload in %s", path)
+        return {}
 
     profiles = payload.get("profiles", {})
+    if not isinstance(profiles, dict):
+        logger.warning("Ignoring non-mapping 'profiles' entry in %s", path)
+        return {}
+
     loaded: dict[str, HeuristicWeights] = {}
 
     for pid, weights in profiles.items():
+        if not isinstance(pid, str) or not isinstance(weights, Mapping):
+            logger.warning("Skipping invalid trained profile entry %r in %s", pid, path)
+            continue
+
+        validated: HeuristicWeights = {}
+        valid_profile = True
+        for key, value in weights.items():
+            if (
+                not isinstance(key, str)
+                or isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                logger.warning(
+                    "Skipping trained profile %r due to invalid weight %r=%r",
+                    pid,
+                    key,
+                    value,
+                )
+                valid_profile = False
+                break
+            validated[key] = float(value)
+
+        if not valid_profile:
+            continue
+
         if mode == "override":
             target_id = pid
         elif mode == "suffix":
@@ -952,7 +1016,7 @@ def load_trained_profiles_if_available(
             # raising at runtime.
             continue
 
-        HEURISTIC_WEIGHT_PROFILES[target_id] = dict(weights)
+        HEURISTIC_WEIGHT_PROFILES[target_id] = validated
         loaded[target_id] = HEURISTIC_WEIGHT_PROFILES[target_id]
 
     if mode == "override" and alias_targets and isinstance(profiles, dict):

@@ -80,6 +80,15 @@ def _is_hex_board(board_size: int) -> bool:
     return board_size in (25, 9)
 
 
+def _get_canonical_total_spaces(board_size: int) -> int:
+    """Return canonical playable cell count (61 for hex8, 469 for hexagonal, else N*N)."""
+    if board_size == 9:
+        return 61
+    if board_size == 25:
+        return 469
+    return board_size * board_size
+
+
 def _find_eligible_territory_cap(
     state: BatchGameState,
     game_idx: int,
@@ -410,20 +419,23 @@ def _is_color_disconnected(
 
     # FIXED: Compute ActiveColors per RR-CANON-R142 - ALL players with ANY ring on board
     # This includes buried rings, not just controlling players (top rings)
-    active_colors = set()
+    active_colors: set[int] = set()
     if hasattr(state, 'ring_stack'):
-        # Use ring_stack to find all players with any ring on board
         ring_stack_np = state.ring_stack[g].cpu().numpy()
+        max_depth = ring_stack_np.shape[-1]
         board_size = stack_height_np.shape[0]
         for y in range(board_size):
             for x in range(board_size):
-                height = stack_height_np[y, x]
+                height = int(stack_height_np[y, x])
                 if height > 0:
-                    # Check all rings in the stack (bottom to top)
-                    for depth in range(int(height)):
-                        ring_owner = ring_stack_np[y, x, depth]
+                    found_in_ring_stack = False
+                    for depth in range(min(height, max_depth)):
+                        ring_owner = int(ring_stack_np[y, x, depth])
                         if ring_owner > 0:
-                            active_colors.add(int(ring_owner))
+                            active_colors.add(ring_owner)
+                            found_in_ring_stack = True
+                    if not found_in_ring_stack and stack_owner_np[y, x] > 0:
+                        active_colors.add(int(stack_owner_np[y, x]))
     else:
         # Fallback: use stack_owner (less accurate but works if ring_stack unavailable)
         active_mask = (stack_owner_np > 0) & (stack_height_np > 0)
@@ -530,35 +542,35 @@ def compute_territory_batch(
         else:
             target_players = list(range(1, initial.num_players + 1))
 
-        # Pre-extract game arrays as numpy to avoid .item() calls in loops
-        # Optimized Dec 2025: Added ring_under_cap_np, buried_at_np, territory_count_np
-        stack_height_np = initial.stack_height[g].cpu().numpy()
-        stack_owner_np = initial.stack_owner[g].cpu().numpy()
-        is_collapsed_np = initial.is_collapsed[g].cpu().numpy()
-        marker_owner_np = initial.marker_owner[g].cpu().numpy() if hasattr(initial, 'marker_owner') else None
-        ring_under_cap_np = initial.ring_under_cap[g].cpu().numpy() if hasattr(initial, 'ring_under_cap') else None
-        buried_at_np = initial.buried_at[g].cpu().numpy() if hasattr(initial, 'buried_at') else None
-        # Copy territory_count_np so CPU zero-copy tensor views never alias
-        # state.territory_count during in-place += updates below.
+        # Pre-extract game arrays as detached numpy snapshots so CPU zero-copy views
+        # never alias live tensor writes (guarantees CPU-vs-MPS bit-exact parity).
+        stack_height_np = initial.stack_height[g].cpu().numpy().copy()
+        stack_owner_np = initial.stack_owner[g].cpu().numpy().copy()
+        is_collapsed_np = initial.is_collapsed[g].cpu().numpy().copy()
+        marker_owner_np = initial.marker_owner[g].cpu().numpy().copy() if hasattr(initial, 'marker_owner') else None
+        ring_under_cap_np = initial.ring_under_cap[g].cpu().numpy().copy() if hasattr(initial, 'ring_under_cap') else None
+        buried_at_np = initial.buried_at[g].cpu().numpy().copy() if hasattr(initial, 'buried_at') else None
         territory_count_np = initial.territory_count[g].cpu().numpy().copy()
 
         # RR-CANON-R142: ActiveColors = ALL players with ANY ring on board (including buried)
-        # Only skip if no rings exist on board at all
-        # NOTE: We do NOT skip when only 1 active color - empty regions can still be processed
-        active_colors = set()
-        if hasattr(initial, 'ring_stack'):
-            ring_stack_np = initial.ring_stack[g].cpu().numpy()
+        active_colors: set[int] = set()
+        ring_stack_np = initial.ring_stack[g].cpu().numpy().copy() if hasattr(initial, 'ring_stack') else None
+        if ring_stack_np is not None:
+            max_ring_depth = ring_stack_np.shape[-1]
             board_size = stack_height_np.shape[0]
             for y in range(board_size):
                 for x in range(board_size):
                     height = int(stack_height_np[y, x])
                     if height > 0:
-                        for depth in range(height):
+                        found_in_stack = False
+                        for depth in range(min(height, max_ring_depth)):
                             ring_owner = int(ring_stack_np[y, x, depth])
                             if ring_owner > 0:
                                 active_colors.add(ring_owner)
+                                found_in_stack = True
+                        if not found_in_stack and stack_owner_np[y, x] > 0:
+                            active_colors.add(int(stack_owner_np[y, x]))
         else:
-            # Fallback: use controlling players if ring_stack not available
             active_mask = (stack_owner_np > 0) & (stack_height_np > 0)
             active_colors = set(stack_owner_np[active_mask].tolist())
 
@@ -629,18 +641,37 @@ def compute_territory_batch(
                     # 1. Collapse interior (all cells in region become territory)
                     territory_count = 0
                     for y, x in region:
-                        # Remove any stacks - use numpy for reading
+                        # Remove any stacks and credit each ring's owner accurately
                         sh = int(stack_height_np[y, x])
                         if sh > 0:
-                            # Track which player lost the rings - use numpy
                             so = int(stack_owner_np[y, x])
-                            if so > 0:
-                                state.eliminated_rings[g, so] += sh
+                            attributed = 0
+                            if ring_stack_np is not None:
+                                max_d = ring_stack_np.shape[-1]
+                                for depth in range(min(sh, max_d)):
+                                    ro = int(ring_stack_np[y, x, depth])
+                                    if ro > 0:
+                                        state.eliminated_rings[g, ro] += 1
+                                        attributed += 1
+                                state.ring_stack[g, y, x, :] = 0
+                                ring_stack_np[y, x, :] = 0
+                            if attributed < sh and so > 0:
+                                state.eliminated_rings[g, so] += sh - attributed
                             # Player processing territory CAUSED these eliminations (for victory)
                             state.rings_caused_eliminated[g, player] += sh
                             state.stack_height[g, y, x] = 0
                             state.stack_owner[g, y, x] = 0
-                            # Update local numpy copy for consistency
+                            state.cap_height[g, y, x] = 0
+                            if ring_under_cap_np is not None:
+                                state.ring_under_cap[g, y, x] = 0
+                                ring_under_cap_np[y, x] = 0
+                            if buried_at_np is not None:
+                                for p in range(1, state.num_players + 1):
+                                    b_cnt = int(buried_at_np[p, y, x])
+                                    if b_cnt > 0:
+                                        state.buried_at[g, p, y, x] = 0
+                                        buried_at_np[p, y, x] = 0
+                                        state.buried_rings[g, p] = max(0, state.buried_rings[g, p] - b_cnt)
                             stack_height_np[y, x] = 0
                             stack_owner_np[y, x] = 0
 
@@ -656,20 +687,13 @@ def compute_territory_batch(
                             territory_count += 1
                             is_collapsed_np[y, x] = True
 
-                    # 2. Collapse border markers (RR-CANON-R145 step 2).
-                    # Only markers adjacent to the region under territory
-                    # adjacency (the same neighbourhood used to find regions)
-                    # collapse; for a disconnected region these are exactly
-                    # the single border colour B. Mirrors CPU
-                    # BoardManager.get_border_marker_positions and TS
-                    # territoryBorders.ts (no Moore flood-fill across other
-                    # markers, Dec 2026).
+                    # 2. Collapse border markers of border_player adjacent to region (RR-CANON-R145 step 2).
                     if marker_owner_np is not None:
                         region_set = set(region) if not isinstance(region, set) else region
                         border_markers: set[tuple[int, int]] = set()
                         for ry, rx in region:
                             for ny, nx in _get_neighbors(ry, rx, board_size, is_hex):
-                                if (ny, nx) not in region_set and marker_owner_np[ny, nx] > 0:
+                                if (ny, nx) not in region_set and marker_owner_np[ny, nx] == border_player:
                                     border_markers.add((ny, nx))
 
                         # Collapse all border markers
@@ -683,21 +707,17 @@ def compute_territory_batch(
                                 marker_owner_np[y, x] = 0
 
                     # Track region representative position for CHOOSE_TERRITORY_OPTION recording
-                    # Use first cell of region (deterministic) matching CPU's Territory.spaces[0]
                     if g not in region_positions:
                         region_positions[g] = rep  # rep is BFS seed position (y, x)
 
                     # Update territory count BEFORE checking victory
                     state.territory_count[g, player] += territory_count
-                    # Keep numpy mirror in sync for subsequent reads (Dec 2025 optimization)
                     territory_count_np[player] += territory_count
 
                     # Check for territory victory AFTER region collapse but BEFORE self-elimination
-                    # Per RR-CANON-R171/R062: territory victory if player has >= min AND > all opponents
-                    # If victory achieved, skip self-elimination - game ends immediately (matches CPU)
-                    total_spaces = board_size * board_size
+                    # Per RR-CANON-R171/R062: use canonical playable cell count (61 hex8 / 469 hexagonal)
+                    total_spaces = _get_canonical_total_spaces(board_size)
                     min_threshold = total_spaces // state.num_players + 1
-                    # Use pre-extracted territory_count_np to avoid .item() calls (Dec 2025 optimization)
                     player_territory = int(territory_count_np[player])
                     opponent_total = 0
                     for opp in range(1, state.num_players + 1):
@@ -708,69 +728,88 @@ def compute_territory_batch(
 
                     if not territory_victory:
                         # 4. Mandatory self-elimination (eliminate cap)
-                        # Per RR-CANON-R145, this is required when processing a region
-                        # Skip only if territory victory achieved (game ends immediately)
-
-                        # Get current stack state (use pre-extracted numpy)
                         current_height = int(stack_height_np[cap_y, cap_x])
-                        new_height = current_height - cap_height
+                        effective_cap = min(current_height, max(1, cap_height)) if current_height > 0 else 0
+                        new_height = max(0, current_height - effective_cap)
 
                         # Player eliminates own rings for territory cap cost
-                        state.eliminated_rings[g, player] += cap_height
-                        # Player CAUSED these eliminations (self-elimination counts for victory)
-                        state.rings_caused_eliminated[g, player] += cap_height
+                        state.eliminated_rings[g, player] += effective_cap
+                        state.rings_caused_eliminated[g, player] += effective_cap
 
                         if new_height > 0:
-                            # There are buried rings - transfer ownership (use pre-extracted numpy)
+                            # Pop eliminated top rings from ring_stack first so top_remaining is authoritative
+                            top_remaining = 0
+                            max_d = ring_stack_np.shape[-1] if ring_stack_np is not None else 0
+                            if ring_stack_np is not None:
+                                if new_height < max_d:
+                                    state.ring_stack[g, cap_y, cap_x, new_height:] = 0
+                                    ring_stack_np[cap_y, cap_x, new_height:] = 0
+                                if new_height <= max_d:
+                                    top_remaining = int(ring_stack_np[cap_y, cap_x, new_height - 1])
+
                             ring_under = int(ring_under_cap_np[cap_y, cap_x]) if ring_under_cap_np is not None else 0
-                            new_owner = ring_under if ring_under > 0 else (1 if player == 2 else 2)
+                            new_owner = (
+                                top_remaining
+                                if top_remaining > 0
+                                else (ring_under if ring_under > 0 else (1 if player == 2 else 2))
+                            )
 
                             state.stack_height[g, cap_y, cap_x] = new_height
                             state.stack_owner[g, cap_y, cap_x] = new_owner
                             stack_height_np[cap_y, cap_x] = new_height
                             stack_owner_np[cap_y, cap_x] = new_owner
 
-                            # Update ring_stack: shift remaining rings down (remove player's cap)
-                            # Ring stack is stored bottom-to-top, so we need to keep bottom rings
-                            if hasattr(state, 'ring_stack'):
-                                # Pre-extract slice to avoid .item() in loop
-                                ring_stack_slice = state.ring_stack[g, cap_y, cap_x, :current_height].cpu().numpy()
-                                for i in range(new_height):
-                                    state.ring_stack[g, cap_y, cap_x, i] = int(ring_stack_slice[i])
-                                for i in range(new_height, current_height):
-                                    state.ring_stack[g, cap_y, cap_x, i] = 0
-
-                            # Compute new cap from remaining rings
+                            # Compute new cap from remaining rings (fallback to new_height if ring_stack empty)
                             from .gpu_move_generation import compute_cap_from_ring_stack
-                            new_cap = compute_cap_from_ring_stack(state, g, cap_y, cap_x)
+                            computed_cap = compute_cap_from_ring_stack(state, g, cap_y, cap_x)
+                            new_cap = computed_cap if computed_cap > 0 else new_height
                             state.cap_height[g, cap_y, cap_x] = new_cap
 
-                            # Update ring_under_cap from buried_at (find next buried player)
-                            # Use pre-extracted buried_at_np to avoid .item() calls
+                            # Compute new ring_under_cap from ring_stack first (accurate in 3p/4p), fallback buried_at
                             new_ring_under = 0
-                            for p in range(1, state.num_players + 1):
-                                if p != new_owner:
-                                    if buried_at_np is not None and int(buried_at_np[p, cap_y, cap_x]) > 0:
+                            if ring_stack_np is not None and new_height <= max_d and new_height > new_cap:
+                                under_val = int(ring_stack_np[cap_y, cap_x, new_height - new_cap - 1])
+                                if under_val > 0 and under_val != new_owner:
+                                    new_ring_under = under_val
+                            if new_ring_under == 0 and buried_at_np is not None:
+                                for p in range(1, state.num_players + 1):
+                                    if p != new_owner and int(buried_at_np[p, cap_y, cap_x]) > 0:
                                         new_ring_under = p
                                         break
                             state.ring_under_cap[g, cap_y, cap_x] = new_ring_under
+                            if ring_under_cap_np is not None:
+                                ring_under_cap_np[cap_y, cap_x] = new_ring_under
 
-                            # Decrement buried_at for eliminated player if they had buried rings
-                            if buried_at_np is not None:
-                                buried_count = int(buried_at_np[player, cap_y, cap_x])
+                            # Clear exposed buried rings for NEW_OWNER (not player, whose bottom rings may remain buried)
+                            if buried_at_np is not None and new_owner > 0:
+                                buried_count = int(buried_at_np[new_owner, cap_y, cap_x])
                                 if buried_count > 0:
-                                    state.buried_at[g, player, cap_y, cap_x] = 0
-                                    state.buried_rings[g, player] = max(0, state.buried_rings[g, player] - buried_count)
+                                    exposed = min(buried_count, new_cap)
+                                    state.buried_at[g, new_owner, cap_y, cap_x] = buried_count - exposed
+                                    buried_at_np[new_owner, cap_y, cap_x] = buried_count - exposed
+                                    state.buried_rings[g, new_owner] = max(
+                                        0, state.buried_rings[g, new_owner] - exposed
+                                    )
                         else:
-                            # Stack fully eliminated
+                            # Stack fully eliminated - clear all stack & buried metadata
                             state.stack_height[g, cap_y, cap_x] = 0
                             state.stack_owner[g, cap_y, cap_x] = 0
                             state.cap_height[g, cap_y, cap_x] = 0
                             state.ring_under_cap[g, cap_y, cap_x] = 0
                             stack_height_np[cap_y, cap_x] = 0
                             stack_owner_np[cap_y, cap_x] = 0
-                            if hasattr(state, 'ring_stack'):
+                            if ring_under_cap_np is not None:
+                                ring_under_cap_np[cap_y, cap_x] = 0
+                            if ring_stack_np is not None:
                                 state.ring_stack[g, cap_y, cap_x, :] = 0
+                                ring_stack_np[cap_y, cap_x, :] = 0
+                            if buried_at_np is not None:
+                                for p in range(1, state.num_players + 1):
+                                    b_cnt = int(buried_at_np[p, cap_y, cap_x])
+                                    if b_cnt > 0:
+                                        state.buried_at[g, p, cap_y, cap_x] = 0
+                                        buried_at_np[p, cap_y, cap_x] = 0
+                                        state.buried_rings[g, p] = max(0, state.buried_rings[g, p] - b_cnt)
 
                         # Track territory move for CHOOSE+ELIM recording
                         # Include region position so each elimination is paired with its territory
@@ -789,12 +828,14 @@ def compute_territory_batch(
             if not found_processable:
                 break
 
-            # Recompute eligible regions after processing (new disconnections may appear)
-            # Re-extract numpy arrays since state changed
-            stack_height_np = state.stack_height[g].cpu().numpy()
-            stack_owner_np = state.stack_owner[g].cpu().numpy()
-            is_collapsed_np = state.is_collapsed[g].cpu().numpy()
-            marker_owner_np = state.marker_owner[g].cpu().numpy() if hasattr(state, 'marker_owner') else None
+            # Recompute eligible regions after processing (detached snapshots for CPU/MPS parity)
+            stack_height_np = state.stack_height[g].cpu().numpy().copy()
+            stack_owner_np = state.stack_owner[g].cpu().numpy().copy()
+            is_collapsed_np = state.is_collapsed[g].cpu().numpy().copy()
+            marker_owner_np = state.marker_owner[g].cpu().numpy().copy() if hasattr(state, 'marker_owner') else None
+            ring_under_cap_np = state.ring_under_cap[g].cpu().numpy().copy() if hasattr(state, 'ring_under_cap') else None
+            buried_at_np = state.buried_at[g].cpu().numpy().copy() if hasattr(state, 'buried_at') else None
+            ring_stack_np = state.ring_stack[g].cpu().numpy().copy() if hasattr(state, 'ring_stack') else None
 
             # RR-CANON-R142 fix: Compute ActiveColors correctly (ALL rings, not just controlling)
             # Empty regions can still be color-disconnected even with 1 controlling player
