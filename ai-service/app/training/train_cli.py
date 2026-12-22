@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,7 +91,16 @@ def _preflight_cluster_check(
     Returns:
         Dict with local, cluster, total game counts and sync status
     """
-    config_key = f"{board_type}_{num_players}p"
+    normalized_board = board_type.strip().lower() if isinstance(board_type, str) else str(board_type)
+    config_key = f"{normalized_board}_{num_players}p"
+    effective_timeout = (
+        float(sync_timeout)
+        if isinstance(sync_timeout, (int, float))
+        and not isinstance(sync_timeout, bool)
+        and math.isfinite(sync_timeout)
+        and sync_timeout > 0
+        else 300.0
+    )
 
     try:
         from app.distributed.data_catalog import get_data_registry
@@ -158,17 +168,31 @@ def _preflight_cluster_check(
                         config_key=config_key,
                         data_type="games",
                     ),
-                    timeout=sync_timeout,
+                    timeout=effective_timeout,
                 )
                 return response.success
 
-            # Run in event loop
-            loop = asyncio.new_event_loop()
+            # Run in event loop (use a helper thread if already inside a running loop)
             try:
-                sync_success = loop.run_until_complete(_run_priority_sync())
-                result["sync_completed"] = sync_success
-            finally:
-                loop.close()
+                asyncio.get_running_loop()
+                has_running_loop = True
+            except RuntimeError:
+                has_running_loop = False
+
+            if has_running_loop:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    sync_success = pool.submit(asyncio.run, _run_priority_sync()).result(
+                        timeout=effective_timeout + 5.0
+                    )
+            else:
+                loop = asyncio.new_event_loop()
+                try:
+                    sync_success = loop.run_until_complete(_run_priority_sync())
+                finally:
+                    loop.close()
+            result["sync_completed"] = sync_success
 
             if sync_success:
                 # Refresh counts after sync
@@ -965,6 +989,8 @@ def main() -> None:
             'hexagonal': BoardType.HEXAGONAL,
         }
         config.board_type = board_type_map[args.board_type]
+    if getattr(args, "num_players", None) in (2, 3, 4) and not isinstance(args.num_players, bool):
+        config.num_players = args.num_players
 
     # Determine paths
     data_path = args.data_path
@@ -1055,16 +1081,32 @@ def main() -> None:
         accelerator = get_feedback_accelerator()
         intensity = accelerator.get_training_intensity(config_key)
 
-        # Apply intensity multipliers only if non-default
+        # Apply intensity multipliers only if non-default and finite positive
         intensity_level = intensity.get('intensity', 'normal')
-        epochs_mult = intensity.get('epochs_multiplier', 1.0)
-        lr_mult = intensity.get('learning_rate_multiplier', 1.0)
+        raw_epochs_mult = intensity.get('epochs_multiplier', 1.0)
+        raw_lr_mult = intensity.get('learning_rate_multiplier', 1.0)
+        epochs_mult = (
+            float(raw_epochs_mult)
+            if isinstance(raw_epochs_mult, (int, float))
+            and not isinstance(raw_epochs_mult, bool)
+            and math.isfinite(raw_epochs_mult)
+            and raw_epochs_mult > 0
+            else 1.0
+        )
+        lr_mult = (
+            float(raw_lr_mult)
+            if isinstance(raw_lr_mult, (int, float))
+            and not isinstance(raw_lr_mult, bool)
+            and math.isfinite(raw_lr_mult)
+            and raw_lr_mult > 0
+            else 1.0
+        )
 
         if intensity_level != 'normal' or epochs_mult != 1.0 or lr_mult != 1.0:
             original_epochs = config.epochs_per_iter
             original_lr = config.learning_rate
 
-            config.epochs_per_iter = int(config.epochs_per_iter * epochs_mult)
+            config.epochs_per_iter = max(1, int(config.epochs_per_iter * epochs_mult))
             config.learning_rate = config.learning_rate * lr_mult
 
             logger.info(
@@ -1086,9 +1128,11 @@ def main() -> None:
     # Subscribe to feedback events from GauntletFeedbackController to allow
     # runtime adjustment of training parameters based on gauntlet evaluation.
     _hyperparameter_updates: dict = {}
+    _hyperparam_subscription: tuple[object, object] | None = None
 
     def _subscribe_to_hyperparameter_events(config_key: str) -> None:
         """Subscribe to HYPERPARAMETER_UPDATED events for this config."""
+        nonlocal _hyperparam_subscription
         try:
             from app.coordination.event_router import get_event_bus
 
@@ -1099,7 +1143,9 @@ def main() -> None:
             def on_hyperparameter_updated(event):
                 """Handle HYPERPARAMETER_UPDATED from GauntletFeedbackController."""
                 payload = event.payload if hasattr(event, "payload") else event
-                event_config = payload.get("config", "")
+                if not isinstance(payload, dict):
+                    return
+                event_config = payload.get("config_key") or payload.get("config", "")
 
                 if event_config != config_key:
                     return
@@ -1119,6 +1165,7 @@ def main() -> None:
                     )
 
             bus.subscribe("HYPERPARAMETER_UPDATED", on_hyperparameter_updated)
+            _hyperparam_subscription = (bus, on_hyperparameter_updated)
             logger.debug(f"[TrainCLI] Subscribed to HYPERPARAMETER_UPDATED for {config_key}")
 
         except ImportError:
@@ -1126,6 +1173,19 @@ def main() -> None:
         except (RuntimeError, ConnectionError) as e:
             # Dec 2025: Narrowed from broad Exception to event-system specific errors
             logger.debug(f"[TrainCLI] Failed to subscribe to hyperparameter events: {e}")
+
+    def _unsubscribe_hyperparameter_events() -> None:
+        """Unsubscribe from HYPERPARAMETER_UPDATED to avoid leaking closures."""
+        nonlocal _hyperparam_subscription
+        if _hyperparam_subscription is None:
+            return
+        bus, callback = _hyperparam_subscription
+        _hyperparam_subscription = None
+        if hasattr(bus, "unsubscribe"):
+            try:
+                bus.unsubscribe("HYPERPARAMETER_UPDATED", callback)
+            except (RuntimeError, ValueError, KeyError, AttributeError):
+                pass
 
     # Build config key and subscribe to feedback events
     board_str = config.board_type.value if hasattr(config.board_type, 'value') else str(config.board_type)
@@ -1145,21 +1205,38 @@ def main() -> None:
             elif param == "quality_threshold_boost":
                 # Quality affects data loading, not direct training
                 logger.info(f"[FeedbackLoop] Note: quality_threshold_boost update received")
-            elif param == "epoch_multiplier" and isinstance(value, (int, float)):
+            elif (
+                param == "epoch_multiplier"
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value > 0
+            ):
                 old_epochs = config.epochs_per_iter
-                config.epochs_per_iter = int(config.epochs_per_iter * value)
+                config.epochs_per_iter = max(1, int(config.epochs_per_iter * value))
                 logger.info(
                     f"[FeedbackLoop] Epochs adjusted: {old_epochs} -> {config.epochs_per_iter} "
                     f"(multiplier={value}, reason={reason})"
                 )
-            elif param == "learning_rate" and isinstance(value, (int, float)):
+            elif (
+                param == "learning_rate"
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value > 0
+            ):
                 old_lr = config.learning_rate
                 config.learning_rate = float(value)
                 logger.info(
                     f"[FeedbackLoop] Learning rate adjusted: {old_lr} -> {config.learning_rate} "
                     f"(reason={reason})"
                 )
-            elif param == "batch_size" and isinstance(value, int):
+            elif (
+                param == "batch_size"
+                and isinstance(value, int)
+                and not isinstance(value, bool)
+                and value > 0
+            ):
                 old_batch = config.batch_size
                 config.batch_size = value
                 logger.info(
@@ -1201,6 +1278,7 @@ def main() -> None:
             sys.exit(result.returncode)
 
         logger.info("[TrainCLI] GNN training completed successfully")
+        _unsubscribe_hyperparameter_events()
         return
 
     # December 2025: Apply memory tier to architecture parameters
@@ -1250,96 +1328,99 @@ def main() -> None:
         augment_hex = False
 
     # Run CNN training
-    train_model(
-        config=config,
-        data_path=data_path,
-        save_path=save_path,
-        early_stopping_patience=args.early_stopping_patience,
-        checkpoint_dir=args.checkpoint_dir,
-        checkpoint_interval=args.checkpoint_interval,
-        warmup_epochs=args.warmup_epochs,
-        lr_scheduler=args.lr_scheduler,
-        lr_min=args.lr_min,
-        lr_t0=args.lr_t0,
-        lr_t_mult=args.lr_t_mult,
-        resume_path=args.resume,
-        init_weights_path=getattr(args, 'init_weights', None),
-        init_weights_strict=getattr(args, 'init_weights_strict', False),
-        freeze_policy=getattr(args, 'freeze_policy', False),
-        augment_hex_symmetry=augment_hex,
-        distributed=args.distributed,
-        local_rank=args.local_rank,
-        scale_lr=args.scale_lr,
-        lr_scale_mode=args.lr_scale_mode,
-        find_unused_parameters=args.find_unused_parameters,
-        sampling_weights=args.sampling_weights,
-        multi_player=args.multi_player,
-        num_players=args.num_players,
-        model_version=model_version,
-        num_res_blocks=getattr(args, 'num_res_blocks', None),
-        num_filters=getattr(args, 'num_filters', None),
-        # January 2026: Auto-tune batch size enabled by default for optimal GPU utilization
-        auto_tune_batch_size=not getattr(args, 'no_auto_tune_batch_size', False),
-        # January 2026: Conservative memory targeting (50% default, 35% safe mode)
-        target_memory_fraction=getattr(args, 'target_memory_fraction', None),
-        safe_mode=getattr(args, 'safe_mode', False),
-        track_calibration=getattr(args, 'track_calibration', False),
-        # 2024-12 Hot Data Buffer and Integrated Enhancements
-        use_hot_data_buffer=getattr(args, 'use_hot_data_buffer', False),
-        hot_buffer_size=getattr(args, 'hot_buffer_size', 10000),
-        hot_buffer_mix_ratio=getattr(args, 'hot_buffer_mix_ratio', 0.3),
-        use_integrated_enhancements=getattr(args, 'use_integrated_enhancements', True),  # Dec 2025: Enable by default
-        enable_curriculum=getattr(args, 'enable_curriculum', False),
-        enable_augmentation=getattr(args, 'enable_augmentation', False),
-        enable_elo_weighting=getattr(args, 'enable_elo_weighting', True),  # Dec 2025: Enable for +20-35 Elo
-        enable_auxiliary_tasks=getattr(args, 'enable_auxiliary_tasks', True),  # Dec 2025: Enable for +5-15 Elo
-        enable_batch_scheduling=getattr(args, 'enable_batch_scheduling', False),
-        enable_background_eval=getattr(args, 'enable_background_eval', True),  # Dec 2025: Enable for feedback loop
-        # Quality-weighted training (Dec 2025) - resurrected from ebmo_network.py
-        # Dec 27 2025: Enabled by default for ML acceleration (+5-10 Elo)
-        enable_quality_weighting=getattr(args, 'enable_quality_weighting', True),
-        quality_weight_blend=getattr(args, 'quality_weight_blend', 0.5),
-        quality_ranking_weight=getattr(args, 'quality_ranking_weight', 0.1),
-        # Fault tolerance (2025-12)
-        enable_circuit_breaker=not getattr(args, 'disable_circuit_breaker', False),
-        enable_anomaly_detection=not getattr(args, 'disable_anomaly_detection', False),
-        gradient_clip_mode=getattr(args, 'gradient_clip_mode', 'adaptive'),
-        gradient_clip_max_norm=getattr(args, 'gradient_clip_max_norm', 1.0),
-        anomaly_spike_threshold=getattr(args, 'anomaly_spike_threshold', 3.0),
-        anomaly_gradient_threshold=getattr(args, 'anomaly_gradient_threshold', 100.0),
-        enable_graceful_shutdown=not getattr(args, 'disable_graceful_shutdown', False),
-        # Regularization (2025-12)
-        dropout=getattr(args, 'dropout', 0.08),
-        # GNN support (2025-12)
-        model_type=getattr(args, 'model_type', 'cnn'),
-        # Training data freshness check (2025-12) - mandatory by default
-        skip_freshness_check=getattr(args, 'skip_freshness_check', False),
-        max_data_age_hours=getattr(args, 'max_data_age_hours', 1.0),
-        allow_stale_data=getattr(args, 'allow_stale_data', False) or getattr(args, 'autonomous', False),
-        # Stale fallback for 48-hour autonomous operation (December 2025)
-        disable_stale_fallback=getattr(args, 'disable_stale_fallback', False),
-        max_sync_failures=getattr(args, 'max_sync_failures', 5),
-        max_sync_duration=getattr(args, 'max_sync_duration', 2700.0),
-        # Quality-aware sample filtering (December 2025)
-        min_quality_score=getattr(args, 'min_quality_score', 0.0),
-        # Hard example mining for curriculum learning (2025-12)
-        # Dec 27 2025: Enabled by default for ML acceleration (+5-10 Elo)
-        hard_example_mining=getattr(args, 'enable_hard_example_mining', True),
-        hard_example_top_k=getattr(args, 'hard_example_top_k', 0.3),
-        # Outcome-weighted policy loss (2025-12)
-        # Dec 27 2025: Enabled by default for ML acceleration (+5-10 Elo)
-        enable_outcome_weighted_policy=getattr(args, 'enable_outcome_weighted_policy', True),
-        outcome_weight_scale=getattr(args, 'outcome_weight_scale', 0.5),
-        # Auto-promotion after training (January 2026)
-        auto_promote=getattr(args, 'auto_promote', False),
-        auto_promote_games=getattr(args, 'auto_promote_games', 30),
-        auto_promote_sync=getattr(args, 'auto_promote_sync', True) and not getattr(args, 'no_auto_promote_sync', False),
-        # Gradient checkpointing (January 2026)
-        gradient_checkpointing=getattr(args, 'gradient_checkpointing', False),
-        # Mixed precision training (January 2026)
-        mixed_precision=getattr(args, 'mixed_precision', False),
-        amp_dtype=getattr(args, 'amp_dtype', 'bfloat16'),
-    )
+    try:
+        train_model(
+            config=config,
+            data_path=data_path,
+            save_path=save_path,
+            early_stopping_patience=args.early_stopping_patience,
+            checkpoint_dir=args.checkpoint_dir,
+            checkpoint_interval=args.checkpoint_interval,
+            warmup_epochs=args.warmup_epochs,
+            lr_scheduler=args.lr_scheduler,
+            lr_min=args.lr_min,
+            lr_t0=args.lr_t0,
+            lr_t_mult=args.lr_t_mult,
+            resume_path=args.resume,
+            init_weights_path=getattr(args, 'init_weights', None),
+            init_weights_strict=getattr(args, 'init_weights_strict', False),
+            freeze_policy=getattr(args, 'freeze_policy', False),
+            augment_hex_symmetry=augment_hex,
+            distributed=args.distributed,
+            local_rank=args.local_rank,
+            scale_lr=args.scale_lr,
+            lr_scale_mode=args.lr_scale_mode,
+            find_unused_parameters=args.find_unused_parameters,
+            sampling_weights=args.sampling_weights,
+            multi_player=args.multi_player,
+            num_players=args.num_players,
+            model_version=model_version,
+            num_res_blocks=getattr(args, 'num_res_blocks', None),
+            num_filters=getattr(args, 'num_filters', None),
+            # January 2026: Auto-tune batch size enabled by default for optimal GPU utilization
+            auto_tune_batch_size=not getattr(args, 'no_auto_tune_batch_size', False),
+            # January 2026: Conservative memory targeting (50% default, 35% safe mode)
+            target_memory_fraction=getattr(args, 'target_memory_fraction', None),
+            safe_mode=getattr(args, 'safe_mode', False),
+            track_calibration=getattr(args, 'track_calibration', False),
+            # 2024-12 Hot Data Buffer and Integrated Enhancements
+            use_hot_data_buffer=getattr(args, 'use_hot_data_buffer', False),
+            hot_buffer_size=getattr(args, 'hot_buffer_size', 10000),
+            hot_buffer_mix_ratio=getattr(args, 'hot_buffer_mix_ratio', 0.3),
+            use_integrated_enhancements=getattr(args, 'use_integrated_enhancements', True),  # Dec 2025: Enable by default
+            enable_curriculum=getattr(args, 'enable_curriculum', False),
+            enable_augmentation=getattr(args, 'enable_augmentation', False),
+            enable_elo_weighting=getattr(args, 'enable_elo_weighting', True),  # Dec 2025: Enable for +20-35 Elo
+            enable_auxiliary_tasks=getattr(args, 'enable_auxiliary_tasks', True),  # Dec 2025: Enable for +5-15 Elo
+            enable_batch_scheduling=getattr(args, 'enable_batch_scheduling', False),
+            enable_background_eval=getattr(args, 'enable_background_eval', True),  # Dec 2025: Enable for feedback loop
+            # Quality-weighted training (Dec 2025) - resurrected from ebmo_network.py
+            # Dec 27 2025: Enabled by default for ML acceleration (+5-10 Elo)
+            enable_quality_weighting=getattr(args, 'enable_quality_weighting', True),
+            quality_weight_blend=getattr(args, 'quality_weight_blend', 0.5),
+            quality_ranking_weight=getattr(args, 'quality_ranking_weight', 0.1),
+            # Fault tolerance (2025-12)
+            enable_circuit_breaker=not getattr(args, 'disable_circuit_breaker', False),
+            enable_anomaly_detection=not getattr(args, 'disable_anomaly_detection', False),
+            gradient_clip_mode=getattr(args, 'gradient_clip_mode', 'adaptive'),
+            gradient_clip_max_norm=getattr(args, 'gradient_clip_max_norm', 1.0),
+            anomaly_spike_threshold=getattr(args, 'anomaly_spike_threshold', 3.0),
+            anomaly_gradient_threshold=getattr(args, 'anomaly_gradient_threshold', 100.0),
+            enable_graceful_shutdown=not getattr(args, 'disable_graceful_shutdown', False),
+            # Regularization (2025-12)
+            dropout=getattr(args, 'dropout', 0.08),
+            # GNN support (2025-12)
+            model_type=getattr(args, 'model_type', 'cnn'),
+            # Training data freshness check (2025-12) - mandatory by default
+            skip_freshness_check=getattr(args, 'skip_freshness_check', False),
+            max_data_age_hours=getattr(args, 'max_data_age_hours', 1.0),
+            allow_stale_data=getattr(args, 'allow_stale_data', False) or getattr(args, 'autonomous', False),
+            # Stale fallback for 48-hour autonomous operation (December 2025)
+            disable_stale_fallback=getattr(args, 'disable_stale_fallback', False),
+            max_sync_failures=getattr(args, 'max_sync_failures', 5),
+            max_sync_duration=getattr(args, 'max_sync_duration', 2700.0),
+            # Quality-aware sample filtering (December 2025)
+            min_quality_score=getattr(args, 'min_quality_score', 0.0),
+            # Hard example mining for curriculum learning (2025-12)
+            # Dec 27 2025: Enabled by default for ML acceleration (+5-10 Elo)
+            hard_example_mining=getattr(args, 'enable_hard_example_mining', True),
+            hard_example_top_k=getattr(args, 'hard_example_top_k', 0.3),
+            # Outcome-weighted policy loss (2025-12)
+            # Dec 27 2025: Enabled by default for ML acceleration (+5-10 Elo)
+            enable_outcome_weighted_policy=getattr(args, 'enable_outcome_weighted_policy', True),
+            outcome_weight_scale=getattr(args, 'outcome_weight_scale', 0.5),
+            # Auto-promotion after training (January 2026)
+            auto_promote=getattr(args, 'auto_promote', False),
+            auto_promote_games=getattr(args, 'auto_promote_games', 30),
+            auto_promote_sync=getattr(args, 'auto_promote_sync', True) and not getattr(args, 'no_auto_promote_sync', False),
+            # Gradient checkpointing (January 2026)
+            gradient_checkpointing=getattr(args, 'gradient_checkpointing', False),
+            # Mixed precision training (January 2026)
+            mixed_precision=getattr(args, 'mixed_precision', False),
+            amp_dtype=getattr(args, 'amp_dtype', 'bfloat16'),
+        )
+    finally:
+        _unsubscribe_hyperparameter_events()
 
     # Force exit to prevent DataLoader worker processes and non-daemon threads
     # from keeping the process alive after training completes.
