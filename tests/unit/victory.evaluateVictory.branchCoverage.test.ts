@@ -436,12 +436,13 @@ describe('victory evaluateVictory branch coverage', () => {
         state.players[1].eliminatedRings = 0;
         addMarker(state, pos(0, 0), 1);
         addMarker(state, pos(1, 0), 2);
-        state.currentPlayer = 1; // Last actor would be player 2
+        state.currentPlayer = 1;
+        state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
 
         const result = evaluateVictory(state);
 
         expect(result.isGameOver).toBe(true);
-        expect(result.winner).toBe(2); // Previous player (last actor)
+        expect(result.winner).toBe(2); // Latest turn action
         expect(result.reason).toBe('last_player_standing');
       });
 
@@ -455,10 +456,11 @@ describe('victory evaluateVictory branch coverage', () => {
         state.players[1].eliminatedRings = 0;
         // No markers
         state.currentPlayer = 1;
+        state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
 
         const result = evaluateVictory(state);
 
-        // Falls through to last actor
+        // Falls through to the latest turn action
         expect(result.isGameOver).toBe(true);
         expect(result.winner).toBe(2);
       });
@@ -470,6 +472,8 @@ describe('victory evaluateVictory branch coverage', () => {
         // Add a marker for player 99 (doesn't exist)
         const key = positionToString(pos(0, 0));
         state.board.markers.set(key, { position: pos(0, 0), player: 99, type: 'regular' });
+
+        state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
 
         const result = evaluateVictory(state);
 
@@ -484,11 +488,12 @@ describe('victory evaluateVictory branch coverage', () => {
         state.players[0].ringsInHand = 0;
         state.players[1].ringsInHand = 0;
         state.currentPlayer = 2;
+        state.moveHistory = [{ type: 'place_ring', player: 1 } as Move];
 
         const result = evaluateVictory(state);
 
         expect(result.isGameOver).toBe(true);
-        expect(result.winner).toBe(1); // Previous player
+        expect(result.winner).toBe(1); // Latest turn action
         expect(result.reason).toBe('last_player_standing');
       });
     });
@@ -815,6 +820,8 @@ describe('victory evaluateVictory branch coverage', () => {
       state.players[1].ringsInHand = 0;
       state.players[1].territorySpaces = 5;
       state.players[1].eliminatedRings = 5;
+
+      state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
 
       const result = evaluateVictory(state);
 

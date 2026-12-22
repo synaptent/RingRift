@@ -153,7 +153,7 @@ The scenarios below capture concrete shapes that have historically exercised the
     - Most collapsed spaces (Territory).
     - Then most eliminated rings (including converted rings in hand).
     - Then most markers.
-    - Then last player to have taken a real action.
+    - Then the tied player who most recently completed a turn action (no-action bookkeeping moves and skips do not count).
   - This is the **only** situation in which a true “no actions for anyone” ANM shape is permitted; it is immediately followed by game termination.
 - **Implementations / tests:**
   - Victory logic in [`TypeScript.VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts).
@@ -168,7 +168,7 @@ The scenarios below capture concrete shapes that have historically exercised the
     - Exactly one player P has at least one **real action** (placement, movement, capture) available at the start of each of their turns over a full round, and
     - All other players have no real actions on their turns (they may have only forced eliminations, or no actions at all).
 - **Expected canonical behaviour (RR-CANON):**
-  - Per [`RR-CANON-R172`](../../RULES_CANONICAL_SPEC.md) and clarifications in [`COMPLETE_RULES.md`](COMPLETE_RULES.md) §13.3, P should win by Last Player Standing once the “exclusive real-action” condition has held for **three consecutive full rounds** (P takes at least one real action on each of their turns; all others have none).
+  - Per [`RR-CANON-R172`](../../RULES_CANONICAL_SPEC.md) and clarifications in [`COMPLETE_RULES.md`](COMPLETE_RULES.md) §13.3, P should win by Last Player Standing once the “exclusive real-action” condition has held for **three consecutive full rounds** (P has at least one real action available on each of their turns; all others have none).
   - Forced eliminations for other players keep the game legal (no ANM), but do **not** count as real actions that would block Last-Player-Standing victory.
   - **Turn-start timing vs forced no-ops:** LPS is evaluated at the **start** of the candidate’s next interactive turn (ring_placement / movement / capture / chain_capture) using “has any real action” semantics that are **not** limited to the current phase. As a result, LPS may trigger even when the candidate begins in `ring_placement` with `ringsInHand == 0` (i.e., their next recorded move would be the forced bookkeeping `no_placement_action` before movement becomes available). In that case the game ends immediately on the turn boundary and the `no_placement_action` must **not** be recorded after termination.
 - **Current implementation status:**
@@ -216,7 +216,7 @@ The scenarios below capture concrete shapes that have historically exercised the
     2. Buried ring extraction as self-elimination cost.
     3. Potential territory cascade processing.
   - After recovery, P may still control zero stacks and have `ringsInHand[P] == 0`. Recovery is a survival / scoring mechanism; it does not “restore” rings to hand. P remains in turn rotation as long as they are not permanently eliminated.
-  - Turn rotation does **not** depend on whether a recovery slide is currently available; if P is not permanently eliminated but has no legal recovery action, their turns are forced no‑ops recorded via bookkeeping moves rather than being skipped.
+  - Turn rotation does **not** depend on whether a recovery slide is currently available; if P is not permanently eliminated but has no legal recovery action, their turns are forced no‑ops recorded via bookkeeping moves rather than being skipped. In `movement` that record is `no_movement_action`, never `skip_recovery` (which needs at least one legal slide).
 - **Key constraints:**
   - Line-forming recovery requires completing a line of **at least** `lineLength` markers; overlength lines qualify and introduce the Option 1 / Option 2 choice.
   - Marker slide uses Moore adjacency (8 directions) for square boards, hex-adjacency for hexagonal.

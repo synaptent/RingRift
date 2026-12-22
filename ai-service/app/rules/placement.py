@@ -261,11 +261,16 @@ def enumerate_placement_moves_py(state: GameState, player: int) -> list[Move]:
 def evaluate_skip_placement_eligibility_py(
     state: GameState,
     player: int,
+    *,
+    require_legal_placement: bool = True,
 ) -> SkipPlacementEligibilityResultPy:
     """
     Evaluate canonical skip-placement eligibility for `player` in `state`.
 
     Mirrors TS PlacementAggregate.evaluateSkipPlacementEligibility.
+
+    ``require_legal_placement=False`` is only for replaying records written
+    before R075 was tightened (see ``GameEngine._is_legacy_blocked_skip``).
     """
     from app.models import GamePhase
 
@@ -306,6 +311,16 @@ def evaluate_skip_placement_eligibility_py(
         )
 
     from app.game_engine import GameEngine
+
+    # R075: skip_placement records a declined choice, so at least one legal
+    # placement must exist. With rings in hand but no legal placement the only
+    # legal record is no_placement_action.
+    if require_legal_placement and not GameEngine._has_any_valid_placement_fast(state, player):
+        return SkipPlacementEligibilityResultPy(
+            eligible=False,
+            reason="Cannot skip placement when no legal placement exists; use no_placement_action",
+            code="NO_LEGAL_PLACEMENT",
+        )
 
     board = state.board
     has_controlled_stack = False

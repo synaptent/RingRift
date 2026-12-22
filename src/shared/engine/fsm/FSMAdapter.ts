@@ -45,6 +45,8 @@ import { getValidMoves, validateMove } from '../orchestration/turnOrchestrator';
 import { findLinesForPlayer } from '../lineDetection';
 import { enumerateChainCaptureSegments, validateCaptureMove } from '../aggregates/CaptureAggregate';
 import { matchesLineDecision } from '../aggregates/LineAggregate';
+import { isLegacyBlockedSkipPlacement } from '../aggregates/PlacementAggregate';
+import { isLegacyNoSlideSkipRecovery } from '../aggregates/RecoveryAggregate';
 import { matchesTerritoryDecision } from '../aggregates/TerritoryAggregate';
 import {
   hasAnyGlobalMovementOrCapture,
@@ -594,8 +596,7 @@ function deriveMovementState(state: GameState, player: number, moveHint?: Move):
     (moveHint.type === 'move_stack' ||
       moveHint.type === 'overtaking_capture' ||
       moveHint.type === 'continue_capture_segment' ||
-      moveHint.type === 'recovery_slide' ||
-      moveHint.type === 'skip_recovery');
+      moveHint.type === 'recovery_slide');
 
   let canMove: boolean;
   const recoveryEligible = isEligibleForRecovery(state, player);
@@ -624,8 +625,7 @@ function deriveMovementState(state: GameState, player: number, moveHint?: Move):
           (m.type === 'move_stack' ||
             m.type === 'overtaking_capture' ||
             m.type === 'continue_capture_segment' ||
-            m.type === 'recovery_slide' ||
-            m.type === 'skip_recovery')
+            m.type === 'recovery_slide')
       );
       canMove = movementLike.length > 0;
       recoveryMovesAvailable = validMoves.some(
@@ -1321,6 +1321,12 @@ export interface FSMValidationOptions {
    * Use only for replay/parity tooling (RR-CANON-R075).
    */
   replayCompatibility?: boolean;
+  /**
+   * Replaying a recorded game (strict or compat): accept an old skip_placement
+   * written where only no_placement_action is legal now (RR-CANON-R075).
+   * Never set for live play.
+   */
+  recordedReplay?: boolean;
 }
 
 export function validateMoveWithFSM(
@@ -1330,6 +1336,18 @@ export function validateMoveWithFSM(
   options?: FSMValidationOptions
 ): FSMValidationResult {
   const replayCompatibility = options?.replayCompatibility ?? false;
+
+  // R075 (21 Dec 2026): an old skip_recovery recorded with no legal slide
+  // replays exactly as the no_movement_action that is canonical now.
+  if (options?.recordedReplay && isLegacyNoSlideSkipRecovery(gameState, move)) {
+    return validateMoveWithFSM(
+      gameState,
+      { ...move, type: 'no_movement_action' },
+      includeDebugContext,
+      { ...options, recordedReplay: false }
+    );
+  }
+
   const moveForValidation = replayCompatibility ? normalizeLegacyMove(move) : move;
 
   // Derive FSM state and context from game state
@@ -1509,6 +1527,7 @@ export function validateMoveWithFSM(
   // supplied a pending target during state derivation (R101, R103).
   if (
     !replayCompatibility &&
+    !(options?.recordedReplay && isLegacyBlockedSkipPlacement(gameState, move)) &&
     (move.type === 'move_stack' ||
       move.type === 'place_ring' ||
       move.type === 'skip_placement' ||

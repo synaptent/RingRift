@@ -1508,7 +1508,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 # auto-apply forced eliminations during turn rotation, causing state divergence.
                 state_after = None
                 if need_state_tracking:
-                    state_after = GameEngine.apply_move(prev_state, move, trace_mode=True)
+                    state_after = GameEngine.apply_move(prev_state, move, trace_mode=True, recorded_replay=True)
 
                 # Store history entry with before/after states (v4 feature)
                 if store_history_entries and state_after is not None:

@@ -117,7 +117,7 @@ def validate_game(
         try:
             # Apply move with trace_mode=True since recorded sequences include
             # explicit forced elimination moves
-            next_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+            next_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
             computed_hash = _compute_state_hash(next_state)
             moves_applied.append(move)
 

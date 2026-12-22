@@ -40,7 +40,7 @@ def apply_recorded_action(state: GameState, move: Move, number: int) -> GameStat
     # phase keeps the old missing-phase heuristic from inventing a transition.
     checked = move if move.phase else move.model_copy(update={"phase": phase})
     try:
-        return GameEngine.apply_move(state, checked, trace_mode=True)
+        return GameEngine.apply_move(state, checked, trace_mode=True, recorded_replay=True)
     except (ValueError, RuntimeError, KeyError, IndexError, TypeError, AssertionError) as exc:
         raise ReplayIntegrityError(f"Illegal action at move {number}") from exc
 
@@ -79,7 +79,7 @@ class ReplayValidationMixin:
                 return state
             for move in self.get_moves(game_id, start=0, end=move_number + 1):
                 state = self._auto_inject_before_move(state, move)
-                state = GameEngine.apply_move(state, move, trace_mode=True)
+                state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
             return state
 
         metadata = self.get_game_metadata(game_id)

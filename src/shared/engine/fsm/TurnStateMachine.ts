@@ -487,6 +487,15 @@ function handleMovement(
       if (!state.recoveryEligible) {
         return guardFailed(state, event, 'Cannot skip recovery when not recovery-eligible');
       }
+      // R075: skip_recovery declines a choice, so a legal slide must exist.
+      // With no slide the player records no_movement_action instead.
+      if (!state.recoveryMovesAvailable) {
+        return guardFailed(
+          state,
+          event,
+          'Cannot skip recovery when no recovery slide exists; use no_movement_action'
+        );
+      }
       return ok<LineProcessingState>(
         {
           phase: 'line_processing',

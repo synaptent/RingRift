@@ -1396,7 +1396,7 @@ def export_replay_dataset_multi(
                 # Apply move to get next state (for next iteration)
                 try:
                     # Use trace_mode=True for canonical replay behavior
-                    current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                    current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
                 except Exception as e:
                     logger.debug(f"Skipping game {game_id} at move {move_index}: {e}")
                     replay_succeeded = False

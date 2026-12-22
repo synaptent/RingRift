@@ -278,7 +278,8 @@ function getPendingTerritorySelfEliminationRegion(
     return null;
   }
 
-  const isTerritoryRegionMove = lastMove.type === 'choose_territory_option';
+  const isTerritoryRegionMove =
+    lastMove.type === 'choose_territory_option' || lastMove.type === 'process_territory_region';
   if (!isTerritoryRegionMove) {
     return null;
   }
@@ -512,7 +513,9 @@ export function matchesTerritoryDecision(
   if (move.player !== state.currentPlayer || state.currentPhase !== 'territory_processing')
     return false;
   const last = state.moveHistory[state.moveHistory.length - 1];
-  const paymentDue = last?.player === move.player && last.type === 'choose_territory_option';
+  const paymentDue =
+    last?.player === move.player &&
+    (last.type === 'choose_territory_option' || last.type === 'process_territory_region');
   if (paymentDue !== (move.type === 'eliminate_rings_from_stack')) return false;
   switch (move.type) {
     case 'no_territory_action':

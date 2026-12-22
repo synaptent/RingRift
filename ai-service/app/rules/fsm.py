@@ -224,6 +224,23 @@ def validate_move_for_phase(
                     message="Cannot emit NO_MOVEMENT_ACTION when movement or capture is available.",
                 )
 
+    # R075 (21 Dec 2026): SKIP_RECOVERY declines a choice, so a legal recovery
+    # slide must exist. With no slide the player records NO_MOVEMENT_ACTION.
+    # Mirrors the SKIP_RECOVERY guard in TS TurnStateMachine.ts.
+    if move.type == MoveType.SKIP_RECOVERY and game_state is not None:
+        from app.rules.recovery import get_expanded_recovery_moves
+
+        if not any(
+            m.type == MoveType.RECOVERY_SLIDE
+            for m in get_expanded_recovery_moves(game_state, move.player)
+        ):
+            return FSMValidationResult(
+                ok=False,
+                code="CANNOT_SKIP_RECOVERY_WITHOUT_SLIDE",
+                message="Cannot emit SKIP_RECOVERY when no recovery slide exists; "
+                "record NO_MOVEMENT_ACTION instead.",
+            )
+
     return FSMValidationResult(ok=True)
 
 

@@ -315,7 +315,7 @@ describe('VictoryAggregate branch coverage', () => {
             makePlayer(1, { ringsInHand: 0, territorySpaces: 0, eliminatedRings: 0 }),
             makePlayer(2, { ringsInHand: 0, territorySpaces: 0, eliminatedRings: 0 }),
           ],
-          history: [{ actor: 2 }] as unknown[],
+          moveHistory: [{ type: 'place_ring', player: 2 }] as any[],
         });
 
         const result = evaluateVictory(state);
@@ -325,7 +325,7 @@ describe('VictoryAggregate branch coverage', () => {
         expect(result.reason).toBe('last_player_standing');
       });
 
-      it('returns game_completed when no winner determinable', () => {
+      it('throws when no tied player has a turn action', () => {
         const board = makeBoardState({ size: 2 });
         board.collapsedSpaces.set('0,0', 1);
         board.collapsedSpaces.set('0,1', 1);
@@ -343,12 +343,10 @@ describe('VictoryAggregate branch coverage', () => {
           moveHistory: [],
         });
 
-        const result = evaluateVictory(state);
-
-        expect(result.isGameOver).toBe(true);
-        // Last actor is determined from players array when currentPlayer not found
-        expect(typeof result.winner).toBe('number');
-        expect([1, 2]).toContain(result.winner);
+        // No turn action on record: never pick a seat (RR-CANON-R173).
+        expect(() => evaluateVictory(state)).toThrow(
+          'Unresolved stalemate tie between players 1, 2'
+        );
       });
     });
   });
@@ -815,6 +813,7 @@ describe('VictoryAggregate branch coverage', () => {
       const state = makeGameState({
         board,
         players: [makePlayer(1, { ringsInHand: 0 }), makePlayer(2, { ringsInHand: 0 })],
+        moveHistory: [{ type: 'place_ring', player: 2 }] as any[],
       });
 
       // Both players have no rings to place - bare board stalemate

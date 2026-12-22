@@ -1349,7 +1349,7 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
     This includes:
     - Line recovery moves (condition a) - forms a line of lineLength markers
     - Fallback repositioning moves (condition b) - if no line available
-    - Skip recovery option (pass turn without action)
+    - Skip recovery option, only when at least one slide exists (R075)
 
     Note: Territory disconnection is NOT a recovery criterion. Territory may be
     disconnected as a side effect of line formation, but cannot be the primary
@@ -1400,17 +1400,19 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
                 extractionStacks=(payment.position_key,), **base_kwargs,
             ))
 
-    # Always add skip recovery option if player is eligible
-    # Skip allows preserving buried rings for later
-    moves.append(
-        Move(
-            id=f"skip-recovery-{move_number}",
-            type=MoveType.SKIP_RECOVERY,
-            player=player,
-            timestamp=datetime.now(),
-            thinkTime=0,
-            moveNumber=move_number,
+    # R075 (user decision 21 Dec 2026): skip_recovery declines a choice, so it
+    # is offered only when at least one slide exists. With no slide the player
+    # records no_movement_action (get_phase_requirement).
+    if moves:
+        moves.append(
+            Move(
+                id=f"skip-recovery-{move_number}",
+                type=MoveType.SKIP_RECOVERY,
+                player=player,
+                timestamp=datetime.now(),
+                thinkTime=0,
+                moveNumber=move_number,
+            )
         )
-    )
 
     return moves

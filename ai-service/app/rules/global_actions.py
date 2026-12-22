@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from app.game_engine import GameEngine
 from app.models import GamePhase, GameState, GameStatus, MoveType, Position
+from app.rules.core import is_eligible_for_recovery
 from app.rules.elimination import EliminationContext, has_eligible_elimination_target
 
 
@@ -230,7 +231,13 @@ def has_phase_local_interactive_move(
     # does not perform that move or advance the phase.
     if phase == GamePhase.RING_PLACEMENT:
         actor = next((p for p in state.players if p.player_number == player), None)
-        if actor and actor.rings_in_hand <= 0:
+        # Rings in hand but no legal placement: the player records
+        # no_placement_action (R075) and then moves, so judge the position like
+        # rings_in_hand == 0. A recovery-eligible player (no stacks) still
+        # reaches recovery in movement, so that also counts as an action.
+        if actor and (actor.rings_in_hand <= 0 or not has_global_placement_action(state, player)):
+            if actor.rings_in_hand > 0 and is_eligible_for_recovery(state, player):
+                return True
             return any(
                 stack.controlling_player == player and stack.stack_height > 0
                 and (not state.must_move_from_stack_key
