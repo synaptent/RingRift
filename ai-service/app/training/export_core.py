@@ -112,7 +112,7 @@ def value_from_final_ranking(
     winner = getattr(final_state, "winner", None)
 
     # Handle incomplete games or draws
-    if winner is None or not final_state.players:
+    if winner is None or winner == 0 or not final_state.players:
         return 0.0
 
     # For 2-player games, use simple winner/loser logic
@@ -128,13 +128,16 @@ def value_from_final_ranking(
     if perspective not in active_player_nums:
         return -1.0
 
-    # For multiplayer, compute ranking based on eliminated_rings (primary)
-    # and territory_spaces (tiebreaker)
+    # For multiplayer, rank canonical winner first, then by eliminated_rings
+    # (primary) and territory_spaces (tiebreaker)
     player_scores = []
     for player in final_state.players:
-        # Score: eliminated rings as primary, territory as tiebreaker
-        # Higher score = better ranking
-        score = (player.eliminated_rings, player.territory_spaces)
+        # Higher score = better ranking; winner is always guaranteed rank 1.
+        score = (
+            player.player_number == winner,
+            player.eliminated_rings,
+            player.territory_spaces,
+        )
         player_scores.append((player.player_number, score))
 
     # Sort by score descending (best first)
@@ -194,17 +197,22 @@ def compute_multi_player_values(
 
     winner = getattr(final_state, "winner", None)
 
-    # Handle incomplete games
-    if winner is None or not final_state.players:
+    # Handle incomplete games or draws
+    if winner is None or winner == 0 or not final_state.players:
         return values
 
     # Build set of active player numbers (those still in final_state.players)
     active_player_nums = {p.player_number for p in final_state.players}
 
-    # Compute ranking for active players based on eliminated_rings and territory_spaces
+    # Compute ranking for active players: canonical winner first, then
+    # eliminated_rings and territory_spaces
     player_scores = []
     for player in final_state.players:
-        score = (player.eliminated_rings, player.territory_spaces)
+        score = (
+            player.player_number == winner,
+            player.eliminated_rings,
+            player.territory_spaces,
+        )
         player_scores.append((player.player_number, score))
 
     # Sort by score descending (best = rank 1)
@@ -266,6 +274,15 @@ def encode_state_with_history(
     Returns:
         Tuple of (stacked_features, globals_vec) as float32 arrays
     """
+    if (
+        isinstance(history_length, bool)
+        or not isinstance(history_length, int)
+        or history_length < 0
+    ):
+        raise ValueError(
+            f"history_length must be a non-negative integer, got {history_length!r}"
+        )
+
     # Check if we have a specialized hex encoder attached
     hex_encoder = getattr(encoder, "_hex_encoder", None)
     if hex_encoder is not None:
@@ -326,7 +343,41 @@ class NPZDatasetWriter:
         "history_length",
         "feature_version",
         "policy_encoding",
+        "encoding_version",
+        "hex_validity_checked",
+        "encoder_version",
+        "in_channels",
     ]
+
+    @staticmethod
+    def _validate_sample_counts(
+        features: np.ndarray,
+        globals_: np.ndarray,
+        values: np.ndarray,
+        policy_indices: np.ndarray,
+        policy_values: np.ndarray,
+        optional_arrays: dict[str, np.ndarray | None] | None = None,
+    ) -> int:
+        """Validate that all sample-indexed arrays share the same leading dimension."""
+        expected = len(features)
+        checks: dict[str, np.ndarray] = {
+            "globals": globals_,
+            "values": values,
+            "policy_indices": policy_indices,
+            "policy_values": policy_values,
+        }
+        if optional_arrays:
+            for name, arr in optional_arrays.items():
+                if arr is not None:
+                    checks[name] = arr
+        mismatches = [
+            f"{name}={len(arr)}" for name, arr in checks.items() if len(arr) != expected
+        ]
+        if mismatches:
+            raise ValueError(
+                f"Sample count mismatch: features={expected}, " + ", ".join(mismatches)
+            )
+        return expected
 
     @staticmethod
     def save(
@@ -380,14 +431,33 @@ class NPZDatasetWriter:
             victory_types: Victory type strings (optional)
             archive_existing: If True, archive existing file before overwriting
         """
+        NPZDatasetWriter._validate_sample_counts(
+            features,
+            globals_,
+            values,
+            policy_indices,
+            policy_values,
+            optional_arrays={
+                "values_mp": values_mp,
+                "num_players": num_players,
+                "move_numbers": move_numbers,
+                "total_game_moves": total_game_moves,
+                "phases": phases,
+                "victory_types": victory_types,
+            },
+        )
+
         output_path = Path(output_path)
         os.makedirs(output_path.parent, exist_ok=True)
 
-        # Archive existing file if present
+        # Archive existing file if present (collision-safe for same-second writes)
         if archive_existing and output_path.exists():
-            archive_path = output_path.with_suffix(
-                f".archived_{time.strftime('%Y%m%d_%H%M%S')}.npz"
-            )
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            archive_path = output_path.with_suffix(f".archived_{ts}.npz")
+            counter = 1
+            while archive_path.exists():
+                archive_path = output_path.with_suffix(f".archived_{ts}_{counter}.npz")
+                counter += 1
             try:
                 output_path.rename(archive_path)
                 logger.info(f"Archived existing file to {archive_path}")
@@ -475,6 +545,19 @@ class NPZDatasetWriter:
         Raises:
             FileNotFoundError: If output_path doesn't exist
         """
+        NPZDatasetWriter._validate_sample_counts(
+            features,
+            globals_,
+            values,
+            policy_indices,
+            policy_values,
+            optional_arrays={
+                "values_mp": values_mp,
+                "num_players": num_players,
+                "victory_types": victory_types,
+            },
+        )
+
         output_path = Path(output_path)
         if not output_path.exists():
             raise FileNotFoundError(f"Cannot append to non-existent file: {output_path}")
@@ -570,12 +653,10 @@ class NPZDatasetWriter:
 # =============================================================================
 
 __all__ = [
-    # Value computation
-    "value_from_final_winner",
-    "value_from_final_ranking",
-    "compute_multi_player_values",
-    # Encoding
-    "encode_state_with_history",
-    # NPZ I/O
     "NPZDatasetWriter",
+    "compute_multi_player_values",
+    "compute_value",
+    "encode_state_with_history",
+    "value_from_final_ranking",
+    "value_from_final_winner",
 ]
