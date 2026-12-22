@@ -23,12 +23,17 @@ export function matchesFinalScore(value: unknown, expected: GameResult['finalSco
     typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!record(value)) return false;
   return (['ringsEliminated', 'territorySpaces', 'ringsRemaining'] as const).every((key) => {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
     const actual = value[key];
     return (
       record(actual) &&
       Object.keys(actual).length === Object.keys(expected[key]).length &&
       Object.entries(expected[key]).every(
-        ([seat, count]) => actual[seat] === count && Number.isInteger(count) && count >= 0
+        ([seat, count]) =>
+          Object.prototype.hasOwnProperty.call(actual, seat) &&
+          actual[seat] === count &&
+          Number.isSafeInteger(count) &&
+          count >= 0
       )
     );
   });
@@ -58,12 +63,15 @@ export function readFinalScore(
   const source = value as Record<string, unknown>;
   if (
     fields.every((key) => {
+      if (!Object.prototype.hasOwnProperty.call(source, key)) return false;
       const v = source[key];
       return v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0;
     })
   )
     return;
   for (const key of fields) {
+    if (!Object.prototype.hasOwnProperty.call(source, key))
+      throw new Error('Invalid replay score.');
     const counters = source[key];
     if (
       !counters ||
@@ -73,6 +81,8 @@ export function readFinalScore(
     )
       throw new Error('Invalid replay score.');
     for (let seat = 1; seat <= numPlayers; seat++) {
+      if (!Object.prototype.hasOwnProperty.call(counters, String(seat)))
+        throw new Error('Invalid replay score.');
       const count = (counters as Record<number, unknown>)[seat];
       if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
         throw new Error('Invalid replay score.');
