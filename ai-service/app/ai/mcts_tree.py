@@ -13,28 +13,27 @@ import json
 import logging
 import math
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any, cast
 
 import numpy as np
 
-from .inference_evidence import record_fallback
 from ..models import BoardType, GamePhase, GameState, Move
 from ..rules.mutable_state import MoveUndo
 from .game_state_utils import infer_num_players
+from .inference_evidence import record_fallback
 
 logger = logging.getLogger("app.ai.mcts_ai")
 
 # Module-level cache for NNUE policy models to avoid reloading per MCTSAI
 # instance. Key: (board_type.value, num_players) -> RingRiftNNUEWithPolicy model.
 _NNUE_POLICY_CACHE: dict[tuple[str, int], Any] = {}
-_NNUE_POLICY_CACHE_LOCK = None
+_NNUE_POLICY_CACHE_LOCK = threading.Lock()
 
 
 def _get_cached_nnue_policy(board_type: BoardType, num_players: int) -> Any | None:
     """Get cached NNUE policy model or load and cache it."""
-    global _NNUE_POLICY_CACHE_LOCK
-
     board_type_value = (
         board_type.value if hasattr(board_type, "value") else str(board_type).lower()
     )
@@ -42,11 +41,6 @@ def _get_cached_nnue_policy(board_type: BoardType, num_players: int) -> Any | No
 
     if cache_key in _NNUE_POLICY_CACHE:
         return _NNUE_POLICY_CACHE[cache_key]
-
-    if _NNUE_POLICY_CACHE_LOCK is None:
-        import threading
-
-        _NNUE_POLICY_CACHE_LOCK = threading.Lock()
 
     with _NNUE_POLICY_CACHE_LOCK:
         if cache_key in _NNUE_POLICY_CACHE:
@@ -99,7 +93,7 @@ def _get_cached_nnue_policy(board_type: BoardType, num_players: int) -> Any | No
             _NNUE_POLICY_CACHE[cache_key] = None
             logger.debug("NNUE Policy Cache: No model at %s", model_path)
             return None
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
             logger.warning("NNUE Policy Cache: Failed to load model: %s", exc)
             _NNUE_POLICY_CACHE[cache_key] = None
             return None
@@ -182,10 +176,11 @@ def policy_move_key(move: Move) -> str:
     """
     if not hasattr(move, "type") or not hasattr(move, "to"):
         return move.id if getattr(move, "id", "simulated") != "simulated" else str(move)
+    move_type = move.type.value if hasattr(move.type, "value") else str(move.type)
     src = f"{move.from_pos.x},{move.from_pos.y}" if move.from_pos else "none"
     dst = f"{move.to.x},{move.to.y}" if move.to else "none"
     count = f"_{move.placement_count}" if getattr(move, "placement_count", None) else ""
-    key = f"{move.type.value}_{src}_{dst}{count}"
+    key = f"{move_type}_{src}_{dst}{count}"
     if isinstance(move, Move):
         identity = _move_key(move)
         # The player and whether the placement covers a stack are determined
@@ -226,6 +221,8 @@ class MCTSNode:
         fpu_reduction: float = 0.0,
     ) -> MCTSNode:
         """Select child using PUCT formula with RAVE."""
+        if not self.children:
+            raise ValueError("Cannot select child from node with no children")
 
         def puct_value(child: MCTSNode) -> float:
             parent_is_root = bool(getattr(self, "to_move_is_root", True))
@@ -339,7 +336,15 @@ class MCTSNodeLite:
     def defer_priors(self, moves: list[Move], priors: list[float]) -> None:
         """Store ordered moves and aligned priors without building string keys."""
         ordered_moves = list(moves)
-        ordered_priors = [float(p) for p in priors]
+        raw_priors = list(priors)
+        if len(ordered_moves) != len(raw_priors):
+            raise ValueError(
+                f"moves and priors must have equal length, got {len(ordered_moves)} and {len(raw_priors)}"
+            )
+        ordered_priors = [
+            float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(float(p)) else 0.0
+            for p in raw_priors
+        ]
         self._policy_map = (ordered_moves, ordered_priors)
         # Preserve exact stable descending-prior order without calling str(m).
         order = sorted(
@@ -363,6 +368,8 @@ class MCTSNodeLite:
         fpu_reduction: float = 0.0,
     ) -> MCTSNodeLite:
         """Select child using PUCT formula with RAVE."""
+        if not self.children:
+            raise ValueError("Cannot select child from node with no children")
 
         def puct_value(child: MCTSNodeLite) -> float:
             parent_is_root = bool(getattr(self, "to_move_is_root", True))
@@ -467,16 +474,19 @@ class MCTSSearchSupportMixin:
         if not root.children:
             return [], []
 
-        total_visits = sum(child.visits for child in root.children)
+        valid_children = [
+            child for child in root.children if child.move is not None and child.visits > 0
+        ]
+        total_visits = sum(child.visits for child in valid_children)
         if total_visits == 0:
             return [], []
 
         moves: list[Move] = []
         probs: list[float] = []
-        for child in root.children:
-            if child.move is not None and child.visits > 0:
-                moves.append(child.move)
-                probs.append(child.visits / total_visits)
+        for child in valid_children:
+            assert child.move is not None
+            moves.append(child.move)
+            probs.append(child.visits / total_visits)
         return moves, probs
 
     def _extract_visit_dist_lite(
@@ -486,32 +496,41 @@ class MCTSSearchSupportMixin:
         if not root.children:
             return [], []
 
-        total_visits = sum(child.visits for child in root.children)
+        valid_children = [
+            child for child in root.children if child.move is not None and child.visits > 0
+        ]
+        total_visits = sum(child.visits for child in valid_children)
         if total_visits == 0:
             return [], []
 
         moves: list[Move] = []
         probs: list[float] = []
-        for child in root.children:
-            if child.move is not None and child.visits > 0:
-                moves.append(child.move)
-                probs.append(child.visits / total_visits)
+        for child in valid_children:
+            assert child.move is not None
+            moves.append(child.move)
+            probs.append(child.visits / total_visits)
         return moves, probs
 
     def _normalized_entropy(self, priors: list[float]) -> float:
         if not priors:
             return 0.0
-        total = float(sum(priors))
+        positive_priors = [
+            float(p)
+            for p in priors
+            if isinstance(p, (int, float))
+            and not isinstance(p, bool)
+            and math.isfinite(float(p))
+            and float(p) > 0.0
+        ]
+        total = float(sum(positive_priors))
         if total <= 0.0:
             return 1.0
         if len(priors) <= 1:
             return 0.0
         inv_total = 1.0 / total
         ent = 0.0
-        for prior in priors:
-            if prior <= 0.0:
-                continue
-            normalized_prior = float(prior) * inv_total
+        for prior in positive_priors:
+            normalized_prior = prior * inv_total
             ent -= normalized_prior * math.log(normalized_prior)
         denom = math.log(len(priors))
         if denom <= 0.0:
@@ -588,14 +607,20 @@ class MCTSSearchSupportMixin:
             self._dirichlet_applied_this_search = True
             return
 
-        alpha = self.root_dirichlet_alpha or self._default_dirichlet_alpha(board_type)
-        epsilon = self.root_noise_fraction
+        raw_alpha = self.root_dirichlet_alpha
+        if raw_alpha is None or not math.isfinite(float(raw_alpha)) or float(raw_alpha) <= 0.0:
+            alpha = self._default_dirichlet_alpha(board_type)
+        else:
+            alpha = float(raw_alpha)
+        raw_eps = float(self.root_noise_fraction)
+        epsilon = max(0.0, min(1.0, raw_eps)) if math.isfinite(raw_eps) else 0.0
         seed = int(self.rng.randrange(0, 2**32 - 1))
         rng = np.random.default_rng(seed)
         noise = rng.dirichlet([alpha] * len(keys))
 
         for index, key in enumerate(keys):
-            prior = float(node.policy_map[key])
+            raw_prior = float(node.policy_map[key])
+            prior = raw_prior if math.isfinite(raw_prior) and raw_prior > 0.0 else 0.0
             node.policy_map[key] = (1.0 - epsilon) * prior + epsilon * float(noise[index])
 
         total = float(sum(node.policy_map.values()))
@@ -756,23 +781,31 @@ class MCTSSearchSupportMixin:
         children: list[Any],
         temperature: float,
     ) -> Any:
-        if temperature <= 0 or len(children) == 1:
+        if not children:
+            raise ValueError("Cannot sample from empty children list")
+        temp = float(temperature)
+        if not math.isfinite(temp) or temp <= 0.0 or len(children) == 1:
             return max(children, key=lambda child: child.visits)
 
         visits = np.array(
             [max(0.0, float(child.visits)) for child in children],
             dtype=np.float64,
         )
-        if visits.sum() <= 0:
+        max_visits = float(visits.max())
+        if max_visits <= 0.0:
             probs = np.ones_like(visits) / len(visits)
-        else:
-            probs = visits / visits.sum()
-
-        if temperature != 1.0:
-            probs = probs ** (1.0 / float(temperature))
-            prob_sum = probs.sum()
-            if prob_sum > 0:
+        elif temp != 1.0:
+            # Divide by max_visits before exponentiation so the highest-visit
+            # child stays 1.0 and tiny temperatures never underflow to all-zero.
+            scaled = visits / max_visits
+            probs = scaled ** (1.0 / temp)
+            prob_sum = float(probs.sum())
+            if prob_sum > 0.0 and math.isfinite(prob_sum):
                 probs /= prob_sum
+            else:
+                return max(children, key=lambda child: child.visits)
+        else:
+            probs = visits / float(visits.sum())
 
         index = self.rng.choices(
             list(range(len(children))),
@@ -850,4 +883,5 @@ __all__ = [
     "_moves_match",
     "_pos_key",
     "_pos_seq_key",
+    "policy_move_key",
 ]
