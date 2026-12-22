@@ -69,10 +69,17 @@ export default function ChainPuzzlePage() {
     if (previous.current === id) return;
     previous.current = id;
     heading.current?.focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
   }, [id]);
-  const open = (i: number) => setParams({ id: bank[i].id });
-  const next = () => open((index + 1) % bank.length);
+  const open = (i: number) => {
+    const target = bank[i];
+    if (target) setParams({ id: target.id });
+  };
+  const next = () => {
+    if (bank.length > 0) open((index + 1) % bank.length);
+  };
   return (
     <main className="mx-auto max-w-5xl px-3 py-4 text-slate-100">
       <div className="mb-3 flex items-center justify-between text-sm text-slate-300">
@@ -156,6 +163,14 @@ function Challenge({
   const [help, setHelp] = useState(false);
   const prompt = useRef<HTMLParagraphElement>(null);
   const resultAction = useRef<HTMLButtonElement>(null);
+  const focusRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(focusRafRef.current);
+      }
+    };
+  }, []);
   const [selected, select] = useState<Position>();
   const [hint, setHint] = useState<Move>();
   const [revealed, reveal] = useState(false);
@@ -185,7 +200,13 @@ function Challenge({
   }
   function choose(cell: Position) {
     attempt(cell);
-    requestAnimationFrame(() => (prompt.current ?? resultAction.current)?.focus());
+    if (focusRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      (prompt.current ?? resultAction.current)?.focus();
+    });
   }
   function play(move: Move) {
     const after = takeSegment(state, move);
@@ -276,7 +297,8 @@ function Challenge({
                       .filter((m) => sameCell(m.from, selected))
                       .map((m) => (
                         <button
-                          key={pos(m.to)}
+                          type="button"
+                          key={`${pos(m.to)}-${m.captureTarget ? pos(m.captureTarget) : ''}-${m.id ?? ''}`}
                           aria-label={
                             'Land on ' +
                             pos(m.to) +
