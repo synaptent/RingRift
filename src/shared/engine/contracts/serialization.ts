@@ -337,9 +337,6 @@ export function serializeGameState(state: GameState): SerializedGameState {
   const turnNumber = state.moveHistory.length + 1;
 
   const serialized: SerializedGameState = {
-    ...(Number.isSafeInteger(state.rngSeed) && state.rngSeed !== undefined
-      ? { rngSeed: state.rngSeed }
-      : {}),
     gameId: state.id,
     board: serializeBoardState(state.board),
     players: state.players.map((p) => ({
