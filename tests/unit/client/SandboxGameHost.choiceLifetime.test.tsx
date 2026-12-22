@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -9,6 +9,7 @@ import * as interactions from '../../../src/client/hooks/useSandboxInteractions'
 import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 import * as sidebar from '../../../src/client/components/sandbox/SandboxGameSidebar';
+import type { PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 
@@ -201,6 +202,116 @@ describe('sandbox choice lifetime across game boundaries', () => {
     jest.restoreAllMocks();
   });
 
+  it.each(['before', 'during', 'after'])(
+    'answers a capture requested %s a visit to Help on the original engine',
+    async (when) => {
+      const game = setup();
+      const engine = game.engine();
+      let answered!: ReturnType<typeof game.request>;
+      if (when === 'before') answered = game.request();
+      await game.visit('/help');
+      if (when === 'during') answered = game.request();
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(engine);
+      if (when === 'after') answered = game.request();
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(answered).toHaveBeenCalledWith(
+        expect.objectContaining({
+          choiceId: 'capture',
+          selectedOption: expect.objectContaining({ landingPosition: cell }),
+        })
+      );
+      expect(game.state().sandboxCaptureChoice).toBeNull();
+      expect(game.state().sandboxCaptureTargets).toEqual([]);
+      expect(game.resolver()).toBeNull();
+    }
+  );
+
+  it.each(['payment', 'region', 'reward dialog', 'reward panel'])(
+    'answers the original %s on return without applying a second move',
+    async (kind) => {
+      const game = setup();
+      const engine = game.engine();
+      const apply = jest.spyOn(engine, 'applyCanonicalMove');
+      const base = {
+        id: 'waiting',
+        gameId: engine.getGameState().id,
+        playerNumber: 1,
+        prompt: 'Select',
+      };
+      const choice: PlayerChoice =
+        kind === 'payment'
+          ? {
+              ...base,
+              type: 'ring_elimination',
+              options: [
+                {
+                  stackPosition: stack,
+                  capHeight: 1,
+                  totalHeight: 1,
+                  ringsToEliminate: 1,
+                  moveId: 'pay',
+                },
+              ],
+            }
+          : kind === 'region'
+            ? {
+                ...base,
+                type: 'region_order',
+                options: [stack, cell].map((pos, i) => ({
+                  regionId: String(i),
+                  size: 1,
+                  representativePosition: pos,
+                  spaces: [pos],
+                  moveId: 'region-' + i,
+                })),
+              }
+            : {
+                ...base,
+                type: 'line_reward_option',
+                options: [
+                  'option_1_collapse_all_and_eliminate',
+                  'option_2_min_collapse_no_elimination',
+                ],
+                ...(kind === 'reward panel'
+                  ? {
+                      segments: [
+                        { positions: [stack], optionId: 'segment-id', isCollapseAll: true },
+                      ],
+                    }
+                  : {}),
+              };
+      const answered = jest.fn();
+      act(() => {
+        void engine['interactionHandler'].requestChoice(choice).then(answered);
+      });
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      expect(game.state().sandboxPendingChoice).toBe(choice);
+      await act(async () => {
+        if (kind === 'reward panel')
+          fireEvent.click(screen.getByRole('button', { name: /collapse all/i }));
+        else if (kind === 'reward dialog')
+          fireEvent.click(screen.getByRole('option', { name: /full collapse/i }));
+        else game.view().onCellClick(stack);
+      });
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(answered).toHaveBeenCalledWith(
+        expect.objectContaining({
+          choiceId: choice.id,
+          choiceType: choice.type,
+          selectedOption: kind === 'reward panel' ? 'segment-id' : choice.options[0],
+        })
+      );
+      expect(apply).not.toHaveBeenCalled();
+      expect(game.resolver()).toBeNull();
+      expect(game.state().sandboxPendingChoice).toBeNull();
+    }
+  );
+
   it.each(['ordinary', 'declined', 'cancelled'])(
     'keeps a three-seat board on a %s return',
     async (path) => {
@@ -331,25 +442,32 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.state().sandboxMode).toBe('beginner');
   });
 
-  it('pays the loaded board without resolving an old choice', async () => {
-    const game = setup();
-    const old = game.engine();
-    const answered = game.request();
-    await game.restore();
-    expect(game.engine()).not.toBe(old);
-    await act(async () => {
-      game.view().onCellClick(stack);
-    });
-    expect(
-      game
-        .engine()
-        .getGameState()
-        .moveHistory.map((move) => move.type)
-    ).toEqual(['choose_territory_option', 'eliminate_rings_from_stack']);
-    expect(game.engine().getGameState().totalRingsEliminated).toBe(2);
-    expect(answered).not.toHaveBeenCalled();
-    expect(game.state().sandboxPendingChoice).toBeNull();
-  });
+  it.each([false, true])(
+    'pays the loaded board without resolving an old choice (visited Help: %s)',
+    async (visitHelp) => {
+      const game = setup();
+      const old = game.engine();
+      const answered = game.request();
+      await game.restore();
+      if (visitHelp) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+      }
+      expect(game.engine()).not.toBe(old);
+      await act(async () => {
+        game.view().onCellClick(stack);
+      });
+      expect(
+        game
+          .engine()
+          .getGameState()
+          .moveHistory.map((move) => move.type)
+      ).toEqual(['choose_territory_option', 'eliminate_rings_from_stack']);
+      expect(game.engine().getGameState().totalRingsEliminated).toBe(2);
+      expect(answered).not.toHaveBeenCalled();
+      expect(game.state().sandboxPendingChoice).toBeNull();
+    }
+  );
 
   it('allows a legal opening placement after Change Setup during a capture', async () => {
     const game = setup();
@@ -364,11 +482,19 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(old).not.toHaveBeenCalled();
   });
 
-  it.each(['change setup', 'return', 'restart', 'rematch', 'flag'])(
-    'retires unanswered choices on %s',
-    async (path) => {
+  it.each(
+    ['change setup', 'return', 'restart', 'rematch', 'flag'].flatMap((path) =>
+      [false, true].map((visitHelp) => ({ path, visitHelp }))
+    )
+  )(
+    'retires unanswered choices on $path (visited Help: $visitHelp)',
+    async ({ path, visitHelp }) => {
       const game = setup();
       const answered = game.request();
+      if (visitHelp) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+      }
       if (path === 'change setup') act(() => game.view().onChangeSetup());
       if (path === 'return') act(() => game.actions().resetToSetup());
       if (path === 'restart') game.start();

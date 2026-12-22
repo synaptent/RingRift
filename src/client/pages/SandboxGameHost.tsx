@@ -297,6 +297,7 @@ export const SandboxGameHost: React.FC = () => {
     setBackendSandboxError,
     sandboxEngine,
     sandboxPendingChoice,
+    sandboxChoiceResolverRef,
     setSandboxPendingChoice,
     sandboxCaptureChoice,
     setSandboxCaptureChoice,
@@ -449,11 +450,6 @@ export const SandboxGameHost: React.FC = () => {
     },
   });
 
-  // Ref for resolving pending player choices in sandbox mode
-  const sandboxChoiceResolverRef = useRef<
-    ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
-  >(null);
-
   // Factory for creating interaction handlers for sandbox engine instances
   const createSandboxInteractionHandler = useCallback(
     (playerTypesSnapshot: LocalPlayerType[]): SandboxInteractionHandler => {
@@ -536,7 +532,12 @@ export const SandboxGameHost: React.FC = () => {
         },
       };
     },
-    [setSandboxCaptureChoice, setSandboxCaptureTargets, setSandboxPendingChoice]
+    [
+      sandboxChoiceResolverRef,
+      setSandboxCaptureChoice,
+      setSandboxCaptureTargets,
+      setSandboxPendingChoice,
+    ]
   );
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -550,7 +551,12 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxPendingChoice(null);
     setSandboxCaptureChoice(null);
     setSandboxCaptureTargets([]);
-  }, [setSandboxPendingChoice, setSandboxCaptureChoice, setSandboxCaptureTargets]);
+  }, [
+    sandboxChoiceResolverRef,
+    setSandboxPendingChoice,
+    setSandboxCaptureChoice,
+    setSandboxCaptureTargets,
+  ]);
 
   const { clearSelection: clearBoardSelection } = boardSelectionActions;
   const resetGameUIState = useCallback(() => {

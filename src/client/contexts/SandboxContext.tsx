@@ -21,8 +21,14 @@
  */
 
 import { sandboxMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import type { BoardType, GameState, PlayerChoice, Position } from '../../shared/types/game';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import type {
+  BoardType,
+  GameState,
+  PlayerChoice,
+  PlayerChoiceResponseFor,
+  Position,
+} from '../../shared/types/game';
 import {
   ClientSandboxEngine,
   SandboxConfig,
@@ -77,6 +83,9 @@ interface SandboxContextValue {
   backendSandboxError: string | null;
   setBackendSandboxError: (value: string | null) => void;
   sandboxEngine: ClientSandboxEngine | null;
+  sandboxChoiceResolverRef: React.MutableRefObject<
+    ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
+  >;
   sandboxPendingChoice: PlayerChoice | null;
   setSandboxPendingChoice: React.Dispatch<React.SetStateAction<PlayerChoice | null>>;
   sandboxCaptureChoice: PlayerChoice | null;
@@ -143,6 +152,11 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   const [isConfigured, setIsConfigured] = useState(false);
   const [backendSandboxError, setBackendSandboxError] = useState<string | null>(null);
   const [sandboxEngine, setSandboxEngine] = useState<ClientSandboxEngine | null>(null);
+  // The engine and its original interaction handler survive route changes.
+  // Keep the resolver with the pending choice so the returning page can answer it.
+  const sandboxChoiceResolverRef = useRef<
+    ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
+  >(null);
   const [sandboxPendingChoice, setSandboxPendingChoice] = useState<PlayerChoice | null>(null);
   const [sandboxCaptureChoice, setSandboxCaptureChoice] = useState<PlayerChoice | null>(null);
   const [sandboxCaptureTargets, setSandboxCaptureTargets] = useState<Position[]>([]);
@@ -361,6 +375,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     backendSandboxError,
     setBackendSandboxError,
     sandboxEngine,
+    sandboxChoiceResolverRef,
     sandboxPendingChoice,
     setSandboxPendingChoice,
     sandboxCaptureChoice,

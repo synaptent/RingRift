@@ -118,6 +118,7 @@ describe('SandboxGameHost', () => {
       backendSandboxError: null,
       setBackendSandboxError: jest.fn(),
       sandboxEngine: null,
+      sandboxChoiceResolverRef: { current: null },
       sandboxPendingChoice: null,
       setSandboxPendingChoice: jest.fn(),
       sandboxCaptureChoice: null,
