@@ -163,6 +163,9 @@ export class ChatPersistenceService {
     if (!prisma) {
       throw new Error('Database not available');
     }
+    if (!(afterDate instanceof Date) || Number.isNaN(afterDate.getTime())) {
+      throw new Error('Invalid afterDate');
+    }
     const effectiveLimit = clampFetchLimit(limit);
 
     try {
@@ -243,12 +246,14 @@ export class ChatPersistenceService {
   /**
    * Convert a Prisma ChatMessage to a DTO.
    */
-  private toDTO(message: PrismaChatMessage & { user: { username: string } }): ChatMessageDTO {
+  private toDTO(
+    message: PrismaChatMessage & { user?: { username?: string | null } | null }
+  ): ChatMessageDTO {
     return {
       id: message.id,
       gameId: message.gameId,
       userId: message.userId,
-      username: message.user.username,
+      username: message.user?.username ?? 'Unknown',
       message: message.message,
       createdAt: message.createdAt,
     };
