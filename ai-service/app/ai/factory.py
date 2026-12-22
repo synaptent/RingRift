@@ -873,6 +873,24 @@ class AIFactory:
                 else _tournament_board_type(str(board_type))
             )
             return ai_class(player_number, config, bt_enum)
+        if ai_type in (
+            AIType.NNUE_GUMBEL,
+            AIType.NNUE_MCTS,
+            AIType.NNUE_BRS,
+            AIType.NNUE_MAXN,
+        ) and board_type is not None:
+            from app.models import BoardType as _BT
+
+            bt_enum = (
+                board_type if isinstance(board_type, _BT)
+                else _tournament_board_type(str(board_type))
+            )
+            return ai_class(
+                player_number,
+                config,
+                board_type=bt_enum,
+                num_players=getattr(config, "num_players", None),
+            )
         return ai_class(player_number, config)
 
     @classmethod
@@ -917,7 +935,7 @@ class AIFactory:
 
         config = AIConfig(
             difficulty=max(1, min(11, difficulty)),
-            think_time=think_time_override or profile["think_time_ms"],
+            think_time=think_time_override if think_time_override is not None else profile["think_time_ms"],
             randomness=randomness_override if randomness_override is not None else profile["randomness"],
             rng_seed=rng_seed,
             heuristic_profile_id=heuristic_profile_id,
@@ -1041,8 +1059,10 @@ class AIFactory:
                     rng_seed=rng_seed,
                     nn_model_id=nn_model_id,
                     use_neural_net=use_nn,
+                    allow_fresh_weights=allow_fresh_weights,
+                    num_players=max(2, min(4, num_players)),
                 )
-                return cls.create(AIType.MCTS, player_number, config)
+                return cls.create(AIType.MCTS, player_number, config, board_type=board_type)
             except (ValueError, IndexError):
                 pass
 
@@ -1311,8 +1331,10 @@ class AIFactory:
                 think_time=profile["think_time_ms"],
                 rng_seed=rng_seed,
                 nn_model_id=nn_model_id,
+                allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
-            return cls.create(ai_type, player_number, config)
+            return cls.create(ai_type, player_number, config, board_type=board_type)
         except ValueError:
             pass
 
@@ -1416,7 +1438,17 @@ class AIFactory:
         from ..models import BoardType, AIConfig
 
         if isinstance(board_type, str):
-            board_type_enum = BoardType(board_type.lower())
+            bt_key = board_type.strip().lower()
+            if bt_key == "hex":
+                board_type_enum = BoardType.HEXAGONAL
+            else:
+                try:
+                    board_type_enum = BoardType(bt_key)
+                except ValueError:
+                    try:
+                        board_type_enum = BoardType[bt_key.upper()]
+                    except KeyError as exc:
+                        raise ValueError(f"Unknown board type: {board_type!r}") from exc
         else:
             board_type_enum = board_type
 
@@ -1473,7 +1505,7 @@ class AIFactory:
             from .hybrid_gpu import HybridNNValuePlayer
 
             return HybridNNValuePlayer(
-                board_type=board_type if isinstance(board_type, str) else board_type.value,
+                board_type=board_type_enum.value,
                 num_players=num_players,
                 player_number=player_number,
                 top_k=top_k,
