@@ -11,7 +11,9 @@ export interface CheckpointHash {
  * For these we must compare every saved stack to the replay independently.
  */
 export function matchesCheckpoint(saved: CheckpointHash, state: GameState): boolean {
+  if (!saved || typeof saved !== 'object') return false;
   if (saved._stateHashVersion !== undefined && saved._stateHashVersion !== 2) return false;
+  if (typeof saved._stateHash !== 'string' || saved._stateHash.length === 0) return false;
   if (saved._stateHash === hashGameStateSHA256(state)) return true;
   if (saved._stateHashVersion !== undefined || saved._stateHash !== legacyCheckpointHash(state))
     return false;
@@ -27,7 +29,14 @@ export function matchesCheckpoint(saved: CheckpointHash, state: GameState): bool
     )
       return false;
     seen.add(entry[0]);
-    const rings: unknown = entry[1]?.rings;
+    const stackObj: unknown = entry[1];
+    if (
+      !stackObj ||
+      typeof stackObj !== 'object' ||
+      !Object.prototype.hasOwnProperty.call(stackObj, 'rings')
+    )
+      return false;
+    const rings: unknown = (stackObj as { rings?: unknown }).rings;
     const replay = state.board.stacks.get(entry[0]);
     if (
       !replay ||
