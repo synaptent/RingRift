@@ -420,29 +420,35 @@ export class WebSocketServer {
           let rating = 1200; // Default rating
 
           if (prisma) {
+            const DB_QUERY_TIMED_OUT = Symbol('db_query_timed_out');
+            let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
             try {
-              const timeoutPromise = new Promise<null>((resolve) =>
-                setTimeout(() => resolve(null), DB_QUERY_TIMEOUT_MS)
-              );
+              const timeoutPromise = new Promise<typeof DB_QUERY_TIMED_OUT>((resolve) => {
+                timeoutHandle = setTimeout(() => resolve(DB_QUERY_TIMED_OUT), DB_QUERY_TIMEOUT_MS);
+              });
               const queryPromise = prisma.user.findUnique({
                 where: { id: socket.userId },
                 select: { rating: true },
               });
 
               const user = await Promise.race([queryPromise, timeoutPromise]);
-              if (user?.rating !== undefined) {
-                rating = user.rating;
-              } else if (user === null) {
+              if (user === DB_QUERY_TIMED_OUT) {
                 logger.warn('Matchmaking DB query timed out, using default rating', {
                   userId: socket.userId,
                   timeoutMs: DB_QUERY_TIMEOUT_MS,
                 });
+              } else if (typeof user?.rating === 'number' && Number.isFinite(user.rating)) {
+                rating = user.rating;
               }
             } catch (dbError) {
               logger.warn('Matchmaking DB query failed, using default rating', {
                 userId: socket.userId,
                 error: dbError instanceof Error ? dbError.message : String(dbError),
               });
+            } finally {
+              if (timeoutHandle !== undefined) {
+                clearTimeout(timeoutHandle);
+              }
             }
           }
 
@@ -773,6 +779,10 @@ export class WebSocketServer {
           // belongs to the human player associated with response.playerNumber.
           const gameState = session.getGameState();
 
+          if (gameState.gameStatus !== 'active') {
+            throw new Error('Game is not active');
+          }
+
           // Spectator enforcement: strictly reject choice responses from spectators
           if (socket.userId && gameState.spectators.includes(socket.userId)) {
             throw new Error('Spectators cannot respond to player choices');
@@ -808,6 +818,7 @@ export class WebSocketServer {
               'player_choice_response'
             );
           } else if (
+            message === 'Game is not active' ||
             message.startsWith('playerNumber mismatch for choice') ||
             message.startsWith('Invalid selectedOption for choice')
           ) {
@@ -1226,6 +1237,12 @@ export class WebSocketServer {
         await socket.leave(gameId);
         return;
       }
+      // If this socket is switching from another game room without an explicit
+      // leave_game, leave the previous room first so gameRooms and Socket.IO
+      // subscriptions never leak stale room membership.
+      if (socket.gameId && socket.gameId !== gameId) {
+        await this.handleLeaveGame(socket, socket.gameId);
+      }
       socket.gameId = gameId;
 
       // Add to game room tracking
@@ -1235,11 +1252,13 @@ export class WebSocketServer {
       this.gameRooms.get(gameId)?.add(socket.id);
 
       // Check if this is a reconnection - clear any pending disconnect timeout
-      const reconnectionKey = `${gameId}:${socket.userId}`;
-      const pendingReconnection = this.pendingReconnections.get(reconnectionKey);
+      const reconnectionKey = socket.userId ? `${gameId}:${socket.userId}` : undefined;
+      const pendingReconnection = reconnectionKey
+        ? this.pendingReconnections.get(reconnectionKey)
+        : undefined;
       const isReconnection = !!pendingReconnection;
 
-      if (pendingReconnection) {
+      if (pendingReconnection && reconnectionKey) {
         clearTimeout(pendingReconnection.timeout);
         this.pendingReconnections.delete(reconnectionKey);
 
@@ -1273,6 +1292,7 @@ export class WebSocketServer {
         board: serializeBoardState(gameState.board),
       };
 
+      const aiFallback = session.getAIFallbackMeta?.();
       socket.emit('game_state', {
         type: 'game_update' as const,
         data: {
@@ -1282,8 +1302,8 @@ export class WebSocketServer {
             isPlayer && gameState.gameStatus === 'active'
               ? session.getValidMoves(gameState.currentPlayer)
               : [],
-          ...(session.getAIFallbackMeta?.() && {
-            meta: { aiFallback: session.getAIFallbackMeta()! },
+          ...(aiFallback && {
+            meta: { aiFallback },
           }),
         },
         timestamp: new Date().toISOString(),
@@ -1917,11 +1937,13 @@ export class WebSocketServer {
     // with this user so that session-scoped cancellation (AI turns, decision
     // timers) runs alongside socket teardown.
     const activeMultiplayerGames = new Set<string>();
-    const terminateSessionsForUser = (socket?: AuthenticatedSocket) => {
+    const terminateSessionsForUser = (sockets: Iterable<AuthenticatedSocket> = []) => {
       const gameIds = new Set<string>();
 
-      if (socket?.gameId) {
-        gameIds.add(socket.gameId);
+      for (const s of sockets) {
+        if (s.gameId) {
+          gameIds.add(s.gameId);
+        }
       }
 
       // Also scan connection state diagnostics for any games where this user
@@ -1961,8 +1983,26 @@ export class WebSocketServer {
       }
     };
 
-    const socketId = this.userSockets.get(userId);
-    if (!socketId) {
+    // Collect every live socket belonging to this user (multi-tab aware),
+    // not just the single most recent entry in userSockets.
+    const targetSockets = new Map<string, AuthenticatedSocket>();
+    const mappedSocketId = this.userSockets.get(userId);
+    if (mappedSocketId) {
+      const mapped = this.io.sockets.sockets.get(mappedSocketId) as AuthenticatedSocket | undefined;
+      if (mapped) {
+        targetSockets.set(mapped.id, mapped);
+      } else {
+        this.userSockets.delete(userId);
+      }
+    }
+    for (const candidate of this.io.sockets.sockets.values()) {
+      const authSocket = candidate as AuthenticatedSocket;
+      if (authSocket.userId === userId && authSocket.connected !== false) {
+        targetSockets.set(authSocket.id, authSocket);
+      }
+    }
+
+    if (targetSockets.size === 0) {
       // Even if there is no currently tracked socket, there may still be
       // in-memory sessions (for example after a prior disconnect). Attempt
       // session-level cleanup in a best-effort manner.
@@ -1971,30 +2011,26 @@ export class WebSocketServer {
       return 0;
     }
 
-    const socket = this.io.sockets.sockets.get(socketId) as AuthenticatedSocket | undefined;
-    if (!socket) {
-      // Socket ID was tracked but socket is no longer in the server's collection
-      // Clean up the stale mapping
-      this.userSockets.delete(userId);
-      terminateSessionsForUser();
-      logger.info('Stale socket mapping cleaned up for user', { userId, socketId, reason });
-      return 0;
-    }
-
-    // Invoke GameSession termination before tearing down the transport so
+    // Invoke GameSession termination before tearing down the transports so
     // that any session-scoped async work observes cancellation promptly.
-    terminateSessionsForUser(socket);
+    terminateSessionsForUser(targetSockets.values());
 
-    // Emit an error event to inform the client before disconnecting
+    // Emit an error event to inform each client before disconnecting.
     const payload: WebSocketErrorPayload = {
       type: 'error',
       code: 'ACCESS_DENIED',
       message: reason,
     };
-    socket.emit('error', payload);
-
-    // Disconnect the socket - the second parameter (true) forces immediate disconnection
-    socket.disconnect(true);
+    for (const socket of targetSockets.values()) {
+      socket.emit('error', payload);
+      // Disconnect the socket - the second parameter (true) forces immediate disconnection
+      socket.disconnect(true);
+      for (const [roomGameId, roomSockets] of this.gameRooms.entries()) {
+        if (roomSockets.delete(socket.id) && roomSockets.size === 0) {
+          this.gameRooms.delete(roomGameId);
+        }
+      }
+    }
 
     // Clean up tracking maps
     this.userSockets.delete(userId);
@@ -2013,14 +2049,15 @@ export class WebSocketServer {
       }
     }
 
+    const terminatedCount = targetSockets.size;
     logger.info('WebSocket session terminated', {
       userId,
-      socketId,
+      socketIds: Array.from(targetSockets.keys()),
       reason,
-      terminatedCount: 1,
+      terminatedCount,
     });
 
-    return 1;
+    return terminatedCount;
   }
 
   public sendToGame<E extends DefinedServerEvent>(
