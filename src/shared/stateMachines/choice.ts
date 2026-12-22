@@ -74,7 +74,8 @@ export function makePendingChoiceStatus(
   timeoutMs: number,
   now: number = Date.now()
 ): ChoiceStatus {
-  const deadlineAt = now + timeoutMs;
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+  const deadlineAt = now + safeTimeoutMs;
   return {
     kind: 'pending',
     ...baseFromChoice(choice),
