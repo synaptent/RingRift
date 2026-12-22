@@ -358,6 +358,44 @@ describe('ServiceStatusManager', () => {
   });
 
   describe('getSystemStatus', () => {
+    it('keeps a completed refresh unchanged when fallback switches later', async () => {
+      manager.registerHealthCheck('aiService', async () => ({ status: 'healthy' }));
+      const snapshot = await manager.refresh();
+      const prior = manager.getServiceStatus('aiService');
+      manager.setFallbackActive('aiService', true);
+
+      expect(manager.getSystemStatus().services.aiService.fallbackActive).toBe(true);
+      expect(snapshot.services.aiService.fallbackActive).toBe(false);
+      expect(prior?.fallbackActive).toBe(false);
+    });
+
+    it('does not let a report consumer change the next degradation header', () => {
+      manager.updateServiceStatus('database', 'healthy');
+      manager.updateServiceStatus('redis', 'degraded', 'unavailable');
+      manager.updateServiceStatus('aiService', 'healthy');
+      const snapshot = manager.getSystemStatus();
+      snapshot.services.redis.status = 'healthy';
+      snapshot.services.redis.error = undefined;
+
+      expect(manager.getDegradationHeaders()['X-Degraded-Services']).toBe('redis');
+      expect(manager.getServiceStatus('redis')?.error).toBe('unavailable');
+    });
+
+    it('isolates mutable dates from the manager and other observations', () => {
+      manager.updateServiceStatus('database', 'healthy');
+      const { database, redis, aiService } = manager.getSystemStatus().services;
+      const checked = database.lastChecked.getTime();
+      const initial = aiService.lastChecked.getTime();
+
+      database.lastHealthy?.setTime(0);
+      redis.lastChecked.setTime(1);
+
+      expect(database.lastChecked.getTime()).toBe(checked);
+      expect(aiService.lastChecked.getTime()).toBe(initial);
+      expect(manager.getServiceStatus('database')?.lastHealthy?.getTime()).toBe(checked);
+      expect(manager.getSystemStatus().services.redis.lastChecked.getTime()).toBe(initial);
+    });
+
     it('should return comprehensive system status', () => {
       manager.updateServiceStatus('database', 'healthy');
       manager.updateServiceStatus('redis', 'unhealthy');
@@ -426,6 +464,52 @@ describe('ServiceStatusManager', () => {
 
       const headers = manager.getDegradationHeaders();
       expect(headers['X-Service-Status']).toBe('offline');
+    });
+  });
+
+  describe('fresh service activity', () => {
+    it.each(['direct', 'reset', 'destroy'])(
+      'drops a delayed callback failure after %s',
+      async (action) => {
+        let reject!: (error: Error) => void;
+        manager.registerHealthCheck(
+          'database',
+          () =>
+            new Promise((_, fail) => {
+              reject = fail;
+            })
+        );
+        const read = manager.runHealthChecks();
+        if (action === 'direct') manager.updateServiceStatus('database', 'healthy');
+        else if (action === 'reset') manager.reset();
+        else manager.destroy();
+        const before = manager.getServiceStatus('database');
+        reject(new Error('earlier database timeout'));
+        await read;
+        expect(manager.getServiceStatus('database')).toBe(before);
+        expect(manager.getDegradationLevel()).toBe(DegradationLevel.FULL);
+      }
+    );
+
+    it('keeps a newer failed refresh when an older success arrives later', async () => {
+      let finish!: () => void;
+      const check = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve({ status: 'healthy' });
+            })
+        )
+        .mockRejectedValueOnce(new Error('offline'));
+      manager.registerHealthCheck('database', check);
+      const first = manager.runHealthChecks();
+      await manager.refresh();
+      expect(manager.getDegradationLevel()).toBe(DegradationLevel.OFFLINE);
+      finish();
+      await first;
+      expect(manager.getDegradationLevel()).toBe(DegradationLevel.OFFLINE);
+      expect(manager.getServiceStatus('database')?.error).toBe('offline');
     });
   });
 

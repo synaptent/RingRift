@@ -78,6 +78,7 @@ describe('HealthCheckService', () => {
     // Default mock implementations
     mockGetServiceStatusManager.mockReturnValue({
       updateServiceStatus: mockUpdateServiceStatus,
+      beginHealthCheck: () => mockUpdateServiceStatus,
       registerHealthCheck: mockRegisterHealthCheck,
     });
   });
@@ -117,6 +118,240 @@ describe('HealthCheckService', () => {
   // ==========================================================================
   // getReadinessStatus Tests - Healthy Scenarios
   // ==========================================================================
+
+  describe('fresh service activity', () => {
+    const services = jest.requireActual<
+      typeof import('../../src/server/services/ServiceStatusManager')
+    >('../../src/server/services/ServiceStatusManager');
+    function startCheck(ok: boolean) {
+      let finish!: () => void;
+      mockFetch.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ ok, status: ok ? 200 : 503 });
+        })
+      );
+      const read = getReadinessStatus();
+      return async () => {
+        finish();
+        return read;
+      };
+    }
+    beforeEach(() => {
+      services.resetServiceStatusManager();
+      mockGetServiceStatusManager.mockImplementation(services.getServiceStatusManager);
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockResolvedValue(true);
+      mockGetRedisClient.mockReturnValue({ ping: jest.fn().mockResolvedValue('PONG') });
+    });
+    afterEach(() => services.resetServiceStatusManager());
+
+    it.each([true, false])(
+      'keeps a later direct update when a same-tick probe returns healthy=%s',
+      async (ok) => {
+        const manager = services.getServiceStatusManager();
+        const finish = startCheck(ok);
+        const direct = ok ? 'unhealthy' : 'healthy';
+        manager.updateServiceStatus('aiService', direct, ok ? 'play unavailable' : undefined, 51);
+        const evidence = manager.getServiceStatus('aiService');
+        const changes = jest.fn();
+        manager.on('statusChange', changes);
+        const report = await finish();
+        expect(report.checks?.aiService?.status).toBe(ok ? 'healthy' : 'degraded');
+        expect(manager.getServiceStatus('aiService')).toBe(evidence);
+        expect(manager.getServiceStatus('database')?.status).toBe('healthy');
+        expect(changes.mock.calls.map(([name]) => name)).not.toContain('aiService');
+        expect((await startCheck(ok)()).status).toBe(report.status);
+        expect(manager.getServiceStatus('aiService')?.status).toBe(
+          report.checks?.aiService?.status
+        );
+      }
+    );
+
+    it.each(['reset', 'replace', 'reinitialize'])(
+      'retires the entire pending report on %s',
+      async (how) => {
+        await startCheck(true)();
+        const original = services.getServiceStatusManager();
+        expect(original.getServiceStatus('aiService')?.status).toBe('healthy');
+        const finish = startCheck(false);
+        if (how === 'reset') original.reset();
+        else if (how === 'replace') services.resetServiceStatusManager();
+        else services.initServiceStatusManager();
+        const fresh = services.getServiceStatusManager();
+        const before = fresh.getSystemStatus();
+        expect((await finish()).status).toBe('degraded');
+        for (const name of ['database', 'aiService', 'redis'] as const) {
+          expect(fresh.getServiceStatus(name)?.status).toBe(before.services[name].status);
+          expect(fresh.getServiceStatus(name)?.status).toBe('unknown');
+        }
+        await startCheck(true)();
+        expect(fresh.getServiceStatus('aiService')?.status).toBe('healthy');
+      }
+    );
+  });
+
+  describe('overlapping readiness', () => {
+    // Observe accepted writes from the real ordering logic, including
+    // consecutive reports that leave the status label unchanged.
+    beforeEach(() => {
+      const { ServiceStatusManager } = jest.requireActual<
+        typeof import('../../src/server/services/ServiceStatusManager')
+      >('../../src/server/services/ServiceStatusManager');
+      const manager = new ServiceStatusManager();
+      mockGetServiceStatusManager.mockReturnValue({
+        beginHealthCheck: () => {
+          const publish = manager.beginHealthCheck();
+          return (...args: Parameters<typeof publish>) => {
+            const before = manager.getServiceStatus(args[0]);
+            publish(...args);
+            if (manager.getServiceStatus(args[0]) !== before) mockUpdateServiceStatus(...args);
+          };
+        },
+      });
+    });
+    function statuses(name: string) {
+      return mockUpdateServiceStatus.mock.calls
+        .filter(([service]) => service === name)
+        .map(([, status]) => status);
+    }
+    function holdAI() {
+      let finish!: (ok: boolean) => void;
+      mockFetch.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = (ok) => resolve({ ok, status: ok ? 200 : 503 });
+        })
+      );
+      return finish;
+    }
+    beforeEach(() => {
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockResolvedValue(true);
+      mockGetRedisClient.mockReturnValue({ ping: jest.fn().mockResolvedValue('PONG') });
+    });
+
+    it('keeps newer outages even if the earlier healthy report finishes last', async () => {
+      const finish = holdAI();
+      const old = getReadinessStatus();
+      mockCheckDatabaseHealth.mockResolvedValueOnce(false);
+      mockGetRedisClient.mockReturnValueOnce(null);
+      const latest = await getReadinessStatus({ includeAIService: false });
+      expect(latest.status).toBe('unhealthy');
+      expect(latest.checks?.aiService).toBeUndefined();
+      expect(statuses('aiService')).toEqual([]);
+      finish(true);
+      expect((await old).status).toBe('healthy');
+      expect(statuses('database')).toEqual(['unhealthy']);
+      expect(statuses('redis')).toEqual(['degraded']);
+      expect(statuses('aiService')).toEqual(['healthy']);
+    });
+
+    it('does not regress the latest AI status on an old late timeout', async () => {
+      holdAI();
+      const old = getReadinessStatus({ timeoutMs: 50 });
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 200 });
+      expect((await getReadinessStatus()).status).toBe('healthy');
+      await jest.advanceTimersByTimeAsync(50);
+      expect((await old).status).toBe('degraded');
+      expect(statuses('aiService')).toEqual(['healthy']);
+      expect(mockUpdateServiceStatus).toHaveBeenCalledTimes(3);
+    });
+
+    it('allows a complete partial report while a later call is pending, then publishes recovery', async () => {
+      mockCheckDatabaseHealth.mockResolvedValueOnce(false);
+      const old = getReadinessStatus({ includeAIService: false });
+      const finish = holdAI();
+      const latest = getReadinessStatus();
+      expect((await old).status).toBe('unhealthy');
+      expect(statuses('database')).toEqual(['unhealthy']);
+      finish(true);
+      expect((await latest).status).toBe('healthy');
+      expect(statuses('database')).toEqual(['unhealthy', 'healthy']);
+      expect(statuses('aiService')).toEqual(['healthy']);
+    });
+
+    it('publishes consecutive checks separately at the same clock tick', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ ok: false, status: 500 })
+        .mockResolvedValueOnce({ ok: true, status: 200 });
+      await getReadinessStatus();
+      await getReadinessStatus();
+      expect(statuses('aiService')).toEqual(['degraded', 'healthy']);
+      expect(mockUpdateServiceStatus).toHaveBeenCalledTimes(6);
+    });
+  });
+
+  describe('AI health deadline', () => {
+    beforeEach(() => {
+      mockGetDatabaseClient.mockReturnValue({});
+      mockCheckDatabaseHealth.mockResolvedValue(true);
+      mockGetRedisClient.mockReturnValue({ ping: jest.fn().mockResolvedValue('PONG') });
+    });
+
+    it.each([true, false])(
+      'bounds a fetch that ignores cancellation with database healthy=%s',
+      async (healthy) => {
+        mockCheckDatabaseHealth.mockResolvedValue(healthy);
+        let finish!: () => void;
+        mockFetch.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ ok: true, status: 200 });
+          })
+        );
+        const done = jest.fn();
+        const read = getReadinessStatus({ timeoutMs: 100 }).then(done);
+        const signal = mockFetch.mock.calls[0][1].signal as AbortSignal;
+        await jest.advanceTimersByTimeAsync(99);
+        expect(done).not.toHaveBeenCalled();
+        expect(signal.aborted).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(true);
+        expect(done).toHaveBeenCalledTimes(1);
+        const result = done.mock.calls[0][0] as HealthCheckResponse;
+        expect(result.status).toBe(healthy ? 'degraded' : 'unhealthy');
+        expect(isServiceReady(result)).toBe(healthy);
+        expect(result.checks?.aiService).toMatchObject({
+          status: 'degraded',
+          latency: 100,
+          error: expect.stringContaining('timed out'),
+        });
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200 });
+        const next = await getReadinessStatus({ timeoutMs: 100 });
+        expect(next.checks?.aiService?.status).toBe('healthy');
+        finish();
+        await read;
+        await jest.advanceTimersByTimeAsync(100);
+        expect(
+          mockUpdateServiceStatus.mock.calls
+            .filter(([service]) => service === 'aiService')
+            .map(([, status]) => status)
+        ).toEqual(['degraded', 'healthy']);
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it('returns a bounded result to the registered AI check even if fetch never settles', async () => {
+      registerHealthChecksWithStatusManager(75);
+      const check = mockRegisterHealthCheck.mock.calls.find(([name]) => name === 'aiService')?.[1];
+      mockFetch.mockReturnValueOnce(new Promise(() => {}));
+      const done = jest.fn();
+      void check().then(done);
+      await jest.advanceTimersByTimeAsync(75);
+      expect(done).toHaveBeenCalledWith({
+        status: 'degraded',
+        error: expect.stringContaining('timed out'),
+        latencyMs: 75,
+      });
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each([200, 503])('releases the unread probe body after HTTP %i', async (status) => {
+      mockFetch.mockResolvedValueOnce({ ok: status === 200, status });
+      const result = await getReadinessStatus();
+      expect(result.checks?.aiService?.status).toBe(status === 200 ? 'healthy' : 'degraded');
+      expect(mockFetch.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
 
   describe('getReadinessStatus - healthy scenarios', () => {
     it('returns healthy when all services are up', async () => {

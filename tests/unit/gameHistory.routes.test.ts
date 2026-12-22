@@ -302,6 +302,41 @@ describe('Game History API Routes', () => {
       expect(expectedResponse.data.pagination.hasMore).toBe(false);
     });
 
+    it('returns stable history pages even when equal timestamps span multiple pages', async () => {
+      const rows = ['z', 'a', 'b', 'c', 'd', 'e', '0'].map((id, i) => ({
+        ...mockGameWithCount,
+        player1Id: viewerId,
+        id,
+        createdAt: new Date(i === 0 ? 0 : i === 6 ? 2 : 1),
+      }));
+      mockCount.mockResolvedValue(rows.length);
+      // Each page may get a different physical ordering for ties.
+      let reverse = false;
+      mockFindMany.mockImplementation(async ({ orderBy, take, skip }) => {
+        const scan = reverse ? [...rows].reverse() : [...rows];
+        reverse = !reverse;
+        return scan
+          .sort(
+            (a, b) =>
+              b.createdAt.getTime() - a.createdAt.getTime() ||
+              (orderBy[1]?.id === 'desc' ? b.id.localeCompare(a.id) : 0)
+          )
+          .slice(skip, skip + take);
+      });
+      for (let pass = 0; pass < 2; pass++) {
+        const ids: string[] = [];
+        for (const offset of [0, 2, 4, 6]) {
+          const res = await getUserGames(viewerId, `?limit=2&offset=${offset}`).expect(200);
+          ids.push(...res.body.data.games.map((game: { id: string }) => game.id));
+        }
+        expect(ids).toEqual(['0', 'e', 'd', 'c', 'b', 'a', 'z']);
+      }
+      expect(mockFindMany).toHaveBeenCalledTimes(8);
+      for (const [query] of mockFindMany.mock.calls) {
+        expect(query.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+      }
+    });
+
     it('should respect limit and offset parameters', async () => {
       mockFindMany.mockResolvedValue([]);
       mockCount.mockResolvedValue(25);

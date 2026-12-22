@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 
 type Theme = 'dark' | 'light';
 
@@ -34,20 +34,24 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       root.classList.add('dark');
       root.classList.remove('light');
     }
-    try {
-      localStorage.setItem(STORAGE_KEY, theme);
-    } catch {
-      // ignore
-    }
   }, [theme]);
 
-  const toggleTheme = useCallback(() => {
-    setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  // A mount can show a fallback. Only an explicit choice should replace the
+  // saved theme, even when it matches the one currently displayed.
+  const selection = useRef(theme);
+  const setTheme = useCallback((next: Theme) => {
+    selection.current = next;
+    setThemeState(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // Keep the selection in this tab when storage is unavailable.
+    }
   }, []);
 
-  const setTheme = useCallback((t: Theme) => {
-    setThemeState(t);
-  }, []);
+  const toggleTheme = useCallback(() => {
+    setTheme(selection.current === 'dark' ? 'light' : 'dark');
+  }, [setTheme]);
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
