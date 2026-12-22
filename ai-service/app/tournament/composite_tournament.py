@@ -44,23 +44,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from app.models import BoardType
-from app.tournament.scheduler import Match, MatchStatus, RoundRobinScheduler, SwissScheduler
+from app.tournament.scheduler import RoundRobinScheduler, SwissScheduler
 from app.training.composite_participant import (
-    STANDARD_ALGORITHM_CONFIGS,
-    extract_ai_type,
     extract_harness_type,
-    extract_nn_id,
-    get_standard_config,
     make_composite_participant_id,
 )
 from app.training.elo_service import get_elo_service
@@ -82,6 +80,20 @@ class TournamentConfig:
     parallel_workers: int = 4
     timeout_seconds: int = 300
     min_games_for_ranking: int = 5
+
+    def __post_init__(self) -> None:
+        for name in ("games_per_matchup", "parallel_workers", "timeout_seconds"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"{name} must be a positive integer, got {val!r}")
+        if (
+            isinstance(self.min_games_for_ranking, bool)
+            or not isinstance(self.min_games_for_ranking, int)
+            or self.min_games_for_ranking < 0
+        ):
+            raise ValueError(
+                f"min_games_for_ranking must be a non-negative integer, got {self.min_games_for_ranking!r}"
+            )
 
 
 @dataclass
@@ -109,7 +121,13 @@ class BaseTournament(ABC):
         num_players: int = 2,
         config: TournamentConfig | None = None,
     ):
-        self.board_type = board_type
+        if (
+            isinstance(num_players, bool)
+            or not isinstance(num_players, int)
+            or num_players not in (2, 3, 4)
+        ):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+        self.board_type = str(board_type).strip().lower() or "square8"
         self.num_players = num_players
         self.config = config or TournamentConfig()
         self.elo_service = get_elo_service()
@@ -129,8 +147,10 @@ class BaseTournament(ABC):
             "square8": BoardType.SQUARE8,
             "square19": BoardType.SQUARE19,
             "hexagonal": BoardType.HEXAGONAL,
+            "hex8": BoardType.HEX8,
         }
-        return board_map.get(self.board_type, BoardType.SQUARE8)
+        normalized = str(self.board_type).strip().lower()
+        return board_map.get(normalized, BoardType.SQUARE8)
 
     def _create_result(self, tournament_type: TournamentType) -> TournamentResult:
         """Create initial tournament result."""
@@ -161,8 +181,16 @@ class BaseTournament(ABC):
             participant_b, self.board_type, self.num_players
         )
 
-        # Expected score for participant_a
-        exp_a = 1.0 / (1.0 + 10 ** ((rating_b.rating - rating_a.rating) / 400))
+        # Expected score for participant_a (clamped against overflow & NaN)
+        ra = float(rating_a.rating) if isinstance(rating_a.rating, (int, float)) and math.isfinite(rating_a.rating) else 1500.0
+        rb = float(rating_b.rating) if isinstance(rating_b.rating, (int, float)) and math.isfinite(rating_b.rating) else 1500.0
+        exponent = (rb - ra) / 400.0
+        if exponent >= 300.0:
+            exp_a = 0.0
+        elif exponent <= -300.0:
+            exp_a = 1.0
+        else:
+            exp_a = 1.0 / (1.0 + 10.0 ** exponent)
 
         # Simulate outcome (for testing - real impl would play actual game)
         import random
@@ -227,11 +255,12 @@ class BaseTournament(ABC):
                     )
                     matches_played += 1
 
-        # Get final rankings
+        # Get final rankings (fetch wide enough window so participants behind
+        # unrelated global leaders are not truncated before filtering)
         rankings = self.elo_service.get_composite_leaderboard(
             board_type=self.board_type,
             num_players=self.num_players,
-            limit=len(participants),
+            limit=max(len(participants) * 10, 1000),
         )
 
         # Filter to just tournament participants
@@ -269,7 +298,11 @@ class AlgorithmTournament(BaseTournament):
         super().__init__(board_type, num_players, config)
 
         self.reference_nn = str(reference_nn)
-        self.nn_id = Path(reference_nn).stem if "/" in str(reference_nn) else str(reference_nn)
+        ref_str = self.reference_nn
+        if "/" in ref_str or "\\" in ref_str or ref_str.endswith((".pth", ".pt")):
+            self.nn_id = Path(ref_str).stem
+        else:
+            self.nn_id = ref_str
         self.algorithms = algorithms or ["gumbel_mcts", "mcts", "descent", "policy_only"]
 
     def get_participants(self) -> list[str]:
@@ -308,7 +341,7 @@ class AlgorithmTournament(BaseTournament):
             result.rankings = rankings
             result.status = "completed"
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
             logger.error(f"Algorithm tournament failed: {e}")
             result.status = f"failed: {e}"
 
@@ -386,7 +419,7 @@ class NNTournament(BaseTournament):
             result.rankings = rankings
             result.status = "completed"
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
             logger.error(f"NN tournament failed: {e}")
             result.status = f"failed: {e}"
 
@@ -422,6 +455,8 @@ class CombinedTournament(BaseTournament):
         """
         super().__init__(board_type, num_players, config)
 
+        if isinstance(swiss_rounds, bool) or not isinstance(swiss_rounds, int) or swiss_rounds < 1:
+            raise ValueError(f"swiss_rounds must be a positive integer, got {swiss_rounds!r}")
         self.nn_ids = nn_ids
         self.algorithms = algorithms or ["gumbel_mcts", "mcts", "descent"]
         self.swiss_rounds = swiss_rounds
@@ -467,7 +502,7 @@ class CombinedTournament(BaseTournament):
             result.rankings = rankings
             result.status = "completed"
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
             logger.error(f"Combined tournament failed: {e}")
             result.status = f"failed: {e}"
 
@@ -532,7 +567,7 @@ class CombinedTournament(BaseTournament):
         rankings = self.elo_service.get_composite_leaderboard(
             board_type=self.board_type,
             num_players=self.num_players,
-            limit=len(participants),
+            limit=max(len(participants) * 10, 1000),
         )
 
         participant_set = set(participants)
@@ -680,11 +715,16 @@ class TournamentScheduleManager:
             for callback in self._callbacks:
                 try:
                     callback(result)
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
                     logger.error(f"Callback failed: {e}")
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
             logger.error(f"Scheduled tournament {schedule_id} failed: {e}")
+            # Advance next_run even on failure to avoid a 60-second failure storm
+            if schedule.schedule == "daily":
+                schedule.next_run = self._next_daily_time()
+            elif schedule.schedule == "weekly":
+                schedule.next_run = self._next_weekly_time()
 
     async def _run_nn_tournament(self, config: dict) -> TournamentResult:
         """Run NN tournament with current top NNs."""

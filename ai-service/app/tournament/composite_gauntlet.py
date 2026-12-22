@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -40,12 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from app.training.composite_participant import (
-    STANDARD_ALGORITHM_CONFIGS,
     extract_harness_type,
     extract_nn_id,
-    get_standard_config,
-    is_composite_id,
-    make_composite_participant_id,
     parse_composite_participant_id,
 )
 from app.training.elo_service import get_elo_service
@@ -86,6 +83,21 @@ class GauntletPhaseConfig:
     timeout_seconds: int = 300
     pass_threshold: float = 0.5  # Top 50% pass to next phase
 
+    def __post_init__(self) -> None:
+        for name in ("games_per_matchup", "parallel_workers", "timeout_seconds"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"{name} must be a positive integer, got {val!r}")
+        if (
+            isinstance(self.pass_threshold, bool)
+            or not isinstance(self.pass_threshold, (int, float))
+            or not math.isfinite(self.pass_threshold)
+            or not (0.0 < self.pass_threshold <= 1.0)
+        ):
+            raise ValueError(
+                f"pass_threshold must be a finite number in (0, 1], got {self.pass_threshold!r}"
+            )
+
 
 @dataclass
 class CompositeGauntletConfig:
@@ -105,7 +117,7 @@ class CompositeGauntletConfig:
     recording_db_dir: str = "data/games"
 
     @staticmethod
-    def for_num_players(num_players: int) -> "CompositeGauntletConfig":
+    def for_num_players(num_players: int) -> CompositeGauntletConfig:
         """Create config with game counts scaled for player count variance.
 
         Higher player counts have more variance, requiring more games for
@@ -114,6 +126,13 @@ class CompositeGauntletConfig:
         - 3 players: 1.5x games (75 phase1, 30 phase2)
         - 4 players: 2x games (100 phase1, 40 phase2)
         """
+        if (
+            isinstance(num_players, bool)
+            or not isinstance(num_players, int)
+            or num_players not in (2, 3, 4)
+        ):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+
         if num_players == 4:
             multiplier = 2.0
         elif num_players == 3:
@@ -181,7 +200,13 @@ class CompositeGauntlet:
             num_players: Number of players
             config: Gauntlet configuration
         """
-        self.board_type = board_type
+        if (
+            isinstance(num_players, bool)
+            or not isinstance(num_players, int)
+            or num_players not in (2, 3, 4)
+        ):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+        self.board_type = str(board_type).strip().lower() or "square8"
         self.num_players = num_players
         self.config = config or CompositeGauntletConfig()
         self.elo_service = get_elo_service()
@@ -196,10 +221,10 @@ class CompositeGauntlet:
             return
 
         # Import game-related modules
-        from app.models import AIConfig, AIType, BoardType, GameStatus
-        from app.ai.random_ai import RandomAI
         from app.ai.heuristic_ai import HeuristicAI
         from app.ai.policy_only_ai import PolicyOnlyAI
+        from app.ai.random_ai import RandomAI
+        from app.models import AIConfig, AIType, BoardType, GameStatus
         from app.rules.default_engine import DefaultRulesEngine
         from app.training.initial_state import create_initial_state
 
@@ -224,7 +249,8 @@ class CompositeGauntlet:
             "hexagonal": self._BoardType.HEXAGONAL,
             "hex8": self._BoardType.HEX8,
         }
-        return board_map.get(self.board_type, self._BoardType.SQUARE8)
+        normalized = str(self.board_type).strip().lower()
+        return board_map.get(normalized, self._BoardType.SQUARE8)
 
     async def run_two_phase_gauntlet(
         self,
@@ -281,18 +307,19 @@ class CompositeGauntlet:
             result.final_rankings = self._generate_final_rankings()
             result.status = "completed"
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError) as e:
             logger.error(f"Gauntlet {run_id} failed: {e}")
             result.status = f"failed: {e}"
 
         result.completed_at = time.time()
         logger.info(
             f"Gauntlet {run_id} completed: {result.total_games} games, "
-            f"duration: {result.completed_at - result.started_at:.1f}s"
+            f"duration: {max(0.0, result.completed_at - result.started_at):.1f}s"
         )
 
         # Emit gauntlet completed event (Sprint 5)
         if HAS_EVENTS and publish_composite_gauntlet_completed is not None:
+            coro = None
             try:
                 phase1_count = len(nn_ids)
                 phase1_passed = len(result.phase1_result.passed_nn_ids) if result.phase1_result else 0
@@ -307,19 +334,22 @@ class CompositeGauntlet:
                 if result.final_rankings and isinstance(result.final_rankings[0], dict):
                     top_algo = result.final_rankings[0].get("ai_type", "")
 
-                # Use asyncio to run the async publisher
-                asyncio.create_task(publish_composite_gauntlet_completed(
+                coro = publish_composite_gauntlet_completed(
                     board_type=self.board_type,
                     num_players=self.num_players,
                     phase1_nn_count=phase1_count,
                     phase1_passed_count=phase1_passed,
                     phase2_participants=phase2_participants,
                     total_games_played=result.total_games,
-                    duration_seconds=result.completed_at - result.started_at,
+                    duration_seconds=max(0.0, result.completed_at - result.started_at),
                     top_nn_ids=top_nn_ids,
                     top_algorithm=top_algo,
-                ))
-            except Exception as e:
+                )
+                asyncio.create_task(coro)
+                coro = None
+            except (RuntimeError, ValueError, TypeError) as e:
+                if coro is not None:
+                    coro.close()
                 logger.debug(f"Failed to emit gauntlet event: {e}")
 
         return result
@@ -381,14 +411,32 @@ class CompositeGauntlet:
             )
             ratings[participant_id] = rating.rating
 
-        # Rank by Elo and select top portion
+        # Rank by Elo (treat non-finite ratings as -inf so NaN cannot win)
         sorted_participants = sorted(
-            ratings.items(), key=lambda x: x[1], reverse=True
+            ratings.items(),
+            key=lambda x: (
+                float(x[1])
+                if isinstance(x[1], (int, float)) and not isinstance(x[1], bool) and math.isfinite(x[1])
+                else float("-inf")
+            ),
+            reverse=True,
         )
 
-        pass_count = max(1, int(len(sorted_participants) * self.config.phase1.pass_threshold))
-        passed = [extract_nn_id(p[0]) for p in sorted_participants[:pass_count] if extract_nn_id(p[0])]
-        failed = [extract_nn_id(p[0]) for p in sorted_participants[pass_count:] if extract_nn_id(p[0])]
+        if not sorted_participants:
+            passed: list[str] = []
+            failed: list[str] = []
+        else:
+            pass_count = max(1, int(len(sorted_participants) * self.config.phase1.pass_threshold))
+            passed = [
+                extract_nn_id(p[0])
+                for p in sorted_participants[:pass_count]
+                if extract_nn_id(p[0])
+            ]
+            failed = [
+                extract_nn_id(p[0])
+                for p in sorted_participants[pass_count:]
+                if extract_nn_id(p[0])
+            ]
 
         return PhaseResult(
             phase=1,
@@ -397,7 +445,7 @@ class CompositeGauntlet:
             failed_nn_ids=failed,
             ratings=ratings,
             games_played=games_played,
-            duration_sec=time.time() - start_time,
+            duration_sec=max(0.0, time.time() - start_time),
         )
 
     async def _run_phase2(
@@ -591,58 +639,64 @@ class CompositeGauntlet:
                 except ImportError:
                     pass
 
-            # Play game
-            while game_state.game_status == self._GameStatus.ACTIVE and move_count < max_moves:
-                current_player = game_state.current_player
+            try:
+                # Play game
+                while game_state.game_status == self._GameStatus.ACTIVE and move_count < max_moves:
+                    current_player = game_state.current_player
 
-                if current_player == 1:
-                    ai = model_ai
-                else:
-                    ai = baseline_ai
+                    if current_player == 1:
+                        ai = model_ai
+                    else:
+                        ai = baseline_ai
 
-                move = ai.select_move(game_state)
-                if move is None:
-                    break
+                    move = ai.select_move(game_state)
+                    if move is None:
+                        break
 
-                state_before = game_state
-                game_state = rules.apply_move(game_state, move)
-                move_count += 1
+                    state_before = game_state
+                    game_state = rules.apply_move(game_state, move)
+                    move_count += 1
 
-                # Record move if recorder active
+                    # Record move if recorder active
+                    if recorder is not None:
+                        try:
+                            recorder.add_move(
+                                move,
+                                state_after=game_state,
+                                state_before=state_before,
+                                available_moves_count=0,
+                            )
+                        except (RuntimeError, ValueError, OSError) as e:
+                            logger.debug(f"Move recording failed: {e}")
+
+                duration = max(0.0, time.time() - start_time)
+
+                # Determine winner
+                winner = None
+                if game_state.game_status == self._GameStatus.COMPLETED:
+                    if game_state.winner == 1:
+                        winner = "model"
+                    elif game_state.winner == 2:
+                        winner = "baseline"
+
+                # Finalize recording
                 if recorder is not None:
                     try:
-                        recorder.add_move(
-                            move,
-                            state_after=game_state,
-                            state_before=state_before,
-                            available_moves_count=0,
-                        )
+                        recorder.finalize(game_state, extra_metadata={
+                            "source": "composite_gauntlet",
+                            "participant_id": participant_id,
+                            "baseline_id": baseline_id,
+                            "ai_type": ai_type,
+                            "winner": winner,
+                        })
                     except (RuntimeError, ValueError, OSError) as e:
-                        logger.debug(f"Move recording failed: {e}")
-
-            duration = time.time() - start_time
-
-            # Determine winner
-            winner = None
-            if game_state.game_status == self._GameStatus.COMPLETED:
-                if game_state.winner == 1:
-                    winner = "model"
-                elif game_state.winner == 2:
-                    winner = "baseline"
-
-            # Finalize recording
-            if recorder is not None:
-                try:
-                    recorder.finalize(game_state, extra_metadata={
-                        "source": "composite_gauntlet",
-                        "participant_id": participant_id,
-                        "baseline_id": baseline_id,
-                        "ai_type": ai_type,
-                        "winner": winner,
-                    })
-                    recorder.__exit__(None, None, None)
-                except (RuntimeError, ValueError, OSError) as e:
-                    logger.debug(f"Game recording finalization failed: {e}")
+                        logger.debug(f"Game recording finalization failed: {e}")
+            finally:
+                if recorder is not None:
+                    try:
+                        recorder.__exit__(None, None, None)
+                    except (RuntimeError, ValueError, OSError) as e:
+                        logger.debug(f"Game recorder exit failed: {e}")
 
             return {
                 "winner": winner,
@@ -650,7 +704,7 @@ class CompositeGauntlet:
                 "duration_sec": duration,
             }
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, OSError, AttributeError) as e:
             logger.error(f"Game failed: {e}")
             return None
 
@@ -687,7 +741,7 @@ class CompositeGauntlet:
                         config=config,
                         board_type=board_type_enum,
                     )
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, OSError, ImportError) as e:
                     logger.warning(f"Failed to create policy_only AI: {e}")
                     return None
             return None
@@ -702,7 +756,7 @@ class CompositeGauntlet:
                 num_players=self.num_players,
                 nn_model_id=model_id,
             )
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, OSError, ImportError, AttributeError) as e:
             logger.warning(f"Failed to create {ai_type} AI via factory: {e}")
             # Fallback to PolicyOnlyAI if available
             if nn_path:
@@ -712,7 +766,7 @@ class CompositeGauntlet:
                         config=config,
                         board_type=board_type_enum,
                     )
-                except Exception as e2:
+                except (RuntimeError, ValueError, TypeError, OSError, ImportError) as e2:
                     logger.warning(f"Fallback to policy_only also failed: {e2}")
                     return None
 
@@ -723,7 +777,7 @@ class CompositeGauntlet:
         self._ensure_game_modules()
 
         try:
-            nn_id, ai_type, config = parse_composite_participant_id(baseline_id)
+            _nn_id, ai_type, config = parse_composite_participant_id(baseline_id)
         except ValueError:
             ai_type = "random"
             config = {}
@@ -826,6 +880,14 @@ class CompositeGauntlet:
         Returns:
             Dict mapping algorithm -> Elo rating
         """
+        if (
+            isinstance(games_per_algorithm, bool)
+            or not isinstance(games_per_algorithm, int)
+            or games_per_algorithm < 1
+        ):
+            raise ValueError(
+                f"games_per_algorithm must be a positive integer, got {games_per_algorithm!r}"
+            )
         algorithms = algorithms or PHASE2_ALGORITHMS
         nn_id = self._extract_nn_id(reference_nn)
         nn_path = str(reference_nn)
@@ -845,7 +907,7 @@ class CompositeGauntlet:
                 participant_id=participant_id,
                 nn_path=nn_path,
                 ai_type=ai_type,
-                games_per_baseline=games_per_algorithm // 2,
+                games_per_baseline=max(1, games_per_algorithm // 2),
             )
 
             rating = self.elo_service.get_rating(
@@ -873,6 +935,8 @@ class CompositeGauntlet:
         Returns:
             Dict mapping nn_id -> Elo rating
         """
+        if isinstance(games_per_nn, bool) or not isinstance(games_per_nn, int) or games_per_nn < 1:
+            raise ValueError(f"games_per_nn must be a positive integer, got {games_per_nn!r}")
         results: dict[str, float] = {}
 
         for nn_path in nn_paths:
@@ -889,7 +953,7 @@ class CompositeGauntlet:
                 participant_id=participant_id,
                 nn_path=str(nn_path),
                 ai_type=reference_algorithm,
-                games_per_baseline=games_per_nn // 2,
+                games_per_baseline=max(1, games_per_nn // 2),
             )
 
             rating = self.elo_service.get_rating(
