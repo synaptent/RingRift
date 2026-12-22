@@ -324,7 +324,7 @@ class ShadowValidator:
         cpu_moves = GameEngine.get_valid_moves(game_state, player)
         cpu_capture_moves = [
             m for m in cpu_moves
-            if m.type == MoveType.OVERTAKING_CAPTURE
+            if m.type in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT)
         ]
 
         cpu_move_set = {
@@ -439,21 +439,37 @@ class ShadowValidator:
 
         from app.game_engine import GameEngine
 
-        cpu_moves = GameEngine.get_valid_moves(game_state)
+        cpu_moves = GameEngine.get_valid_moves(game_state, player)
         cpu_moves_for_player = [m for m in cpu_moves if m.player == player]
 
-        # Convert to comparable format
+        # Convert to comparable format (Position uses x, y fields; MoveType -> .value)
         def move_key(m) -> str:
-            if hasattr(m, 'type'):
+            if hasattr(m, "type"):
                 # CPU Move object
-                from_str = f"({m.from_pos.row},{m.from_pos.col})" if m.from_pos else "None"
-                to_str = f"({m.to.row},{m.to.col})" if m.to else "None"
-                return f"{m.type}:{from_str}->{to_str}"
-            else:
-                # GPU move dict
-                from_str = f"({m.get('from_row', -1)},{m.get('from_col', -1)})"
-                to_str = f"({m.get('to_row', -1)},{m.get('to_col', -1)})"
-                return f"{m.get('type', 'unknown')}:{from_str}->{to_str}"
+                move_type = m.type.value if hasattr(m.type, "value") else str(m.type)
+                from_str = (
+                    f"({m.from_pos.x},{m.from_pos.y})"
+                    if m.from_pos is not None
+                    else "None"
+                )
+                to_str = f"({m.to.x},{m.to.y})" if m.to is not None else "None"
+                return f"{move_type}:{from_str}->{to_str}"
+            # GPU move dict
+            raw_type = m.get("type", "unknown")
+            move_type = raw_type.value if hasattr(raw_type, "value") else str(raw_type)
+            fr, fc = m.get("from_row"), m.get("from_col")
+            from_str = (
+                f"({fr},{fc})"
+                if fr is not None and fc is not None and fr >= 0 and fc >= 0
+                else "None"
+            )
+            tr, tc = m.get("to_row"), m.get("to_col")
+            to_str = (
+                f"({tr},{tc})"
+                if tr is not None and tc is not None and tr >= 0 and tc >= 0
+                else "None"
+            )
+            return f"{move_type}:{from_str}->{to_str}"
 
         cpu_move_set = {move_key(m) for m in cpu_moves_for_player}
         gpu_move_set = {move_key(m) for m in gpu_moves}
@@ -1033,8 +1049,8 @@ def create_async_shadow_validator(
         return None
 
     validator = AsyncShadowValidator(
-        sample_rate=sample_rate or DEFAULT_SAMPLE_RATE,
-        threshold=threshold or DEFAULT_DIVERGENCE_THRESHOLD,
+        sample_rate=DEFAULT_SAMPLE_RATE if sample_rate is None else sample_rate,
+        threshold=DEFAULT_DIVERGENCE_THRESHOLD if threshold is None else threshold,
         max_queue_size=max_queue_size,
     )
     validator.start()
@@ -1065,8 +1081,8 @@ def create_shadow_validator(
         return None
 
     return ShadowValidator(
-        sample_rate=sample_rate or DEFAULT_SAMPLE_RATE,
-        threshold=threshold or DEFAULT_DIVERGENCE_THRESHOLD,
+        sample_rate=DEFAULT_SAMPLE_RATE if sample_rate is None else sample_rate,
+        threshold=DEFAULT_DIVERGENCE_THRESHOLD if threshold is None else threshold,
     )
 
 
@@ -1232,29 +1248,36 @@ class StateValidator:
                 divergence_fields.append('marker_owner')
                 self.stats.marker_owner_divergences += 1
 
-        # Compare player state
-        if gpu_state.rings_in_hand != cpu_state.rings_in_hand:
+        # Compare player state (extract from canonical GameState.players/board.stacks
+        # while remaining compatible with lightweight test stubs exposing top-level dicts).
+        gpu_rings = self._extract_rings_in_hand(gpu_state)
+        cpu_rings = self._extract_rings_in_hand(cpu_state)
+        if gpu_rings != cpu_rings:
             divergence_fields.append('rings_in_hand')
             self.stats.rings_in_hand_divergences += 1
             details['rings_in_hand'] = {
-                'gpu': gpu_state.rings_in_hand,
-                'cpu': cpu_state.rings_in_hand,
+                'gpu': gpu_rings,
+                'cpu': cpu_rings,
             }
 
-        if gpu_state.buried_rings != cpu_state.buried_rings:
+        gpu_buried = self._extract_buried_rings(gpu_state)
+        cpu_buried = self._extract_buried_rings(cpu_state)
+        if gpu_buried != cpu_buried:
             divergence_fields.append('buried_rings')
             self.stats.buried_rings_divergences += 1
             details['buried_rings'] = {
-                'gpu': gpu_state.buried_rings,
-                'cpu': cpu_state.buried_rings,
+                'gpu': gpu_buried,
+                'cpu': cpu_buried,
             }
 
-        if gpu_state.territory_count != cpu_state.territory_count:
+        gpu_territory = self._extract_territory_counts(gpu_state)
+        cpu_territory = self._extract_territory_counts(cpu_state)
+        if gpu_territory != cpu_territory:
             divergence_fields.append('territory_count')
             self.stats.territory_divergences += 1
             details['territory_count'] = {
-                'gpu': gpu_state.territory_count,
-                'cpu': cpu_state.territory_count,
+                'gpu': gpu_territory,
+                'cpu': cpu_territory,
             }
 
         # Compare game state
@@ -1279,6 +1302,43 @@ class StateValidator:
             return False
 
         return True
+
+    @staticmethod
+    def _extract_rings_in_hand(state: Any) -> Any:
+        if hasattr(state, "rings_in_hand"):
+            return state.rings_in_hand
+        return {
+            p.player_number: p.rings_in_hand
+            for p in getattr(state, "players", ())
+        }
+
+    @staticmethod
+    def _extract_territory_counts(state: Any) -> Any:
+        if hasattr(state, "territory_count"):
+            return state.territory_count
+        return {
+            p.player_number: p.territory_spaces
+            for p in getattr(state, "players", ())
+        }
+
+    @staticmethod
+    def _extract_buried_rings(state: Any) -> Any:
+        if hasattr(state, "buried_rings"):
+            return state.buried_rings
+        counts: dict[int, int] = {
+            p.player_number: 0 for p in getattr(state, "players", ())
+        }
+        board = getattr(state, "board", None)
+        if board is not None:
+            for stack in getattr(board, "stacks", {}).values():
+                rings = getattr(stack, "rings", ())
+                owner = getattr(stack, "controlling_player", None)
+                if len(rings) > 1:
+                    # Any ring below the top controlling ring belonging to another player is buried
+                    for r in rings[:-1]:
+                        if r != owner:
+                            counts[r] = counts.get(r, 0) + 1
+        return counts
 
     def _compare_board(
         self,
@@ -1437,6 +1497,6 @@ def create_state_validator(
         return None
 
     return StateValidator(
-        sample_rate=sample_rate or 0.01,  # Default 1% for state validation
-        threshold=threshold or DEFAULT_DIVERGENCE_THRESHOLD,
+        sample_rate=0.01 if sample_rate is None else sample_rate,
+        threshold=DEFAULT_DIVERGENCE_THRESHOLD if threshold is None else threshold,
     )

@@ -260,3 +260,98 @@ class TestDefaultConfiguration:
     def test_default_threshold(self):
         """Default divergence threshold should be 0.1%."""
         assert DEFAULT_DIVERGENCE_THRESHOLD == 0.001
+
+
+class TestShadowAndStateValidatorLiveBugs:
+    """Regression tests for live crashes & parity bugs in ShadowValidator and StateValidator."""
+
+    def test_validate_all_moves_matches_real_gamestate_without_crashing(self):
+        """validate_all_moves must pass player to GameEngine.get_valid_moves, read .x/.y, and normalize MoveType/None."""
+        from app.game_engine import GameEngine
+        from app.models import BoardType
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(BoardType.SQUARE8, num_players=2)
+        cpu_moves = GameEngine.get_valid_moves(state, 1)
+        gpu_moves = [
+            {
+                "type": m.type.value,
+                "from_row": m.from_pos.x if m.from_pos else None,
+                "from_col": m.from_pos.y if m.from_pos else None,
+                "to_row": m.to.x if m.to else None,
+                "to_col": m.to.y if m.to else None,
+            }
+            for m in cpu_moves
+        ]
+
+        validator = ShadowValidator(sample_rate=1.0, threshold=0.0, halt_on_threshold=False)
+        assert validator.validate_all_moves(gpu_moves, state, player=1) is True
+        assert validator.stats.total_divergences == 0
+
+    def test_validate_capture_moves_includes_continue_capture_segment(self):
+        """validate_capture_moves must include CONTINUE_CAPTURE_SEGMENT during chain captures."""
+        from app.models import BoardType, GamePhase, Move, MoveType, Position
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(BoardType.SQUARE8, num_players=2)
+        state = state.model_copy(update={"current_phase": GamePhase.CHAIN_CAPTURE})
+        chain_move = Move(
+            id="cc1",
+            type=MoveType.CONTINUE_CAPTURE_SEGMENT,
+            player=1,
+            from_pos=Position(x=2, y=2),
+            to=Position(x=4, y=2),
+            capture_target=Position(x=3, y=2),
+        )
+
+        from unittest.mock import patch
+
+        validator = ShadowValidator(sample_rate=1.0, threshold=0.0, halt_on_threshold=False)
+        with patch("app.game_engine.GameEngine.get_valid_moves", return_value=[chain_move]):
+            assert validator.validate_capture_moves([((2, 2), (4, 2))], state, player=1) is True
+            assert validator.stats.capture_divergences == 0
+
+    def test_state_validator_works_on_real_gamestate_and_detects_player_diffs(self):
+        """StateValidator.validate_state must inspect real GameState.players/stacks (not nonexistent top-level attrs)."""
+        from app.ai.shadow_validation import StateValidator
+        from app.models import BoardType
+        from app.training.initial_state import create_initial_state
+
+        gpu_state = create_initial_state(BoardType.SQUARE8, num_players=2)
+        cpu_state = gpu_state.model_copy(deep=True)
+
+        sv = StateValidator(sample_rate=1.0, threshold=0.0, halt_on_threshold=False)
+        assert sv.validate_state(gpu_state, cpu_state, game_index=0) is True
+        assert sv.stats.total_divergences == 0
+
+        # Mutate rings_in_hand on player 1 -> must detect divergence cleanly
+        gpu_state.players[0].rings_in_hand -= 1
+        assert sv.validate_state(gpu_state, cpu_state, game_index=0) is False
+        assert sv.stats.rings_in_hand_divergences == 1
+
+    def test_factory_functions_preserve_explicit_zero_sample_rate_and_threshold(self):
+        """create_*_validator must preserve explicit 0.0 instead of overwriting via falsy `or`."""
+        from app.ai.shadow_validation import (
+            create_async_shadow_validator,
+            create_shadow_validator,
+            create_state_validator,
+        )
+
+        v = create_shadow_validator(sample_rate=0.0, threshold=0.0, enabled=True)
+        assert v is not None
+        assert v.sample_rate == 0.0
+        assert v.threshold == 0.0
+
+        sv = create_state_validator(sample_rate=0.0, threshold=0.0, enabled=True)
+        assert sv is not None
+        assert sv.sample_rate == 0.0
+        assert sv.threshold == 0.0
+
+        av = create_async_shadow_validator(sample_rate=0.0, threshold=0.0, enabled=True)
+        assert av is not None
+        try:
+            assert av.sample_rate == 0.0
+            assert av.threshold == 0.0
+        finally:
+            av.stop(timeout=1.0)
+
