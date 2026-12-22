@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import multiprocessing as mp
 import os
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -247,7 +248,8 @@ def _encode_single_game(
     """
     from app.ai.neural_net import INVALID_MOVE_INDEX, encode_move_for_board
     from app.game_engine import GameEngine
-    from app.models import BoardType
+    from app.models import BoardType, GameStatus
+    from app.training.export_core import resolve_multiplayer_outcome
 
     game_id = game_data.get("game_id", "unknown")
 
@@ -315,6 +317,11 @@ def _encode_single_game(
 
         for move_idx, move in enumerate(moves):
             state_before = current_state
+
+            # 3p/4p: the game is over under the current rules; the remaining moves
+            # were recorded under older ones.
+            if num_players > 2 and state_before.game_status == GameStatus.COMPLETED:
+                break
 
             # Check if we should sample this move
             should_sample = sample_every == 1 or (move_idx % sample_every) == 0
@@ -424,6 +431,19 @@ def _encode_single_game(
                     f"(must be 1-{num_players}), skipping"
                 )
                 return GameEncodingResult(game_id=game_id, samples=[])
+
+        if num_players > 2:
+            final_state, skip_reason = resolve_multiplayer_outcome(
+                final_state,
+                winner_int,
+                num_players,
+                stopped_by="illegal_move" if replay_error_at_move is not None else None,
+            )
+            if skip_reason is not None:
+                return GameEncodingResult(
+                    game_id=game_id, samples=[], error=f"replay_unusable:{skip_reason}"
+                )
+            winner_int = final_state.winner
 
         replayed_winner = getattr(final_state, "winner", None) if final_state is not None else None
         if (
@@ -727,6 +747,14 @@ class ParallelEncoder:
             logger.warning(
                 f"Skipped {mismatches} of {len(games)} games because the replay "
                 "disagrees with the stored winner"
+            )
+        unusable = Counter(
+            error.rsplit("replay_unusable:", 1)[1] for error in errors if "replay_unusable:" in error
+        )
+        if unusable:
+            logger.warning(
+                f"Skipped {sum(unusable.values())} of {len(games)} multiplayer games "
+                f"without a usable result: {dict(unusable)}"
             )
 
         return all_samples, errors
