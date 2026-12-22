@@ -11,7 +11,7 @@
  */
 
 import type { GameState, Move } from '../../types/game';
-import { computeProgressSnapshot } from '../core';
+import { computeProgressSnapshot, hashGameStateSHA256 } from '../core';
 import { serializeGameState, computeStateDiff, SerializedGameState } from './serialization';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -162,14 +162,14 @@ export function createContractTestVector(
     sInvariantDelta: diff.sInvariantDelta as number,
   };
 
-  // Add player state
-  if (afterState.players[0]) {
-    assertions.player1RingsInHand = afterState.players[0].ringsInHand;
-    assertions.player1EliminatedRings = afterState.players[0].eliminatedRings;
-  }
-  if (afterState.players[1]) {
-    assertions.player2RingsInHand = afterState.players[1].ringsInHand;
-    assertions.player2EliminatedRings = afterState.players[1].eliminatedRings;
+  // Add player state by seat number (1..4) so swapped/reordered arrays and
+  // 3p/4p games are represented accurately, including territorySpaces.
+  for (const seat of [1, 2, 3, 4] as const) {
+    const player = afterState.players.find((p) => p.playerNumber === seat);
+    if (!player) continue;
+    assertions[`player${seat}RingsInHand`] = player.ringsInHand;
+    assertions[`player${seat}EliminatedRings`] = player.eliminatedRings;
+    assertions[`player${seat}TerritorySpaces`] = player.territorySpaces;
   }
 
   // Add victory info if game is over
@@ -177,12 +177,16 @@ export function createContractTestVector(
     assertions.victoryWinner = afterState.winner ?? null;
   }
 
+  if (options.includeHash) {
+    assertions.stateHash = hashGameStateSHA256(afterState);
+  }
+
   return {
     id: generateVectorId(category),
     version: 'v2',
     category,
     description: options.description || `${move.type} by player ${move.player}`,
-    tags: options.tags || [],
+    tags: options.tags ? [...options.tags] : [],
     source: options.source || 'generated',
     createdAt: new Date().toISOString(),
     input: {
@@ -326,6 +330,13 @@ export function validateAgainstAssertions(
     }
   }
 
+  if (assertions.stateHash !== undefined) {
+    const actualHash = hashGameStateSHA256(resultState);
+    if (actualHash !== assertions.stateHash) {
+      failures.push(`stateHash: expected ${assertions.stateHash}, got ${actualHash}`);
+    }
+  }
+
   return {
     valid: failures.length === 0,
     failures,
@@ -357,6 +368,9 @@ export function exportVectorBundle(vectors: ContractTestVector[]): string {
  * Import test vectors from JSON format.
  */
 export function importVectorBundle(json: string): ContractTestVector[] {
-  const bundle = JSON.parse(json);
-  return bundle.vectors || [];
+  const bundle = JSON.parse(json) as { vectors?: unknown } | null;
+  if (!bundle || typeof bundle !== 'object' || !Array.isArray(bundle.vectors)) {
+    return [];
+  }
+  return bundle.vectors as ContractTestVector[];
 }

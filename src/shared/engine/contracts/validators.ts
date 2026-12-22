@@ -344,6 +344,8 @@ export const ZodSerializedGameStateSchema = z
         swapRuleEnabled: z.boolean().optional(),
         ringsPerPlayer: z.number().int().positive().optional(),
         lpsRoundsRequired: z.number().int().positive().optional(),
+        turnProtocol: z.enum(['explicit-v2']).optional(),
+        departureProtocol: z.enum(['r185-v1']).optional(),
       })
       .optional(),
     board: ZodSerializedBoardStateSchema,
@@ -444,6 +446,10 @@ export const ZodVictoryReasonSchema = z.enum([
   'last_player_standing',
   'stalemate_resolution',
   'resignation',
+  'draw',
+  'timeout',
+  'abandonment',
+  'game_completed',
 ]);
 
 export type ZodVictoryReason = z.infer<typeof ZodVictoryReasonSchema>;
