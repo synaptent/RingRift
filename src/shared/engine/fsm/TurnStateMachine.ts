@@ -649,7 +649,7 @@ function handleLineProcessing(
 ): TransitionResult {
   switch (event.type) {
     case 'PROCESS_LINE': {
-      if (event.lineIndex >= state.detectedLines.length) {
+      if (event.lineIndex < 0 || event.lineIndex >= state.detectedLines.length) {
         return guardFailed(state, event, 'Invalid line index');
       }
 
@@ -693,8 +693,11 @@ function handleLineProcessing(
       if (!state.awaitingReward && !lineRequiresChoice) {
         return guardFailed(state, event, 'Not awaiting line reward choice');
       }
+      if (!currentLine) {
+        return guardFailed(state, event, 'Invalid line index');
+      }
 
-      const line = state.detectedLines[state.currentLineIndex];
+      const line = currentLine;
       const nextIndex = state.currentLineIndex + 1;
 
       // RR-CANON-R123: Option 1 (eliminate) requires a separate eliminate_rings_from_stack move.
@@ -807,7 +810,7 @@ function handleTerritoryProcessing(
 ): TransitionResult {
   switch (event.type) {
     case 'PROCESS_REGION': {
-      if (event.regionIndex >= state.disconnectedRegions.length) {
+      if (event.regionIndex < 0 || event.regionIndex >= state.disconnectedRegions.length) {
         return guardFailed(state, event, 'Invalid region index');
       }
 
@@ -1100,6 +1103,9 @@ function handleTimeout(
 }
 
 function nextPlayer(current: number, numPlayers: number): number {
+  if (numPlayers <= 0) {
+    return current;
+  }
   return (current % numPlayers) + 1;
 }
 

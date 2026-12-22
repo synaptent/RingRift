@@ -44,7 +44,11 @@ export function playerHasMaterial(state: GameState, playerNumber: number): boole
  */
 export function playerControlsAnyStack(board: BoardState, playerNumber: number): boolean {
   for (const stack of board.stacks.values()) {
-    if (stack.controllingPlayer === playerNumber) {
+    if (
+      stack.controllingPlayer === playerNumber &&
+      stack.stackHeight > 0 &&
+      stack.rings.length > 0
+    ) {
       return true;
     }
   }
@@ -225,21 +229,19 @@ export function isEligibleForRecovery(state: GameState, playerNumber: number): b
   }
 
   // Must own at least one marker
-  let hasMarker = false;
-  for (const marker of state.board.markers.values()) {
-    if (marker.player === playerNumber) {
-      hasMarker = true;
-      break;
+  if (!playerHasMarkers(state.board, playerNumber)) {
+    return false;
+  }
+
+  // Must have at least one buried ring (short-circuit on first match)
+  for (const stack of state.board.stacks.values()) {
+    if (stack.controllingPlayer === playerNumber) continue;
+    for (let i = 1; i < stack.rings.length; i++) {
+      if (stack.rings[i] === playerNumber) {
+        return true;
+      }
     }
   }
-  if (!hasMarker) {
-    return false;
-  }
 
-  // Must have at least one buried ring
-  if (countBuriedRings(state.board, playerNumber) < 1) {
-    return false;
-  }
-
-  return true;
+  return false;
 }
