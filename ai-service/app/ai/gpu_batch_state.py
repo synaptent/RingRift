@@ -20,6 +20,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import torch
 
 from .gpu_batch import get_device
@@ -781,58 +782,59 @@ class BatchGameState:
         is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
         radius = (self.board_size - 1) // 2 if is_hex else 0
 
-        for row in range(self.board_size):
-            for col in range(self.board_size):
-                y, x = row, col  # Tensor coords
+        # Populate stacks, markers, and collapsed spaces by scanning only occupied
+        # cells (np.argwhere preserves exact row-major order and skips empty cells).
+        for row, col in np.argwhere((stack_owner_np > 0) & (stack_height_np > 0)).tolist():
+            if is_hex:
+                cube_x = col - radius
+                cube_y = row - radius
+                cube_z = -cube_x - cube_y
+                pos_key = f"{cube_x},{cube_y},{cube_z}"
+                position = Position(x=cube_x, y=cube_y, z=cube_z)
+            else:
+                pos_key = f"{col},{row}"
+                position = Position(x=col, y=row)
 
-                # For hex boards, convert canvas→cube coords for canonical format
-                if is_hex:
-                    cube_x = col - radius
-                    cube_y = row - radius
-                    cube_z = -cube_x - cube_y
-                    pos_key = f"{cube_x},{cube_y},{cube_z}"
-                    position = Position(x=cube_x, y=cube_y, z=cube_z)
-                else:
-                    pos_key = f"{col},{row}"  # Square boards use canvas coords
-                    position = Position(x=col, y=row)
+            owner = int(stack_owner_np[row, col])
+            height = int(stack_height_np[row, col])
+            cap_h = int(cap_height_np[row, col])
+            ring_row = ring_stack_np[row, col, :height].tolist()
+            rings = [r if r > 0 else owner for r in ring_row]
 
-                # Check for stack (using pre-extracted numpy)
-                owner = int(stack_owner_np[y, x])
-                height = int(stack_height_np[y, x])
-                if owner > 0 and height > 0:
-                    cap_h = int(cap_height_np[y, x])
-                    # Reconstruct rings from ring_stack array (December 2025)
-                    rings = []
-                    for i in range(height):
-                        ring_owner = int(ring_stack_np[y, x, i])
-                        if ring_owner > 0:
-                            rings.append(ring_owner)
-                        else:
-                            # Fallback for empty slots (shouldn't happen)
-                            rings.append(owner)
+            stacks[pos_key] = RingStack(
+                position=position,
+                rings=rings,
+                stackHeight=height,
+                capHeight=cap_h,
+                controllingPlayer=owner,
+            )
 
-                    stacks[pos_key] = RingStack(
-                        position=position,
-                        rings=rings,
-                        stackHeight=height,
-                        capHeight=cap_h,
-                        controllingPlayer=owner,
-                    )
+        for row, col in np.argwhere(marker_owner_np > 0).tolist():
+            if is_hex:
+                cube_x = col - radius
+                cube_y = row - radius
+                cube_z = -cube_x - cube_y
+                pos_key = f"{cube_x},{cube_y},{cube_z}"
+                position = Position(x=cube_x, y=cube_y, z=cube_z)
+            else:
+                pos_key = f"{col},{row}"
+                position = Position(x=col, y=row)
 
-                # Check for marker (using pre-extracted numpy)
-                m_owner = int(marker_owner_np[y, x])
-                if m_owner > 0:
-                    markers[pos_key] = MarkerInfo(
-                        player=m_owner,
-                        position=position,
-                        type="regular",
-                    )
+            markers[pos_key] = MarkerInfo(
+                player=int(marker_owner_np[row, col]),
+                position=position,
+                type="regular",
+            )
 
-                # Check for collapsed space (using pre-extracted numpy)
-                if is_collapsed_np[y, x]:
-                    terr_owner = int(territory_owner_np[y, x])
-                    if terr_owner > 0:
-                        collapsed_spaces[pos_key] = terr_owner
+        for row, col in np.argwhere(is_collapsed_np & (territory_owner_np > 0)).tolist():
+            if is_hex:
+                cube_x = col - radius
+                cube_y = row - radius
+                cube_z = -cube_x - cube_y
+                pos_key = f"{cube_x},{cube_y},{cube_z}"
+            else:
+                pos_key = f"{col},{row}"
+            collapsed_spaces[pos_key] = int(territory_owner_np[row, col])
 
         # Create BoardState
         board = BoardState(
@@ -843,21 +845,35 @@ class BatchGameState:
             collapsedSpaces=collapsed_spaces,
         )
 
-        # Pre-extract player arrays and scalar values (avoid repeated .item() calls)
+        # Pre-extract player arrays and scalar values in batched transfers
         eliminated_rings_np = self.eliminated_rings[game_idx].cpu().numpy()
         rings_in_hand_np = self.rings_in_hand[game_idx].cpu().numpy()
         lps_action_mask_np = self.lps_current_round_real_action_mask[game_idx].cpu().numpy()
 
-        # Pre-extract scalar values once
-        gpu_phase_val = int(self.current_phase[game_idx].cpu().numpy())
-        gpu_status = int(self.game_status[game_idx].cpu().numpy())
-        winner_val = int(self.winner[game_idx].cpu().numpy())
-        current_player_val = int(self.current_player[game_idx].cpu().numpy())
-        mmy = int(self.must_move_from_y[game_idx].cpu().numpy())
-        mmx = int(self.must_move_from_x[game_idx].cpu().numpy())
-        lps_round_idx = int(self.lps_round_index[game_idx].cpu().numpy())
-        lps_first_player = int(self.lps_current_round_first_player[game_idx].cpu().numpy())
-        lps_excl = int(self.lps_exclusive_player_for_completed_round[game_idx].cpu().numpy())
+        # Stack all 9 scalar fields into a single GPU→CPU sync
+        (
+            gpu_phase_val,
+            gpu_status,
+            winner_val,
+            current_player_val,
+            mmy,
+            mmx,
+            lps_round_idx,
+            lps_first_player,
+            lps_excl,
+        ) = torch.stack(
+            (
+                self.current_phase[game_idx].to(torch.int32),
+                self.game_status[game_idx].to(torch.int32),
+                self.winner[game_idx].to(torch.int32),
+                self.current_player[game_idx].to(torch.int32),
+                self.must_move_from_y[game_idx].to(torch.int32),
+                self.must_move_from_x[game_idx].to(torch.int32),
+                self.lps_round_index[game_idx].to(torch.int32),
+                self.lps_current_round_first_player[game_idx].to(torch.int32),
+                self.lps_exclusive_player_for_completed_round[game_idx].to(torch.int32),
+            )
+        ).cpu().tolist()
 
         # Create Player objects (using pre-extracted numpy)
         players: list[Player] = []
@@ -1020,18 +1036,20 @@ class BatchGameState:
         Returns:
             List of move dictionaries with keys: move_type, player, from_pos, to_pos, phase
         """
+        # Transfer game history once to CPU instead of 7 .item() syncs per move
+        history_rows = self.move_history[game_idx].cpu().tolist()
         moves = []
-        for i in range(self.max_history_moves):
-            move_type = self.move_history[game_idx, i, 0].item()
+        for row in history_rows:
+            move_type = row[0]
             if move_type < 0:
                 break
 
-            player = self.move_history[game_idx, i, 1].item()
-            from_y = self.move_history[game_idx, i, 2].item()
-            from_x = self.move_history[game_idx, i, 3].item()
-            to_y = self.move_history[game_idx, i, 4].item()
-            to_x = self.move_history[game_idx, i, 5].item()
-            phase = self.move_history[game_idx, i, 6].item()
+            player = row[1]
+            from_y = row[2]
+            from_x = row[3]
+            to_y = row[4]
+            to_x = row[5]
+            phase = row[6]
 
             move = {
                 "move_type": MoveType(move_type).name,

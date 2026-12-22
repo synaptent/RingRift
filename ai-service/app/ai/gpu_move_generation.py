@@ -1644,7 +1644,7 @@ def apply_single_chain_capture(
     marker_owner_np = state.marker_owner[game_idx].cpu().numpy()
     is_collapsed_np = state.is_collapsed[game_idx].cpu().numpy()
     ring_under_cap_np = state.ring_under_cap[game_idx].cpu().numpy()
-    buried_at_np = state.buried_at[game_idx].cpu().numpy()  # Shape: [num_players+1, board_size, board_size]
+    buried_at_np = state.buried_at[game_idx].cpu().numpy().copy()  # Detached copy for CPU/MPS parity
     move_count = int(state.move_count[game_idx].cpu().numpy())
 
     # Capture move representation:
@@ -1660,18 +1660,13 @@ def apply_single_chain_capture(
     dist = max(abs(to_y - from_y), abs(to_x - from_x))
 
     # Find target BEFORE recording to history (December 2025 bugfix)
-    # December 2025 BUG FIX: Use LIVE state tensor for target finding, not the numpy
-    # snapshot. The snapshot was taken at function entry, but in chain captures, the
-    # previous capture may have already eliminated the target. Using the live tensor
-    # ensures we find the CURRENT first stack along the ray.
-    # Feb 2026: Pre-extract row to CPU to avoid per-step GPU→CPU sync from .item()
-    stack_owner_row = state.stack_owner[game_idx].cpu().numpy()
+    # Reuse stack_owner_np extracted at function entry (no mutations have occurred yet).
     target_y = None
     target_x = None
     for step in range(1, dist):
         check_y = from_y + dy * step
         check_x = from_x + dx * step
-        if stack_owner_row[check_y, check_x] != 0:
+        if stack_owner_np[check_y, check_x] != 0:
             target_y = check_y
             target_x = check_x
             break
@@ -1807,6 +1802,7 @@ def apply_single_chain_capture(
         state.cap_height[game_idx, target_y, target_x] = new_target_cap
         # ring_under_cap unchanged when cap not fully captured
 
+    added_buried_to_owner = 0
     if target_owner != 0 and target_owner != player:
         state.buried_rings[game_idx, target_owner] += 1
         # December 2025: Track buried ring position for recovery extraction
@@ -1816,6 +1812,7 @@ def apply_single_chain_capture(
         # the captured ring goes UNDER the existing ring_under_cap (buried).
         if attacker_ring_under_early > 0:
             state.buried_at[game_idx, target_owner, to_y, to_x] += 1
+            added_buried_to_owner = target_owner
 
     # December 2025: BUG FIX - When landing marker eliminates the attacker's entire cap,
     # ownership transfers to the target's original owner.
@@ -1842,8 +1839,12 @@ def apply_single_chain_capture(
             new_cap = new_height
         else:
             new_cap = buried_count
-        # The buried rings are now exposed - clear buried tracking
-        buried_count_at_pos = int(buried_at_np[new_owner, to_y, to_x])
+        # The buried rings are now exposed - clear buried tracking.
+        # Include any buried ring just recorded at (to_y, to_x) above so CPU and
+        # MPS/CUDA behave identically without relying on CPU-only numpy aliasing.
+        buried_count_at_pos = int(buried_at_np[new_owner, to_y, to_x]) + (
+            1 if added_buried_to_owner == new_owner else 0
+        )
         if buried_count_at_pos > 0:
             state.buried_at[game_idx, new_owner, to_y, to_x] = 0
             state.buried_rings[game_idx, new_owner] -= buried_count_at_pos
@@ -1967,7 +1968,7 @@ def apply_single_initial_capture(
     marker_owner_np = state.marker_owner[game_idx].cpu().numpy()
     is_collapsed_np = state.is_collapsed[game_idx].cpu().numpy()
     ring_under_cap_np = state.ring_under_cap[game_idx].cpu().numpy()
-    buried_at_np = state.buried_at[game_idx].cpu().numpy()  # Shape: [num_players+1, board_size, board_size]
+    buried_at_np = state.buried_at[game_idx].cpu().numpy().copy()  # Detached copy for CPU/MPS parity
     move_count = int(state.move_count[game_idx].cpu().numpy())
 
     attacker_height = int(stack_height_np[from_y, from_x])
@@ -2100,6 +2101,7 @@ def apply_single_initial_capture(
         state.cap_height[game_idx, target_y, target_x] = new_target_cap
         # ring_under_cap unchanged
 
+    added_buried_to_owner = 0
     if target_owner != 0 and target_owner != player:
         state.buried_rings[game_idx, target_owner] += 1
         # December 2025: Track buried ring position for recovery extraction
@@ -2109,6 +2111,7 @@ def apply_single_initial_capture(
         # the captured ring goes UNDER the existing ring_under_cap (buried).
         if attacker_ring_under_early > 0:
             state.buried_at[game_idx, target_owner, to_y, to_x] += 1
+            added_buried_to_owner = target_owner
 
     # Set up landing stack
     # December 2025: BUG FIX - When landing marker eliminates the attacker's entire cap,
@@ -2135,8 +2138,12 @@ def apply_single_initial_capture(
             new_cap = new_height
         else:
             new_cap = buried_count
-        # The buried rings are now exposed - clear buried tracking
-        buried_count_at_pos = int(buried_at_np[opponent, to_y, to_x])
+        # The buried rings are now exposed - clear buried tracking.
+        # Include any buried ring just recorded at (to_y, to_x) above so CPU and
+        # MPS/CUDA behave identically without relying on CPU-only numpy aliasing.
+        buried_count_at_pos = int(buried_at_np[opponent, to_y, to_x]) + (
+            1 if added_buried_to_owner == opponent else 0
+        )
         if buried_count_at_pos > 0:
             state.buried_at[game_idx, opponent, to_y, to_x] = 0
             state.buried_rings[game_idx, opponent] -= buried_count_at_pos

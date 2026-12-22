@@ -2933,20 +2933,39 @@ class ParallelGameRunner(
         """
         state = self.state
 
-        # Pre-extract all needed values to numpy/Python in one batch
-        # This minimizes GPU↔CPU sync points
-        from_y = int(moves.from_y[move_idx].cpu().numpy())
-        from_x = int(moves.from_x[move_idx].cpu().numpy())
-        to_y = int(moves.to_y[move_idx].cpu().numpy())
-        to_x = int(moves.to_x[move_idx].cpu().numpy())
-        player = int(state.current_player[g].cpu().numpy())
-        move_type = int(moves.move_type[move_idx].cpu().numpy())
-        move_count = int(state.move_count[g].cpu().numpy())
-        is_chain = bool(state.in_capture_chain[g].cpu().numpy())
-        current_phase = int(state.current_phase[g].cpu().numpy())
-        attacker_height = int(state.stack_height[g, from_y, from_x].cpu().numpy())
-        defender_height = int(state.stack_height[g, to_y, to_x].cpu().numpy())
-        defender_owner = int(state.stack_owner[g, to_y, to_x].cpu().numpy())
+        # Pre-extract all needed scalar values in two stacked GPU→CPU syncs
+        # instead of 12 individual syncs.
+        (
+            from_y,
+            from_x,
+            to_y,
+            to_x,
+            player,
+            move_type,
+            move_count,
+            is_chain_int,
+            current_phase,
+        ) = torch.stack(
+            (
+                moves.from_y[move_idx].to(torch.int32),
+                moves.from_x[move_idx].to(torch.int32),
+                moves.to_y[move_idx].to(torch.int32),
+                moves.to_x[move_idx].to(torch.int32),
+                state.current_player[g].to(torch.int32),
+                moves.move_type[move_idx].to(torch.int32),
+                state.move_count[g].to(torch.int32),
+                state.in_capture_chain[g].to(torch.int32),
+                state.current_phase[g].to(torch.int32),
+            )
+        ).cpu().tolist()
+        is_chain = bool(is_chain_int)
+        attacker_height, defender_height, defender_owner = torch.stack(
+            (
+                state.stack_height[g, from_y, from_x].to(torch.int32),
+                state.stack_height[g, to_y, to_x].to(torch.int32),
+                state.stack_owner[g, to_y, to_x].to(torch.int32),
+            )
+        ).cpu().tolist()
 
         # Pre-extract marker_owner slice for the game
         marker_owner_g = state.marker_owner[g].cpu().numpy()
@@ -3022,21 +3041,37 @@ class ParallelGameRunner(
         """
         state = self.state
 
-        # Pre-extract all needed values to numpy/Python in one batch
-        from_y = int(moves.from_y[move_idx].cpu().numpy())
-        from_x = int(moves.from_x[move_idx].cpu().numpy())
-        to_y = int(moves.to_y[move_idx].cpu().numpy())
-        to_x = int(moves.to_x[move_idx].cpu().numpy())
-        player = int(state.current_player[g].cpu().numpy())
-        move_type = int(moves.move_type[move_idx].cpu().numpy())
-        move_count = int(state.move_count[g].cpu().numpy())
-        moving_height = int(state.stack_height[g, from_y, from_x].cpu().numpy())
+        # Pre-extract scalar values in two stacked GPU→CPU syncs instead of 10
+        (
+            from_y,
+            from_x,
+            to_y,
+            to_x,
+            player,
+            move_type,
+            move_count,
+        ) = torch.stack(
+            (
+                moves.from_y[move_idx].to(torch.int32),
+                moves.from_x[move_idx].to(torch.int32),
+                moves.to_y[move_idx].to(torch.int32),
+                moves.to_x[move_idx].to(torch.int32),
+                state.current_player[g].to(torch.int32),
+                moves.move_type[move_idx].to(torch.int32),
+                state.move_count[g].to(torch.int32),
+            )
+        ).cpu().tolist()
 
         # Pre-extract marker_owner and stack info for the game
         marker_owner_g = state.marker_owner[g].cpu().numpy()
         dest_marker = int(marker_owner_g[to_y, to_x])
-        dest_owner = int(state.stack_owner[g, to_y, to_x].cpu().numpy())
-        dest_height = int(state.stack_height[g, to_y, to_x].cpu().numpy())
+        moving_height, dest_owner, dest_height = torch.stack(
+            (
+                state.stack_height[g, from_y, from_x].to(torch.int32),
+                state.stack_owner[g, to_y, to_x].to(torch.int32),
+                state.stack_height[g, to_y, to_x].to(torch.int32),
+            )
+        ).cpu().tolist()
 
         # Record move in history
         if move_count < state.max_history_moves:
@@ -3103,15 +3138,27 @@ class ParallelGameRunner(
         """
         state = self.state
 
-        # Pre-extract all needed values to numpy/Python in one batch
-        from_y = int(moves.from_y[move_idx].cpu().numpy())
-        from_x = int(moves.from_x[move_idx].cpu().numpy())
-        to_y = int(moves.to_y[move_idx].cpu().numpy())
-        to_x = int(moves.to_x[move_idx].cpu().numpy())
-        player = int(state.current_player[g].cpu().numpy())
-        move_type = int(moves.move_type[move_idx].cpu().numpy())
-        move_count = int(state.move_count[g].cpu().numpy())
-        current_buried = int(state.buried_rings[g, player].cpu().numpy())
+        # Pre-extract all needed scalar values in two stacked GPU→CPU syncs
+        (
+            from_y,
+            from_x,
+            to_y,
+            to_x,
+            player,
+            move_type,
+            move_count,
+        ) = torch.stack(
+            (
+                moves.from_y[move_idx].to(torch.int32),
+                moves.from_x[move_idx].to(torch.int32),
+                moves.to_y[move_idx].to(torch.int32),
+                moves.to_x[move_idx].to(torch.int32),
+                state.current_player[g].to(torch.int32),
+                moves.move_type[move_idx].to(torch.int32),
+                state.move_count[g].to(torch.int32),
+            )
+        ).cpu().tolist()
+        current_buried = int(state.buried_rings[g, player].item())
 
         # Record move in history
         if move_count < state.max_history_moves:
