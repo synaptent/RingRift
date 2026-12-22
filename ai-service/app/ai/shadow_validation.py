@@ -442,7 +442,17 @@ class ShadowValidator:
         cpu_moves = GameEngine.get_valid_moves(game_state, player)
         cpu_moves_for_player = [m for m in cpu_moves if m.player == player]
 
-        # Convert to comparable format (Position uses x, y fields; MoveType -> .value)
+        # Convert to comparable format (Position uses x, y fields; MoveType -> .value).
+        # Hex boards (HEX8, HEXAGONAL) use signed cube coordinates (negative x/y are valid!),
+        # whereas square boards use (-1, -1) as a legacy sentinel for absent from_pos/to.
+        board_type_val = getattr(game_state, "board_type", None)
+        board_type_str = (
+            board_type_val.value
+            if hasattr(board_type_val, "value")
+            else str(board_type_val or "")
+        ).lower()
+        is_hex_board = board_type_str in ("hex8", "hexagonal")
+
         def move_key(m) -> str:
             if hasattr(m, "type"):
                 # CPU Move object
@@ -458,17 +468,22 @@ class ShadowValidator:
             raw_type = m.get("type", "unknown")
             move_type = raw_type.value if hasattr(raw_type, "value") else str(raw_type)
             fr, fc = m.get("from_row"), m.get("from_col")
-            from_str = (
-                f"({fr},{fc})"
-                if fr is not None and fc is not None and fr >= 0 and fc >= 0
-                else "None"
+            has_from = (
+                fr is not None
+                and fc is not None
+                and (
+                    (is_hex_board and move_type != "place_ring")
+                    or (not is_hex_board and fr >= 0 and fc >= 0)
+                )
             )
+            from_str = f"({fr},{fc})" if has_from else "None"
             tr, tc = m.get("to_row"), m.get("to_col")
-            to_str = (
-                f"({tr},{tc})"
-                if tr is not None and tc is not None and tr >= 0 and tc >= 0
-                else "None"
+            has_to = (
+                tr is not None
+                and tc is not None
+                and (is_hex_board or (tr >= 0 and tc >= 0))
             )
+            to_str = f"({tr},{tc})" if has_to else "None"
             return f"{move_type}:{from_str}->{to_str}"
 
         cpu_move_set = {move_key(m) for m in cpu_moves_for_player}
