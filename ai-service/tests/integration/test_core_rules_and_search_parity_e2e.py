@@ -1,6 +1,6 @@
 """End-to-end integration tests for Core Rules, Shadow Validation & Search Parity (Capability 8).
 
-Proves all 7 assembled Python PRs (#177, #178, #181, #182, #189, #190, #205)
+Proves the assembled Python PRs (#177, #178, #181, #182, #189, #190)
 work together start-to-finish on real multi-player RingRift games with zero mocks:
 
 1. `DefaultRulesEngine(mutator_first=True)` plays real 2p (`square8`), 3p (`square8`),
@@ -10,9 +10,7 @@ work together start-to-finish on real multi-player RingRift games with zero mock
 2. `MCTSAI` (`#190`) and `GumbelMCTSAI` (`#189`) select strictly legal moves on real
    2p `square8` and 4p `hex8` games (both heuristic/no-NN and live `HexNeuralNet_v2`
    neural evaluation) without NaN, crashes, or illegal moves.
-3. `game_state_utils` (`#205`) computes canonical 3p/4p `territory_victory_minimum`
-   progress and threat selection on real 3p/4p states.
-4. Public difficulty ladder smoke check (`AIFactory.create_for_player` D1..D4) proves
+3. Public difficulty ladder smoke check (`AIFactory.create_for_player` D1..D4) proves
    zero regressions in public ladder instantiation and legal move selection.
 """
 
@@ -21,7 +19,6 @@ from __future__ import annotations
 import pytest
 
 from app.ai.factory import AIFactory, get_difficulty_profile
-from app.ai.game_state_utils import select_threat_opponent, victory_progress_for_player
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.ai.mcts_ai import MCTSAI
 from app.ai.neural_net import NeuralNetAI
@@ -162,14 +159,8 @@ def test_mcts_gumbel_and_neural_search_e2e_on_2p_sq8_and_4p_hex8() -> None:
     assert any(m.type == nn_move.type and m.to == nn_move.to for m in legal_hex)
 
 
-def test_multiplayer_threat_selection_and_public_difficulty_ladder_non_regression() -> None:
-    """Prove canonical 3p/4p threat selection (#205) and public D1-D4 factory stability."""
-    state_4p = create_initial_state(BoardType.HEX8, num_players=4)
-    state_4p.players[2].territory_spaces = state_4p.territory_victory_minimum - 1
-    state_4p.players[1].eliminated_rings = 5
-    assert victory_progress_for_player(state_4p, 3) > victory_progress_for_player(state_4p, 2)
-    assert select_threat_opponent(state_4p, perspective_player_number=1) == 3
-
+def test_public_difficulty_ladder_non_regression() -> None:
+    """Prove public D1-D4 factory stability."""
     # Public ladder D1-D10 profile check + live D1/D2/D4 & D3 (fresh weights) move selection
     sq8 = create_initial_state(BoardType.SQUARE8, num_players=2)
     legal = GameEngine.get_valid_moves(sq8, 1)

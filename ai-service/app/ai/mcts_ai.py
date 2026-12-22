@@ -592,7 +592,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         try:
             model_device = next(self.nnue_policy_model.parameters()).device
             features_tensor = features_tensor.to(model_device)
-        except StopIteration:
+        except (AttributeError, StopIteration):
             pass
 
         # Get policy logits

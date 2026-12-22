@@ -51,7 +51,8 @@ export function getEffectiveRingsPerPlayer(
     throw new Error(`Unknown boardType: ${String(boardType)}`);
   }
   const override = rulesOptions?.ringsPerPlayer;
-  if (override !== undefined) {
+  // Stored games can hold null here, which means the default.
+  if (override !== undefined && override !== null) {
     if (!Number.isSafeInteger(override) || override < 1) {
       throw new Error(`Invalid ringsPerPlayer override: ${String(override)}`);
     }
