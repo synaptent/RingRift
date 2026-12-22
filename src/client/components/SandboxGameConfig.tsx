@@ -6,6 +6,8 @@ import { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import { AIDifficultySelector, AIDifficultyBadge } from './AIDifficultySelector';
 import { getDifficultyDescriptor } from '../utils/difficultyUx';
 import { GuestReplays } from './GuestReplays';
+import { NotationImportButton } from './NotationImportDialog';
+import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import { InlineAlert } from './ui/InlineAlert';
 
 /**
@@ -471,6 +473,7 @@ export interface SandboxGameConfigProps {
   onQuickStartPreset: (preset: QuickStartPreset) => void;
   onShowScenarioPicker: () => void;
   onShowSelfPlayBrowser: () => void;
+  onImportScenario?: (scenario: LoadableScenario) => void;
 
   // Mode and user info
   isBeginnerMode: boolean;
@@ -503,6 +506,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   onQuickStartPreset,
   onShowScenarioPicker,
   onShowSelfPlayBrowser,
+  onImportScenario,
   isBeginnerMode,
   onModeChange,
   developerToolsEnabled,
@@ -554,7 +558,10 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               ? 'Play on a local board or start a hosted game with a clock.'
               : 'Play in this browser. Guest games with auto-save enabled are stored on this device.'}
           </p>
-          {!isLoggedIn && <GuestReplays />}
+          <div className="flex flex-wrap items-center gap-4">
+            {!isLoggedIn && <GuestReplays />}
+            <NotationImportButton onImportScenario={onImportScenario} />
+          </div>
         </div>
         {/* Beginner/Debug Mode Toggle */}
         <div className="flex items-center gap-3">

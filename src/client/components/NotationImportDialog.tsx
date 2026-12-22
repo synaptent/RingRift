@@ -1,0 +1,261 @@
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  MAX_RGN_IMPORT_BYTES,
+  NotationParseError,
+  replayGameNotation,
+  type ReplayedNotationGame,
+} from '../../shared/engine/gameNotation';
+import { serializeGameState } from '../../shared/engine/contracts/serialization';
+import type { LoadableScenario } from '../sandbox/scenarioTypes';
+import type { GameReview } from '../services/gameReview';
+import { GameReviewDialog } from './GameReviewDialog';
+import { Dialog } from './ui/Dialog';
+import { Button } from './ui/Button';
+
+export const SAMPLE_HEX8_RGN = `[Format "RGN/1"]
+[Board "hex8"]
+[Players "2"]
+[Event "Hex8 Sample Opening"]
+[Result "*"]
+
+1. P1:R e5
+2. P1:M e5-f5
+3. P1:NL
+4. P1:NT
+5. P2:R d5
+6. P2:M d5-c5
+7. P2:SC
+8. P2:NL
+9. P2:NT
+*`;
+
+export interface NotationImportButtonProps {
+  onImportScenario?: (scenario: LoadableScenario) => void;
+}
+
+export function NotationImportButton({ onImportScenario }: NotationImportButtonProps) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const [replayed, setReplayed] = useState<ReplayedNotationGame | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  const reset = useCallback(() => {
+    setError('');
+    setReplayed(null);
+    setReviewing(false);
+  }, []);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    reset();
+  }, [reset]);
+
+  const validateAndPreview = useCallback((sourceText: string) => {
+    setError('');
+    setReplayed(null);
+    try {
+      const result = replayGameNotation(sourceText);
+      setReplayed(result);
+    } catch (err) {
+      if (err instanceof NotationParseError) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to parse game notation.');
+      }
+    }
+  }, []);
+
+  const handleFileUpload = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      if (file.size > MAX_RGN_IMPORT_BYTES) {
+        setReplayed(null);
+        setError(
+          `File is too large (${Math.ceil(file.size / 1024)} KB). Maximum supported RGN size is 1 MB.`
+        );
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const content = typeof reader.result === 'string' ? reader.result : '';
+        setText(content);
+        validateAndPreview(content);
+      };
+      reader.onerror = () => {
+        setError('Could not read the selected file.');
+      };
+      reader.readAsText(file);
+    },
+    [validateAndPreview]
+  );
+
+  const reviewLoader = useCallback(async (): Promise<GameReview> => {
+    if (!replayed) throw new Error('No imported game is loaded.');
+    return {
+      moves: replayed.moves,
+      boardAt: (step) => (Number.isInteger(step) ? (replayed.states[step]?.board ?? null) : null),
+      stateAt: (step) => (Number.isInteger(step) ? (replayed.states[step] ?? null) : null),
+    };
+  }, [replayed]);
+
+  const handleLoadIntoSandbox = useCallback(() => {
+    if (!replayed || !onImportScenario) return;
+    const scenario: LoadableScenario = {
+      id: `rgn-import-${Date.now()}`,
+      name:
+        replayed.headers.event ||
+        `Imported ${replayed.headers.boardType} (${replayed.headers.numPlayers}p)`,
+      description: `Imported from RingRift Game Notation (${replayed.moves.length} moves).`,
+      category: 'custom',
+      tags: ['notation', 'imported', replayed.headers.boardType],
+      boardType: replayed.headers.boardType,
+      playerCount: replayed.headers.numPlayers,
+      createdAt: new Date().toISOString(),
+      source: 'custom',
+      state: serializeGameState(replayed.finalState),
+    };
+    setOpen(false);
+    reset();
+    onImportScenario(scenario);
+  }, [onImportScenario, replayed, reset]);
+
+  const summaryText = useMemo(() => {
+    if (!replayed) return '';
+    const { boardType, numPlayers } = replayed.headers;
+    return `${boardType} · ${numPlayers} players · ${replayed.moves.length} ${
+      replayed.moves.length === 1 ? 'move' : 'moves'
+    } · Status: ${replayed.finalState.gameStatus}`;
+  }, [replayed]);
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="open-notation-import"
+        onClick={() => setOpen(true)}
+        className="mt-2 text-sm text-sky-300 underline underline-offset-4 hover:text-sky-100"
+      >
+        Import notation (.rgn)
+      </button>
+
+      {reviewing && replayed ? (
+        <GameReviewDialog
+          load={reviewLoader}
+          onBack={() => setReviewing(false)}
+          backLabel="Back to import"
+          offline
+        />
+      ) : (
+        <Dialog
+          isOpen={open}
+          onClose={close}
+          labelledBy="notation-import-title"
+          initialFocusRef={titleRef}
+          className="mx-3 max-h-[90dvh] w-full max-w-lg overflow-auto rounded-2xl border border-slate-700 bg-slate-950 text-slate-100 shadow-xl"
+        >
+          <div className="space-y-4 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                id="notation-import-title"
+                ref={titleRef}
+                tabIndex={-1}
+                className="text-base font-semibold focus:outline-none"
+              >
+                Import game notation (RGN)
+              </h2>
+              <Button size="sm" variant="secondary" onClick={close}>
+                Close
+              </Button>
+            </div>
+
+            <p className="text-xs text-slate-300">
+              Paste RingRift Game Notation (<code>RGN/1</code>) or upload a <code>.rgn</code> file
+              to replay every move and inspect or continue the position in Sandbox.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setText(SAMPLE_HEX8_RGN);
+                  validateAndPreview(SAMPLE_HEX8_RGN);
+                }}
+              >
+                Load sample Hex8 game
+              </Button>
+              <label className="cursor-pointer rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800">
+                Upload .rgn file
+                <input
+                  type="file"
+                  accept=".rgn,.txt,text/plain"
+                  onChange={handleFileUpload}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            <textarea
+              aria-label="RingRift Game Notation input"
+              data-testid="notation-import-input"
+              rows={8}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (error) setError('');
+                if (replayed) setReplayed(null);
+              }}
+              placeholder={'[Format "RGN/1"]\n[Board "hex8"]\n[Players "2"]\n\n1. P1:R e5\n...'}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+            />
+
+            {error && (
+              <p
+                role="alert"
+                data-testid="notation-import-error"
+                className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200"
+              >
+                {error}
+              </p>
+            )}
+
+            {replayed && (
+              <div
+                role="status"
+                data-testid="notation-import-preview"
+                className="space-y-2 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2.5 text-xs text-emerald-100"
+              >
+                <div className="font-semibold">Valid notation — replayed cleanly</div>
+                <div>{summaryText}</div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => validateAndPreview(text)}
+                disabled={!text.trim()}
+              >
+                Validate &amp; Preview
+              </Button>
+              {replayed && (
+                <Button size="sm" variant="secondary" onClick={() => setReviewing(true)}>
+                  Review game
+                </Button>
+              )}
+              {replayed && onImportScenario && (
+                <Button size="sm" onClick={handleLoadIntoSandbox}>
+                  Load into Sandbox
+                </Button>
+              )}
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}

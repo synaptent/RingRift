@@ -2299,6 +2299,7 @@ export const SandboxGameHost: React.FC = () => {
             onQuickStartPreset={applyQuickStartPreset}
             onShowScenarioPicker={() => setShowScenarioPicker(true)}
             onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
+            onImportScenario={handleLoadScenario}
             isBeginnerMode={isBeginnerMode}
             onModeChange={setSandboxMode}
             developerToolsEnabled={developerToolsEnabled}
