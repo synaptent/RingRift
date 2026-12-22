@@ -68,9 +68,11 @@ class EvaluationMetadata:
 
     @classmethod
     def from_json(cls, json_str: str) -> EvaluationMetadata:
-        """Deserialize from JSON string."""
+        """Deserialize from JSON string, ignoring unknown forward-compatible fields."""
         data = json.loads(json_str)
-        return cls(**data)
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON object for EvaluationMetadata, got {type(data).__name__}")
+        return cls.from_dict(data)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EvaluationMetadata:
@@ -115,7 +117,7 @@ class EvaluationMetadata:
 
         Useful for logging and debugging MCTS search.
         """
-        if not self.visit_distribution:
+        if not self.visit_distribution or n <= 0:
             return []
         sorted_visits = sorted(
             self.visit_distribution.items(),
@@ -142,17 +144,42 @@ class EvaluationMetadata:
         elif other.visit_distribution:
             merged_visits = other.visit_distribution.copy()
 
+        merged_policy = None
+        if self.policy_distribution and other.policy_distribution:
+            merged_policy = {}
+            all_policy_keys = set(self.policy_distribution.keys()) | set(other.policy_distribution.keys())
+            for k in all_policy_keys:
+                p1 = self.policy_distribution.get(k, 0.0)
+                p2 = other.policy_distribution.get(k, 0.0)
+                merged_policy[k] = (p1 + p2) / 2.0
+        elif self.policy_distribution:
+            merged_policy = self.policy_distribution.copy()
+        elif other.policy_distribution:
+            merged_policy = other.policy_distribution.copy()
+
+        if self.search_depth is None and other.search_depth is None:
+            merged_depth: int | None = None
+        else:
+            merged_depth = max(
+                d for d in (self.search_depth, other.search_depth) if d is not None
+            )
+
+        if self.simulations is None and other.simulations is None:
+            merged_simulations: int | None = None
+        else:
+            merged_simulations = (self.simulations or 0) + (other.simulations or 0)
+
         return EvaluationMetadata(
             value_estimate=(self.value_estimate + other.value_estimate) / 2.0,
             visit_distribution=merged_visits,
-            policy_distribution=self.policy_distribution or other.policy_distribution,
-            search_depth=max(self.search_depth or 0, other.search_depth or 0),
+            policy_distribution=merged_policy,
+            search_depth=merged_depth,
             nodes_visited=self.nodes_visited + other.nodes_visited,
             time_ms=self.time_ms + other.time_ms,
             harness_type=self.harness_type or other.harness_type,
             model_type=self.model_type or other.model_type,
             model_id=self.model_id or other.model_id,
             config_hash=self.config_hash or other.config_hash,
-            simulations=(self.simulations or 0) + (other.simulations or 0),
+            simulations=merged_simulations,
             extra={**self.extra, **other.extra},
         )

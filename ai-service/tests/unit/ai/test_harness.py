@@ -134,6 +134,16 @@ class TestHarnessConfig:
         # Different simulations = different hash
         assert config1.get_config_hash() != config2.get_config_hash()
 
+    def test_config_hash_does_not_pool_results_from_before_the_harness_fixes(self):
+        """The MaxN hash differs from the one used when MaxN ignored the model."""
+        import hashlib
+
+        from app.ai.harness.base_harness import HarnessConfig, HarnessType
+
+        config = HarnessConfig(harness_type=HarnessType.MAXN, difficulty=5, depth=3)
+        old = {"harness": "maxn", "model_type": config.model_type.value, "difficulty": 5, "depth": 3}
+        assert config.get_config_hash() != hashlib.md5(str(sorted(old.items())).encode()).hexdigest()[:8]
+
     def test_config_hash_minimax(self):
         """Test config hash for Minimax harness (includes depth)."""
         from app.ai.harness.base_harness import HarnessConfig, HarnessType
@@ -526,3 +536,174 @@ class TestHarnessModuleExports:
         assert get_harness_compatibility is not None
         assert get_compatible_harnesses is not None
         assert get_all_harness_types is not None
+
+
+class TestHarnessWiringAndMetadataRegressions:
+    """Regression tests for harness wiring, stale distribution, and metadata bugs."""
+
+    def test_descent_harness_constructs_underlying_ai_without_board_type_kwarg_error(self):
+        """DescentHarness must not pass unsupported board_type kwarg to DescentAI."""
+        from app.ai.harness import HarnessType, create_harness
+        from app.models import BoardType
+
+        harness = create_harness(
+            HarnessType.DESCENT,
+            model_path="dummy.pth",
+            board_type=BoardType.SQUARE8,
+            num_players=3,
+            extra={"use_neural_net": False},
+        )
+        ai = harness._create_underlying_ai(1)
+        assert ai.player_number == 1
+        assert ai.config.board_type == "square8"
+        assert ai.config.num_players == 3
+
+    def test_gumbel_mcts_harness_forwards_simulation_budget_and_handles_none_board_type(self):
+        """GumbelMCTSHarness forwards simulations to gumbel_simulation_budget and keeps default board_type."""
+        from app.ai.harness import HarnessType, create_harness
+        from app.models import BoardType
+
+        harness = create_harness(
+            HarnessType.GUMBEL_MCTS,
+            model_path="dummy.pth",
+            board_type=None,
+            simulations=800,
+            extra={"allow_fresh_weights": True},
+        )
+        ai = harness._create_underlying_ai(1)
+        assert ai.config.gumbel_simulation_budget == 800
+        assert ai.simulation_budget == 800
+        assert ai.board_type == BoardType.SQUARE8
+
+    def test_policy_only_harness_handles_none_board_type(self):
+        """PolicyOnlyHarness keeps PolicyOnlyAI default BoardType.SQUARE8 when config.board_type is None."""
+        from app.ai.harness import HarnessType, create_harness
+        from app.models import BoardType
+
+        harness = create_harness(
+            HarnessType.POLICY_ONLY,
+            model_path="dummy.pth",
+            board_type=None,
+            extra={"allow_fresh_weights": True},
+        )
+        ai = harness._create_underlying_ai(1)
+        assert ai.board_type == BoardType.SQUARE8
+
+    def test_extra_overrides_do_not_raise_multiple_values_and_minimax_maxn_brs_pass_model_ref(self):
+        """extra overrides merge cleanly and Minimax/MaxN/BRS forward nn_model_id."""
+        from app.ai.harness import HarnessType, create_harness
+        from app.models import BoardType
+
+        for ht in (HarnessType.MINIMAX, HarnessType.MAXN, HarnessType.BRS):
+            harness = create_harness(
+                ht,
+                model_path="models/nnue_hex8_3p.pt",
+                board_type=BoardType.HEX8,
+                num_players=3,
+                extra={"use_neural_net": False, "difficulty": 7},
+            )
+            ai = harness._create_underlying_ai(1)
+            assert ai.config.difficulty == 7
+            assert ai.config.use_neural_net is False
+            assert ai.config.nn_model_id == "models/nnue_hex8_3p.pt"
+            assert ai.config.board_type == "hex8"
+            assert ai.config.num_players == 3
+
+    def test_evaluate_resets_and_copies_distributions_per_move(self):
+        """evaluate() must not leak previous move distributions or alias internal dicts."""
+        from app.ai.harness.base_harness import AIHarness, HarnessConfig
+
+        class TwoStepHarness(AIHarness):
+            def __init__(self, config):
+                super().__init__(config)
+                self.step = 0
+
+            def _create_underlying_ai(self, player_number):
+                return MagicMock()
+
+            def _select_move_impl(self, game_state, player_number):
+                self.step += 1
+                if self.step == 1:
+                    self._last_visit_distribution = {"m1": 10.0}
+                    self._last_policy_distribution = {"m1": 0.9}
+                # Step 2 produces neither distribution
+                return f"move_{self.step}", {"value_estimate": 0.25}
+
+        harness = TwoStepHarness(HarnessConfig())
+        _, meta1 = harness.evaluate(MagicMock(), player_number=1)
+        assert meta1.visit_distribution == {"m1": 10.0}
+        assert meta1.policy_distribution == {"m1": 0.9}
+
+        # Mutating returned metadata must not mutate harness internal cache
+        meta1.visit_distribution["m1"] = -999.0
+        assert harness.get_visit_distribution() == {"m1": 10.0}
+
+        # Step 2 must see None instead of step 1's stale distributions
+        _, meta2 = harness.evaluate(MagicMock(), player_number=1)
+        assert meta2.visit_distribution is None
+        assert meta2.policy_distribution is None
+
+    def test_create_harness_copies_extra_and_normalizes_empty_model_path(self):
+        """create_harness copies extra dict and treats empty/whitespace model_path as None."""
+        from app.ai.harness import HarnessType, ModelType, create_harness
+        from app.models import BoardType
+
+        caller_extra = {"randomness": 0.1}
+        harness = create_harness(
+            HarnessType.HEURISTIC,
+            model_path="   ",
+            board_type=BoardType.HEX8,
+            num_players=3,
+            extra=caller_extra,
+        )
+        caller_extra["randomness"] = 0.99
+        assert harness.config.extra["randomness"] == 0.1
+        assert harness.config.model_type == ModelType.HEURISTIC
+        assert harness.config.model_path is None
+        assert harness.config.model_id == "heuristic_hex8_3p"
+
+    def test_create_harness_with_difficulty_rejects_non_finite_and_bool(self):
+        """Non-finite difficulty (NaN/Inf) or bool raises ValueError instead of clamping to 1.0."""
+        from app.ai.harness import HarnessType
+        from app.ai.harness.harness_registry import create_harness_with_difficulty
+
+        for bad in (float("nan"), float("inf"), float("-inf"), True):
+            with pytest.raises(ValueError):
+                create_harness_with_difficulty(
+                    HarnessType.GUMBEL_MCTS,
+                    difficulty=bad,
+                    model_path="dummy.pth",
+                )
+
+    def test_evaluation_metadata_from_json_top_visits_and_merge(self):
+        """from_json ignores unknown keys, get_top_visits handles n<=0, merge preserves policy/None."""
+        from app.ai.harness.evaluation_metadata import EvaluationMetadata
+
+        parsed = EvaluationMetadata.from_json(
+            '{"value_estimate": 0.5, "future_field": 123}'
+        )
+        assert parsed.value_estimate == 0.5
+
+        m1 = EvaluationMetadata(
+            value_estimate=0.2,
+            visit_distribution={"a": 10.0, "b": 2.0},
+            policy_distribution={"a": 0.8, "b": 0.2},
+        )
+        m2 = EvaluationMetadata(
+            value_estimate=0.6,
+            visit_distribution={"a": 4.0, "c": 6.0},
+            policy_distribution={"a": 0.2, "c": 0.8},
+        )
+        assert m1.get_top_visits(0) == []
+        assert m1.get_top_visits(-1) == []
+
+        merged = m1.merge(m2)
+        assert merged.policy_distribution == pytest.approx({"a": 0.5, "b": 0.1, "c": 0.4})
+        assert merged.search_depth is None
+        assert merged.simulations is None
+
+        # Single-sided merge must copy rather than alias
+        only_m1 = m1.merge(EvaluationMetadata(value_estimate=0.4))
+        assert only_m1.policy_distribution == {"a": 0.8, "b": 0.2}
+        only_m1.policy_distribution["a"] = 0.0
+        assert m1.policy_distribution["a"] == 0.8
