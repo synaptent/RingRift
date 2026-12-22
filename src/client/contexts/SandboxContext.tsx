@@ -28,6 +28,7 @@ import {
   SandboxConfig,
   SandboxInteractionHandler,
 } from '../sandbox/ClientSandboxEngine';
+import { resetSandboxAiDiagnostics } from '../sandbox/sandboxAiDiagnostics';
 import { isSandboxAiStallDiagnosticsEnabled } from '../../shared/utils/envFlags';
 
 export type LocalPlayerType = 'human' | 'ai';
@@ -189,6 +190,9 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
       config: sandboxConfig,
       interactionHandler: options.interactionHandler,
     });
+
+    // Seat metadata is also used when optional trace collection is disabled.
+    resetSandboxAiDiagnostics();
 
     // Copy AI trace reads this page-global buffer. Start a new one without
     // mutating the previous game's entries or discarding them on reset.

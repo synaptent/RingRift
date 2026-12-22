@@ -541,6 +541,28 @@ describe('sandboxAI', () => {
       }
     });
 
+    it('keeps a pending turn without a policy out of replacement AI metadata', async () => {
+      const { hooks } = fixture('ring_placement', 'place_ring');
+      delete hooks.opponents;
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      globalThis.fetch = jest.fn().mockImplementation(async () => {
+        await pending;
+        return { ok: false };
+      });
+      const turn = maybeRunAITurnSandbox(hooks, createMockRng());
+      await jest.advanceTimersByTimeAsync(0);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      const retired = getSandboxAiDiagnostics();
+      window.__RINGRIFT_SANDBOX_AI_META__ = {};
+      release();
+      await turn;
+      expect(getSandboxAiDiagnostics()).toEqual({});
+      expect(retired).toEqual({});
+    });
+
     it('does not report a cancelled service request as a local move', async () => {
       const { run, hooks, policy } = fixture('ring_placement', 'place_ring');
       globalThis.fetch = jest.fn().mockImplementation(() => {

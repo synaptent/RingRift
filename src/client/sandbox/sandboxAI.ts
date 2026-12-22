@@ -49,7 +49,7 @@ import {
   isSandboxAiParityModeEnabled,
 } from '../../shared/utils/envFlags';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
-import { recordSandboxAiDiagnostics, type SandboxAiDecisionSource } from './sandboxAiDiagnostics';
+import { captureSandboxAiRecorder, type SandboxAiDecisionSource } from './sandboxAiDiagnostics';
 import { SandboxTurnCancelled } from '../utils/aiOpponent';
 import { tryRequestSandboxAIMove } from './sandboxServiceMove';
 
@@ -622,6 +622,7 @@ export function selectSandboxMovementMove(
  *     chain_capture phase.
  */
 export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIRng): Promise<void> {
+  const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
   const stall = stallStateFor(hooks.stallOwner ?? hooks);
   // If we've exceeded the maximum consecutive no-op threshold, stop
   // executing AI turns to prevent infinite stalls and log spam.

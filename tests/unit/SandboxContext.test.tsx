@@ -24,6 +24,12 @@ import {
 } from '../../src/client/contexts/SandboxContext';
 import type { GameState, BoardType, Position, PlayerChoice } from '../../src/shared/types/game';
 
+import { useSandboxDiagnostics } from '../../src/client/hooks/useSandboxDiagnostics';
+import {
+  getSandboxAiDiagnostics,
+  recordSandboxAiDiagnostics,
+} from '../../src/client/sandbox/sandboxAiDiagnostics';
+
 // Mock ClientSandboxEngine
 const mockGetGameState = jest.fn();
 const mockGetVictoryResult = jest.fn();
@@ -332,6 +338,73 @@ describe('SandboxContext', () => {
 
       expect(result.current.sandboxStateVersion).toBe(10);
     });
+  });
+
+  describe('AI metadata after switching games', () => {
+    const original = window.__RINGRIFT_SANDBOX_AI_META__;
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    const entry = (playerNumber: number) => ({
+      timestamp: Date.now(),
+      gameId: 'reused',
+      boardType: 'square8' as const,
+      numPlayers: 4,
+      playerNumber,
+      requestedDifficulty: 5,
+      source: 'service' as const,
+    });
+    beforeEach(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      window.__RINGRIFT_SANDBOX_AI_META__ = {};
+    });
+    afterEach(() => {
+      if (original) window.__RINGRIFT_SANDBOX_AI_META__ = original;
+      else delete window.__RINGRIFT_SANDBOX_AI_META__;
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    });
+
+    it.each([true, false])(
+      'keeps the finished report until the next board starts (trace=%s)',
+      async (enabled) => {
+        mockIsSandboxDiagnostics.mockReturnValue(enabled);
+        const { result } = renderHook(
+          () => {
+            const sandbox = useSandbox();
+            const { actions } = useSandboxDiagnostics(sandbox.getSandboxGameState());
+            return { sandbox, actions };
+          },
+          { wrapper: SandboxProvider }
+        );
+        function start(count: number) {
+          act(() => {
+            result.current.sandbox.initLocalSandboxEngine({
+              boardType: 'square8',
+              numPlayers: count,
+              playerTypes: Array<LocalPlayerType>(count).fill('ai'),
+              interactionHandler: { requestChoice: jest.fn() },
+            });
+          });
+        }
+        start(4);
+        for (const seat of [1, 2, 3, 4]) recordSandboxAiDiagnostics(entry(seat));
+        const oldStore = getSandboxAiDiagnostics();
+        const oldJson = JSON.stringify(oldStore, null, 2);
+        act(() => result.current.sandbox.resetSandboxEngine());
+        await result.current.actions.copyAiMeta();
+        expect(writeText).toHaveBeenLastCalledWith(oldJson);
+
+        start(2);
+        await result.current.actions.copyAiMeta();
+        expect(writeText).toHaveBeenLastCalledWith('{}');
+        expect(getSandboxAiDiagnostics()).not.toBe(oldStore);
+        const fresh = { ...entry(2), numPlayers: 2, requestedDifficulty: 7 };
+        recordSandboxAiDiagnostics(fresh);
+        await result.current.actions.copyAiMeta();
+        expect(writeText).toHaveBeenLastCalledWith(JSON.stringify({ 2: fresh }, null, 2));
+        expect(JSON.stringify(oldStore, null, 2)).toBe(oldJson);
+      }
+    );
   });
 
   describe('AI player integration', () => {

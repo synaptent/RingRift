@@ -53,7 +53,7 @@ import {
   isSandboxAiStallDiagnosticsEnabled,
   isTestEnvironment,
 } from '../../shared/utils/envFlags';
-import { recordSandboxAiDiagnostics } from './sandboxAiDiagnostics';
+import { captureSandboxAiRecorder } from './sandboxAiDiagnostics';
 import type {
   ProcessTurnResult,
   PendingDecision,
@@ -940,6 +940,7 @@ export class SandboxOrchestratorAdapter {
               ? Math.max(1, Math.min(10, Math.round(difficultyRaw)))
               : 5;
 
+          const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
           const stateForService = this.stateAccessor.getGameState();
           const policy = this.stateAccessor.opponents?.();
           const signal = policy?.signal;
