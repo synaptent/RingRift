@@ -32,7 +32,7 @@ import logging
 import math
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, TypedDict, Union
+from typing import TYPE_CHECKING, Any, TypedDict, Union, cast
 
 from app.models.core import AIConfig, AIType
 
@@ -530,24 +530,24 @@ def get_difficulty_profile(
     # Enabled via RINGRIFT_USE_IG_GMO=1 environment variable
     if effective == 3 and os.environ.get("RINGRIFT_USE_IG_GMO", "").lower() in {"1", "true", "yes"}:
         logger.debug("Using experimental IG-GMO at D3 (RINGRIFT_USE_IG_GMO=1)")
-        return dict(IG_GMO_DIFFICULTY_OVERRIDE)  # type: ignore[return-value]
+        return cast(DifficultyProfile, dict(IG_GMO_DIFFICULTY_OVERRIDE))
 
     # Check for experimental EBMO override at D3
     # Enabled via RINGRIFT_USE_EBMO=1 environment variable
     if effective == 3 and os.environ.get("RINGRIFT_USE_EBMO", "").lower() in {"1", "true", "yes"}:
         logger.debug("Using experimental EBMO at D3 (RINGRIFT_USE_EBMO=1)")
-        return dict(EBMO_DIFFICULTY_OVERRIDE)  # type: ignore[return-value]
+        return cast(DifficultyProfile, dict(EBMO_DIFFICULTY_OVERRIDE))
 
     # Check for HybridNN override at D7 for fast human games
     # Enabled via RINGRIFT_USE_HYBRID_D7=1 environment variable
     # Provides 5-10x speedup with <500ms latency
     if effective == 7 and os.environ.get("RINGRIFT_USE_HYBRID_D7", "").lower() in {"1", "true", "yes"}:
         logger.debug("Using HybridNN at D7 for fast response (RINGRIFT_USE_HYBRID_D7=1)")
-        return dict(HYBRID_NN_D7_OVERRIDE)  # type: ignore[return-value]
+        return cast(DifficultyProfile, dict(HYBRID_NN_D7_OVERRIDE))
 
     # Check for multiplayer override (3-4 players)
     if num_players >= 3 and effective in MULTIPLAYER_DIFFICULTY_OVERRIDES:
-        return dict(MULTIPLAYER_DIFFICULTY_OVERRIDES[effective])  # type: ignore[return-value]
+        return cast(DifficultyProfile, dict(MULTIPLAYER_DIFFICULTY_OVERRIDES[effective]))
 
     # Check for large board override (Minimax too slow)
     board_key = (
@@ -556,9 +556,9 @@ def get_difficulty_profile(
         else ""
     )
     if board_key in LARGE_BOARD_TYPES and effective in LARGE_BOARD_DIFFICULTY_OVERRIDES:
-        return dict(LARGE_BOARD_DIFFICULTY_OVERRIDES[effective])  # type: ignore[return-value]
+        return cast(DifficultyProfile, dict(LARGE_BOARD_DIFFICULTY_OVERRIDES[effective]))
 
-    return dict(profile)  # type: ignore[return-value]
+    return cast(DifficultyProfile, dict(profile))
 
 
 def select_ai_type(difficulty: int) -> AIType:
@@ -1577,7 +1577,10 @@ def get_all_difficulties() -> dict[int, DifficultyProfile]:
     Returns:
         Dict mapping difficulty levels (1-24) to profiles
     """
-    return {k: dict(v) for k, v in CANONICAL_DIFFICULTY_PROFILES.items()}  # type: ignore[misc]
+    return cast(
+        dict[int, DifficultyProfile],
+        {k: dict(v) for k, v in CANONICAL_DIFFICULTY_PROFILES.items()},
+    )
 
 
 def get_difficulty_description(difficulty: int) -> str:
