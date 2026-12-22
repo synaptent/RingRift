@@ -81,7 +81,6 @@ function normalizeActionForBoard(action: GameAction, boardType: BoardType): Game
 
 export class GameEngine {
   private state: GameState;
-  private chainCapturePositionKey: string | undefined;
 
   constructor(initialState: GameState) {
     this.state = initialState;
@@ -117,6 +116,9 @@ export class GameEngine {
       // This is where the "Orchestrator" logic lives.
       // For now, we'll do simple transitions.
       this.checkStateTransitions(normalizedAction);
+      if (this.state.currentPhase !== 'chain_capture' && this.state.chainCapturePosition) {
+        this.state = { ...this.state, chainCapturePosition: undefined };
+      }
 
       return {
         type: 'ACTION_PROCESSED',
@@ -172,9 +174,10 @@ export class GameEngine {
     }
     if (
       this.state.currentPhase === 'chain_capture' &&
-      this.chainCapturePositionKey &&
+      this.state.chainCapturePosition &&
       (action.type === 'CONTINUE_CHAIN' || action.type === 'OVERTAKING_CAPTURE') &&
-      normalizePositionKey(action.from, this.state.board.type) !== this.chainCapturePositionKey
+      normalizePositionKey(action.from, this.state.board.type) !==
+        normalizePositionKey(this.state.chainCapturePosition, this.state.board.type)
     ) {
       return {
         valid: false,
@@ -241,7 +244,6 @@ export class GameEngine {
 
     // Example: After placement, go to movement
     if (action.type === 'PLACE_RING' || action.type === 'SKIP_PLACEMENT') {
-      this.chainCapturePositionKey = undefined;
       this.state = {
         ...mutatePhaseChange(this.state, 'movement'),
         mustMoveFromStackKey:
@@ -255,7 +257,6 @@ export class GameEngine {
 
     // Example: After movement, end turn (unless lines formed)
     if (action.type === 'MOVE_STACK') {
-      this.chainCapturePositionKey = undefined;
       // Check lines formed by the acting player (preserves legacy GameEngine default threshold)
       const lines = findLinesForPlayer(this.state.board, action.playerId);
       if (lines.length > 0) {
@@ -326,15 +327,14 @@ export class GameEngine {
       );
 
       if (nextCaptures.length > 0) {
-        this.chainCapturePositionKey = normalizePositionKey(action.to, boardType);
-        this.state = mutatePhaseChange(this.state, 'chain_capture');
-        // Keep current player
+        // R103 applies across saves. Keep the landing in the existing replay
+        // field so constructing a new engine preserves the required stack.
         this.state = {
-          ...this.state,
+          ...mutatePhaseChange(this.state, 'chain_capture'),
+          chainCapturePosition: { ...action.to },
           currentPlayer: action.playerId,
         };
       } else {
-        this.chainCapturePositionKey = undefined;
         // Check lines formed by the acting player (preserves legacy GameEngine default threshold)
         const lines = findLinesForPlayer(this.state.board, action.playerId);
         if (lines.length > 0) {
@@ -377,7 +377,6 @@ export class GameEngine {
 
     // Example: After elimination, end turn
     if (action.type === 'ELIMINATE_STACK') {
-      this.chainCapturePositionKey = undefined;
       this.state = mutateTurnChange(this.state);
     }
   }
