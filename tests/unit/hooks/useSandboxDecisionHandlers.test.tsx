@@ -59,12 +59,178 @@ function setup() {
   return { result, requestChoice, start, wake, bump, resolver, unmount };
 }
 
+function overlappingRegions(id = common.id) {
+  return {
+    ...common,
+    type: 'region_order',
+    id,
+    options: [cell, stack, { x: 6, y: 6 }].map((position, i) => ({
+      regionId: 'region-' + i,
+      size: i === 1 ? 2 : 1,
+      representativePosition: position,
+      moveId: 'choose-' + i,
+      spaces: i === 1 ? [cell, stack] : [position],
+    })),
+  } satisfies PlayerChoice;
+}
+
+function openRegions() {
+  const game = setup();
+  const { result, requestChoice } = game;
+  function open(choice = overlappingRegions()) {
+    act(() => {
+      void requestChoice(choice);
+    });
+    act(() => {
+      expect(result.current.handlers.handleDecisionClick(cell)).toBe(true);
+    });
+    const { territoryRegionPrompt: prompt, ...handlers } = result.current.handlers;
+    if (!prompt) throw new Error('Expected a territory dialog');
+    return { choice, prompt, ...handlers };
+  }
+  return { ...game, open, first: open() };
+}
+
 describe('sandbox decision handoff', () => {
   beforeEach(() => {
     jest.useFakeTimers();
   });
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('also accepts a valid choice from the territory map fallback', () => {
+    const { requestChoice, resolver, result } = setup();
+    const engine = result.current.sandbox.sandboxEngine;
+    if (!engine) throw new Error('Expected a configured sandbox');
+    const choice = overlappingRegions();
+    const state = engine.getGameState();
+    state.board.territories = new Map(
+      choice.options.map((opt) => [
+        opt.regionId,
+        {
+          spaces: opt.spaces,
+          controllingPlayer: 1,
+          isDisconnected: true,
+        },
+      ])
+    );
+    const spy = jest.spyOn(engine, 'getGameState').mockReturnValue(state);
+    act(() => {
+      void requestChoice({
+        ...choice,
+        options: choice.options.map((opt) => ({ ...opt, spaces: [] })),
+      });
+    });
+    const reply = resolver.current;
+    act(() => {
+      result.current.handlers.handleDecisionClick(cell);
+    });
+    const prompt = result.current.handlers.territoryRegionPrompt;
+    if (!prompt) throw new Error('Expected a region choice dialog');
+    expect(prompt.options).toHaveLength(2);
+    act(() => result.current.handlers.confirmTerritoryRegionPrompt(prompt.options[1]));
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedOption: prompt.options[1] })
+    );
+    spy.mockRestore();
+  });
+
+  it.each(['other', common.id])('retires a prompt when the choice changes to %s', (id) => {
+    const { result, requestChoice, resolver, first } = openRegions();
+    const next = overlappingRegions(id);
+    act(() => {
+      void requestChoice(next);
+    });
+    expect(result.current.handlers.territoryRegionPrompt).toBeNull();
+    const reply = resolver.current;
+    act(() => first.confirmTerritoryRegionPrompt(first.prompt.options[0]));
+    expect(reply).not.toHaveBeenCalled();
+    expect(resolver.current).toBe(reply);
+    expect(result.current.sandbox.sandboxPendingChoice).toBe(next);
+  });
+
+  it.each(['clear', 'reset', 'capture'])('releases board clicks after %s', (kind) => {
+    const { result, requestChoice } = openRegions();
+    act(() => {
+      if (kind === 'clear') result.current.sandbox.setSandboxPendingChoice(null);
+      if (kind === 'reset') result.current.sandbox.resetSandboxEngine();
+      if (kind === 'capture') {
+        void requestChoice({
+          ...common,
+          type: 'capture_direction',
+          options: [{ targetPosition: stack, landingPosition: cell, capturedCapHeight: 1 }],
+        });
+      }
+    });
+    expect(result.current.handlers.territoryRegionPrompt).toBeNull();
+  });
+
+  it('ignores callbacks and options from an earlier game even if all IDs match', () => {
+    const { result, resolver, first, start, open, wake } = openRegions();
+    start();
+    const next = open();
+    const reply = resolver.current;
+    act(() => {
+      first.closeTerritoryRegionPrompt();
+      first.confirmTerritoryRegionPrompt(first.prompt.options[0]);
+      next.confirmTerritoryRegionPrompt(first.prompt.options[1]);
+      next.confirmTerritoryRegionPrompt(next.choice.options[2]);
+    });
+    expect(reply).not.toHaveBeenCalled();
+    expect(result.current.handlers.territoryRegionPrompt).toBe(next.prompt);
+    expect(resolver.current).toBe(reply);
+    act(() => next.confirmTerritoryRegionPrompt(next.prompt.options[1]));
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedOption: next.choice.options[1] })
+    );
+    expect(result.current.handlers.territoryRegionPrompt).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(0);
+    });
+    expect(wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects confirmation after dismissal, then permits reopening on the same choice', () => {
+    const { result, resolver, first } = openRegions();
+    const reply = resolver.current;
+    act(() => {
+      first.closeTerritoryRegionPrompt();
+      first.confirmTerritoryRegionPrompt(first.prompt.options[0]);
+    });
+    expect(reply).not.toHaveBeenCalled();
+    expect(result.current.handlers.territoryRegionPrompt).toBeNull();
+    act(() => {
+      result.current.handlers.handleDecisionClick(cell);
+    });
+    const current = result.current.handlers;
+    act(() => {
+      first.closeTerritoryRegionPrompt();
+      current.confirmTerritoryRegionPrompt(first.prompt.options[0]);
+      current.confirmTerritoryRegionPrompt(first.prompt.options[1]);
+    });
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedOption: first.choice.options[0] })
+    );
+  });
+
+  it('leaves a replacement resolver intact before React renders the next choice', () => {
+    const { result, resolver, first, requestChoice } = openRegions();
+    act(() => {
+      void requestChoice(payment);
+      first.confirmTerritoryRegionPrompt(first.prompt.options[0]);
+    });
+    expect(resolver.current).not.toHaveBeenCalled();
+    expect(result.current.sandbox.sandboxPendingChoice).toBe(payment);
+  });
+
+  it('does not answer from an unmounted dialog', () => {
+    const { resolver, first, unmount } = openRegions();
+    const reply = resolver.current;
+    unmount();
+    act(() => first.confirmTerritoryRegionPrompt(first.prompt.options[0]));
+    expect(reply).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

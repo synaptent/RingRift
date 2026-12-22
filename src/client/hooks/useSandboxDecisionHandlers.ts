@@ -80,8 +80,31 @@ export function useSandboxDecisionHandlers({
   } = useSandbox();
 
   const recovery = useRecoveryChoice(sandboxEngine, sandboxStateVersion);
-  const [territoryRegionPrompt, setTerritoryRegionPrompt] =
-    useState<TerritoryRegionPromptState | null>(null);
+  const [regionDialog, setRegionDialog] = useState<{
+    prompt: TerritoryRegionPromptState;
+    choice: PlayerChoice;
+    engine: typeof sandboxEngine;
+    resolve: NonNullable<typeof choiceResolverRef.current>;
+  } | null>(null);
+  const activeDialog = useRef(regionDialog);
+
+  useLayoutEffect(() => {
+    // The same region and choice IDs can occur again, even on a different board.
+    if (
+      regionDialog &&
+      (regionDialog.engine !== sandboxEngine ||
+        regionDialog.choice !== sandboxPendingChoice ||
+        regionDialog.resolve !== choiceResolverRef.current ||
+        sandboxCaptureChoice)
+    ) {
+      setRegionDialog(null);
+      return;
+    }
+    activeDialog.current = regionDialog;
+    return () => {
+      activeDialog.current = null;
+    };
+  }, [regionDialog, sandboxEngine, sandboxPendingChoice, sandboxCaptureChoice, choiceResolverRef]);
 
   const followUp = useRef<number | null>(null);
   const cancelFollowUp = useCallback(() => {
@@ -120,36 +143,33 @@ export function useSandboxDecisionHandlers({
   );
 
   const closeTerritoryRegionPrompt = useCallback(() => {
-    setTerritoryRegionPrompt(null);
-  }, []);
+    if (!regionDialog || activeDialog.current !== regionDialog) return;
+    activeDialog.current = null;
+    setRegionDialog(null);
+  }, [regionDialog]);
 
   const confirmTerritoryRegionPrompt = useCallback(
-    (selectedOption: {
-      regionId: string;
-      size: number;
-      representativePosition: Position;
-      moveId: string;
-    }) => {
-      if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') {
-        setTerritoryRegionPrompt(null);
+    (selectedOption: TerritoryRegionOption) => {
+      if (
+        !regionDialog ||
+        activeDialog.current !== regionDialog ||
+        choiceResolverRef.current !== regionDialog.resolve ||
+        !regionDialog.prompt.options.includes(selectedOption)
+      )
         return;
-      }
 
-      const currentChoice = sandboxPendingChoice;
-      const resolver = choiceResolverRef.current;
-      if (resolver) {
-        resolver({
-          choiceId: currentChoice.id,
-          playerNumber: currentChoice.playerNumber,
-          choiceType: currentChoice.type,
-          selectedOption,
-        } as PlayerChoiceResponseFor<PlayerChoice>);
-      }
+      const { choice, resolve } = regionDialog;
+      closeTerritoryRegionPrompt();
       choiceResolverRef.current = null;
-      setTerritoryRegionPrompt(null);
-      scheduleFollowUp(currentChoice);
+      resolve({
+        choiceId: choice.id,
+        playerNumber: choice.playerNumber,
+        choiceType: choice.type,
+        selectedOption,
+      } as PlayerChoiceResponseFor<PlayerChoice>);
+      scheduleFollowUp(choice);
     },
-    [sandboxPendingChoice, choiceResolverRef, scheduleFollowUp]
+    [regionDialog, choiceResolverRef, closeTerritoryRegionPrompt, scheduleFollowUp]
   );
 
   /**
@@ -175,6 +195,17 @@ export function useSandboxDecisionHandlers({
 
         let selectedOption: (typeof options)[number] | undefined;
 
+        const openDialog = (matches: TerritoryRegionOption[]) => {
+          const resolve = choiceResolverRef.current;
+          if (!resolve) return;
+          setRegionDialog({
+            prompt: { options: matches, clickedPosition: pos },
+            choice: currentChoice,
+            engine: sandboxEngine,
+            resolve,
+          });
+        };
+
         // RR-FIX-2026-01-12: First try to match using option.spaces directly.
         // This is more reliable than looking up from territories map which may be stale.
         const optionsWithSpaces = options.filter(
@@ -190,10 +221,7 @@ export function useSandboxDecisionHandlers({
             selectedOption = matchingBySpaces[0];
           } else if (matchingBySpaces.length > 1) {
             // Multiple regions overlap at this cell - show disambiguation prompt
-            setTerritoryRegionPrompt({
-              options: matchingBySpaces,
-              clickedPosition: pos,
-            });
+            openDialog(matchingBySpaces);
             return true;
           }
           // If no match via spaces, selectedOption remains undefined - fall through to territories lookup
@@ -222,10 +250,7 @@ export function useSandboxDecisionHandlers({
 
             // If multiple regions overlap at this cell, show disambiguation prompt
             if (matchingOptions.length > 1) {
-              setTerritoryRegionPrompt({
-                options: matchingOptions,
-                clickedPosition: pos,
-              });
+              openDialog(matchingOptions);
               return true;
             }
 
@@ -382,7 +407,7 @@ export function useSandboxDecisionHandlers({
   );
 
   return {
-    territoryRegionPrompt,
+    territoryRegionPrompt: regionDialog?.prompt ?? null,
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
     ...recovery,
