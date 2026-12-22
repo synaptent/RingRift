@@ -115,6 +115,7 @@ class TrainingAnomalyDetector:
         max_consecutive_anomalies: int = 20,
         model_id: str = "unknown",
         adaptive_thresholds: bool = True,
+        max_events: int = 1000,
     ):
         """Initialize the anomaly detector.
 
@@ -131,9 +132,53 @@ class TrainingAnomalyDetector:
             model_id: Model identifier for event emission (e.g., "hex8_2p").
             adaptive_thresholds: If True, use epoch-based adaptive thresholds
                 (January 2026 improvement for +8-12 Elo). Default True.
+            max_events: Maximum anomaly events retained in memory.
         """
-        self._base_loss_spike_threshold = loss_spike_threshold
-        self._base_gradient_norm_threshold = gradient_norm_threshold
+        if (
+            isinstance(loss_spike_threshold, bool)
+            or not isinstance(loss_spike_threshold, (int, float))
+            or not math.isfinite(loss_spike_threshold)
+            or loss_spike_threshold <= 0
+        ):
+            raise ValueError(
+                f"loss_spike_threshold must be a finite positive number, got {loss_spike_threshold!r}"
+            )
+        if (
+            isinstance(gradient_norm_threshold, bool)
+            or not isinstance(gradient_norm_threshold, (int, float))
+            or not math.isfinite(gradient_norm_threshold)
+            or gradient_norm_threshold <= 0
+        ):
+            raise ValueError(
+                f"gradient_norm_threshold must be a finite positive number, got {gradient_norm_threshold!r}"
+            )
+        if (
+            isinstance(loss_window_size, bool)
+            or not isinstance(loss_window_size, int)
+            or loss_window_size < 1
+        ):
+            raise ValueError(
+                f"loss_window_size must be a positive integer, got {loss_window_size!r}"
+            )
+        if (
+            isinstance(max_consecutive_anomalies, bool)
+            or not isinstance(max_consecutive_anomalies, int)
+            or max_consecutive_anomalies < 1
+        ):
+            raise ValueError(
+                f"max_consecutive_anomalies must be a positive integer, got {max_consecutive_anomalies!r}"
+            )
+        if (
+            isinstance(max_events, bool)
+            or not isinstance(max_events, int)
+            or max_events < 1
+        ):
+            raise ValueError(
+                f"max_events must be a positive integer, got {max_events!r}"
+            )
+
+        self._base_loss_spike_threshold = float(loss_spike_threshold)
+        self._base_gradient_norm_threshold = float(gradient_norm_threshold)
         self.loss_window_size = loss_window_size
         self.halt_on_nan = halt_on_nan
         self.halt_on_spike = halt_on_spike
@@ -141,12 +186,13 @@ class TrainingAnomalyDetector:
         self.max_consecutive_anomalies = max_consecutive_anomalies
         self._model_id = model_id
         self._adaptive_thresholds = adaptive_thresholds
+        self.max_events = max_events
 
         # Current epoch tracking for adaptive thresholds
         self._current_epoch = 0
 
-        self._loss_history: deque = deque(maxlen=loss_window_size)
-        self._events: list[AnomalyEvent] = []
+        self._loss_history: deque[float] = deque(maxlen=loss_window_size)
+        self._events: deque[AnomalyEvent] = deque(maxlen=max_events)
         self._consecutive_anomalies = 0
         self._total_anomalies = 0
         self._halted = False
@@ -165,7 +211,16 @@ class TrainingAnomalyDetector:
     @loss_spike_threshold.setter
     def loss_spike_threshold(self, value: float) -> None:
         """Set the base loss spike threshold."""
-        self._base_loss_spike_threshold = value
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError(
+                f"loss_spike_threshold must be a finite positive number, got {value!r}"
+            )
+        self._base_loss_spike_threshold = float(value)
 
     @property
     def gradient_norm_threshold(self) -> float:
@@ -181,7 +236,16 @@ class TrainingAnomalyDetector:
     @gradient_norm_threshold.setter
     def gradient_norm_threshold(self, value: float) -> None:
         """Set the base gradient norm threshold."""
-        self._base_gradient_norm_threshold = value
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError(
+                f"gradient_norm_threshold must be a finite positive number, got {value!r}"
+            )
+        self._base_gradient_norm_threshold = float(value)
 
     def set_epoch(self, epoch: int) -> None:
         """Set current training epoch for adaptive threshold calculation.
@@ -231,6 +295,7 @@ class TrainingAnomalyDetector:
             self._record_anomaly(event)
 
             if self.halt_on_nan:
+                self._halted = True
                 raise RuntimeError(event.message)
             return True
 
@@ -251,6 +316,7 @@ class TrainingAnomalyDetector:
                 self._record_anomaly(event)
 
                 if self.halt_on_spike:
+                    self._halted = True
                     raise RuntimeError(event.message)
                 return True
 
@@ -285,6 +351,7 @@ class TrainingAnomalyDetector:
             self._record_anomaly(event)
 
             if self.halt_on_nan:
+                self._halted = True
                 raise RuntimeError(event.message)
             return True
 
@@ -301,6 +368,7 @@ class TrainingAnomalyDetector:
             self._record_anomaly(event)
 
             if self.halt_on_gradient_explosion:
+                self._halted = True
                 raise RuntimeError(event.message)
             return True
 
@@ -397,7 +465,7 @@ class TrainingAnomalyDetector:
 
     def get_events(self) -> list[AnomalyEvent]:
         """Get all recorded anomaly events."""
-        return self._events.copy()
+        return list(self._events)
 
     def get_summary(self) -> dict[str, Any]:
         """Get summary of detected anomalies."""
@@ -406,6 +474,7 @@ class TrainingAnomalyDetector:
             type_counts[event.anomaly_type] = type_counts.get(event.anomaly_type, 0) + 1
 
         # Include adaptive threshold info
+        recent_events = list(self._events)[-10:]
         summary = {
             "total_anomalies": self._total_anomalies,
             "consecutive_anomalies": self._consecutive_anomalies,
@@ -418,7 +487,7 @@ class TrainingAnomalyDetector:
                     "value": e.value,
                     "message": e.message,
                 }
-                for e in self._events[-10:]  # Last 10 events
+                for e in recent_events
             ],
         }
 
@@ -458,9 +527,28 @@ class TrainingLossAnomalyHandler:
             anomaly_threshold: Factor above average loss to consider anomaly.
             cooldown_seconds: Minimum time between quality check triggers.
         """
+        if (
+            isinstance(anomaly_threshold, bool)
+            or not isinstance(anomaly_threshold, (int, float))
+            or not math.isfinite(anomaly_threshold)
+            or anomaly_threshold <= 0
+        ):
+            raise ValueError(
+                f"anomaly_threshold must be a finite positive number, got {anomaly_threshold!r}"
+            )
+        if (
+            isinstance(cooldown_seconds, bool)
+            or not isinstance(cooldown_seconds, (int, float))
+            or not math.isfinite(cooldown_seconds)
+            or cooldown_seconds < 0
+        ):
+            raise ValueError(
+                f"cooldown_seconds must be a finite non-negative number, got {cooldown_seconds!r}"
+            )
+
         self.config_key = config_key
-        self.anomaly_threshold = anomaly_threshold
-        self.cooldown_seconds = cooldown_seconds
+        self.anomaly_threshold = float(anomaly_threshold)
+        self.cooldown_seconds = float(cooldown_seconds)
 
         self._subscribed = False
         self._last_trigger_time = 0.0
@@ -501,6 +589,16 @@ class TrainingLossAnomalyHandler:
             logger.debug(f"[TrainingLossAnomalyHandler] Event system not available: {e}")
             return False
 
+    @staticmethod
+    def _coerce_float(value: Any, default: float = 0.0) -> float:
+        """Safely convert payload numeric fields without raising TypeError/ValueError."""
+        if isinstance(value, bool) or value is None:
+            return default
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
     def _handle_anomaly(self, payload: dict[str, Any]) -> None:
         """Handle a training loss anomaly.
 
@@ -508,14 +606,15 @@ class TrainingLossAnomalyHandler:
             payload: Event payload with loss details.
         """
         current_time = time.time()
-        loss = payload.get("loss", 0.0)
-        average_loss = payload.get("average_loss", 0.0)
+        loss = self._coerce_float(payload.get("loss", 0.0))
+        average_loss = self._coerce_float(payload.get("average_loss", 0.0))
         epoch = payload.get("epoch", 0)
 
         self._anomaly_count += 1
 
-        # Check cooldown
-        if current_time - self._last_trigger_time < self.cooldown_seconds:
+        # Check cooldown (allow immediate re-sync on backward wall-clock skew)
+        elapsed = current_time - self._last_trigger_time
+        if self._last_trigger_time > 0.0 and 0.0 <= elapsed < self.cooldown_seconds:
             logger.debug(
                 f"[TrainingLossAnomalyHandler] Anomaly #{self._anomaly_count} for "
                 f"{self.config_key} (in cooldown, skipping quality check)"
@@ -547,7 +646,7 @@ class TrainingLossAnomalyHandler:
                 context="training_loss_anomaly_handler",
             )
 
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError, TypeError, OSError) as e:
             logger.debug(f"[TrainingLossAnomalyHandler] Failed to emit warning: {e}")
 
     def get_stats(self) -> dict[str, Any]:
