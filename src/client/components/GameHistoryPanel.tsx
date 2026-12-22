@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
+import { z } from 'zod';
+import { readWithDeadline } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -9,7 +11,7 @@ import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import type { GameState, Move } from '../../shared/types/game';
-import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -18,6 +20,8 @@ import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 export interface GameHistoryPanelProps {
   /** Game ID to fetch history for */
   gameId: string;
+  /** Changes when a live move or the game result changes. */
+  historyRevision?: string;
   /** Whether the panel is initially collapsed */
   defaultCollapsed?: boolean;
   /** Optional class name for additional styling */
@@ -36,6 +40,45 @@ export interface GameHistoryPanelProps {
 function formatMoveType(moveType: string): string {
   return formatMoveTypeLabel(moveType as Move['type']);
 }
+
+// Check only the fields the panel renders. Keep the original payload for
+// strict replay, including legacy fields and actions unknown to this client.
+const displayPosition = z
+  .object({
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int().nullish(),
+  })
+  .nullish();
+const displayHistory = z.object({
+  totalMoves: z.number().int().nonnegative(),
+  moves: z.array(
+    z.object({
+      moveNumber: z.number().int().positive(),
+      playerId: z.string(),
+      playerName: z.string(),
+      moveType: z
+        .string()
+        .min(1)
+        .refine((type) => typeof formatMoveType(type) === 'string'),
+      moveData: z.object({ from: displayPosition, to: displayPosition }),
+      timestamp: z.string(),
+      autoResolved: z
+        .object({
+          reason: z.string(),
+          choiceKind: z.string().nullish(),
+          choiceType: z.string().nullish(),
+        })
+        .nullish(),
+    })
+  ),
+  result: z
+    .object({
+      reason: z.string(),
+      winner: z.number().int().min(1).max(4).nullish(),
+    })
+    .nullish(),
+});
 
 /**
  * Format timestamp for display
@@ -79,7 +122,8 @@ interface MoveItemProps {
 function MoveItem({ move }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const positionDesc = getPositionDescription(move.moveData);
+  const action = positionlessMoveLabel(move.moveType as Move['type']);
+  const positionDesc = action ? '' : getPositionDescription(move.moveData);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -139,7 +183,7 @@ function MoveItem({ move }: MoveItemProps) {
 
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="text-xs text-slate-300 flex-1 flex items-center gap-2 min-w-0">
-          <span className="truncate">{formatMoveType(move.moveType)}</span>
+          <span className="truncate">{action ?? formatMoveType(move.moveType)}</span>
           {autoResolvedText && (
             <Badge
               variant="warning"
@@ -167,6 +211,11 @@ function MoveItem({ move }: MoveItemProps) {
       {/* Expanded details */}
       {expanded && hasDetails && (
         <div className="px-3 py-2 bg-slate-800/30 text-xs">
+          {action && (move.moveData.from != null || move.moveData.to != null) && (
+            <p className="mb-1 text-slate-300">
+              Stored coordinates are placeholders for this action.
+            </p>
+          )}
           <pre className="text-slate-400 overflow-x-auto whitespace-pre-wrap">
             {JSON.stringify(move.moveData, null, 2)}
           </pre>
@@ -198,13 +247,16 @@ function MoveItem({ move }: MoveItemProps) {
  */
 export function GameHistoryPanel({
   gameId,
+  historyRevision,
   defaultCollapsed = false,
   className = '',
   onError,
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
-  const [history, setHistory] = useState<GameHistoryResponse | null>(null);
+  const [loadedHistory, setHistory] = useState<GameHistoryResponse | null>(null);
+  // A room change renders before the reset effect runs.
+  const history = loadedHistory?.gameId === gameId ? loadedHistory : null;
   const [error, setError] = useState<string | null>(null);
   const [reloadVersion, setReloadVersion] = useState(0);
 
@@ -218,39 +270,70 @@ export function GameHistoryPanel({
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
 
-  const replayRequest = useRef(0);
-  useEffect(() => {
-    setHistory(null);
+  // A new parent error handler should receive pending failures without
+  // invalidating the history request on every host render.
+  const latestOnError = useRef(onError);
+  useLayoutEffect(() => {
+    latestOnError.current = onError;
+  }, [onError]);
+
+  const replayRequest = useRef<AbortController | null>(null);
+  const resetReplay = useEffectEvent(() => {
     setReplayOpen(false);
     setReplayLoading(false);
     setReplayError(null);
     setReplayRecord(null);
     setReplayMoves([]);
-    return () => {
-      replayRequest.current += 1;
-    };
-  }, [gameId, reloadVersion]);
+    setReplayGameState(null);
+    setCurrentMoveIndex(0);
+    setIsViewingHistory(false);
+  });
 
-  // Fetch history when panel is expanded or gameId changes
+  useEffect(() => {
+    setHistory(null);
+    resetReplay();
+  }, [gameId, historyRevision, reloadVersion]);
+
+  const acceptHistory = useEffectEvent((data: GameHistoryResponse) => {
+    // Reopening refetches the JSON even without a new live revision. Retain a
+    // scrubbed replay only for an identical response, including rules and result.
+    if ((replayRecord || replayError) && JSON.stringify(history) !== JSON.stringify(data)) {
+      resetReplay();
+    }
+    setHistory(data);
+  });
+
+  // Refresh the expanded panel on a live update, game change or explicit retry.
   useEffect(() => {
     if (collapsed || !gameId) return;
 
     let cancelled = false;
+    const controller = new AbortController();
+    setReplayLoading(false);
 
     async function fetchHistory() {
       setLoading(true);
       setError(null);
 
       try {
-        const data = await gameApi.getGameHistory(gameId);
-        if (!cancelled) {
-          setHistory(data);
+        const data = await readWithDeadline(
+          controller,
+          'The move history request timed out.',
+          (signal) => gameApi.getGameHistory(gameId, signal)
+        );
+        if (cancelled) return;
+        if (data?.gameId !== gameId) {
+          throw new Error('The move history does not match this game.');
         }
+        if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
+          throw new Error('The move history is incomplete or invalid.');
+        }
+        acceptHistory(data);
       } catch (err) {
         if (!cancelled) {
           const errorMessage = err instanceof Error ? err.message : 'Failed to load history';
           setError(errorMessage);
-          onError?.(err instanceof Error ? err : new Error(errorMessage));
+          latestOnError.current?.(err instanceof Error ? err : new Error(errorMessage));
         }
       } finally {
         if (!cancelled) {
@@ -263,8 +346,12 @@ export function GameHistoryPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
+      // Pending metadata belongs to this particular expanded history.
+      replayRequest.current?.abort();
+      replayRequest.current = null;
     };
-  }, [gameId, collapsed, onError, reloadVersion]);
+  }, [gameId, collapsed, historyRevision, reloadVersion]);
 
   // Recompute reconstructed GameState when replay record or index changes.
   useEffect(() => {
@@ -292,13 +379,14 @@ export function GameHistoryPanel({
     }
   }, [replayRecord, replayOpen, currentMoveIndex, isViewingHistory]);
 
+  const retryMetadata = replayOpen && !replayRecord && !!replayError;
   const handleToggleReplay = async () => {
     if (!history || history.moves.length === 0) {
       return;
     }
 
     // Simple toggle when already initialized
-    if (replayOpen) {
+    if (replayOpen && !retryMetadata) {
       setReplayOpen(false);
       return;
     }
@@ -309,12 +397,17 @@ export function GameHistoryPanel({
       return;
     }
 
-    const request = ++replayRequest.current;
+    const request = new AbortController();
+    replayRequest.current?.abort();
+    replayRequest.current = request;
+    setReplayOpen(false);
     setReplayLoading(true);
     setReplayError(null);
 
     try {
-      const details = await gameApi.getGameDetails(gameId);
+      const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
+        gameApi.getGameDetails(gameId, signal)
+      );
       if (request !== replayRequest.current) return;
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
       setReplayRecord(record);
@@ -328,9 +421,12 @@ export function GameHistoryPanel({
       const message =
         err instanceof Error ? err.message : 'Failed to load replay metadata for this game';
       setReplayError(message);
-      onError?.(err instanceof Error ? err : new Error(message));
+      latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {
-      if (request === replayRequest.current) setReplayLoading(false);
+      if (request === replayRequest.current) {
+        replayRequest.current = null;
+        setReplayLoading(false);
+      }
     }
   };
 
@@ -359,12 +455,9 @@ export function GameHistoryPanel({
 
   const hasReplaySnapshots = !!replayRecord && !!replayGameState;
 
-  const activeMoveIndex =
-    isViewingHistory && currentMoveIndex > 0 && replayRecord
-      ? currentMoveIndex - 1
-      : replayRecord
-        ? replayRecord.moves.length - 1
-        : undefined;
+  // At step zero no move has been played. MoveHistory reserves undefined
+  // for following the most recent move, so the opening uses index -1.
+  const activeMoveIndex = isViewingHistory ? currentMoveIndex - 1 : undefined;
 
   return (
     <div
@@ -374,7 +467,11 @@ export function GameHistoryPanel({
       {/* Header */}
       <button
         className="w-full px-4 py-3 flex items-center justify-between bg-slate-800/50 hover:bg-slate-800/70 transition-colors"
-        onClick={() => setCollapsed(!collapsed)}
+        onClick={() => {
+          // Keep the previous board off screen until the refresh is accepted.
+          if (collapsed && gameId) setLoading(true);
+          setCollapsed(!collapsed);
+        }}
         aria-expanded={!collapsed}
         aria-controls="game-history-content"
       >
@@ -417,14 +514,16 @@ export function GameHistoryPanel({
                   disabled={replayLoading}
                   data-testid="open-replay-button"
                 >
-                  {replayOpen ? 'Hide replay' : 'Replay'}
+                  {retryMetadata ? 'Retry replay' : replayOpen ? 'Hide replay' : 'Replay'}
                 </button>
               </div>
 
-              {replayOpen && (
+              {(replayOpen || replayLoading) && (
                 <div className="mt-2 space-y-3" data-testid="backend-replay-panel">
                   {replayLoading && (
-                    <div className="text-[11px] text-slate-400">Preparing replay…</div>
+                    <div role="status" className="text-[11px] text-slate-400">
+                      Preparing replay…
+                    </div>
                   )}
 
                   {replayError && !replayLoading && (

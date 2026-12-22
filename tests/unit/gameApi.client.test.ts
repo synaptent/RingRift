@@ -59,6 +59,19 @@ describe('Client Game API Service', () => {
     mockLocalStorage.getItem.mockReturnValue('mock-token');
   });
 
+  it('forwards the same replay read lifetime signal to both requests', async () => {
+    const { signal } = new AbortController();
+    mockedAxios.get.mockResolvedValue({ data: { data: { game: { id: 'game-1' } } } });
+    await gameApi.getGameHistory('game-1', signal);
+    await gameApi.getGameDetails('game-1', signal);
+    expect(
+      mockedAxios.get.mock.calls.map(([path, options]) => [path, options?.signal === signal])
+    ).toEqual([
+      ['/games/game-1/history', true],
+      ['/games/game-1', true],
+    ]);
+  });
+
   describe('getGameHistory', () => {
     it('should fetch game history and return formatted response', async () => {
       const mockResponse: GameHistoryResponse = {

@@ -7,7 +7,8 @@
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
-import type { Position } from '../../shared/types/game';
+import type { MoveType, Position } from '../../shared/types/game';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import type { MoveAnimationData } from '../components/BoardView';
 import type { ReplayMoveRecord } from '../types/replay';
 
@@ -87,6 +88,7 @@ export function useReplayAnimation({
    * Trigger animation for a move.
    */
   const triggerAnimation = useCallback((move: ReplayMoveRecord) => {
+    if (positionlessMoveLabel(move.moveType as MoveType)) return;
     const moveData = move.move;
 
     // Extract from/to positions from move data

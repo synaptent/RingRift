@@ -151,6 +151,36 @@ describe('useReplayAnimation', () => {
     });
   });
 
+  describe('positionless animation', () => {
+    it.each([
+      'no_movement_action',
+      'skip_placement',
+      'swap_sides',
+      'skip_capture',
+      'skip_recovery',
+      'no_line_action',
+      'no_territory_action',
+      'no_placement_action',
+      'skip_territory_processing',
+    ] as const)('ignores %s without losing the next destination', (type) => {
+      const blank = { x: 0, y: 0 };
+      const moves = [
+        createMoveRecord(1, type, blank, blank),
+        createMoveRecord(2, 'place_ring', undefined, { x: 3, y: 4 }),
+        createMoveRecord(3, type, blank, blank),
+      ];
+      render(<TestHarness initialMoves={moves} />);
+      act(() => screen.getByTestId('step-forward').click());
+      expect(screen.getByTestId('pending-animation').textContent).toBe('null');
+      act(() => screen.getByTestId('step-forward').click());
+      expect(screen.getByTestId('animation-type').textContent).toBe('place');
+      expect(screen.getByTestId('animation-to').textContent).toBe('3,4');
+      const prior = screen.getByTestId('pending-animation').textContent;
+      act(() => screen.getByTestId('step-forward').click());
+      expect(screen.getByTestId('pending-animation').textContent).toBe(prior);
+    });
+  });
+
   describe('stepping forward', () => {
     const moves = [
       createMoveRecord(1, 'move_stack', { x: 0, y: 0 }, { x: 1, y: 1 }),

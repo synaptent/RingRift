@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { Move, Position, GameState } from '../../shared/types/game';
 import { stringToPosition } from '../../shared/types/game';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { debugLog, isSandboxAnimationDebugEnabled } from '../../shared/utils/envFlags';
 import type { MoveAnimationData } from '../components/BoardView';
 
@@ -26,6 +27,7 @@ export function useMoveAnimation() {
         chainCapturePath?: Position[] | undefined;
       }
     ) => {
+      if (positionlessMoveLabel(move.type)) return;
       const id = `anim-${++animationIdRef.current}`;
 
       // Determine animation type
@@ -119,7 +121,13 @@ export function useAutoMoveAnimation(
 
     // Check if a new move was made
     if (currentMoveCount > prevMoveCount && currentMoveCount > 0) {
-      const lastMove = gameState.moveHistory[currentMoveCount - 1];
+      // A single update may include a move followed by mandatory passes.
+      // Never look back into an earlier update or animate placeholder cells.
+      let index = currentMoveCount - 1;
+      while (index >= prevMoveCount && positionlessMoveLabel(gameState.moveHistory[index]?.type)) {
+        index--;
+      }
+      const lastMove = index >= prevMoveCount ? gameState.moveHistory[index] : undefined;
 
       if (lastMove && lastMove.to) {
         // Determine from/to positions as robustly as possible. Prefer the
