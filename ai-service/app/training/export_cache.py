@@ -221,6 +221,10 @@ def _get_cache_key(
     # Use a hash of the normalized output path plus feature context.
     output_norm = os.path.normpath(os.path.abspath(output_path))
     key_parts = [f"{board_type}_{num_players}p_{output_norm}"]
+    if num_players > 2:
+        # Dec 2026: 3p/4p labels come from the replayed result. Files exported
+        # before that must not count as up to date.
+        key_parts.append("replayed_outcome")
     if history_length is not None:
         key_parts.append(f"h{int(history_length)}")
     if feature_version is not None:
