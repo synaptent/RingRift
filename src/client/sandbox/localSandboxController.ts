@@ -33,6 +33,21 @@ import {
   positionToString,
 } from '../../shared/types/game';
 import { calculateCapHeight, getPathPositions } from '../../shared/engine/core';
+import { isValidPosition } from '../../shared/engine/validators/utils';
+
+function isCollinearRayMove(boardType: BoardType, from: Position, to: Position): boolean {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    const fromZ = typeof from.z === 'number' ? from.z : -from.x - from.y;
+    const toZ = typeof to.z === 'number' ? to.z : -to.x - to.y;
+    const dz = toZ - fromZ;
+    if (dx === 0 && dy === 0 && dz === 0) return false;
+    return dx === 0 || dy === 0 || dz === 0;
+  }
+  if (dx === 0 && dy === 0) return false;
+  return dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy);
+}
 
 export interface LocalSandboxConfig {
   boardType: BoardType;
@@ -136,7 +151,14 @@ export function handleLocalSandboxCellClick(
   position: Position
 ): LocalSandboxState {
   if (state.currentPhase === 'ring_placement') {
+    if (!isValidPosition(position, state.board.type, state.board.size)) {
+      return state;
+    }
+
     const key = positionToString(position);
+    if (state.board.collapsedSpaces.has(key)) {
+      return state;
+    }
     const existingStack = state.board.stacks.get(key);
     if (existingStack) {
       // Do not stack in the simplistic placement phase; future work can
@@ -173,14 +195,23 @@ export function handleLocalSandboxCellClick(
         : p
     );
 
-    const nextPlayerIndex =
-      updatedPlayers.findIndex((p) => p.playerNumber === state.currentPlayer) + 1;
-    const nextPlayer =
-      nextPlayerIndex < updatedPlayers.length
-        ? updatedPlayers[nextPlayerIndex].playerNumber
-        : updatedPlayers[0].playerNumber;
-
     const allRingsExhausted = updatedPlayers.every((p) => p.ringsInHand <= 0);
+    const currentIdx = updatedPlayers.findIndex((p) => p.playerNumber === state.currentPlayer);
+    let nextPlayer = state.currentPlayer;
+    if (updatedPlayers.length > 0) {
+      const startIdx = currentIdx >= 0 ? currentIdx : 0;
+      if (allRingsExhausted) {
+        nextPlayer = updatedPlayers[(startIdx + 1) % updatedPlayers.length].playerNumber;
+      } else {
+        for (let offset = 1; offset <= updatedPlayers.length; offset++) {
+          const candidate = updatedPlayers[(startIdx + offset) % updatedPlayers.length];
+          if (candidate.ringsInHand > 0) {
+            nextPlayer = candidate.playerNumber;
+            break;
+          }
+        }
+      }
+    }
 
     return {
       board: nextBoard,
@@ -192,6 +223,10 @@ export function handleLocalSandboxCellClick(
   }
 
   if (state.currentPhase === 'movement') {
+    if (!isValidPosition(position, state.board.type, state.board.size)) {
+      return state;
+    }
+
     const key = positionToString(position);
     const stackAtPos = state.board.stacks.get(key);
 
@@ -220,6 +255,11 @@ export function handleLocalSandboxCellClick(
       return state;
     }
 
+    // Only allow orthogonal/diagonal (or hex axial) ray moves.
+    if (!isCollinearRayMove(state.board.type, state.selectedStack, position)) {
+      return state;
+    }
+
     // Use the shared path helper to ensure the path is unobstructed by
     // stacks or collapsed spaces. This is intentionally simpler than
     // the full RuleEngine but grounded in the same geometry.
@@ -243,12 +283,12 @@ export function handleLocalSandboxCellClick(
       stacks: nextStacks,
     };
 
-    const nextPlayerIndex =
-      state.players.findIndex((p) => p.playerNumber === state.currentPlayer) + 1;
+    const currentIdx = state.players.findIndex((p) => p.playerNumber === state.currentPlayer);
     const nextPlayer =
-      nextPlayerIndex < state.players.length
-        ? state.players[nextPlayerIndex].playerNumber
-        : state.players[0].playerNumber;
+      state.players.length > 0
+        ? state.players[((currentIdx >= 0 ? currentIdx : 0) + 1) % state.players.length]
+            .playerNumber
+        : state.currentPlayer;
 
     return {
       ...state,

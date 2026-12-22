@@ -170,8 +170,8 @@ const aiServiceUrl = resolvedAiServiceUrl as string;
 const appVersion = env.npm_package_version?.trim() || '1.0.0';
 
 // CORS / client origins
-const corsOrigin = env.CORS_ORIGIN;
-const publicClientUrl = env.CLIENT_URL;
+const corsOrigin = env.CORS_ORIGIN.trim();
+const publicClientUrl = env.CLIENT_URL.trim();
 const allowedOrigins = env.ALLOWED_ORIGINS.split(',')
   .map((v) => v.trim())
   .filter(Boolean);
@@ -179,14 +179,18 @@ const allowedOrigins = env.ALLOWED_ORIGINS.split(',')
 // WebSocket origin follows the same precedence that was previously
 // in src/server/websocket/server.ts.
 const websocketOrigin =
-  env.CLIENT_URL?.trim() ||
-  env.CORS_ORIGIN?.trim() ||
-  (allowedOrigins[0] ?? 'http://localhost:5173');
+  publicClientUrl || corsOrigin || (allowedOrigins[0] ?? 'http://localhost:5173');
 
-const logFormatExplicit = Object.prototype.hasOwnProperty.call(process.env, 'LOG_FORMAT');
+const logFormatExplicit =
+  Object.prototype.hasOwnProperty.call(process.env, 'LOG_FORMAT') &&
+  typeof process.env.LOG_FORMAT === 'string' &&
+  process.env.LOG_FORMAT.trim().length > 0;
 const resolvedLogFormat = logFormatExplicit ? env.LOG_FORMAT : isProduction ? 'json' : 'pretty';
 
-const metricsPortExplicit = Object.prototype.hasOwnProperty.call(process.env, 'METRICS_PORT');
+const metricsPortExplicit =
+  Object.prototype.hasOwnProperty.call(process.env, 'METRICS_PORT') &&
+  typeof process.env.METRICS_PORT === 'string' &&
+  process.env.METRICS_PORT.trim().length > 0;
 const metricsPort = env.METRICS_PORT;
 const metricsExposeOnMain = !metricsPortExplicit || metricsPort === env.PORT;
 
@@ -372,7 +376,7 @@ const preliminaryConfig = {
     loginLockoutEnabled:
       env.AUTH_LOGIN_LOCKOUT_ENABLED === undefined
         ? true
-        : !['false', '0'].includes(env.AUTH_LOGIN_LOCKOUT_ENABLED.toLowerCase()),
+        : !['false', '0'].includes(env.AUTH_LOGIN_LOCKOUT_ENABLED.trim().toLowerCase()),
   },
   aiService: {
     url: aiServiceUrl,
@@ -382,13 +386,15 @@ const preliminaryConfig = {
   },
   email: {
     provider: env.EMAIL_PROVIDER || 'mock',
-    from: env.EMAIL_FROM || env.SMTP_FROM,
+    from: env.EMAIL_FROM?.trim() || env.SMTP_FROM?.trim() || undefined,
     ses:
-      env.AWS_SES_REGION && env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY
+      env.AWS_SES_REGION?.trim() &&
+      env.AWS_ACCESS_KEY_ID?.trim() &&
+      env.AWS_SECRET_ACCESS_KEY?.trim()
         ? {
-            region: env.AWS_SES_REGION,
-            accessKeyId: env.AWS_ACCESS_KEY_ID,
-            secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+            region: env.AWS_SES_REGION.trim(),
+            accessKeyId: env.AWS_ACCESS_KEY_ID.trim(),
+            secretAccessKey: env.AWS_SECRET_ACCESS_KEY.trim(),
           }
         : undefined,
   },
@@ -420,8 +426,12 @@ const preliminaryConfig = {
       adapterEnabled: env.ORCHESTRATOR_ADAPTER_ENABLED,
       // NOTE: rolloutPercentage removed in Phase 3 migration - orchestrator is permanently enabled
       // NOTE: shadowModeEnabled removed - FSM is now canonical
-      allowlistUsers: env.ORCHESTRATOR_ALLOWLIST_USERS.split(',').filter(Boolean),
-      denylistUsers: env.ORCHESTRATOR_DENYLIST_USERS.split(',').filter(Boolean),
+      allowlistUsers: env.ORCHESTRATOR_ALLOWLIST_USERS.split(',')
+        .map((v) => v.trim())
+        .filter(Boolean),
+      denylistUsers: env.ORCHESTRATOR_DENYLIST_USERS.split(',')
+        .map((v) => v.trim())
+        .filter(Boolean),
       circuitBreaker: {
         enabled: env.ORCHESTRATOR_CIRCUIT_BREAKER_ENABLED,
         errorThresholdPercent: env.ORCHESTRATOR_ERROR_THRESHOLD_PERCENT,

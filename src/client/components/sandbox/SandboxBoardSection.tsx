@@ -22,6 +22,32 @@ const PLAYER_TYPE_META: Record<LocalPlayerType, { label: string; chip: string }>
   },
 };
 
+function safeFormatDebugJson(value: unknown): string {
+  const seen = new WeakSet<object>();
+  try {
+    return (
+      JSON.stringify(
+        value,
+        (_key, val: unknown) => {
+          if (typeof val === 'bigint') {
+            return val.toString();
+          }
+          if (val !== null && typeof val === 'object') {
+            if (seen.has(val)) {
+              return '[Circular]';
+            }
+            seen.add(val);
+          }
+          return val;
+        },
+        2
+      ) ?? ''
+    );
+  } catch {
+    return '[Unserializable debug payload]';
+  }
+}
+
 export interface SandboxBoardSectionProps {
   /** Board state for rendering */
   boardState: BoardState;
@@ -244,7 +270,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
                           Debug: GameEndExplanation
                         </summary>
                         <pre className="whitespace-pre-wrap text-emerald-300">
-                          {JSON.stringify(gameEndExplanation, null, 2)}
+                          {safeFormatDebugJson(gameEndExplanation)}
                         </pre>
                       </details>
                     )}
@@ -306,7 +332,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
             board={boardState}
             viewModel={boardViewModel}
             selectedPosition={isInReplayMode ? undefined : selectedPosition}
-            validTargets={isInReplayMode ? [] : validTargets}
+            validTargets={isInReplayMode ? [] : Array.isArray(validTargets) ? validTargets : []}
             onCellClick={isInReplayMode ? undefined : onCellClick}
             onCellDoubleClick={isInReplayMode ? undefined : onCellDoubleClick}
             onCellContextMenu={isInReplayMode ? undefined : onCellContextMenu}
@@ -335,16 +361,16 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
               let primarySubtitleClass =
                 'px-2 py-1 rounded-full bg-slate-800/80 border border-slate-600';
 
-              if (isRingEliminationChoice) {
+              if (!isInReplayMode && isRingEliminationChoice) {
                 primarySubtitleText =
                   '⚠️ SELF-ELIMINATION REQUIRED – Select stack cap to eliminate';
                 primarySubtitleClass =
                   'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-lg shadow-amber-500/50 animate-pulse';
-              } else if (isRegionOrderChoice) {
+              } else if (!isInReplayMode && isRegionOrderChoice) {
                 primarySubtitleText = 'Territory claimed – choose region to process';
                 primarySubtitleClass =
                   'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
-              } else if (isChainCaptureContinuationStep) {
+              } else if (!isInReplayMode && isChainCaptureContinuationStep) {
                 primarySubtitleText = 'Continue Chain Capture';
                 primarySubtitleClass =
                   'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
@@ -364,7 +390,9 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
               const typeKey = player.type === 'ai' ? 'ai' : 'human';
               const meta = PLAYER_TYPE_META[typeKey as LocalPlayerType];
               const isCurrent = player.playerNumber === currentPlayerNumber;
-              const nameLabel = player.username || `Player ${player.playerNumber}`;
+              const trimmedUsername =
+                typeof player.username === 'string' ? player.username.trim() : '';
+              const nameLabel = trimmedUsername || `Player ${player.playerNumber}`;
               return (
                 <span
                   key={player.playerNumber}
