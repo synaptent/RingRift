@@ -1,0 +1,124 @@
+"""End-to-end tests for app.rules.legacy.replay_compatibility."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.game_engine import GameEngine
+from app.models import BoardType, GameState, Move, MoveType
+from app.rules.legacy.replay_compatibility import (
+    get_legacy_replay_stats,
+    replay_with_legacy_fallback,
+    reset_legacy_replay_stats,
+)
+from app.training.initial_state import create_initial_state
+
+
+def _build_opening_placement_and_movement() -> tuple[GameState, GameState, list[Move]]:
+    """Build a legal opening placement + stack movement pair on square8 2p."""
+    initial = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+    place_moves = [
+        m
+        for m in GameEngine.get_valid_moves(initial, initial.current_player)
+        if m.type == MoveType.PLACE_RING
+    ]
+    assert place_moves
+    place = place_moves[0]
+    after_place = GameEngine.apply_move(initial, place, trace_mode=True)
+
+    move_moves = [
+        m
+        for m in GameEngine.get_valid_moves(after_place, after_place.current_player)
+        if m.type == MoveType.MOVE_STACK
+    ]
+    assert move_moves
+    slide = move_moves[0]
+    after_slide = GameEngine.apply_move(after_place, slide, trace_mode=True)
+    return initial, after_slide, [place, slide]
+
+
+def test_replay_with_legacy_fallback_replays_legacy_move_dicts_end_to_end() -> None:
+    reset_legacy_replay_stats()
+    _, expected_state, moves = _build_opening_placement_and_movement()
+    place, slide = moves
+
+    legacy_record = {
+        "game_id": "legacy-dict-game",
+        "board_type": "square8",
+        "num_players": 2,
+        "moves": [
+            {
+                "move_type": "place_ring",
+                "player": place.player,
+                "to_position": {"x": place.to.x, "y": place.to.y},
+                "placement_count": place.placement_count,
+            },
+            {
+                # Legacy alias move_ring + legacy field names from_position/to_position.
+                "move_type": "move_ring",
+                "player": slide.player,
+                "from_position": {"x": slide.from_pos.x, "y": slide.from_pos.y},
+                "to_position": {"x": slide.to.x, "y": slide.to.y},
+            },
+        ],
+    }
+
+    result = replay_with_legacy_fallback(legacy_record, schema_version=5, strict=True)
+    assert result.success is True
+    assert result.used_legacy is True
+    assert result.final_state is not None
+    assert set(result.final_state.board.stacks.keys()) == set(expected_state.board.stacks.keys())
+    assert set(result.final_state.board.markers.keys()) == set(expected_state.board.markers.keys())
+    assert result.final_state.current_player == expected_state.current_player
+    assert result.final_state.current_phase == expected_state.current_phase
+
+    stats = get_legacy_replay_stats()
+    assert stats["legacy_replays_total"] == 1
+    assert stats["legacy_by_reason"]["schema_v5"] == 1
+
+
+def test_replay_with_legacy_fallback_accepts_move_objects_and_initial_state() -> None:
+    initial, expected_state, moves = _build_opening_placement_and_movement()
+
+    for initial_payload in (initial, initial.model_dump(mode="json")):
+        record = {
+            "game_id": "legacy-move-objects",
+            "board_type": "square8",
+            "num_players": 2,
+            "initial_state": initial_payload,
+            "moves": moves,
+        }
+        result = replay_with_legacy_fallback(record, schema_version=6, strict=True)
+        assert result.success is True
+        assert result.final_state is not None
+        assert set(result.final_state.board.stacks.keys()) == set(
+            expected_state.board.stacks.keys()
+        )
+        assert result.final_state.current_phase == expected_state.current_phase
+
+
+def test_replay_with_legacy_fallback_handles_illegal_move() -> None:
+    bad_record = {
+        "game_id": "legacy-illegal",
+        "board_type": "square8",
+        "num_players": 2,
+        "moves": [
+            {
+                "move_type": "move_stack",
+                "player": 1,
+                "from_position": {"x": 0, "y": 0},
+                "to_position": {"x": 0, "y": 1},
+            }
+        ],
+    }
+
+    result = replay_with_legacy_fallback(bad_record, strict=False)
+    assert result.success is False
+    assert result.final_state is None
+    assert result.used_legacy is True
+    assert result.error_message is not None
+    assert "new_game" not in result.error_message
+    assert "ModuleNotFoundError" not in result.error_message
+
+    with pytest.raises(ValueError, match="Game replay failed"):
+        replay_with_legacy_fallback(bad_record, strict=True)
