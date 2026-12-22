@@ -113,9 +113,12 @@ class BoardArrays:
                 for y in range(-radius, radius + 1):
                     z = -x - y
                     if abs(x) <= radius and abs(y) <= radius and abs(z) <= radius:
-                        key = f"{x},{y}"
-                        self.position_to_idx[key] = idx
-                        self.idx_to_position.append(key)
+                        key_3d = f"{x},{y},{z}"
+                        key_2d = f"{x},{y}"
+                        # Support both canonical 3D cube keys ("x,y,z") and legacy 2D axial keys ("x,y")
+                        self.position_to_idx[key_3d] = idx
+                        self.position_to_idx[key_2d] = idx
+                        self.idx_to_position.append(key_3d)
                         idx += 1
         else:
             for y in range(self.board_size):
@@ -193,7 +196,7 @@ class BoardArrays:
                 (1, 1),
             ]
 
-        for key, idx in self.position_to_idx.items():
+        for idx, key in enumerate(self.idx_to_position):
             parts = key.split(",")
             x, y = int(parts[0]), int(parts[1])
 
@@ -234,17 +237,24 @@ class BoardArrays:
                 idx = arrays.position_to_idx[key]
                 arrays.marker_owner[idx] = marker.player
 
-        # Populate collapsed spaces
-        for key in state.collapsed_spaces:
+        # Populate collapsed spaces & territory ownership
+        for key, owner in state.collapsed_spaces.items():
             if key in arrays.position_to_idx:
                 idx = arrays.position_to_idx[key]
                 arrays.is_collapsed[idx] = True
+                if isinstance(owner, int) and not isinstance(owner, bool) and owner > 0:
+                    arrays.territory_owner[idx] = owner
 
-        # Populate territory
+        # Populate explicit territory map (handles int owner or Territory objects safely)
         for key, owner in state.territories.items():
-            if key in arrays.position_to_idx:
-                idx = arrays.position_to_idx[key]
-                arrays.territory_owner[idx] = owner
+            if isinstance(owner, int) and not isinstance(owner, bool) and key in arrays.position_to_idx:
+                arrays.territory_owner[arrays.position_to_idx[key]] = owner
+            elif hasattr(owner, "spaces") and hasattr(owner, "controlling_player"):
+                ctrl = owner.controlling_player
+                for sp in owner.spaces:
+                    sp_key = sp.to_key() if hasattr(sp, "to_key") else str(sp)
+                    if sp_key in arrays.position_to_idx:
+                        arrays.territory_owner[arrays.position_to_idx[sp_key]] = ctrl
 
         # Populate player data
         for pnum, player in state.players.items():
@@ -316,17 +326,24 @@ class BoardArrays:
                 idx = self.position_to_idx[key]
                 self.marker_owner[idx] = marker.player
 
-        # Populate collapsed spaces
-        for key in state.collapsed_spaces:
+        # Populate collapsed spaces & territory ownership
+        for key, owner in state.collapsed_spaces.items():
             if key in self.position_to_idx:
                 idx = self.position_to_idx[key]
                 self.is_collapsed[idx] = True
+                if isinstance(owner, int) and not isinstance(owner, bool) and owner > 0:
+                    self.territory_owner[idx] = owner
 
-        # Populate territory
+        # Populate explicit territory map (handles int owner or Territory objects safely)
         for key, owner in state.territories.items():
-            if key in self.position_to_idx:
-                idx = self.position_to_idx[key]
-                self.territory_owner[idx] = owner
+            if isinstance(owner, int) and not isinstance(owner, bool) and key in self.position_to_idx:
+                self.territory_owner[self.position_to_idx[key]] = owner
+            elif hasattr(owner, "spaces") and hasattr(owner, "controlling_player"):
+                ctrl = owner.controlling_player
+                for sp in owner.spaces:
+                    sp_key = sp.to_key() if hasattr(sp, "to_key") else str(sp)
+                    if sp_key in self.position_to_idx:
+                        self.territory_owner[self.position_to_idx[sp_key]] = ctrl
 
         # Populate player data
         for pnum, player in state.players.items():
@@ -540,8 +557,8 @@ def prepare_moves_for_batch(
     result = []
 
     for move in moves:
-        to_key = move.to.to_key()
-        from_key = move.from_pos.to_key() if move.from_pos else ""
+        to_key = move.to.to_key() if move.to is not None else ""
+        from_key = move.from_pos.to_key() if move.from_pos is not None else ""
         player = move.player
 
         # Determine move type
