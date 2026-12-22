@@ -39,11 +39,13 @@ See Also:
 """
 from __future__ import annotations
 
-
+import contextlib
 import json
+import math
 import os
 import random as py_random
 import shutil
+import tempfile
 
 from app.ai.descent_ai import DescentAI
 from app.ai.heuristic_ai import HeuristicAI
@@ -153,6 +155,30 @@ except ImportError:
     get_optimized_pipeline = None
 
 
+def _atomic_copy_model(src: str, dst: str) -> None:
+    """Atomically copy a model checkpoint, safely no-oping if src and dst are the same file."""
+    if os.path.abspath(src) == os.path.abspath(dst):
+        return
+    dst_dir = os.path.dirname(dst)
+    if dst_dir:
+        os.makedirs(dst_dir, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=dst_dir or ".",
+            prefix=".model_promote_",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dst)
+    finally:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+
+
 def export_heuristic_profiles(log_dir: str) -> None:
     """
     Export the current heuristic weight profiles to a JSON file in the
@@ -161,14 +187,30 @@ def export_heuristic_profiles(log_dir: str) -> None:
     """
     try:
         base_dir = os.getcwd()
+        target_dir = os.path.join(base_dir, log_dir)
+        os.makedirs(target_dir, exist_ok=True)
         out_path = os.path.join(
-            base_dir,
-            log_dir,
+            target_dir,
             "heuristic_profiles.v1.json",
         )
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(HEURISTIC_WEIGHT_PROFILES, f, indent=2, sort_keys=True)
-    except Exception as exc:
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target_dir,
+                prefix=".heuristic_profiles_",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                json.dump(HEURISTIC_WEIGHT_PROFILES, f, indent=2, sort_keys=True)
+            os.replace(tmp_path, out_path)
+        finally:
+            if tmp_path is not None and os.path.exists(tmp_path):
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+    except Exception as exc:  # noqa: BLE001
         print("Warning: failed to export heuristic profiles:", str(exc))
 
 
@@ -187,8 +229,9 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
     if use_optimized_pipeline and HAS_OPTIMIZED_PIPELINE:
         return _run_training_loop_optimized(config)
 
+    num_players = getattr(config, "num_players", 2)
     print(
-        f"Starting training loop: {config.epochs_per_iter} iterations, "
+        f"Starting training loop: {config.iterations} iterations, "
         f"{config.episodes_per_iter} games/iter"
     )
 
@@ -212,7 +255,7 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
 
     # Initialize best model if not exists
     if not os.path.exists(best_model_file) and os.path.exists(model_file):
-        shutil.copy(model_file, best_model_file)
+        _atomic_copy_model(model_file, best_model_file)
 
     # Use the configured number of training iterations so callers can control
     # how many self-play / training / evaluation cycles are run.
@@ -236,7 +279,7 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
                 board_type=config.board_type,
                 seed=config.seed + i,  # Vary seed per iteration
                 max_moves=config.max_moves_per_game,
-                num_players=2,
+                num_players=num_players,
                 history_length=config.history_length,
                 feature_version=config.feature_version,
                 gpu_batch_size=config.gpu_batch_size,
@@ -265,7 +308,7 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
                 ai1=ai1,
                 ai2=ai2,
                 board_type=config.board_type,
-                seed=config.seed,
+                seed=config.seed + i,
                 history_length=config.history_length,
                 feature_version=config.feature_version,
             )
@@ -306,7 +349,11 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
         if os.path.exists(best_model_file):
             print("Running tournament: Candidate vs Best...")
             tournament = Tournament(
-                candidate_model_file, best_model_file, num_games=50  # Increased from 10 for statistical validity
+                candidate_model_file,
+                best_model_file,
+                num_games=50,  # Increased from 10 for statistical validity
+                board_type=config.board_type,
+                num_players=num_players,
             )
             results = tournament.run()
 
@@ -319,9 +366,9 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
 
                 if win_rate > WIN_RATE_BEAT_BEST:
                     print("Candidate promoted to Best Model!")
-                    shutil.copy(candidate_model_file, best_model_file)
+                    _atomic_copy_model(candidate_model_file, best_model_file)
                     # Also update the main model file used for inference
-                    shutil.copy(candidate_model_file, model_file)
+                    _atomic_copy_model(candidate_model_file, model_file)
                 else:
                     print("Candidate failed to beat Best Model.")
             else:
@@ -331,8 +378,8 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
         else:
             # First iteration, promote candidate immediately
             print("First model generated. Promoting to Best Model.")
-            shutil.copy(candidate_model_file, best_model_file)
-            shutil.copy(candidate_model_file, model_file)
+            _atomic_copy_model(candidate_model_file, best_model_file)
+            _atomic_copy_model(candidate_model_file, model_file)
 
         # Export the current heuristic weight profiles after each iteration so
         # that offline tools can inspect/tune them without changing runtime
@@ -361,7 +408,7 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
 
     print(
         f"Starting optimized training loop for {config_key}: "
-        f"{config.epochs_per_iter} iterations, {config.episodes_per_iter} games/iter"
+        f"{config.iterations} iterations, {config.episodes_per_iter} games/iter"
     )
     print(f"  Pipeline status: {pipeline.get_status().available_features}")
 
@@ -379,7 +426,7 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
 
     # Initialize best model if not exists
     if not os.path.exists(best_model_file) and os.path.exists(model_file):
-        shutil.copy(model_file, best_model_file)
+        _atomic_copy_model(model_file, best_model_file)
 
     num_loops = config.iterations
 
@@ -392,9 +439,17 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
             print(f"Skipping training: {reason}")
             continue
 
-        # Get curriculum weight for adaptive training
-        curriculum_weight = pipeline.get_curriculum_weight(config_key)
-        effective_games = int(config.episodes_per_iter * curriculum_weight)
+        # Get curriculum weight for adaptive training (guard NaN/Inf/non-positive)
+        raw_weight = pipeline.get_curriculum_weight(config_key)
+        curriculum_weight = (
+            float(raw_weight)
+            if isinstance(raw_weight, (int, float))
+            and not isinstance(raw_weight, bool)
+            and math.isfinite(raw_weight)
+            and raw_weight > 0
+            else 1.0
+        )
+        effective_games = max(1, int(config.episodes_per_iter * curriculum_weight))
         print(f"Curriculum weight: {curriculum_weight:.2f} -> {effective_games} games")
 
         # 1. Self-Play Data Generation (same as before)
@@ -408,7 +463,7 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
                 board_type=config.board_type,
                 seed=config.seed + i,
                 max_moves=config.max_moves_per_game,
-                num_players=2,
+                num_players=num_players,
                 history_length=config.history_length,
                 feature_version=config.feature_version,
                 gpu_batch_size=config.gpu_batch_size,
@@ -433,7 +488,7 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
                 ai1=ai1,
                 ai2=ai2,
                 board_type=config.board_type,
-                seed=config.seed,
+                seed=config.seed + i,
                 history_length=config.history_length,
                 feature_version=config.feature_version,
             )
@@ -450,21 +505,34 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
             print(f"Training complete: {result.message}")
             if result.model_path and os.path.exists(result.model_path):
                 # 3. Evaluation Tournament
-                print("Running tournament: Candidate vs Best...")
-                tournament = Tournament(result.model_path, best_model_file, num_games=50)  # Increased from 10 for statistical validity
-                results = tournament.run()
+                if os.path.exists(best_model_file):
+                    print("Running tournament: Candidate vs Best...")
+                    tournament = Tournament(
+                        result.model_path,
+                        best_model_file,
+                        num_games=50,  # Increased from 10 for statistical validity
+                        board_type=config.board_type,
+                        num_players=num_players,
+                    )
+                    results = tournament.run()
 
-                total_decisive = results["A"] + results["B"]
-                if total_decisive > 0:
-                    win_rate = results["A"] / total_decisive
-                    print(f"Candidate win rate: {win_rate:.2f}")
+                    total_decisive = results["A"] + results["B"]
+                    if total_decisive > 0:
+                        win_rate = results["A"] / total_decisive
+                        print(f"Candidate win rate: {win_rate:.2f}")
 
-                    if win_rate > WIN_RATE_BEAT_BEST:
-                        print("Candidate promoted to Best Model!")
-                        shutil.copy(result.model_path, best_model_file)
-                        shutil.copy(result.model_path, model_file)
+                        if win_rate > WIN_RATE_BEAT_BEST:
+                            print("Candidate promoted to Best Model!")
+                            _atomic_copy_model(result.model_path, best_model_file)
+                            _atomic_copy_model(result.model_path, model_file)
+                        else:
+                            print("Candidate failed to beat Best Model.")
                     else:
-                        print("Candidate failed to beat Best Model.")
+                        print("Tournament inconclusive (all draws). Keeping Best Model.")
+                else:
+                    print("First model generated. Promoting to Best Model.")
+                    _atomic_copy_model(result.model_path, best_model_file)
+                    _atomic_copy_model(result.model_path, model_file)
         else:
             print(f"Training failed: {result.message}")
 
