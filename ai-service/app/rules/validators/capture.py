@@ -9,6 +9,14 @@ from app.models import GamePhase, GameState, Move, MoveType
 from app.rules.capture_chain import validate_capture_segment_on_board_py
 from app.rules.interfaces import Validator
 
+_CAPTURE_PHASES = frozenset(
+    {
+        GamePhase.MOVEMENT,
+        GamePhase.CAPTURE,
+        GamePhase.CHAIN_CAPTURE,
+    }
+)
+
 
 class CaptureValidator(Validator):
     """Validator for capture moves during movement and chain capture phases.
@@ -21,12 +29,7 @@ class CaptureValidator(Validator):
         # 1. Phase Check
         # Captures can happen in MOVEMENT (initial), CAPTURE (chain),
         # or CHAIN_CAPTURE (legacy/canonical)
-        allowed_phases = {
-            GamePhase.MOVEMENT,
-            GamePhase.CAPTURE,
-            GamePhase.CHAIN_CAPTURE,
-        }
-        if state.current_phase not in allowed_phases:
+        if state.current_phase not in _CAPTURE_PHASES:
             return False
 
         # 2. Turn Check

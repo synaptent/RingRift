@@ -13,6 +13,23 @@ from app.rules.placement import (
     validate_placement_on_board_py,
 )
 
+_GAME_ENGINE = None
+
+
+def _get_game_engine():
+    global _GAME_ENGINE
+    if _GAME_ENGINE is None:
+        from app.game_engine import GameEngine
+        _GAME_ENGINE = GameEngine
+    return _GAME_ENGINE
+
+
+def _find_player(players, player_number: int):
+    for p in players:
+        if p.player_number == player_number:
+            return p
+    return None
+
 
 class PlacementValidator(Validator):
     """Validator for PLACE_RING and SKIP_PLACEMENT moves during ring placement phase.
@@ -40,10 +57,7 @@ class PlacementValidator(Validator):
             if move.player != state.current_player:
                 return False
 
-            player = next(
-                (p for p in state.players if p.player_number == move.player),
-                None,
-            )
+            player = _find_player(state.players, move.player)
             if not player:
                 return False
 
@@ -65,10 +79,7 @@ class PlacementValidator(Validator):
         if move.player != state.current_player:
             return False
 
-        player = next(
-            (p for p in state.players if p.player_number == move.player),
-            None,
-        )
+        player = _find_player(state.players, move.player)
         if not player:
             return False
 
@@ -83,13 +94,13 @@ class PlacementValidator(Validator):
         board_type = state.board.type
         if (move.to.z is not None) != (board_type in (BoardType.HEX8, BoardType.HEXAGONAL)):
             return False
-        from app.game_engine import GameEngine
+        game_engine = _get_game_engine()
 
         ctx = PlacementContextPy(
             board_type=board_type,
             player=move.player,
             rings_in_hand=player.rings_in_hand,
-            rings_per_player_cap=GameEngine._estimate_rings_per_player(state),
+            rings_per_player_cap=game_engine._estimate_rings_per_player(state),
         )
 
         result = validate_placement_on_board_py(
