@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import type { Position, BoardType } from '../../shared/types/game';
 import { positionToString, positionsEqual } from '../../shared/types/game';
 
@@ -158,8 +158,8 @@ export function useKeyboardNavigation(options: KeyboardNavigationOptions): Keybo
   const [focusedPosition, setFocusedPosition] = useState<Position | null>(null);
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
-  // Get all valid positions for this board
-  const allPositions = getAllPositions(boardType, size);
+  // Memoize valid board positions so moveFocus/handleKeyDown remain referentially stable
+  const allPositions = useMemo(() => getAllPositions(boardType, size), [boardType, size]);
 
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
     if (ref) {
@@ -337,33 +337,46 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
       if (e.defaultPrevented) {
         return;
       }
-      // Don't trigger shortcuts when typing in an input
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      // Don't trigger shortcuts when typing in an input, textarea, select, or editable element
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (typeof e.key !== 'string') {
         return;
       }
 
       const isModifier = e.ctrlKey || e.metaKey;
+      const hasAnyModifier = isModifier || e.altKey;
 
       switch (e.key.toLowerCase()) {
         case '?':
-          e.preventDefault();
-          shortcuts.onShowHelp?.();
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            shortcuts.onShowHelp?.();
+          }
           break;
         case 'r':
-          if (!isModifier) {
+          if (!hasAnyModifier) {
             e.preventDefault();
             shortcuts.onResign?.();
           }
           break;
         case 'm':
-          if (!isModifier) {
+          if (!hasAnyModifier) {
             e.preventDefault();
             shortcuts.onToggleMute?.();
           }
           break;
         case 'f':
-          if (!isModifier) {
+          if (!hasAnyModifier) {
             e.preventDefault();
             shortcuts.onToggleFullscreen?.();
           }
