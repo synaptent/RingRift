@@ -3,6 +3,8 @@ import {
   GameAction,
   GameEvent,
   ValidationResult,
+  BoardType,
+  Position,
   MoveStackAction,
   PlaceRingAction,
   OvertakingCaptureAction,
@@ -29,14 +31,57 @@ import { mutateCapture } from './mutators/CaptureMutator';
 import { mutateProcessLine, mutateChooseLineReward } from './mutators/LineMutator';
 import { mutateProcessTerritory, mutateEliminateStack } from './mutators/TerritoryMutator';
 import { mutateTurnChange, mutatePhaseChange } from './mutators/TurnMutator';
-import { findAllLines } from './lineDetection';
+import { findLinesForPlayer } from './lineDetection';
 import { getProcessableTerritoryRegions } from './territoryProcessing';
 import { enumerateCaptureMoves, CaptureBoardAdapters } from './captureLogic';
 import { isValidPosition } from './validators/utils';
 import { positionToString } from '../types/game';
 
+function normalizePositionForBoard(pos: Position, boardType: BoardType): Position {
+  if ((boardType === 'hexagonal' || boardType === 'hex8') && pos.z === undefined) {
+    return { x: pos.x, y: pos.y, z: -(pos.x + pos.y) };
+  }
+  return pos;
+}
+
+function normalizePositionKey(pos: Position, boardType: BoardType): string {
+  return positionToString(normalizePositionForBoard(pos, boardType));
+}
+
+function normalizeActionForBoard(action: GameAction, boardType: BoardType): GameAction {
+  if (boardType !== 'hexagonal' && boardType !== 'hex8') {
+    return action;
+  }
+  switch (action.type) {
+    case 'PLACE_RING':
+      return { ...action, position: normalizePositionForBoard(action.position, boardType) };
+    case 'MOVE_STACK':
+      return {
+        ...action,
+        from: normalizePositionForBoard(action.from, boardType),
+        to: normalizePositionForBoard(action.to, boardType),
+      };
+    case 'OVERTAKING_CAPTURE':
+    case 'CONTINUE_CHAIN':
+      return {
+        ...action,
+        from: normalizePositionForBoard(action.from, boardType),
+        to: normalizePositionForBoard(action.to, boardType),
+        captureTarget: normalizePositionForBoard(action.captureTarget, boardType),
+      };
+    case 'ELIMINATE_STACK':
+      return {
+        ...action,
+        stackPosition: normalizePositionForBoard(action.stackPosition, boardType),
+      };
+    default:
+      return action;
+  }
+}
+
 export class GameEngine {
   private state: GameState;
+  private chainCapturePositionKey: string | undefined;
 
   constructor(initialState: GameState) {
     this.state = initialState;
@@ -47,8 +92,10 @@ export class GameEngine {
   }
 
   public processAction(action: GameAction): GameEvent {
+    const normalizedAction = normalizeActionForBoard(action, this.state.board.type);
+
     // 1. Validate Action
-    const validation = this.validateAction(action);
+    const validation = this.validateAction(normalizedAction);
     if (!validation.valid) {
       return {
         type: 'ERROR_OCCURRED',
@@ -63,20 +110,20 @@ export class GameEngine {
 
     // 2. Apply Mutation
     try {
-      const newState = this.applyMutation(action);
+      const newState = this.applyMutation(normalizedAction);
       this.state = newState;
 
       // 3. Check for State Transitions (Turn End, Phase Change, Win Condition)
       // This is where the "Orchestrator" logic lives.
       // For now, we'll do simple transitions.
-      this.checkStateTransitions(action);
+      this.checkStateTransitions(normalizedAction);
 
       return {
         type: 'ACTION_PROCESSED',
         gameId: this.state.id,
         timestamp: Date.now(),
         payload: {
-          action,
+          action: normalizedAction,
           newState: this.state,
         },
       };
@@ -101,15 +148,38 @@ export class GameEngine {
 
   private validateAction(action: GameAction): ValidationResult {
     if (
+      this.state.gameStatus === 'completed' ||
+      this.state.gameStatus === 'finished' ||
+      this.state.gameStatus === 'abandoned'
+    ) {
+      return {
+        valid: false,
+        code: 'GAME_NOT_ACTIVE',
+        reason: 'Game is not active',
+      };
+    }
+    if (
       this.state.currentPhase === 'movement' &&
       this.state.mustMoveFromStackKey &&
       (action.type === 'MOVE_STACK' || action.type === 'OVERTAKING_CAPTURE') &&
-      positionToString(action.from) !== this.state.mustMoveFromStackKey
+      normalizePositionKey(action.from, this.state.board.type) !== this.state.mustMoveFromStackKey
     ) {
       return {
         valid: false,
         code: 'MOVEMENT_MUST_MOVE_FROM_STACK',
         reason: 'Move the stack that received the placement',
+      };
+    }
+    if (
+      this.state.currentPhase === 'chain_capture' &&
+      this.chainCapturePositionKey &&
+      (action.type === 'CONTINUE_CHAIN' || action.type === 'OVERTAKING_CAPTURE') &&
+      normalizePositionKey(action.from, this.state.board.type) !== this.chainCapturePositionKey
+    ) {
+      return {
+        valid: false,
+        code: 'CAPTURE_CHAIN_REQUIRED',
+        reason: 'Chain capture must continue from the capturing stack',
       };
     }
     switch (action.type) {
@@ -171,10 +241,13 @@ export class GameEngine {
 
     // Example: After placement, go to movement
     if (action.type === 'PLACE_RING' || action.type === 'SKIP_PLACEMENT') {
+      this.chainCapturePositionKey = undefined;
       this.state = {
         ...mutatePhaseChange(this.state, 'movement'),
         mustMoveFromStackKey:
-          action.type === 'PLACE_RING' ? positionToString(action.position) : undefined,
+          action.type === 'PLACE_RING'
+            ? normalizePositionKey(action.position, this.state.board.type)
+            : undefined,
       };
     } else if (action.type === 'MOVE_STACK' || action.type === 'OVERTAKING_CAPTURE') {
       this.state = { ...this.state, mustMoveFromStackKey: undefined };
@@ -182,8 +255,9 @@ export class GameEngine {
 
     // Example: After movement, end turn (unless lines formed)
     if (action.type === 'MOVE_STACK') {
-      // Check lines
-      const lines = findAllLines(this.state.board);
+      this.chainCapturePositionKey = undefined;
+      // Check lines formed by the acting player (preserves legacy GameEngine default threshold)
+      const lines = findLinesForPlayer(this.state.board, action.playerId);
       if (lines.length > 0) {
         this.state = {
           ...this.state,
@@ -223,12 +297,13 @@ export class GameEngine {
     // Example: After capture, check for chain or end turn
     if (action.type === 'OVERTAKING_CAPTURE' || action.type === 'CONTINUE_CHAIN') {
       // Check if chain continues
+      const boardType = this.state.board.type;
       const adapters: CaptureBoardAdapters = {
-        isValidPosition: (pos) =>
-          isValidPosition(pos, this.state.board.type, this.state.board.size),
-        isCollapsedSpace: (pos) => this.state.board.collapsedSpaces.has(positionToString(pos)),
+        isValidPosition: (pos) => isValidPosition(pos, boardType, this.state.board.size),
+        isCollapsedSpace: (pos) =>
+          this.state.board.collapsedSpaces.has(normalizePositionKey(pos, boardType)),
         getStackAt: (pos) => {
-          const stack = this.state.board.stacks.get(positionToString(pos));
+          const stack = this.state.board.stacks.get(normalizePositionKey(pos, boardType));
           if (!stack) return undefined;
           return {
             controllingPlayer: stack.controllingPlayer,
@@ -237,13 +312,13 @@ export class GameEngine {
           };
         },
         getMarkerOwner: (pos) => {
-          const marker = this.state.board.markers.get(positionToString(pos));
+          const marker = this.state.board.markers.get(normalizePositionKey(pos, boardType));
           return marker?.player;
         },
       };
 
       const nextCaptures = enumerateCaptureMoves(
-        this.state.board.type,
+        boardType,
         action.to,
         action.playerId,
         adapters,
@@ -251,6 +326,7 @@ export class GameEngine {
       );
 
       if (nextCaptures.length > 0) {
+        this.chainCapturePositionKey = normalizePositionKey(action.to, boardType);
         this.state = mutatePhaseChange(this.state, 'chain_capture');
         // Keep current player
         this.state = {
@@ -258,8 +334,9 @@ export class GameEngine {
           currentPlayer: action.playerId,
         };
       } else {
-        // Check lines
-        const lines = findAllLines(this.state.board);
+        this.chainCapturePositionKey = undefined;
+        // Check lines formed by the acting player (preserves legacy GameEngine default threshold)
+        const lines = findLinesForPlayer(this.state.board, action.playerId);
         if (lines.length > 0) {
           this.state = {
             ...this.state,
@@ -300,6 +377,7 @@ export class GameEngine {
 
     // Example: After elimination, end turn
     if (action.type === 'ELIMINATE_STACK') {
+      this.chainCapturePositionKey = undefined;
       this.state = mutateTurnChange(this.state);
     }
   }
