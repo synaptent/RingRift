@@ -47,6 +47,7 @@ Created: January 12, 2026 - Fix Elo harness tracking system (Plan: kind-beaming-
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -165,17 +166,45 @@ class EloMatchSpec:
 
     def __post_init__(self) -> None:
         """Validate and auto-detect model types."""
+        if not isinstance(self.participant_a, str) or not self.participant_a.strip():
+            raise ValueError(f"participant_a must be a non-empty string, got {self.participant_a!r}")
+        if not isinstance(self.participant_b, str) or not self.participant_b.strip():
+            raise ValueError(f"participant_b must be a non-empty string, got {self.participant_b!r}")
+        if self.participant_a == self.participant_b:
+            raise ValueError(
+                f"participant_a and participant_b must be distinct, both were {self.participant_a!r}"
+            )
+        if not isinstance(self.board_type, str) or not self.board_type.strip():
+            raise ValueError(f"board_type must be a non-empty string, got {self.board_type!r}")
+        if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or not (2 <= self.num_players <= 4):
+            raise ValueError(f"num_players must be an integer in [2, 4], got {self.num_players!r}")
+        if self.winner is not None and self.winner not in (self.participant_a, self.participant_b):
+            raise ValueError(
+                f"winner must be None, participant_a ({self.participant_a!r}), "
+                f"or participant_b ({self.participant_b!r}), got {self.winner!r}"
+            )
+        if isinstance(self.game_length, bool) or self.game_length < 0:
+            raise ValueError(f"game_length must be >= 0, got {self.game_length!r}")
+        if isinstance(self.duration_sec, bool) or not math.isfinite(float(self.duration_sec)) or float(self.duration_sec) < 0.0:
+            raise ValueError(f"duration_sec must be finite and >= 0, got {self.duration_sec!r}")
+
         # Convert harness_type string to enum if needed
         if isinstance(self.harness_type, str):
             self.harness_type = HarnessType.from_string(self.harness_type)
 
-        # Auto-detect model types if not provided
-        if self.model_type_a is None:
+        # Convert string model types if passed, or auto-detect
+        if isinstance(self.model_type_a, str):
+            self.model_type_a = ModelType.from_string(self.model_type_a)
+        elif self.model_type_a is None:
             self.model_type_a = detect_model_type(self.participant_a)
-        if self.model_type_b is None:
+
+        if isinstance(self.model_type_b, str):
+            self.model_type_b = ModelType.from_string(self.model_type_b)
+        elif self.model_type_b is None:
             self.model_type_b = detect_model_type(self.participant_b)
 
-        # Store model types in metadata for persistence
+        # Defensive copy so we never mutate the caller's metadata dict
+        self.metadata = dict(self.metadata)
         if "model_type_a" not in self.metadata:
             self.metadata["model_type_a"] = self.model_type_a.value
         if "model_type_b" not in self.metadata:
@@ -225,21 +254,18 @@ def detect_model_type(participant_id: str) -> ModelType:
     if pid_lower.startswith("none:"):
         return ModelType.NONE
 
-    # Check for explicit type markers in ID
-    if "random" in pid_lower or "baseline" in pid_lower:
-        return ModelType.NONE
-    if "heuristic" in pid_lower:
-        return ModelType.NONE
-
-    # Check for NNUE variants
-    if "nnue_mp" in pid_lower or "nnue-mp" in pid_lower:
-        return ModelType.NNUE
-    if "nnue" in pid_lower:
-        return ModelType.NNUE
-
-    # Check if it's a file path
+    # Check if it's a file path BEFORE substring checks so parent directories
+    # like 'runs/baseline_2026/best_model.pth' are not misclassified as NONE.
     if "/" in participant_id or "\\" in participant_id:
         return _detect_from_path(participant_id)
+
+    # Check for NNUE variants before generic 'baseline' token
+    if "nnue_mp" in pid_lower or "nnue-mp" in pid_lower or "nnue" in pid_lower:
+        return ModelType.NNUE
+
+    # Check for explicit baseline markers in ID
+    if "random" in pid_lower or "baseline" in pid_lower or "heuristic" in pid_lower:
+        return ModelType.NONE
 
     # Default to NN for neural network models
     return ModelType.NEURAL_NET
@@ -247,20 +273,18 @@ def detect_model_type(participant_id: str) -> ModelType:
 
 def _detect_from_path(path: str) -> ModelType:
     """Detect model type from file path or checkpoint."""
-    path_lower = path.lower()
+    file_path = Path(path)
+    filename_lower = file_path.name.lower()
 
-    # Check filename patterns
-    if "nnue_mp" in path_lower or "nnue-mp" in path_lower:
-        return ModelType.NNUE
-    if "nnue" in path_lower:
+    # Check filename patterns (avoid matching parent directory names)
+    if "nnue_mp" in filename_lower or "nnue-mp" in filename_lower or "nnue" in filename_lower:
         return ModelType.NNUE
 
     # Try to load checkpoint and inspect (optional, for accuracy)
     try:
-        file_path = Path(path)
         if file_path.exists() and file_path.suffix in (".pth", ".pt"):
             return _detect_from_checkpoint(file_path)
-    except Exception:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
         pass  # Fall through to default
 
     return ModelType.NEURAL_NET
@@ -275,23 +299,24 @@ def _detect_from_checkpoint(checkpoint_path: Path) -> ModelType:
         from app.utils.torch_utils import safe_load_checkpoint
 
         checkpoint = safe_load_checkpoint(str(checkpoint_path))
-        if checkpoint is None:
+        if not isinstance(checkpoint, dict):
             return ModelType.NEURAL_NET
 
         # Check metadata
-        metadata = checkpoint.get("metadata", {})
-        model_type_str = metadata.get("model_type", "").lower()
-        if "nnue_mp" in model_type_str:
-            return ModelType.NNUE
-        if "nnue" in model_type_str:
+        metadata = checkpoint.get("metadata")
+        if not isinstance(metadata, dict):
+            return ModelType.NEURAL_NET
+
+        model_type_str = str(metadata.get("model_type") or "").lower()
+        if "nnue_mp" in model_type_str or "nnue" in model_type_str:
             return ModelType.NNUE
 
         # Check architecture info
-        arch = metadata.get("architecture", "").lower()
+        arch = str(metadata.get("architecture") or "").lower()
         if "nnue" in arch:
             return ModelType.NNUE
 
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         pass
 
     return ModelType.NEURAL_NET
@@ -315,17 +340,22 @@ def validate_harness_compatibility(
     errors: list[str] = []
 
     # NNUE-only harnesses
-    if harness == HarnessType.MINIMAX:
-        if num_players != 2:
-            errors.append(f"minimax requires 2 players, got {num_players}")
-        # Minimax can work with both NN and NNUE
+    if harness == HarnessType.MINIMAX and num_players != 2:
+        errors.append(f"minimax requires 2 players, got {num_players}")
 
-    if harness == HarnessType.BRS:
-        if num_players > 4:
-            errors.append(f"BRS supports max 4 players, got {num_players}")
+    if harness == HarnessType.BRS and (num_players < 2 or num_players > 4):
+        errors.append(f"BRS supports 2-4 players, got {num_players}")
+
+    if harness == HarnessType.MAXN and (num_players < 2 or num_players > 4):
+        errors.append(f"MAXN supports 2-4 players, got {num_players}")
 
     # NN-required harnesses (Jan 2026: replaced MCTS with DESCENT)
-    nn_harnesses = {HarnessType.GUMBEL_MCTS, HarnessType.GPU_GUMBEL, HarnessType.DESCENT}
+    nn_harnesses = {
+        HarnessType.POLICY_ONLY,
+        HarnessType.GUMBEL_MCTS,
+        HarnessType.GPU_GUMBEL,
+        HarnessType.DESCENT,
+    }
     if harness in nn_harnesses and model_type == ModelType.NONE:
         errors.append(f"{harness.value} requires a neural model, got {model_type.value}")
 
@@ -368,7 +398,7 @@ def _emit_elo_event(event_type: str, payload: dict[str, Any]) -> None:
         )
     except ImportError:
         pass  # Event router not available
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[elo_recording] Failed to emit event: {e}")
 
 
@@ -379,7 +409,7 @@ def _queue_to_dlq(spec: EloMatchSpec, error: str) -> bool:
         True if successfully queued, False otherwise
     """
     try:
-        from app.coordination.dead_letter_queue import get_dlq, DLQEntry
+        from app.coordination.dead_letter_queue import DLQEntry, get_dlq
 
         dlq = get_dlq()
         if dlq is None:
@@ -395,6 +425,11 @@ def _queue_to_dlq(spec: EloMatchSpec, error: str) -> bool:
                 "num_players": spec.num_players,
                 "harness_type": spec.harness_type.value,
                 "game_length": spec.game_length,
+                "duration_sec": spec.duration_sec,
+                "tournament_id": spec.tournament_id,
+                "metadata": dict(spec.metadata),
+                "model_type_a": spec.model_type_a.value if spec.model_type_a else None,
+                "model_type_b": spec.model_type_b.value if spec.model_type_b else None,
                 "error": error,
             },
             source="elo_recording",
@@ -403,7 +438,7 @@ def _queue_to_dlq(spec: EloMatchSpec, error: str) -> bool:
         return True
     except ImportError:
         return False  # DLQ not available
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[elo_recording] Failed to queue to DLQ: {e}")
         return False
 
@@ -440,20 +475,19 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
         spec.num_players,
     )
     if spec.model_type_b and spec.model_type_b != ModelType.NONE:
-        validation_errors.extend(
-            validate_harness_compatibility(
-                spec.harness_type,
-                spec.model_type_b,
-                spec.num_players,
-            )
-        )
+        for err in validate_harness_compatibility(
+            spec.harness_type,
+            spec.model_type_b,
+            spec.num_players,
+        ):
+            if err not in validation_errors:
+                validation_errors.append(err)
 
     if validation_errors:
         result.validation_errors = validation_errors
-        result.error = f"Validation failed: {'; '.join(validation_errors)}"
-        result.error_type = "ValidationError"
         logger.warning(
-            f"[elo_recording] Validation failed for {spec.config_key}: {result.error}"
+            f"[elo_recording] Validation warnings for {spec.config_key}: "
+            f"{'; '.join(validation_errors)}"
         )
         _emit_elo_event(
             "elo_validation_failed",
@@ -466,7 +500,6 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
             },
         )
         # Still attempt recording despite warnings - validation is informational
-        # return result  # Uncomment to block on validation errors
 
     try:
         from app.training.elo_service import get_elo_service
@@ -479,7 +512,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
                 spec.participant_a, spec.board_type, spec.num_players
             )
             result.elo_before_a = rating_a_before.rating
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             result.elo_before_a = None
 
         try:
@@ -487,7 +520,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
                 spec.participant_b, spec.board_type, spec.num_players
             )
             result.elo_before_b = rating_b_before.rating
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             result.elo_before_b = None
 
         # Record the match
@@ -505,6 +538,8 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
         )
 
         result.success = True
+        result.error = None
+        result.error_type = None
         result.match_id = match_result.match_id if hasattr(match_result, "match_id") else match_id
 
         # Get ratings after
@@ -513,7 +548,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
                 spec.participant_a, spec.board_type, spec.num_players
             )
             result.elo_after_a = rating_a_after.rating
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             pass
 
         try:
@@ -521,7 +556,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
                 spec.participant_b, spec.board_type, spec.num_players
             )
             result.elo_after_b = rating_b_after.rating
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             pass
 
         # Emit success event
@@ -549,7 +584,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
         result.error_type = "ImportError"
         logger.error(f"[elo_recording] {result.error}")
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - safe_record_elo boundary captures all DB/service errors for DLQ
         result.error = str(e)
         result.error_type = type(e).__name__
         logger.error(
@@ -561,7 +596,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
         if use_dlq:
             result.queued_to_dlq = _queue_to_dlq(spec, result.error)
             if result.queued_to_dlq:
-                logger.info(f"[elo_recording] Queued failed recording to DLQ")
+                logger.info("[elo_recording] Queued failed recording to DLQ")
 
         # Emit failure event
         _emit_elo_event(
@@ -613,6 +648,9 @@ def record_gauntlet_match(
     Returns:
         EloRecordResult
     """
+    if isinstance(harness_type, str):
+        harness_type = HarnessType.from_string(harness_type)
+
     # Build participant IDs
     if composite_ids:
         # Composite format: {model_id}:{harness}:{config_hash}
@@ -718,6 +756,18 @@ def record_selfplay_match(
     Returns:
         EloRecordResult
     """
+    if isinstance(harness_type, str):
+        harness_type = HarnessType.from_string(harness_type)
+
+    if winner_player is not None and (
+        isinstance(winner_player, bool)
+        or not isinstance(winner_player, int)
+        or not (0 <= winner_player < num_players)
+    ):
+        raise ValueError(
+            f"winner_player must be None or an integer in [0, {num_players - 1}], got {winner_player!r}"
+        )
+
     # For selfplay, use player indices in participant IDs
     config_hash = f"d{num_players}"
     participant_a = f"{model_id}:{harness_type.value}:{config_hash}:p0"
@@ -774,11 +824,17 @@ def record_baseline_calibration_match(
     participant_a = f"none:{baseline_a}:{config_hash}"
     participant_b = f"none:{baseline_b}:{config_hash}"
 
-    winner_id = None
-    if winner == baseline_a:
+    if winner is None:
+        winner_id = None
+    elif winner == baseline_a:
         winner_id = participant_a
     elif winner == baseline_b:
         winner_id = participant_b
+    else:
+        raise ValueError(
+            f"winner must be None, baseline_a ({baseline_a!r}), or baseline_b ({baseline_b!r}), "
+            f"got {winner!r}"
+        )
 
     spec = EloMatchSpec(
         participant_a=participant_a,
@@ -821,21 +877,16 @@ def record_batch(specs: list[EloMatchSpec]) -> list[EloRecordResult]:
 
 
 __all__ = [
-    # Enums
-    "HarnessType",
-    "ModelType",
-    # Data classes
     "EloMatchSpec",
     "EloRecordResult",
-    # Main function
-    "safe_record_elo",
-    # Convenience functions
-    "record_gauntlet_match",
-    "record_tournament_match",
-    "record_selfplay_match",
+    "HarnessType",
+    "ModelType",
+    "detect_model_type",
     "record_baseline_calibration_match",
     "record_batch",
-    # Utilities
-    "detect_model_type",
+    "record_gauntlet_match",
+    "record_selfplay_match",
+    "record_tournament_match",
+    "safe_record_elo",
     "validate_harness_compatibility",
 ]
