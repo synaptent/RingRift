@@ -10,7 +10,7 @@
  *   existing files within the repo.
  * - For Prometheus alert `runbook_url` annotations in
  *   `monitoring/prometheus/alerts.yml`, verify that each GitHub URL pointing
- *   at `docs/runbooks/*.md` corresponds to a real runbook file.
+ *   at a document on main corresponds to a real file.
  *
  * This check is intentionally conservative:
  * - It ignores external http/https/mailto links in markdown.
@@ -144,8 +144,7 @@ function collectBrokenMarkdownLinks(projectRoot: string): string[] {
 
 /**
  * Verify that Prometheus alert `runbook_url` values in
- * `monitoring/prometheus/alerts.yml` point at existing runbook files under
- * `docs/runbooks/`.
+ * `monitoring/prometheus/alerts.yml` point at existing local documents.
  */
 function collectMissingRunbookFiles(projectRoot: string): string[] {
   const alertsPath = path.join(projectRoot, 'monitoring/prometheus/alerts.yml');
@@ -158,19 +157,21 @@ function collectMissingRunbookFiles(projectRoot: string): string[] {
   const content = readFileSafe(alertsPath);
   const missing: string[] = [];
 
-  const runbookRegex = /runbook_url:\s*"([^"]+)"/g;
+  // The alert file uses one scalar per line. Match only the active key,
+  // preserving URL fragments but excluding trailing YAML comments.
+  const runbookRegex =
+    /^[ \t]*runbook_url[ \t]*:[ \t]*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|([^'"\s#][^\s]*))/gm;
   let match: RegExpExecArray | null;
 
   while ((match = runbookRegex.exec(content)) !== null) {
-    const url = match[1];
+    const url = match[1] ?? match[2] ?? match[3];
 
-    // We only care about GitHub URLs that point into docs/runbooks via
-    // the standard blob/main pattern.
+    // Some alerts link to operational guides outside docs/runbooks.
     const marker = '/blob/main/';
     const idx = url.indexOf(marker);
     if (idx === -1) continue;
 
-    const relPath = url.slice(idx + marker.length);
+    const [relPath] = url.slice(idx + marker.length).split(/[?#]/, 1);
     const absolute = path.join(projectRoot, relPath);
 
     if (!fileExistsSafe(absolute)) {
