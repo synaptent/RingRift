@@ -1,4 +1,4 @@
-import React from 'react';
+import type { FC } from 'react';
 import type { Position } from '../../../shared/types/game';
 
 export interface BackendTouchControlsPanelProps {
@@ -57,7 +57,7 @@ export interface BackendTouchControlsPanelProps {
  *
  * January 2026: Ported from SandboxTouchControlsPanel with backend-specific adaptations.
  */
-export const BackendTouchControlsPanel: React.FC<BackendTouchControlsPanelProps> = ({
+export const BackendTouchControlsPanel: FC<BackendTouchControlsPanelProps> = ({
   selectedPosition,
   selectedStackDetails,
   validTargets,
@@ -82,8 +82,9 @@ export const BackendTouchControlsPanel: React.FC<BackendTouchControlsPanelProps>
   showTerritoryOverlays,
   onToggleTerritoryOverlays,
 }) => {
+  const safeValidTargets = Array.isArray(validTargets) ? validTargets : [];
   const hasSelection = !!selectedPosition;
-  const hasTargets = validTargets.length > 0;
+  const hasTargets = safeValidTargets.length > 0;
 
   const selectionLabel = selectedPosition
     ? `(${selectedPosition.x}, ${selectedPosition.y}${
@@ -125,7 +126,7 @@ export const BackendTouchControlsPanel: React.FC<BackendTouchControlsPanelProps>
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-semibold text-[11px]">Selection</span>
-          <span className="text-[11px] text-slate-400">Targets: {validTargets.length}</span>
+          <span className="text-[11px] text-slate-400">Targets: {safeValidTargets.length}</span>
         </div>
 
         {hasSelection ? (

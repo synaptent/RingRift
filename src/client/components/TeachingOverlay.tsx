@@ -55,7 +55,15 @@ const TEACHING_BOARD_LABELS: Record<BoardType, string> = {
 };
 
 function knownLineLength(ctx?: TeachingRulesContext | null): number | null {
-  if (!ctx?.boardType || !ctx.numPlayers) return null;
+  if (
+    !ctx?.boardType ||
+    !Object.prototype.hasOwnProperty.call(TEACHING_BOARD_LABELS, ctx.boardType) ||
+    typeof ctx.numPlayers !== 'number' ||
+    !Number.isInteger(ctx.numPlayers) ||
+    ctx.numPlayers < 2
+  ) {
+    return null;
+  }
   return getEffectiveLineLengthThreshold(ctx.boardType, ctx.numPlayers);
 }
 
@@ -489,11 +497,9 @@ export function TeachingOverlay({
 
   // Reset local teaching-flow state whenever the overlay closes or the topic changes.
   useEffect(() => {
-    if (!isOpen) {
-      setCurrentFlowId(null);
-      setCurrentStepIndex(null);
-      setTeachingFlowId(null);
-    }
+    setCurrentFlowId(null);
+    setCurrentStepIndex(null);
+    setTeachingFlowId(null);
   }, [isOpen, topic]);
 
   // Track the last non-null weird-state context so that dismiss events can still

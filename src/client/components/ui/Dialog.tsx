@@ -1,7 +1,7 @@
 import React, { useEffect, useEffectEvent, useRef } from 'react';
 
 const FOCUSABLE_SELECTORS =
-  'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])';
 
 interface DialogLayer {
   container: HTMLElement;
@@ -39,7 +39,11 @@ function releaseDialog(layer: DialogLayer) {
   const current = openDialogs[openDialogs.length - 1];
   if (!current) document.body.style.overflow = originalOverflow;
   const { opener } = layer;
-  if (opener?.isConnected && (!current || current.container.contains(opener))) {
+  if (
+    opener?.isConnected &&
+    typeof opener.focus === 'function' &&
+    (!current || current.container.contains(opener))
+  ) {
     opener.focus();
   }
   if (current && !current.container.contains(document.activeElement)) {
@@ -125,7 +129,7 @@ export function Dialog({
 
     const focusDialog = () => {
       const initial = initialTarget();
-      if (initial) {
+      if (initial && typeof initial.focus === 'function') {
         initial.focus();
         return;
       }
