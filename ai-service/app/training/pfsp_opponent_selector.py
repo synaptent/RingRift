@@ -47,7 +47,8 @@ import math
 import random
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,37 @@ class PFSPConfig:
     # Exploration
     exploration_epsilon: float = 0.1  # Probability of random opponent selection
 
+    def __post_init__(self) -> None:
+        def _chk_float(name: str, val: Any, lo: float | None = None, hi: float | None = None, strictly_pos: bool = False) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"{name} must be a finite number, got {val!r}")
+            f = float(val)
+            if not math.isfinite(f):
+                raise ValueError(f"{name} must be finite, got {val!r}")
+            if strictly_pos and f <= 0.0:
+                raise ValueError(f"{name} must be > 0, got {f}")
+            if lo is not None and f < lo:
+                raise ValueError(f"{name} must be >= {lo}, got {f}")
+            if hi is not None and f > hi:
+                raise ValueError(f"{name} must be <= {hi}, got {f}")
+            return f
+
+        def _chk_int(name: str, val: Any, lo: int) -> int:
+            if isinstance(val, bool) or not isinstance(val, int) or val < lo:
+                raise ValueError(f"{name} must be an int >= {lo}, got {val!r}")
+            return val
+
+        self.target_win_rate = _chk_float("target_win_rate", self.target_win_rate, 0.0, 1.0)
+        self.zpd_elo_offset = _chk_float("zpd_elo_offset", self.zpd_elo_offset)
+        self.priority_sharpness = _chk_float("priority_sharpness", self.priority_sharpness, strictly_pos=True)
+        self.min_priority = _chk_float("min_priority", self.min_priority, 0.0)
+        self.min_games_for_estimate = _chk_int("min_games_for_estimate", self.min_games_for_estimate, 1)
+        self.default_win_rate = _chk_float("default_win_rate", self.default_win_rate, 0.0, 1.0)
+        self.decay_factor = _chk_float("decay_factor", self.decay_factor, hi=1.0, strictly_pos=True)
+        self.max_opponents_tracked = _chk_int("max_opponents_tracked", self.max_opponents_tracked, 1)
+        self.max_games_per_matchup = _chk_int("max_games_per_matchup", self.max_games_per_matchup, 1)
+        self.exploration_epsilon = _chk_float("exploration_epsilon", self.exploration_epsilon, 0.0, 1.0)
+
 
 @dataclass
 class MatchupRecord:
@@ -111,17 +143,17 @@ class MatchupRecord:
 
     @property
     def win_rate(self) -> float:
-        """Win rate (0-1)."""
+        """Win rate (0-1), crediting draws as 0.5 consistent with weighted_win_rate."""
         if self.total_games == 0:
             return 0.5
-        return self.wins / self.total_games
+        return (self.wins + 0.5 * self.draws) / self.total_games
 
     @property
     def weighted_win_rate(self) -> float:
         """Decay-weighted win rate."""
-        if self.weighted_games < 1.0:
+        if self.weighted_games <= 1e-12:
             return 0.5
-        return self.weighted_wins / self.weighted_games
+        return max(0.0, min(1.0, self.weighted_wins / self.weighted_games))
 
 
 # =============================================================================
@@ -187,9 +219,9 @@ class PFSPOpponentSelector:
             priority = self._compute_priority(current_model, opponent)
             priorities.append(priority)
 
-        # Normalize to probabilities
+        # Normalize to probabilities (guard against NaN/Inf/non-positive totals)
         total_priority = sum(priorities)
-        if total_priority <= 0:
+        if not math.isfinite(total_priority) or total_priority <= 0.0:
             # Fallback to uniform
             selected = random.choice(available_opponents)
             self._record_selection(current_model, selected, "fallback_uniform")
@@ -197,10 +229,11 @@ class PFSPOpponentSelector:
 
         probs = [p / total_priority for p in priorities]
 
-        # Sample based on priorities
-        selected = random.choices(available_opponents, weights=probs, k=1)[0]
+        # Sample index directly so duplicates and priority lookup stay exact in O(1)
+        selected_idx = random.choices(range(len(available_opponents)), weights=probs, k=1)[0]
+        selected = available_opponents[selected_idx]
         self._record_selection(
-            current_model, selected, "pfsp", priority=priorities[available_opponents.index(selected)]
+            current_model, selected, "pfsp", priority=priorities[selected_idx]
         )
 
         return selected
@@ -286,9 +319,10 @@ class PFSPOpponentSelector:
         current_elo = self._model_elos.get(current_model, 1500.0)
         opponent_elo = self._model_elos.get(opponent, 1500.0)
 
-        # Expected score formula (ELO)
+        # Expected score formula (ELO) with exponent clamping to prevent OverflowError
         elo_diff = current_elo - opponent_elo
-        expected = 1.0 / (1.0 + 10.0 ** (-elo_diff / 400.0))
+        exponent = max(-60.0, min(60.0, -elo_diff / 400.0))
+        expected = 1.0 / (1.0 + 10.0 ** exponent)
 
         return expected
 
@@ -372,16 +406,24 @@ class PFSPOpponentSelector:
             config_key: Configuration key (e.g., "hex8_2p")
             elo: ELO rating of the model
         """
+        if isinstance(elo, bool) or not isinstance(elo, (int, float)) or not math.isfinite(float(elo)):
+            raise ValueError(f"elo must be a finite number, got {elo!r}")
+        elo_val = float(elo)
+
         if model_id not in self._model_versions[config_key]:
             self._model_versions[config_key].append(model_id)
 
             # Prune if too many versions
             if len(self._model_versions[config_key]) > self.config.max_opponents_tracked:
                 oldest = self._model_versions[config_key].pop(0)
-                # Also clean up matchups involving this model
-                self._cleanup_model(oldest)
+                # Clean up Elo/matchups only if oldest is not tracked under another config
+                still_tracked = any(
+                    oldest in versions for versions in self._model_versions.values()
+                )
+                if not still_tracked:
+                    self._cleanup_model(oldest)
 
-        self._model_elos[model_id] = elo
+        self._model_elos[model_id] = elo_val
 
     def _cleanup_model(self, model_id: str) -> None:
         """Clean up matchup records involving a retired model.
@@ -390,7 +432,7 @@ class PFSPOpponentSelector:
             model_id: Model ID to clean up
         """
         keys_to_remove = [
-            key for key in self._matchups.keys()
+            key for key in self._matchups
             if model_id in key
         ]
         for key in keys_to_remove:
@@ -478,6 +520,7 @@ class PFSPOpponentSelector:
 # =============================================================================
 
 _selector_instance: PFSPOpponentSelector | None = None
+_events_wired: bool = False
 
 
 def get_pfsp_selector(config: PFSPConfig | None = None) -> PFSPOpponentSelector:
@@ -498,13 +541,22 @@ def get_pfsp_selector(config: PFSPConfig | None = None) -> PFSPOpponentSelector:
 
 def reset_pfsp_selector() -> None:
     """Reset the singleton PFSP selector (for testing)."""
-    global _selector_instance
+    global _selector_instance, _events_wired
     _selector_instance = None
+    _events_wired = False
 
 
 # =============================================================================
 # Event Integration
 # =============================================================================
+
+
+def _extract_event_payload(event: Any) -> dict[str, Any]:
+    if hasattr(event, "payload") and isinstance(event.payload, dict):
+        return event.payload
+    if isinstance(event, dict):
+        return event
+    return {}
 
 
 def wire_pfsp_events() -> bool:
@@ -517,6 +569,11 @@ def wire_pfsp_events() -> bool:
     Returns:
         True if successfully subscribed
     """
+    global _events_wired
+
+    if _events_wired:
+        return True
+
     try:
         from app.coordination.event_router import (
             DataEventType,
@@ -528,84 +585,119 @@ def wire_pfsp_events() -> bool:
             logger.warning("[PFSP] Event bus not available")
             return False
 
-        selector = get_pfsp_selector()
-
-        def on_model_promoted(event):
+        def on_model_promoted(event: Any) -> None:
             """Handle MODEL_PROMOTED event."""
-            payload = event.payload if hasattr(event, "payload") else {}
+            payload = _extract_event_payload(event)
             model_id = payload.get("model_id", "")
-            config_key = payload.get("config", "")
-            elo = payload.get("elo", 1500.0)
+            config_key = payload.get("config") or payload.get("config_key") or ""
+            if not config_key:
+                board_type = payload.get("board_type")
+                num_players = payload.get("num_players")
+                if board_type and num_players:
+                    board_str = board_type.value if hasattr(board_type, "value") else str(board_type)
+                    config_key = f"{board_str}_{num_players}p"
+
+            raw_elo = payload.get("elo")
+            if (
+                isinstance(raw_elo, (int, float))
+                and not isinstance(raw_elo, bool)
+                and math.isfinite(float(raw_elo))
+            ):
+                elo = float(raw_elo)
+            else:
+                elo = 1500.0
 
             if model_id and config_key:
+                selector = get_pfsp_selector()
                 selector.register_model(model_id, config_key, elo)
                 logger.debug(f"[PFSP] Registered promoted model {model_id} (ELO: {elo:.0f})")
 
-        def on_evaluation_completed(event):
+        def on_evaluation_completed(event: Any) -> None:
             """Handle EVALUATION_COMPLETED event to update ELO."""
-            payload = event.payload if hasattr(event, "payload") else {}
+            payload = _extract_event_payload(event)
             model_id = payload.get("model_id", "")
-            elo = payload.get("elo", 0)
+            raw_elo = payload.get("elo")
 
-            if model_id and elo > 0:
+            if (
+                model_id
+                and isinstance(raw_elo, (int, float))
+                and not isinstance(raw_elo, bool)
+                and math.isfinite(float(raw_elo))
+                and float(raw_elo) > 0.0
+            ):
+                selector = get_pfsp_selector()
+                elo = float(raw_elo)
                 selector._model_elos[model_id] = elo
                 logger.debug(f"[PFSP] Updated ELO for {model_id}: {elo:.0f}")
 
         bus.subscribe(DataEventType.MODEL_PROMOTED, on_model_promoted)
         bus.subscribe(DataEventType.EVALUATION_COMPLETED, on_evaluation_completed)
+        _events_wired = True
 
         logger.info("[PFSP] Subscribed to MODEL_PROMOTED and EVALUATION_COMPLETED events")
         return True
 
-    except Exception as e:
+    except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, ConnectionError) as e:
         logger.warning(f"[PFSP] Failed to wire events: {e}")
         return False
 
 
-def bootstrap_pfsp_opponents() -> int:
+def bootstrap_pfsp_opponents(models_dir: Path | str | None = None) -> int:
     """Bootstrap PFSP with existing canonical models.
 
     This solves the cold-start problem where no opponents are registered
     until MODEL_PROMOTED events occur. By discovering existing canonical
     models, selfplay can immediately use PFSP opponent selection.
 
+    Args:
+        models_dir: Optional models directory (defaults to local models/ or ai-service/models)
+
     Returns:
         Number of models registered
     """
     try:
-        from pathlib import Path
-
         selector = get_pfsp_selector()
-        models_dir = Path("models")
+        if models_dir is not None:
+            resolved_dir = Path(models_dir)
+        else:
+            cwd_models = Path("models")
+            resolved_dir = (
+                cwd_models
+                if cwd_models.exists()
+                else Path(__file__).resolve().parents[2] / "models"
+            )
         count = 0
 
-        if not models_dir.exists():
+        if not resolved_dir.exists():
             logger.debug("[PFSP] No models directory found")
             return 0
 
         # Discover canonical models by naming convention
-        for model_path in models_dir.glob("canonical_*.pth"):
-            # Parse: canonical_{board}_{n}p.pth
+        for model_path in resolved_dir.glob("canonical_*.pth"):
+            if not model_path.is_file():
+                continue
+            # Parse: canonical_{board}_{n}p[...].pth
             name = model_path.stem  # e.g., "canonical_hex8_2p"
             parts = name.split("_")
             if len(parts) >= 3:
                 board_type = parts[1]  # hex8, square8, etc.
                 players_str = parts[2]  # 2p, 3p, 4p
                 if players_str.endswith("p"):
-                    num_players = players_str[:-1]
-                    config_key = f"{board_type}_{num_players}p"
-                    model_id = name
+                    num_players_str = players_str[:-1]
+                    if num_players_str.isdigit() and int(num_players_str) in {2, 3, 4}:
+                        config_key = f"{board_type}_{num_players_str}p"
+                        model_id = name
 
-                    # Register with default ELO
-                    selector.register_model(model_id, config_key, elo=1500.0)
-                    count += 1
-                    logger.debug(f"[PFSP] Bootstrapped {model_id} for {config_key}")
+                        # Register with default ELO
+                        selector.register_model(model_id, config_key, elo=1500.0)
+                        count += 1
+                        logger.debug(f"[PFSP] Bootstrapped {model_id} for {config_key}")
 
         if count > 0:
             logger.info(f"[PFSP] Bootstrapped {count} canonical models as opponents")
 
         return count
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError) as e:
         logger.warning(f"[PFSP] Bootstrap failed: {e}")
         return 0

@@ -35,10 +35,12 @@ Integration with selfplay:
 from __future__ import annotations
 
 import logging
-import os
+import math
+import re
+import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +81,21 @@ class SelfplayModelSelector:
             cache_ttl: Time to live for cached model path (seconds)
             search_cluster: If True, search cluster for models when not found locally
         """
-        self.board_type = board_type.lower()
+        if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players not in {2, 3, 4}:
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+        if (
+            isinstance(cache_ttl, bool)
+            or not isinstance(cache_ttl, (int, float))
+            or not math.isfinite(float(cache_ttl))
+            or float(cache_ttl) < 0.0
+        ):
+            raise ValueError(f"cache_ttl must be finite and >= 0, got {cache_ttl!r}")
+
+        board_str = board_type.value if hasattr(board_type, "value") else str(board_type)
+        self.board_type = board_str.strip().lower()
         self.num_players = num_players
         self.prefer_nnue = prefer_nnue
-        self.cache_ttl = cache_ttl
+        self.cache_ttl = float(cache_ttl)
         self.search_cluster = search_cluster
 
         self._config_key = f"{self.board_type}_{self.num_players}p"
@@ -107,12 +120,14 @@ class SelfplayModelSelector:
         Returns:
             Path to model file, or None if no model found.
         """
-        import time
-
-        # Check cache
-        if not force_refresh and self._cached_path is not None:
-            if time.time() - self._cache_time < self.cache_ttl:
-                return self._cached_path
+        # Check cache (also verify cached path still exists on disk)
+        if (
+            not force_refresh
+            and self._cached_path is not None
+            and time.time() - self._cache_time < self.cache_ttl
+            and self._cached_path.exists()
+        ):
+            return self._cached_path
 
         # Search for model in order of preference
         model_path = None
@@ -201,7 +216,7 @@ class SelfplayModelSelector:
 
         except ImportError:
             logger.debug("ClusterModelDiscovery not available")
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, ConnectionError) as e:
             logger.warning(f"Cluster model search failed: {e}")
 
         return None
@@ -219,7 +234,7 @@ class SelfplayModelSelector:
 
         except ImportError:
             logger.debug("UnifiedModelStore not available")
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
             logger.debug(f"Error getting production model: {e}")
 
         return None
@@ -288,12 +303,10 @@ class SelfplayModelSelector:
 
     def _get_nnue_model(self) -> Path | None:
         """Get NNUE model for this config."""
-        # Standard NNUE naming
-        nnue_names = [
-            f"nnue_{self._config_key}.pt",
-            f"nnue_{self.board_type}_{self.num_players}p.pt",
-            f"nnue_{self.board_type}.pt",  # Legacy 2p naming
-        ]
+        # Standard NNUE naming (legacy board-only name is 2p-only)
+        nnue_names = [f"nnue_{self._config_key}.pt"]
+        if self.num_players == 2:
+            nnue_names.append(f"nnue_{self.board_type}.pt")
 
         search_dirs = [_NNUE_MODELS_DIR, _MODELS_DIR, _NFS_MODELS_DIR / "nnue", _NFS_MODELS_DIR]
 
@@ -309,8 +322,6 @@ class SelfplayModelSelector:
 
     def _update_cache(self, path: Path | None) -> None:
         """Update the cached model path."""
-        import time
-
         self._cached_path = path
         self._cache_time = time.time()
 
@@ -322,7 +333,8 @@ class SelfplayModelSelector:
         Args:
             callback: Function to call with new model path.
         """
-        self._subscribers.append(callback)
+        if callback not in self._subscribers:
+            self._subscribers.append(callback)
 
     def notify_update(self, new_path: Path | None) -> None:
         """Notify subscribers of a model update.
@@ -334,10 +346,10 @@ class SelfplayModelSelector:
         """
         self._update_cache(new_path)
 
-        for callback in self._subscribers:
+        for callback in list(self._subscribers):
             try:
                 callback(new_path)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, OSError, AttributeError, KeyError) as e:
                 logger.warning(f"Error in model update callback: {e}")
 
     def get_model_info(self) -> dict:
@@ -406,16 +418,25 @@ class SelfplayModelSelector:
                 model_path = self.get_current_model()
                 return model_path, self._extract_architecture(model_path) if model_path else None
 
-            # Weighted random selection of architecture
+            # Sanitize weights: keep finite positive weights, fall back to uniform
             architectures = list(weights.keys())
-            probs = list(weights.values())
+            sanitized_weights: dict[str, float] = {}
+            for arch, raw_w in weights.items():
+                if (
+                    isinstance(raw_w, (int, float))
+                    and not isinstance(raw_w, bool)
+                    and math.isfinite(float(raw_w))
+                    and float(raw_w) > 0.0
+                ):
+                    sanitized_weights[arch] = float(raw_w)
 
-            # Normalize probabilities (should already sum to 1.0, but be safe)
-            total = sum(probs)
-            if total > 0:
-                probs = [p / total for p in probs]
-
-            selected_arch = random.choices(architectures, weights=probs, k=1)[0]
+            if sanitized_weights:
+                weighted_archs = list(sanitized_weights.keys())
+                total = sum(sanitized_weights.values())
+                probs = [sanitized_weights[a] / total for a in weighted_archs]
+                selected_arch = random.choices(weighted_archs, weights=probs, k=1)[0]
+            else:
+                selected_arch = random.choice(architectures)
 
             # Find model for selected architecture
             model_path = self._find_model_for_architecture(selected_arch)
@@ -423,12 +444,16 @@ class SelfplayModelSelector:
             if model_path:
                 logger.info(
                     f"[SelfplayModelSelector] Selected {selected_arch} architecture "
-                    f"(weight={weights.get(selected_arch, 0):.2f}): {model_path.name}"
+                    f"(weight={sanitized_weights.get(selected_arch, 0.0):.2f}): {model_path.name}"
                 )
                 return model_path, selected_arch
 
-            # Fallback: try other architectures in order of weight
-            for arch in sorted(architectures, key=lambda a: weights.get(a, 0), reverse=True):
+            # Fallback: try other architectures in order of sanitized weight
+            for arch in sorted(
+                architectures,
+                key=lambda a: sanitized_weights.get(a, 0.0),
+                reverse=True,
+            ):
                 if arch != selected_arch:
                     model_path = self._find_model_for_architecture(arch)
                     if model_path:
@@ -445,7 +470,7 @@ class SelfplayModelSelector:
             logger.debug("[SelfplayModelSelector] architecture_tracker not available")
             model_path = self.get_current_model()
             return model_path, self._extract_architecture(model_path) if model_path else None
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, OSError, AttributeError, KeyError) as e:
             logger.warning(f"[SelfplayModelSelector] Error in architecture selection: {e}")
             model_path = self.get_current_model()
             return model_path, self._extract_architecture(model_path) if model_path else None
@@ -461,7 +486,7 @@ class SelfplayModelSelector:
         Returns:
             Path to model or None if not found
         """
-        # Normalize architecture name for pattern matching
+        target_arch = architecture.strip().lower().replace("_", "-")
         arch_patterns = self._get_architecture_patterns(architecture)
 
         # Search in models directory
@@ -472,13 +497,23 @@ class SelfplayModelSelector:
                 continue
 
             for path in search_dir.glob("*.pt*"):
+                if not path.is_file():
+                    continue
                 name = path.name.lower()
 
-                # Must match config key
-                if self._config_key not in name and not self._matches_config(name):
+                # Must match config key (token-boundary aware)
+                if not self._matches_config(name):
                     continue
 
-                # Check if matches architecture pattern
+                # Prefer exact extracted architecture comparison to avoid substring
+                # collisions (e.g. v5_heavy matching v5_heavy_large, or v2 canonical_ matching v4).
+                extracted = self._extract_architecture(path)
+                if extracted is not None:
+                    if extracted == target_arch:
+                        return path
+                    continue
+
+                # Unknown architecture naming: fall back to pattern check
                 for pattern in arch_patterns:
                     if pattern in name:
                         return path
@@ -512,11 +547,14 @@ class SelfplayModelSelector:
             return [arch_lower]
 
     def _matches_config(self, name: str) -> bool:
-        """Check if filename matches this config (board + players)."""
-        return (
-            self.board_type in name
-            and f"{self.num_players}p" in name
+        """Check if filename matches this config (token-boundary board + players)."""
+        board_ok = bool(
+            re.search(rf"(?:^|[^a-z0-9]){re.escape(self.board_type)}(?:$|[^a-z0-9])", name)
         )
+        players_ok = bool(
+            re.search(rf"(?:^|[^0-9]){self.num_players}p(?:$|[^a-z0-9])", name)
+        )
+        return board_ok and players_ok
 
     def _extract_architecture(self, path: Path | None) -> str | None:
         """Extract architecture version from model path.
@@ -580,17 +618,18 @@ def _on_model_promoted(event) -> None:
             logger.warning("[SelfplayModelSelector] MODEL_PROMOTED event missing board_type or num_players")
             return
 
-        config_key = f"{board_type.lower()}_{num_players}p"
+        board_str = board_type.value if hasattr(board_type, "value") else str(board_type)
+        config_key = f"{board_str.strip().lower()}_{num_players}p"
         logger.info(f"[SelfplayModelSelector] MODEL_PROMOTED for {config_key}, invalidating cache")
 
-        # Notify all selectors matching this config
-        for key, selector in _selectors.items():
-            if config_key in key:
+        # Notify all selectors matching this exact config (snapshot dict to avoid mutation errors)
+        for key, selector in list(_selectors.items()):
+            if key == config_key or key.startswith(f"{config_key}_"):
                 new_path = Path(model_path) if model_path else None
                 selector.notify_update(new_path)
                 logger.debug(f"[SelfplayModelSelector] Notified selector {key}")
 
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, OSError, AttributeError, KeyError) as e:
         logger.warning(f"[SelfplayModelSelector] Error handling MODEL_PROMOTED: {e}")
 
 
@@ -606,7 +645,6 @@ def _init_event_subscription() -> None:
 
     try:
         from app.coordination.event_router import get_router
-        # Dec 29, 2025: Fixed import path (was app.coordination.data_events)
         from app.distributed.data_events import DataEventType
 
         router = get_router()
@@ -616,7 +654,7 @@ def _init_event_subscription() -> None:
 
     except ImportError as e:
         logger.debug(f"[SelfplayModelSelector] Event router not available: {e}")
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, AttributeError, ConnectionError) as e:
         logger.warning(f"[SelfplayModelSelector] Could not subscribe to MODEL_PROMOTED: {e}")
 
 
@@ -738,6 +776,12 @@ def list_available_models(board_type: str | None = None) -> list[dict]:
         List of model info dictionaries.
     """
     models = []
+    seen_paths: set[Path] = set()
+    target_board = (
+        (board_type.value if hasattr(board_type, "value") else str(board_type)).strip().lower()
+        if board_type
+        else None
+    )
 
     search_dirs = [_MODELS_DIR, _NNUE_MODELS_DIR, _NFS_MODELS_DIR]
 
@@ -746,30 +790,41 @@ def list_available_models(board_type: str | None = None) -> list[dict]:
             continue
 
         for path in search_dir.glob("**/*.pt*"):
+            if not path.is_file():
+                continue
+            try:
+                resolved = path.resolve()
+                stat = path.stat()
+            except OSError:
+                continue
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+
             name = path.stem.lower()
 
-            # Extract config info from name
+            # Extract config info from name using token boundaries
             config_key = None
-            for pattern in ["square8", "square19", "hex8", "hexagonal", "hex"]:
-                if pattern in name:
-                    for players in ["2p", "3p", "4p"]:
-                        if players in name:
+            matched_board = None
+            for pattern in ("square19", "square8", "hexagonal", "hex8", "hex"):
+                if re.search(rf"(?:^|[^a-z0-9]){pattern}(?:$|[^a-z0-9])", name):
+                    matched_board = pattern
+                    for players in ("2p", "3p", "4p"):
+                        if re.search(rf"(?:^|[^0-9]){players}(?:$|[^a-z0-9])", name):
                             config_key = f"{pattern}_{players}"
                             break
-                    if config_key:
-                        break
+                    break
 
-            # Filter by board type if specified
-            if board_type and config_key:
-                if board_type.lower() not in config_key:
-                    continue
+            # Filter by exact board type if specified (exclude unmatched files too)
+            if target_board and matched_board != target_board:
+                continue
 
             models.append({
                 "path": str(path),
                 "name": path.name,
                 "config_key": config_key,
-                "size_mb": path.stat().st_size / (1024 * 1024),
-                "modified": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
+                "size_mb": stat.st_size / (1024 * 1024),
+                "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
             })
 
     # Sort by modification time (newest first)
