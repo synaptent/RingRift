@@ -281,6 +281,16 @@ class TestDistanceCalculation:
         # (|1| + |-1| + |0|) / 2 = 1
         assert calculate_distance(BoardType.HEX8, from_pos, to_pos) == 1
 
+    @pytest.mark.parametrize("board_type", [BoardType.HEX8, BoardType.HEXAGONAL])
+    def test_hex_distance_infers_missing_z_for_2d_positions(self, board_type):
+        """2D hex positions (z=None) must infer z = -x - y instead of z = 0."""
+        assert calculate_distance(board_type, Position(x=0, y=0), Position(x=2, y=0)) == 2
+        assert calculate_distance(board_type, Position(x=0, y=0), Position(x=1, y=1)) == 2
+        assert calculate_distance(board_type, Position(x=-2, y=0), Position(x=2, y=0)) == 4
+        # Mixed 2D/3D endpoints must agree with full 3D cube distance
+        assert calculate_distance(board_type, Position(x=2, y=0), Position(x=0, y=0, z=0)) == 2
+        assert calculate_distance(board_type, Position(x=0, y=0, z=0), Position(x=2, y=0)) == 2
+
 
 class TestPathPositions:
     """Tests for path position generation."""
@@ -331,6 +341,23 @@ class TestPathPositions:
 
         assert from_pos in path
         assert to_pos in path
+
+    def test_hex_path_mixed_2d_and_3d_endpoints_stays_on_cube_plane(self):
+        """Mixed 2D/3D hex endpoints must infer z=-x-y and preserve z on steps."""
+        path_2d_to_3d = get_path_positions(Position(x=2, y=0), Position(x=0, y=0, z=0))
+        assert path_2d_to_3d[1] == Position(x=1, y=0, z=-1)
+        assert path_2d_to_3d[2] == Position(x=0, y=0, z=0)
+
+        path_3d_to_2d = get_path_positions(Position(x=0, y=0, z=0), Position(x=2, y=0))
+        assert path_3d_to_2d == [
+            Position(x=0, y=0, z=0),
+            Position(x=1, y=0, z=-1),
+            Position(x=2, y=0, z=-2),
+        ]
+
+        # Pure 2D square paths must remain 2D (z=None)
+        sq_path = get_path_positions(Position(x=0, y=0), Position(x=2, y=0))
+        assert all(p.z is None for p in sq_path)
 
 
 class TestBoardConfigNamedTuple:
