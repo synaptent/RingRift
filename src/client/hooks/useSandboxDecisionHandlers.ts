@@ -20,7 +20,7 @@
  */
 
 import { useRecoveryChoice } from './useRecoveryChoice';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
@@ -83,6 +83,42 @@ export function useSandboxDecisionHandlers({
   const [territoryRegionPrompt, setTerritoryRegionPrompt] =
     useState<TerritoryRegionPromptState | null>(null);
 
+  const followUp = useRef<number | null>(null);
+  const cancelFollowUp = useCallback(() => {
+    if (followUp.current !== null) {
+      window.clearTimeout(followUp.current);
+      followUp.current = null;
+    }
+  }, []);
+  useLayoutEffect(() => cancelFollowUp, [sandboxEngine, cancelFollowUp]);
+
+  const scheduleFollowUp = useCallback(
+    (answered: PlayerChoice) => {
+      // Clear this choice now. The engine can ask again before the next
+      // tick, even with the same timestamp-based ID.
+      const capture = answered.type === 'capture_direction';
+      if (!capture) setSandboxPendingChoice((pending) => (pending === answered ? null : pending));
+
+      cancelFollowUp();
+      followUp.current = window.setTimeout(() => {
+        followUp.current = null;
+        if (choiceResolverRef.current) return;
+
+        if (capture) bumpSandboxTurn();
+        else setSandboxStateVersion((v) => v + 1);
+        maybeRunSandboxAiIfNeeded();
+      }, 0);
+    },
+    [
+      cancelFollowUp,
+      choiceResolverRef,
+      setSandboxPendingChoice,
+      bumpSandboxTurn,
+      setSandboxStateVersion,
+      maybeRunSandboxAiIfNeeded,
+    ]
+  );
+
   const closeTerritoryRegionPrompt = useCallback(() => {
     setTerritoryRegionPrompt(null);
   }, []);
@@ -111,19 +147,9 @@ export function useSandboxDecisionHandlers({
       }
       choiceResolverRef.current = null;
       setTerritoryRegionPrompt(null);
-      window.setTimeout(() => {
-        setSandboxPendingChoice(null);
-        setSandboxStateVersion((v) => v + 1);
-        maybeRunSandboxAiIfNeeded();
-      }, 0);
+      scheduleFollowUp(currentChoice);
     },
-    [
-      sandboxPendingChoice,
-      choiceResolverRef,
-      setSandboxPendingChoice,
-      setSandboxStateVersion,
-      maybeRunSandboxAiIfNeeded,
-    ]
+    [sandboxPendingChoice, choiceResolverRef, scheduleFollowUp]
   );
 
   /**
@@ -241,11 +267,7 @@ export function useSandboxDecisionHandlers({
             } as PlayerChoiceResponseFor<PlayerChoice>);
           }
           choiceResolverRef.current = null;
-          window.setTimeout(() => {
-            setSandboxPendingChoice(null);
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
         }
         return true;
       }
@@ -267,11 +289,7 @@ export function useSandboxDecisionHandlers({
             } as PlayerChoiceResponseFor<PlayerChoice>);
           }
           choiceResolverRef.current = null;
-          window.setTimeout(() => {
-            setSandboxPendingChoice(null);
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
           return true;
         }
 
@@ -309,10 +327,7 @@ export function useSandboxDecisionHandlers({
           setSandboxCaptureChoice(null);
           setSandboxCaptureTargets([]);
 
-          window.setTimeout(() => {
-            bumpSandboxTurn();
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
         }
         return true;
       }
@@ -346,11 +361,7 @@ export function useSandboxDecisionHandlers({
             } as PlayerChoiceResponseFor<PlayerChoice>);
           }
           choiceResolverRef.current = null;
-          window.setTimeout(() => {
-            setSandboxPendingChoice(null);
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
           return true;
         }
         // Click was not on a highlighted segment, let other handlers try
@@ -364,12 +375,9 @@ export function useSandboxDecisionHandlers({
       sandboxPendingChoice,
       sandboxCaptureChoice,
       choiceResolverRef,
-      setSandboxPendingChoice,
       setSandboxCaptureChoice,
       setSandboxCaptureTargets,
-      setSandboxStateVersion,
-      maybeRunSandboxAiIfNeeded,
-      bumpSandboxTurn,
+      scheduleFollowUp,
     ]
   );
 
