@@ -153,8 +153,8 @@ class TestBoardDetection(unittest.TestCase):
         self.assertEqual(ai._board_size, 25)  # Hex uses 25x25 embedding
         self.assertEqual(ai._num_players, 3)
 
-    def test_detect_hex8_defaults_to_8(self):
-        """Test detection of HEX8 board defaults to size 8."""
+    def test_detect_hex8_uses_canonical_size_9(self):
+        """Test detection of HEX8 board maps to canonical 9x9 bounding box (radius 4)."""
         config = AIConfig(difficulty=5)
         ai = GPUMinimaxAI(player_number=1, config=config)
 
@@ -162,8 +162,7 @@ class TestBoardDetection(unittest.TestCase):
         ai._detect_board_info(state)
 
         self.assertEqual(ai._board_type, BoardType.HEX8)
-        # HEX8 not in map, defaults to 8
-        self.assertEqual(ai._board_size, 8)
+        self.assertEqual(ai._board_size, 9)
         self.assertEqual(ai._num_players, 2)
 
     def test_detection_is_cached(self):
@@ -613,6 +612,110 @@ class TestPlayerNumberConsistency(unittest.TestCase):
         ai.reset_for_new_game()
 
         self.assertEqual(ai.player_number, 2)
+
+
+class TestGPUMinimaxLiveBugFixes(unittest.TestCase):
+    """Regression tests for live bugs in GPUMinimaxAI."""
+
+    def test_detect_board_info_recognizes_hex8_size_9(self):
+        """_detect_board_info must map BoardType.HEX8 to board_size=9 (not default 8)."""
+        from app.training.initial_state import create_initial_state
+
+        ai = GPUMinimaxAI(player_number=1, config=AIConfig(difficulty=5))
+        state = create_initial_state(BoardType.HEX8, num_players=2)
+        ai._detect_board_info(state)
+
+        self.assertEqual(ai._board_type, BoardType.HEX8)
+        self.assertEqual(ai._board_size, 9)
+
+    def test_continue_capture_segment_gets_capture_priority_bonus(self):
+        """Canonical CONTINUE_CAPTURE_SEGMENT must receive the 1000.0 capture priority bonus."""
+        ai = GPUMinimaxAI(player_number=1, config=AIConfig(difficulty=5))
+        move = MagicMock()
+        move.type = MoveType.CONTINUE_CAPTURE_SEGMENT
+        self.assertEqual(ai._get_move_priority_bonus(move), 1000.0)
+
+    def test_alpha_beta_gpu_stores_exact_tt_flag_using_orig_alpha_beta(self):
+        """Non-cutoff alpha-beta nodes must be stored with flag='exact', not corrupted to upper/lowerbound."""
+        from app.ai.search_state import RulesSearchState
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(BoardType.SQUARE8, num_players=2)
+        ai = GPUMinimaxAI(player_number=1, config=AIConfig(difficulty=2, think_time=5000))
+        ai.start_time = 1e18  # Never expire
+        ai.time_limit = 60.0
+        ai._detect_board_info(state)
+        ai._gpu_available = False
+
+        mutable = RulesSearchState.from_immutable(state, ai.rules_engine)
+        root_hash = mutable.zobrist_hash
+
+        # Stub leaf evaluation to a deterministic finite value strictly inside (-inf, +inf)
+        ai._evaluate_leaf_gpu = lambda s, a, b, m: 42.0  # type: ignore[assignment]
+
+        score = ai._alpha_beta_gpu(mutable, depth=1, alpha=float("-inf"), beta=float("inf"), maximizing_player=True)
+        self.assertEqual(score, 42.0)
+
+        entry = ai.transposition_table.get(root_hash)
+        self.assertIsNotNone(entry)
+        self.assertEqual(
+            entry["flag"],
+            "exact",
+            f"Expected exact TT flag on full-window maximizing node, got {entry['flag']!r}",
+        )
+
+    def test_alpha_beta_gpu_does_not_poison_tt_on_time_abort(self):
+        """Time-aborted searches must NOT write partial/garbage entries into the transposition table."""
+        from app.ai.search_state import RulesSearchState
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(BoardType.SQUARE8, num_players=2)
+        ai = GPUMinimaxAI(player_number=1, config=AIConfig(difficulty=2, think_time=1))
+        ai.start_time = 0.0  # Already expired
+        ai.time_limit = 0.001
+        ai.nodes_visited = 998  # Root runs (999), first child triggers timeout (1000)
+        ai._detect_board_info(state)
+        ai._gpu_available = False
+
+        mutable = RulesSearchState.from_immutable(state, ai.rules_engine)
+        root_hash = mutable.zobrist_hash
+        ai._alpha_beta_gpu(mutable, depth=1, alpha=float("-inf"), beta=float("inf"), maximizing_player=True)
+
+        self.assertIsNone(
+            ai.transposition_table.get(root_hash),
+            "Time-aborted search poisoned transposition_table with an incomplete entry",
+        )
+
+    def test_copy_state_to_batch_uses_player_number_and_counts_buried_rings_from_stacks(self):
+        """_copy_state_to_batch must index by player.player_number and count buried rings from stacks."""
+        from app.models import Position, RingStack
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(BoardType.HEX8, num_players=2)
+        # Place a stack controlled by P1 with two P2 rings buried underneath
+        state.board.stacks["4,0,-4"] = RingStack(
+            position=Position(x=4, y=0, z=-4),
+            rings=[2, 2, 1],
+            stack_height=3,
+            cap_height=1,
+            controlling_player=1,
+        )
+        # Reverse players list order to ensure player.player_number (not enumerate index) is used
+        state.players[0].rings_in_hand = 11
+        state.players[1].rings_in_hand = 7
+        state.players = [state.players[1], state.players[0]]
+
+        ai = GPUMinimaxAI(player_number=1, config=AIConfig(difficulty=5))
+        ai._gpu_device = torch.device("cpu")
+        batch = ai._create_batch_from_states([state])
+
+        # HEX8 (size 9, center 4): x=4, y=0 -> row=4, col=8 must fit inside 9x9 grid
+        self.assertEqual(batch.stack_owner[0, 4, 8].item(), 1)
+        self.assertEqual(batch.stack_height[0, 4, 8].item(), 3)
+        self.assertEqual(batch.rings_in_hand[0, 1].item(), 11)
+        self.assertEqual(batch.rings_in_hand[0, 2].item(), 7)
+        self.assertEqual(batch.buried_rings[0, 2].item(), 2)
+        self.assertEqual(batch.buried_rings[0, 1].item(), 0)
 
 
 if __name__ == "__main__":
