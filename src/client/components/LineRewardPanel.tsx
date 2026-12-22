@@ -10,7 +10,6 @@
  * segments is pending, enabling graphical board-based selection.
  */
 
-import React from 'react';
 import type { LineRewardChoice } from '../../shared/types/game';
 
 export interface LineRewardPanelProps {
@@ -68,7 +67,7 @@ export function LineRewardPanel({ choice, onSelect }: LineRewardPanelProps) {
               <div className="flex-1 min-w-0">
                 <div className="text-sm font-medium text-amber-100">Collapse All</div>
                 <div className="text-xs text-amber-200/70 truncate">
-                  {collapseAllSegment.positions.length} markers (costs 1 ring)
+                  {collapseAllSegment.positions?.length ?? 0} markers (costs 1 ring)
                 </div>
               </div>
             </button>
@@ -87,7 +86,7 @@ export function LineRewardPanel({ choice, onSelect }: LineRewardPanelProps) {
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium text-cyan-100">Minimum Collapse</div>
                     <div className="text-xs text-cyan-200/70 truncate">
-                      {minCollapseSegments[0].positions.length} markers (free)
+                      {minCollapseSegments[0].positions?.length ?? 0} markers (free)
                     </div>
                   </div>
                 </button>
@@ -125,7 +124,7 @@ export function LineRewardPanel({ choice, onSelect }: LineRewardPanelProps) {
 
                     return (
                       <button
-                        key={segment.optionId}
+                        key={`${segment.optionId}-${index}`}
                         type="button"
                         onClick={() => onSelect(segment.optionId)}
                         className={`w-full flex items-center gap-3 rounded-lg border px-3 py-2 text-left focus:outline-none focus-visible:ring-2 transition-colors ${colorClasses[colorIndex]}`}
@@ -142,7 +141,7 @@ export function LineRewardPanel({ choice, onSelect }: LineRewardPanelProps) {
                           <div
                             className={`text-xs truncate ${textColors[colorIndex * 2 + 1] || 'text-slate-300'}`}
                           >
-                            {segment.positions.length} markers (free)
+                            {segment.positions?.length ?? 0} markers (free)
                           </div>
                         </div>
                       </button>
