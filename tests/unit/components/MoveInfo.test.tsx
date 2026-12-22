@@ -107,6 +107,31 @@ describe('MoveInfo', () => {
     });
   });
 
+  describe('positionless history', () => {
+    it.each([
+      ['no_placement_action', 'No placement action'],
+      ['no_movement_action', 'No movement action'],
+      ['no_line_action', 'No line action'],
+      ['no_territory_action', 'No territory action'],
+      ['skip_placement', 'Pass'],
+      ['skip_capture', 'End Capture'],
+      ['skip_recovery', 'Skip Recovery'],
+      ['skip_territory_processing', 'Skip Territory'],
+      ['swap_sides', 'Swap Sides'],
+    ] as const)('hides placeholder coordinates on a %s replay', (moveType, label) => {
+      render(<MoveInfo {...defaultProps} move={{ ...mockMove, moveType }} />);
+      expect(screen.queryByText('(2,3)')).toBeNull();
+      expect(screen.queryByText('(5,3)')).toBeNull();
+      expect(screen.queryByText('→')).toBeNull();
+      expect(screen.getByText('P0: ' + label)).toBeInTheDocument();
+    });
+
+    it('keeps the stack position for forced elimination', () => {
+      render(<MoveInfo {...defaultProps} move={{ ...mockMove, moveType: 'forced_elimination' }} />);
+      expect(screen.getByText('(5,3)')).toBeInTheDocument();
+    });
+  });
+
   describe('position display', () => {
     it('displays from position', () => {
       render(<MoveInfo {...defaultProps} />);

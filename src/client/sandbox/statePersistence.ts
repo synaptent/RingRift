@@ -16,6 +16,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { readStoredMove } from '../../shared/replay/storedMove';
 import { getSerializedState } from './sandboxStateManager';
 import { scenarioPositionError } from './scenarioValidation';
 import { BOARD_CONFIGS } from '../../shared/types/game';
@@ -28,6 +29,7 @@ import type {
   Move,
 } from '../../shared/types/game';
 import type { LoadableScenario, ScenarioCategory } from './scenarioTypes';
+import { scenarioDisplayMetadata, scenarioTags } from './scenarioMetadata';
 import { type SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { computeGlobalLegalActionsSummary, evaluateVictory, isANMState } from '../../shared/engine';
 import { saveCustomScenario } from './scenarioLoader';
@@ -116,13 +118,19 @@ export function saveCurrentGameState(
   gameState: GameState,
   metadata: SavedGameMetadata
 ): LoadableScenario {
+  const scenario = buildScenario(gameState, metadata);
+  saveCustomScenario(scenario);
+  return scenario;
+}
+
+function buildScenario(gameState: GameState, metadata: SavedGameMetadata): LoadableScenario {
   const serializedState = getSerializedState(gameState);
   const id = generateScenarioId();
 
   const turnNumber = (gameState.moveHistory?.length ?? 0) + 1;
   const defaultDescription = `Saved at turn ${turnNumber}, ${gameState.currentPhase} phase`;
 
-  const scenario: LoadableScenario = {
+  return {
     id,
     name: metadata.name || `Saved Game - ${new Date().toLocaleDateString()}`,
     description: metadata.description || defaultDescription,
@@ -134,9 +142,6 @@ export function saveCurrentGameState(
     source: 'custom',
     state: serializedState,
   };
-
-  saveCustomScenario(scenario);
-  return scenario;
 }
 
 /**
@@ -147,7 +152,6 @@ export function saveCurrentGameState(
 export function exportScenarioToFile(scenario: LoadableScenario): void {
   const json = JSON.stringify(scenario, null, 2);
   const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
 
   // Create safe filename
   const safeName = scenario.name
@@ -158,25 +162,29 @@ export function exportScenarioToFile(scenario: LoadableScenario): void {
 
   // Create download link and trigger click
   const a = document.createElement('a');
-  a.href = url;
   a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-
-  // Cleanup
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(blob);
+  try {
+    a.href = url;
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      document.body.removeChild(a);
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 /**
- * Export the current game state directly to a file.
+ * Export the current game state directly to a file without consuming a local save slot.
  *
  * @param gameState - The game state to export
  * @param name - Name for the exported file
  */
 export function exportGameStateToFile(gameState: GameState, name: string): void {
-  const scenario = saveCurrentGameState(gameState, { name });
-  exportScenarioToFile(scenario);
+  exportScenarioToFile(buildScenario(gameState, { name }));
 }
 
 /**
@@ -249,6 +257,50 @@ interface SandboxFixtureImport {
   description?: string;
 }
 
+// Only moves-only fixtures need an inferred two-player starting position.
+function createFixtureStart(baseId: string, boardType: BoardType, rngSeed: number | undefined) {
+  const timeControl: TimeControl = { type: 'rapid', initialTime: 600, increment: 0 };
+  const players: Player[] = [1, 2].map((playerNumber) => ({
+    id: `player-${playerNumber}`,
+    username: `Player ${playerNumber}`,
+    type: 'human',
+    playerNumber,
+    isReady: true,
+    timeRemaining: timeControl.initialTime * 1000,
+    ringsInHand: 0,
+    eliminatedRings: 0,
+    territorySpaces: 0,
+  }));
+  const initialState = createInitialGameState(
+    baseId,
+    boardType,
+    players,
+    timeControl,
+    false,
+    rngSeed
+  );
+  return getSerializedState({ ...initialState, gameStatus: 'active' });
+}
+
+// Validate the stored action shape before saving. Full legality and position
+// checks belong to recorded playback.
+function fixtureMovesError(moves: unknown, playerCount: number): string | undefined {
+  if (!Array.isArray(moves)) return 'Invalid fixture: moveHistory must be an array.';
+  for (const [index, move] of moves.entries()) {
+    const number = index + 1;
+    try {
+      readStoredMove(
+        { moveNumber: number, moveType: move?.type, moveData: move },
+        number,
+        playerCount
+      );
+    } catch {
+      return `Invalid fixture action at moveHistory[${index}].`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Validate an imported scenario object.
  */
@@ -271,69 +323,42 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     const fixtureState = fixture.state;
     const serializedState = fixtureState as LoadableScenario['state'] | undefined;
 
-    const boardType = fixture.boardType || (fixtureState?.board?.type as BoardType | undefined);
+    const boardType = fixture.boardType ?? (fixtureState?.board?.type as BoardType | undefined);
+    if (
+      typeof boardType !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, boardType)
+    ) {
+      return { valid: false, errors: ['Invalid fixture: missing boardType'] };
+    }
 
-    const fixtureMoves: unknown[] = Array.isArray(fixture.moveHistory)
-      ? fixture.moveHistory
-      : Array.isArray(fixtureState?.moveHistory)
-        ? fixtureState.moveHistory
-        : [];
+    if (serializedState !== undefined) {
+      const players = serializedState?.players;
+      if (!Array.isArray(players) || players.length < 2 || players.length > 4) {
+        return { valid: false, errors: ['Invalid fixture: expected 2 to 4 players'] };
+      }
+      const problem = scenarioPositionError(serializedState, boardType, players.length);
+      if (problem) return { valid: false, errors: [problem] };
+    } else if (fixture.moveHistory !== undefined) {
+      const problem = fixtureMovesError(fixture.moveHistory, 2);
+      if (problem) return { valid: false, errors: [problem] };
+    }
+
+    // A snapshot already contains the applied actions. Its outer debug list
+    // may be incomplete and is not part of the exported recording.
+    const fixtureMoves = serializedState?.moveHistory ?? fixture.moveHistory ?? [];
 
     const baseId =
       typeof fixture.id === 'string' && fixture.id.trim()
         ? (fixture.id as string)
         : 'sandbox_fixture';
 
-    // Build minimal player stubs for initial-state reconstruction metadata.
-    const serializedPlayers: Array<{ playerNumber: number }> = fixtureState?.players || [];
-    const playerCount = serializedPlayers.length || 2;
-
-    // Use a simple rapid time control and human players; this metadata is
-    // only used to seed a structurally valid initial GameState for replay.
-    const timeControl: TimeControl = {
-      type: 'rapid',
-      initialTime: 600,
-      increment: 0,
-    };
-
-    const players: Player[] = [];
-    for (let i = 0; i < playerCount; i += 1) {
-      const playerNumber = i + 1;
-      players.push({
-        id: `player-${playerNumber}`,
-        username: `Player ${playerNumber}`,
-        type: 'human',
-        playerNumber,
-        isReady: true,
-        timeRemaining: timeControl.initialTime * 1000,
-        ringsInHand: 0,
-        eliminatedRings: 0,
-        territorySpaces: 0,
-      });
+    const rngSeed = Number.isSafeInteger(fixture.rngSeed) ? fixture.rngSeed : undefined;
+    const stateToUse = serializedState ?? createFixtureStart(baseId, boardType, rngSeed);
+    if (stateToUse.rngSeed === undefined && rngSeed !== undefined) {
+      stateToUse.rngSeed = rngSeed;
     }
 
-    if (!boardType || !Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, boardType)) {
-      return { valid: false, errors: ['Invalid fixture: missing boardType'] };
-    }
-
-    if (serializedState) {
-      const problem = scenarioPositionError(serializedState, boardType, playerCount);
-      if (problem) return { valid: false, errors: [problem] };
-    }
-    const initialState = createInitialGameState(
-      baseId,
-      boardType,
-      players,
-      timeControl,
-      false,
-      fixture.rngSeed
-    );
-    const initialSerializedState = getSerializedState({ ...initialState, gameStatus: 'active' });
-
-    const tags =
-      Array.isArray(fixture.tags) && fixture.tags.length > 0
-        ? (fixture.tags as unknown[]).map(String)
-        : ['sandbox', 'fixture'];
+    const tags = scenarioTags(fixture.tags);
 
     const name =
       typeof fixture.name === 'string' && fixture.name.trim()
@@ -347,26 +372,14 @@ function validateScenario(data: unknown): ScenarioValidationResult {
         ? (fixture.description as string)
         : `Imported sandbox fixture (phase ${currentPhase ?? 'unknown'})`;
 
-    // Use the fixture's actual state if present, otherwise fall back to initial state.
-    // The fixture's state contains the current game position (e.g., mid-chain-capture),
-    // while initialSerializedState is a blank starting position.
-    const stateToUse = serializedState ?? initialSerializedState;
-    if (
-      stateToUse.rngSeed === undefined &&
-      typeof fixture.rngSeed === 'number' &&
-      Number.isSafeInteger(fixture.rngSeed)
-    ) {
-      stateToUse.rngSeed = fixture.rngSeed;
-    }
-
     const scenario: LoadableScenario = {
       id: `imported_${Date.now()}_${baseId}`,
       name,
       description,
       category: 'custom',
-      tags,
+      tags: tags.length > 0 ? tags : ['sandbox', 'fixture'],
       boardType,
-      playerCount,
+      playerCount: stateToUse.players.length,
       createdAt: new Date().toISOString(),
       source: 'custom',
       state: stateToUse,
@@ -374,7 +387,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
         dbPath: 'sandbox_fixture',
         gameId: baseId,
         totalMoves: fixtureMoves.length,
-        ...(serializedState ? {} : { moves: fixtureMoves as Move[] }),
+        ...(serializedState ? {} : { moves: fixtureMoves }),
       },
     };
 
@@ -426,10 +439,7 @@ function validateScenario(data: unknown): ScenarioValidationResult {
   const scenario: LoadableScenario = {
     id: `imported_${Date.now()}_${String(obj.id)}`,
     name: String(obj.name),
-    description: String(obj.description || ''),
-    category: (obj.category as ScenarioCategory) || 'custom',
-    difficulty: obj.difficulty as LoadableScenario['difficulty'],
-    tags: Array.isArray(obj.tags) ? obj.tags.map(String) : [],
+    ...scenarioDisplayMetadata(obj),
     boardType: obj.boardType as BoardType,
     playerCount,
     createdAt: new Date().toISOString(),
@@ -437,6 +447,39 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     state: obj.state as LoadableScenario['state'],
   };
 
+  // Downloading an imported fixture writes a LoadableScenario. Its moves
+  // live alongside the starting position, not in that position's history.
+  if (obj.selfPlayMeta !== undefined) {
+    const meta = obj.selfPlayMeta as Partial<NonNullable<LoadableScenario['selfPlayMeta']>> | null;
+    if (
+      meta?.dbPath !== 'sandbox_fixture' ||
+      typeof meta.gameId !== 'string' ||
+      !meta.gameId.trim() ||
+      meta.rows !== undefined ||
+      meta.completed !== undefined ||
+      meta.winner !== undefined
+    ) {
+      return { valid: false, errors: ['Invalid or unsupported recording metadata.'] };
+    }
+    const { gameId, totalMoves, moves } = meta;
+    if (moves !== undefined) {
+      const problem = fixtureMovesError(moves, playerCount);
+      if (problem) return { valid: false, errors: [problem] };
+    }
+    // A snapshot already includes its prefix. Do not replay it again.
+    if (
+      totalMoves !== (moves ?? state.moveHistory).length ||
+      (moves !== undefined && state.moveHistory.length > 0)
+    ) {
+      return { valid: false, errors: ['Recording length does not match the scenario.'] };
+    }
+    scenario.selfPlayMeta = {
+      dbPath: 'sandbox_fixture',
+      gameId,
+      totalMoves,
+      ...(moves === undefined ? {} : { moves }),
+    };
+  }
   return { valid: true, errors: [], scenario };
 }
 

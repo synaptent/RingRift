@@ -1,4 +1,5 @@
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
 import LobbyPage from '../../src/client/pages/LobbyPage';
 import { gameApi } from '../../src/client/services/api';
@@ -70,12 +71,105 @@ describe('LobbyPage', () => {
     localStorage.clear();
   });
 
+  it('keeps both resume buttons usable despite damaged active resume metadata', async () => {
+    const active = {
+      status: 'active',
+      playerCount: 2,
+      moveCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+    (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+      games: [
+        createMockGame({
+          ...active,
+          id: 'damaged',
+          playerCount: { seated: 2 },
+          moveCount: { actions: 8 },
+        }),
+        createMockGame({ ...active, id: 'healthy' }),
+      ],
+    });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const rows = screen
+      .getAllByRole('listitem')
+      .filter((row) => within(row).queryByRole('button', { name: 'Resume game' }));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('? players · ? actions');
+    expect(rows[1]).toHaveTextContent('2 players · 0 actions');
+    expect(screen.queryByText(/Invalid Date|undefined|NaN/)).toBeNull();
+    for (const row of rows)
+      fireEvent.click(within(row).getByRole('button', { name: 'Resume game' }));
+    expect(mockNavigate.mock.calls).toEqual([['/game/damaged'], ['/game/healthy']]);
+    expect(gameApi.joinGame).not.toHaveBeenCalled();
+  });
+
+  it('keeps adjacent games playable when room card metadata contains an unreadable rating', async () => {
+    const games = [
+      createMockGame({ id: 'first' }),
+      createMockGame({
+        id: 'middle',
+        player1: { id: 'guest', username: 'NewHost', rating: { value: 1500 } },
+      }),
+      createMockGame({ id: 'last' }),
+    ];
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const card = (id: string) => within(screen.getByTestId('lobby-game-' + id));
+    expect(card('middle').getByText('?')).toBeVisible();
+    for (const id of ['first', 'middle', 'last']) {
+      expect(card(id).getByRole('button', { name: 'Join Game' })).toBeEnabled();
+    }
+    fireEvent.change(screen.getByPlaceholderText(/creator name or game ID/i), {
+      target: { value: 'newhost' },
+    });
+    expect(card('middle').getByText(/NewHost/)).toBeVisible();
+  });
+
+  it('rejects a bad invitation format without hiding other rooms or Return to game', async () => {
+    const own = (id: string, inviteCode: string) =>
+      createMockGame({
+        id,
+        inviteCode,
+        player1Id: 'test-user',
+        player1: { id: 'test-user', username: 'Host' },
+      });
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+    (gameApi.getGames as jest.Mock).mockResolvedValueOnce({
+      games: [own('invalid', 'host-only'), own('valid', 'Host-_09')],
+    });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    const invalid = within(screen.getByTestId('lobby-game-invalid'));
+    const valid = within(screen.getByTestId('lobby-game-valid'));
+    expect(invalid.getByRole('button', { name: 'Return to game' })).toBeEnabled();
+    expect(invalid.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
+    expect(valid.getByRole('button', { name: 'Copy Invite Link' })).toBeEnabled();
+  });
+
   it('rechecks personal seats without a public broadcast and resumes an active game without joining', async () => {
     const waiting = createMockGame({
       allowSpectators: false,
       maxPlayers: 3,
       player2Id: 'test-user',
-      inviteCode: 'host-only',
+      inviteCode: 'host-_01',
     });
     const promoted = createMockGame({
       ...waiting,
@@ -120,7 +214,7 @@ describe('LobbyPage', () => {
       maxPlayers: 3,
       allowSpectators: false,
       player2Id: 'test-user',
-      inviteCode: 'only-host',
+      inviteCode: 'onlyH0st',
     });
     (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
     (gameApi.getGames as jest.Mock).mockResolvedValue({ games: [game] });
@@ -202,6 +296,72 @@ describe('LobbyPage', () => {
     expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:join', {
       preferences: expect.objectContaining({ ratingRange: { min: 1500, max: 1900 } }),
     });
+  });
+
+  it.each([false, true])(
+    'cancels an unconfirmed search with transport connected=%s',
+    async (connected) => {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Find Match' }));
+      (io as jest.Mock).mockReturnValueOnce({ ...mockSocket, connected });
+      fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+      const listener = (event: string) =>
+        [...mockSocket.on.mock.calls].reverse().find(([name]) => name === event)?.[1];
+      const found = listener('match-found');
+      const status = listener('matchmaking-status');
+
+      expect(screen.getByTestId('guided-intro-button')).toBeDisabled();
+      expect(screen.queryByText(/Queue Position|Est. Wait|Finding Opponent/)).toBeNull();
+      const cancel = screen.getByRole('button', { name: 'Cancel search' });
+      expect(cancel).toBeVisible();
+      expect(screen.getByText(/waiting for matchmaking confirmation/i)).toHaveAttribute(
+        'role',
+        'status'
+      );
+      fireEvent.click(cancel);
+      expect(
+        mockSocket.emit.mock.calls.filter(([event]) => event === 'matchmaking:leave')
+      ).toHaveLength(connected ? 1 : 0);
+      expect(screen.queryByText(/waiting for matchmaking confirmation/i)).toBeNull();
+      expect(mockSocket.disconnect).toHaveBeenCalled();
+      expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
+      act(() => {
+        status({ inQueue: true });
+        found({ gameId: 'cm12345678901234567890123' });
+      });
+      expect(screen.queryByText(/Finding Opponent/)).toBeNull();
+      expect(mockNavigate).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Find Match' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+      act(() => listener('matchmaking-status')({ inQueue: true }));
+      expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    }
+  );
+
+  it('offers recovery when a match arrives without a game ID before queue confirmation', async () => {
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+    render(
+      <BrowserRouter>
+        <LobbyPage />
+      </BrowserRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Find Match' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+    act(() => {
+      mockSocket.on.mock.calls.find(([name]) => name === 'match-found')?.[1]({});
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getByText(/check your games/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
+    expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
   });
 
   describe('Game Display', () => {

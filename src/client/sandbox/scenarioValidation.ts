@@ -4,6 +4,10 @@ import {
   stringToPosition,
   type BoardType,
 } from '../../shared/types/game';
+import {
+  deserializeGameState,
+  type SerializedGameState,
+} from '../../shared/engine/contracts/serialization';
 import { validateSerializedGameState } from '../../shared/engine/contracts/validators';
 import { calculateCapHeight } from '../../shared/engine/core';
 import { isValidPosition } from '../../shared/engine/validators/utils';
@@ -58,6 +62,19 @@ export function scenarioPositionError(
     )
       return 'Stack data is inconsistent with its cell.';
   }
+  // An explicit origin limits the legal actions for this phase. A missing
+  // chain origin can still be inferred from the previous landing.
+  if (parsed.data.gameStatus === 'active') {
+    const { currentPhase, mustMoveFromStackKey, chainCapturePosition } = parsed.data;
+    let origin: string | undefined;
+    if (currentPhase === 'movement') origin = mustMoveFromStackKey;
+    if (currentPhase === 'chain_capture' && chainCapturePosition) {
+      origin = cellKey(chainCapturePosition);
+    }
+    if (origin !== undefined && board.stacks[origin]?.controllingPlayer !== currentPlayer) {
+      return "The saved turn must start from the current player's stack.";
+    }
+  }
   for (const [key, marker] of Object.entries(board.markers)) {
     if (cellKey(marker.position) !== key || marker.player > playerCount)
       return 'Marker data is inconsistent with its cell.';
@@ -70,5 +87,15 @@ export function scenarioPositionError(
     )
   )
     return 'Invalid move history.';
+  // The schema strips protocol fields. Let the same reader used on load
+  // check the original evidence before the importer saves the position.
+  const snapshot = state as SerializedGameState;
+  if (snapshot.turnEvidence !== undefined || snapshot.rulesOptions !== undefined) {
+    try {
+      deserializeGameState(snapshot);
+    } catch {
+      return 'Cannot load the saved turn evidence. Check the position and rules settings.';
+    }
+  }
   return undefined;
 }

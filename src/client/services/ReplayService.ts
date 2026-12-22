@@ -42,6 +42,43 @@ import {
   type SerializedBoardState,
 } from '../../shared/engine/contracts/serialization';
 
+// Allow a full recording to transfer without blocking the sync queue indefinitely.
+const REPLAY_TIMEOUT_MS = 30_000;
+const AVAILABILITY_TIMEOUT_MS = 3_000;
+
+async function withReplayDeadline<T>(
+  send: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = REPLAY_TIMEOUT_MS
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Replay request timed out.'));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    // Include the body read. Some transports do not settle promptly on abort.
+    return await Promise.race([send(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readReplay<T>(url: string, action: string, gameId?: string): Promise<T> {
+  return withReplayDeadline(async (signal) => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) {
+      if (response.status === 404 && gameId !== undefined) {
+        throw new Error(`Game ${gameId} not found`);
+      }
+      throw new Error(`Failed to ${action}: ${response.status} ${response.statusText}`);
+    }
+    return response.json();
+  });
+}
+
 /** Sandbox and IndexedDB states are TS order. FastAPI expects the top ring last. */
 function toArchiveState(state: GameState) {
   // Older queued records can already have string keys rather than Map instances.
@@ -128,13 +165,7 @@ export class ReplayService {
     });
 
     const url = `${this.baseUrl}/games${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`Failed to list games: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
+    return readReplay(url, 'list games');
   }
 
   /**
@@ -144,16 +175,19 @@ export class ReplayService {
     if (!this.baseUrl) {
       throw new Error('ReplayService is not configured');
     }
-    const response = await fetch(`${this.baseUrl}/games/${encodeURIComponent(gameId)}`);
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get game: ${response.status} ${response.statusText}`);
+    const reply = await readReplay<ReplayGameMetadata>(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}`,
+      'get game',
+      gameId
+    );
+    if (
+      reply?.gameId !== gameId ||
+      !Number.isSafeInteger(reply.totalMoves) ||
+      reply.totalMoves < 0
+    ) {
+      throw new Error('Invalid replay metadata for the requested game.');
     }
-
-    return response.json();
+    return reply;
   }
 
   /**
@@ -167,18 +201,20 @@ export class ReplayService {
       throw new Error('ReplayService is not configured');
     }
     const params = new URLSearchParams({ move_number: String(moveNumber) });
-    const response = await fetch(
-      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/state?${params.toString()}`
+    const reply = await readReplay<ReplayStateResponse>(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/state?${params.toString()}`,
+      'get state',
+      gameId
     );
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get state: ${response.status} ${response.statusText}`);
+    if (
+      reply?.moveNumber !== moveNumber ||
+      !Number.isSafeInteger(moveNumber) ||
+      moveNumber < 0 ||
+      !Number.isSafeInteger(reply.totalMoves) ||
+      reply.totalMoves < moveNumber
+    ) {
+      throw new Error('Invalid replay position for the requested move.');
     }
-
-    const reply: ReplayStateResponse = await response.json();
     const state = reply.gameState;
     const board = state.board as unknown as SerializedBoardState;
     return {
@@ -222,18 +258,11 @@ export class ReplayService {
       params.set('end', String(end));
     }
 
-    const response = await fetch(
-      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/moves?${params.toString()}`
+    return readReplay(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/moves?${params.toString()}`,
+      'get moves',
+      gameId
     );
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get moves: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
   }
 
   /**
@@ -244,18 +273,11 @@ export class ReplayService {
       throw new Error('ReplayService is not configured');
     }
     const params = new URLSearchParams({ move_number: String(moveNumber) });
-    const response = await fetch(
-      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/choices?${params.toString()}`
+    return readReplay(
+      `${this.baseUrl}/games/${encodeURIComponent(gameId)}/choices?${params.toString()}`,
+      'get choices',
+      gameId
     );
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Game ${gameId} not found`);
-      }
-      throw new Error(`Failed to get choices: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
   }
 
   /**
@@ -265,13 +287,7 @@ export class ReplayService {
     if (!this.baseUrl) {
       return { totalGames: 0, totalMoves: 0, boardTypes: {}, playerCounts: {} };
     }
-    const response = await fetch(`${this.baseUrl}/stats`);
-
-    if (!response.ok) {
-      throw new Error(`Failed to get stats: ${response.status} ${response.statusText}`);
-    }
-
-    return response.json();
+    return readReplay(`${this.baseUrl}/stats`, 'get stats');
   }
 
   /**
@@ -284,44 +300,80 @@ export class ReplayService {
       // Return a failed response when not configured (production without AI service URL)
       return { success: false, message: 'ReplayService is not configured' };
     }
-    const response = await fetch(`${this.baseUrl}/games`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      // Keep the complete seat and timing fields. The smaller engine contract
-      // projection drops these. History snapshots are redundant with moves.
-      body: JSON.stringify(
-        {
-          ...request,
-          initialState: toArchiveState(request.initialState),
-          finalState: toArchiveState(request.finalState),
+    const gameId = request.gameId;
+    const moveCount = request.moves.length;
+    const invalidReceipt = 'Replay acknowledgement did not confirm this recording.';
+    const result = await withReplayDeadline<StoreGameResponse>(async (signal) => {
+      const response = await fetch(`${this.baseUrl}/games`, {
+        signal,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
         },
-        (_key, value) => {
-          if (value instanceof Map) return Object.fromEntries(value);
-          if (value instanceof Set) return Array.from(value);
-          return value;
-        }
-      ),
-    });
+        // Keep the complete seat and timing fields. The smaller engine contract
+        // projection drops these. History snapshots are redundant with moves.
+        body: JSON.stringify(
+          {
+            ...request,
+            initialState: toArchiveState(request.initialState),
+            finalState: toArchiveState(request.finalState),
+          },
+          (_key, value) => {
+            if (value instanceof Map) return Object.fromEntries(value);
+            if (value instanceof Set) return Array.from(value);
+            return value;
+          }
+        ),
+      });
 
-    if (!response.ok) {
-      throw new Error(`Failed to store game: ${response.status} ${response.statusText}`);
+      if (!response.ok) {
+        throw new Error(`Failed to store game: ${response.status} ${response.statusText}`);
+      }
+
+      try {
+        return await response.json();
+      } catch {
+        throw new Error(invalidReceipt);
+      }
+    });
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      Array.isArray(result) ||
+      typeof result.success !== 'boolean'
+    ) {
+      throw new Error(invalidReceipt);
     }
 
-    const result: StoreGameResponse = await response.json();
-    // Sync deletes its local copy on success. An old ID-only duplicate
-    // response, a different game or an incomplete move count cannot authorize it.
+    const { message, ...receipt } = result;
+    if (!receipt.success) {
+      // A service error may be structured JSON. Only expose text to the modal.
+      return typeof message === 'string' ? { success: false, message } : { success: false };
+    }
+
+    // Sync deletes its local copy on success. The service sets both duplicate
+    // flags only after matching content. Older fresh saves omit both flags.
+    const {
+      deduplicated = false,
+      matchedContent = false,
+      acceptedForTraining = false,
+      parityStatus,
+    } = receipt;
     if (
-      result.success &&
-      (result.success !== true ||
-        !result.gameId ||
-        (request.gameId && result.gameId !== request.gameId) ||
-        result.totalMoves !== request.moves.length ||
-        (result.deduplicated && result.matchedContent !== true))
-    )
-      throw new Error('Replay acknowledgement did not confirm this recording.');
-    return result;
+      typeof receipt.gameId !== 'string' ||
+      !receipt.gameId.trim() ||
+      (gameId && receipt.gameId !== gameId) ||
+      receipt.totalMoves !== moveCount ||
+      typeof deduplicated !== 'boolean' ||
+      typeof matchedContent !== 'boolean' ||
+      deduplicated !== matchedContent ||
+      typeof acceptedForTraining !== 'boolean' ||
+      (parityStatus != null && typeof parityStatus !== 'string') ||
+      (message != null && typeof message !== 'string')
+    ) {
+      throw new Error(invalidReceipt);
+    }
+    return message == null ? receipt : result;
   }
 
   /**
@@ -332,10 +384,10 @@ export class ReplayService {
       return false;
     }
     try {
-      const response = await fetch(`${this.baseUrl}/stats`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(3000),
-      });
+      const response = await withReplayDeadline(
+        (signal) => fetch(`${this.baseUrl}/stats`, { method: 'GET', signal }),
+        AVAILABILITY_TIMEOUT_MS
+      );
       return response.ok;
     } catch {
       return false;

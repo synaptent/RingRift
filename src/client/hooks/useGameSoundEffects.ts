@@ -108,6 +108,20 @@ export function useGameSoundEffects({
   const prevMoveHistoryLengthRef = useRef<number>(0);
   const gameEndSoundPlayedRef = useRef<boolean>(false);
 
+  // Switching scenarios can replace a board without an intervening empty state.
+  // Prime each effect again even when the values on the two boards happen to match.
+  const gameId = gameState?.id;
+  const previousGameId = useRef(gameId);
+  useEffect(() => {
+    if (gameId === undefined || gameId === previousGameId.current) return;
+
+    previousGameId.current = gameId;
+    prevPhaseRef.current = null;
+    prevCurrentPlayerRef.current = null;
+    prevMoveHistoryLengthRef.current = 0;
+    gameEndSoundPlayedRef.current = false;
+  }, [gameId]);
+
   // Phase change sounds
   useEffect(() => {
     if (!gameState) {
@@ -124,7 +138,7 @@ export function useGameSoundEffects({
     }
 
     prevPhaseRef.current = currentPhase;
-  }, [gameState?.currentPhase, playPhaseChangeSound]);
+  }, [gameId, gameState?.currentPhase, playPhaseChangeSound]);
 
   // Turn start sounds (when it becomes your turn)
   useEffect(() => {
@@ -150,7 +164,7 @@ export function useGameSoundEffects({
     }
 
     prevCurrentPlayerRef.current = currentPlayer;
-  }, [gameState?.currentPlayer, gameState?.gameStatus, myPlayerNumber, playTurnStartSound]);
+  }, [gameId, gameState?.currentPlayer, gameState?.gameStatus, myPlayerNumber, playTurnStartSound]);
 
   // Move sounds (when new moves are added to history)
   useEffect(() => {
@@ -179,7 +193,7 @@ export function useGameSoundEffects({
     }
 
     prevMoveHistoryLengthRef.current = currentLength;
-  }, [gameState?.moveHistory?.length, playMoveSound]);
+  }, [gameId, gameState?.moveHistory?.length, playMoveSound]);
 
   // Game end sounds
   useEffect(() => {
@@ -199,7 +213,7 @@ export function useGameSoundEffects({
       playGameEndSound(soundType);
       gameEndSoundPlayedRef.current = true;
     }
-  }, [victoryState, currentUserId, playGameEndSound]);
+  }, [gameId, victoryState, currentUserId, playGameEndSound]);
 }
 
 export default useGameSoundEffects;

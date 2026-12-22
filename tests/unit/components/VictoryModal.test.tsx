@@ -7,15 +7,11 @@ import type { GameResult, Player, GameState } from '../../../src/shared/types/ga
 import type { GameEndExplanation } from '../../../src/shared/engine/gameEndExplanation';
 import type { VictoryViewModel } from '../../../src/client/adapters/gameViewModels';
 
-// Silence jsdom XHR noise from confetti/assets in VictoryModal during tests.
-let consoleErrorSpy: jest.SpyInstance;
-beforeAll(() => {
-  consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-});
-
-afterAll(() => {
-  consoleErrorSpy.mockRestore();
-});
+// The result and its lesson both emit events. Keep these UI tests offline.
+jest.mock('../../../src/client/services/api', () => ({
+  __esModule: true,
+  default: { post: jest.fn().mockResolvedValue({}) },
+}));
 
 function createPlayers(overrides: Partial<Player>[] = []): Player[] {
   const players: Player[] = [
@@ -928,7 +924,7 @@ describe('VictoryModal – rematch states', () => {
     expect(screen.getByRole('button', { name: /Play Again\?/i })).toBeInTheDocument();
   });
 
-  it('invokes telemetry-friendly teaching overlay from weird-state link and closes modal', async () => {
+  async function openResultLesson() {
     const players = createPlayers();
     const gameState = createGameState(players);
     const gameResult = createGameResult(1, 'last_player_standing');
@@ -951,7 +947,7 @@ describe('VictoryModal – rematch states', () => {
       winnerPlayerId: 'p1',
     };
 
-    render(
+    const { unmount } = render(
       <VictoryModal
         isOpen
         gameResult={gameResult}
@@ -967,7 +963,30 @@ describe('VictoryModal – rematch states', () => {
     expect(helpLink).toBeInTheDocument();
 
     await userEvent.click(helpLink);
+    return { onClose, unmount };
+  }
 
+  it('restores the page when navigation unmounts both the result and its lesson', async () => {
+    const previous = document.body.style.overflow;
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    try {
+      opener.focus();
+      document.body.style.overflow = 'auto';
+      const { unmount } = await openResultLesson();
+      expect(screen.getAllByRole('dialog')).toHaveLength(2);
+      expect(document.body.style.overflow).toBe('hidden');
+      unmount();
+      expect(document.body.style.overflow).toBe('auto');
+      expect(opener).toHaveFocus();
+    } finally {
+      document.body.style.overflow = previous;
+      opener.remove();
+    }
+  });
+
+  it('invokes telemetry-friendly teaching overlay from weird-state link and closes modal', async () => {
+    const { onClose } = await openResultLesson();
     // Closing the modal should still work after invoking the teaching overlay entrypoint.
     const closeButtons = screen.getAllByRole('button', { name: /Close/i });
     await userEvent.click(closeButtons[0]);

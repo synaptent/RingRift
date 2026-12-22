@@ -17,10 +17,18 @@ import type { Position, Move } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import type { PartialMove } from './useGameActions';
 
+interface MovementOwner {
+  gameId: string;
+  playerNumber: number;
+  /** Number of recorded actions immediately after the placement or skip. */
+  movementIndex: number;
+}
+
 /**
  * Pending movement state stored in ref for cross-effect access.
  */
 export interface PendingMovement {
+  owner: MovementOwner;
   from: Position;
   to: Position;
   timestamp: number;
@@ -30,6 +38,8 @@ export interface PendingMovement {
  * Dependencies for usePendingMovement hook.
  */
 export interface UsePendingMovementDeps {
+  /** Null when this player cannot make or complete a shortcut. */
+  owner: MovementOwner | null;
   /** Current game phase */
   currentPhase: string | undefined;
   /** Valid moves from the server */
@@ -77,7 +87,7 @@ export function usePendingMovement(
   deps: UsePendingMovementDeps,
   options: UsePendingMovementOptions = {}
 ): MutableRefObject<PendingMovement | null> {
-  const { currentPhase, validMoves, submitMove, setSelected, setValidTargets } = deps;
+  const { owner, currentPhase, validMoves, submitMove, setSelected, setValidTargets } = deps;
   const { staleTimeout = 10000, maxRetries = 5 } = options;
 
   // Pending movement target for skip_placement + movement shortcut
@@ -93,6 +103,17 @@ export function usePendingMovement(
 
     // Clear stale pending movements (older than configured timeout)
     if (pendingMovementRef.current) {
+      const queued = pendingMovementRef.current.owner;
+      if (
+        !owner ||
+        queued.gameId !== owner.gameId ||
+        queued.playerNumber !== owner.playerNumber ||
+        queued.movementIndex !== owner.movementIndex
+      ) {
+        pendingMovementRef.current = null;
+        retryCountRef.current = 0;
+        return;
+      }
       const age = Date.now() - pendingMovementRef.current.timestamp;
       if (age > staleTimeout) {
         console.warn(
@@ -125,6 +146,7 @@ export function usePendingMovement(
     // (capture targets use overtaking_capture type, not move_stack)
     const pendingMove = validMoves.find(
       (m) =>
+        m.player === pending.owner.playerNumber &&
         (m.type === 'move_stack' || m.type === 'overtaking_capture') &&
         m.from &&
         positionsEqual(m.from, pending.from) &&
@@ -158,6 +180,7 @@ export function usePendingMovement(
       retryCountRef.current = 0;
     }
   }, [
+    owner,
     currentPhase,
     validMoves,
     submitMove,

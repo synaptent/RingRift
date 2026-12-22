@@ -1,0 +1,617 @@
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
+import { gameApi, type UserGamesResponse } from '../../../src/client/services/api';
+
+let mockUserId: string | null;
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  // The account can be stable across renders even if its object is not.
+  useAuth: () => ({ user: mockUserId ? { id: mockUserId } : null }),
+}));
+jest.mock('../../../src/client/services/api', () => ({
+  gameApi: { getUserGames: jest.fn(), getGameHistory: jest.fn(), getGameDetails: jest.fn() },
+}));
+
+describe('completed game browser', () => {
+  const list = jest.mocked(gameApi.getUserGames);
+  const props = {
+    onStateChange: jest.fn(),
+    onReplayModeChange: jest.fn(),
+    onForkFromPosition: jest.fn(),
+    defaultCollapsed: false,
+  };
+  const panel = () => <ReplayPanel {...props} />;
+  const toggle = () => fireEvent.click(screen.getByText('Game Replay'));
+  function rows(...ids: string[]): UserGamesResponse {
+    return {
+      games: ids.map((id) => ({
+        id,
+        boardType: 'hex8',
+        status: 'completed',
+        playerCount: 2,
+        maxPlayers: 2,
+        moveCount: 3,
+        createdAt: '2026-01-01T00:00:00Z',
+      })),
+      pagination: { total: ids.length, limit: 100, offset: 0, hasMore: false },
+    };
+  }
+  function pending() {
+    let resolve!: (response: UserGamesResponse) => void;
+    const promise = new Promise<UserGamesResponse>((done) => {
+      resolve = done;
+    });
+    list.mockReturnValueOnce(promise);
+    return resolve;
+  }
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUserId = 'player';
+    list.mockReset().mockResolvedValue(rows('first', 'second'));
+  });
+
+  describe('older game access', () => {
+    const older = () => screen.getByRole('button', { name: 'Load older games' });
+    const loadMore = async () => {
+      await act(async () => {
+        fireEvent.click(older());
+      });
+    };
+    function batch(offset: number, total = 150) {
+      const count = Math.min(100, total - offset);
+      const result = rows(...Array.from({ length: count }, (_, i) => 'g' + (offset + i)));
+      result.pagination = { offset, total, limit: 100, hasMore: offset + count < total };
+      return result;
+    }
+
+    describe('verified replay pages', () => {
+      it.each([
+        ['negative moves', { moveCount: -1 }],
+        ['missing moves', { moveCount: undefined }],
+        ['non-numeric moves', { moveCount: '0' }],
+        ['winner outside seats', { winnerSeat: 3 }],
+        ['wrong player alias', { numPlayers: 3 }],
+        ['missing seats', { playerCount: undefined }],
+        ['invalid board', { boardType: 'unknown' }],
+        ['unfinished', { status: 'active' }],
+        ['duplicate', { id: 'good' }],
+        ['path segment', { id: '../game' }],
+        ['non-text date', { createdAt: null }],
+        ['non-text source', { source: {} }],
+        ['non-text reason', { resultReason: { reason: 'timeout' } }],
+      ] as const)(
+        'rejects %s before any row can be selected and permits retry',
+        async (_, patch) => {
+          const bad = rows('good', 'invalid');
+          Object.assign(bad.games[1], patch);
+          list.mockResolvedValueOnce(bad);
+          await act(async () => {
+            render(panel());
+          });
+          expect(screen.queryByText('good')).toBeNull();
+          expect(screen.getByText(/game list changed/i)).toBeVisible();
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+          });
+          expect(screen.getByText('first')).toBeVisible();
+          expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 0]);
+        }
+      );
+
+      it.each([
+        ['row', { moveCount: 1.5 }, {}],
+        ['total', {}, { total: 149 }],
+        ['hasMore', {}, { hasMore: true }],
+        ['limit', {}, { limit: 50 }],
+      ] as const)(
+        'keeps previous results and the request offset on an invalid older %s',
+        async (_, row, pagination) => {
+          const bad = batch(100);
+          Object.assign(bad.games[21], row);
+          Object.assign(bad.pagination, pagination);
+          list
+            .mockResolvedValueOnce(batch(0))
+            .mockResolvedValueOnce(bad)
+            .mockResolvedValueOnce(batch(100));
+          await act(async () => {
+            render(panel());
+          });
+          await loadMore();
+          expect(screen.getByRole('alert')).toHaveTextContent(/older games/i);
+          expect(screen.getByText('g0')).toBeVisible();
+          expect(screen.getByText('1–10 of 100')).toBeVisible();
+          await loadMore();
+          expect(screen.getByText('1–10 of 150')).toBeVisible();
+          expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+        }
+      );
+    });
+
+    describe('recording list deadline', () => {
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it.each(['Retry', 'reopen'])(
+        'can recover the first page on %s after a timeout',
+        async (action) => {
+          const stale = pending();
+          render(panel());
+          await act(async () => {
+            jest.advanceTimersByTime(14_999);
+          });
+          expect(screen.getByText(/Loading games/)).toBeVisible();
+          await act(async () => {
+            jest.advanceTimersByTime(1);
+          });
+          expect(screen.queryByText(/Loading games/)).toBeNull();
+          expect(screen.getByText(/timed out/i)).toBeVisible();
+          expect(list.mock.calls[0][1]?.signal?.aborted).toBe(true);
+          expect(list).toHaveBeenCalledTimes(1);
+          if (action === 'reopen') toggle();
+          await act(async () => {
+            if (action === 'reopen') toggle();
+            else fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+          });
+          expect(screen.getByText('first')).toBeVisible();
+          await act(async () => stale(rows('obsolete')));
+          expect(screen.queryByText(/obsolete|timed out/i)).toBeNull();
+          expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 0]);
+          expect(jest.getTimerCount()).toBe(0);
+        }
+      );
+
+      it('keeps the confirmed list and retries only the timed out batch', async () => {
+        list.mockResolvedValueOnce(batch(0));
+        const stale = pending();
+        list.mockResolvedValueOnce(batch(100));
+        await act(async () => {
+          render(panel());
+        });
+        await loadMore();
+        await act(async () => {
+          jest.advanceTimersByTime(15_000);
+        });
+        expect(older()).toBeEnabled();
+        expect(screen.getByText(/could not load older games/i)).toBeVisible();
+        expect(screen.getByText('g0')).toBeVisible();
+        expect(list.mock.calls[1][1]?.signal?.aborted).toBe(true);
+        await act(async () => stale(batch(100, 500)));
+        expect(screen.getByText(/100 of 150/)).toBeVisible();
+        await loadMore();
+        expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+        expect(screen.getByText('1–10 of 150')).toBeVisible();
+        expect(screen.queryByText(/could not load older games/i)).toBeNull();
+        expect(jest.getTimerCount()).toBe(0);
+      });
+
+      it.each(['collapse', 'unmount', 'sign out'])(
+        'releases the live read on %s',
+        async (reason) => {
+          const stale = pending();
+          const page = render(panel());
+          const signal = list.mock.calls[0][1]?.signal;
+          if (reason === 'unmount') page.unmount();
+          else if (reason === 'collapse') toggle();
+          else {
+            mockUserId = null;
+            page.rerender(panel());
+          }
+          expect(signal?.aborted).toBe(true);
+          expect(jest.getTimerCount()).toBe(0);
+          await act(async () => stale(rows('obsolete')));
+          expect(screen.queryByText('obsolete')).toBeNull();
+          expect(list).toHaveBeenCalledTimes(1);
+        }
+      );
+    });
+
+    it('loads 101–150 only on request and keeps active filters even with no matches yet', async () => {
+      const remaining = batch(100);
+      remaining.games[49].boardType = 'square19';
+      list.mockResolvedValueOnce(batch(0)).mockResolvedValueOnce(remaining);
+      await act(async () => {
+        render(panel());
+      });
+      expect(screen.getByText(/100 of 150/)).toBeVisible();
+      fireEvent.change(screen.getByLabelText('Filter by board type'), {
+        target: { value: 'square19' },
+      });
+      expect(screen.queryByText('g0')).toBeNull();
+      expect(list).toHaveBeenCalledTimes(1);
+      await loadMore();
+      expect(list).toHaveBeenNthCalledWith(2, 'player', {
+        limit: 100,
+        offset: 100,
+        status: 'completed',
+        signal: expect.any(AbortSignal),
+      });
+      expect(screen.getByText('g149')).toBeVisible();
+      expect(screen.queryByText('g0')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Load older games' })).toBeNull();
+      fireEvent.change(screen.getByLabelText('Filter by board type'), { target: { value: '' } });
+      expect(screen.getByText('1–10 of 150')).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
+    it('deduplicates overlapping pages but advances by the raw page size', async () => {
+      const overlap = batch(100, 201);
+      overlap.games[0].id = 'g99';
+      list
+        .mockResolvedValueOnce(batch(0, 201))
+        .mockResolvedValueOnce(overlap)
+        .mockResolvedValueOnce(batch(200, 201));
+      await act(async () => {
+        render(panel());
+      });
+      await loadMore();
+      expect(screen.getByText('1–10 of 199')).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(2);
+      await loadMore();
+      expect(list).toHaveBeenLastCalledWith('player', expect.objectContaining({ offset: 200 }));
+      expect(screen.getByText('1–10 of 200')).toBeVisible();
+    });
+
+    it('keeps the list usable after a failed page and retries the same offset once', async () => {
+      list
+        .mockResolvedValueOnce(batch(0))
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(batch(100));
+      await act(async () => {
+        render(panel());
+      });
+      await loadMore();
+      expect(screen.getByRole('alert')).toHaveTextContent(/older games/i);
+      fireEvent.click(screen.getByLabelText('Next page'));
+      expect(screen.getByText('g10')).toBeVisible();
+      await loadMore();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText('11–20 of 150')).toBeVisible();
+      expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 100, 100]);
+    });
+
+    it.each(['wrong offset', 'empty page', 'unusable rows'])(
+      'retains the previous page on %s',
+      async (defect) => {
+        const bad = batch(100, 201);
+        if (defect === 'wrong offset') bad.pagination.offset = 0;
+        if (defect === 'empty page') bad.games = [];
+        if (defect === 'unusable rows') bad.games = [null] as unknown as UserGamesResponse['games'];
+        list.mockResolvedValueOnce(batch(0, 201)).mockResolvedValueOnce(bad);
+        await act(async () => {
+          render(panel());
+        });
+        await loadMore();
+        expect(screen.getByRole('alert')).toHaveTextContent(/older games/i);
+        expect(screen.getByText('g0')).toBeVisible();
+        expect(older()).toBeEnabled();
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each(['collapse', 'viewer'])(
+      'ignores a cancelled older response after %s',
+      async (reason) => {
+        list.mockResolvedValueOnce(batch(0));
+        const finish = pending();
+        const page = render(panel());
+        await act(async () => {
+          page.rerender(panel());
+        });
+        fireEvent.click(older());
+        expect(older()).toBeDisabled();
+        fireEvent.click(older());
+        expect(list).toHaveBeenCalledTimes(2);
+        if (reason === 'viewer') {
+          mockUserId = 'next';
+          page.rerender(panel());
+        } else {
+          toggle();
+          toggle();
+        }
+        await act(async () => {
+          finish(batch(100));
+        });
+        if (reason === 'viewer') {
+          expect(list).toHaveBeenLastCalledWith('next', expect.objectContaining({ offset: 0 }));
+          expect(screen.getByText('first')).toBeVisible();
+          expect(screen.queryByText('g0')).toBeNull();
+          expect(screen.getByText('1–2 of 2')).toBeVisible();
+        } else {
+          expect(list).toHaveBeenCalledTimes(2);
+          expect(older()).toBeEnabled();
+          expect(screen.getByText('1–10 of 100')).toBeVisible();
+        }
+      }
+    );
+  });
+
+  describe('recorded source filters', () => {
+    const select = () => screen.getByLabelText('Filter by source');
+    const filter = (value: string) => fireEvent.change(select(), { target: { value } });
+
+    it('matches the recorded source without guessing or hiding other records on reset', async () => {
+      const sources = [
+        'online_game',
+        'human_vs_ai',
+        'self_play',
+        'sandbox',
+        'tournament',
+        'manual_import',
+        'cmaes_optimization',
+        'soak_test',
+        'mystery_import',
+      ];
+      const result = rows(...sources.map((_, i) => 'game' + i), 'missing');
+      sources.forEach((source, i) => {
+        result.games[i].source = source;
+      });
+      list.mockResolvedValueOnce(result);
+      await act(async () => {
+        render(panel());
+      });
+      expect(screen.getByRole('option', { name: 'Online game' })).toHaveValue('online_game');
+      expect(screen.getByRole('option', { name: 'Human vs AI' })).toHaveValue('human_vs_ai');
+      expect(screen.getByRole('option', { name: /mystery_import/ })).toHaveValue('mystery_import');
+      sources.forEach((source, i) => {
+        filter(source);
+        expect(select()).toHaveValue(source);
+        expect(screen.getByText('game' + i)).toBeVisible();
+        expect(screen.getAllByText(/^game\d$/)).toHaveLength(1);
+        expect(screen.queryByText('missing')).toBeNull();
+      });
+      filter('');
+      expect(screen.getByText('missing')).toBeVisible();
+      expect(screen.getAllByText(/^game\d$/)).toHaveLength(sources.length);
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('resets pagination and offers a custom source only once for the current viewer', async () => {
+      const result = rows(...Array.from({ length: 12 }, (_, i) => 'item' + i));
+      result.games[0].source = 'human_vs_ai';
+      result.games[1].source = result.games[11].source = 'external_test';
+      list.mockResolvedValueOnce(result);
+      const view = render(panel());
+      await screen.findByText('item0');
+      fireEvent.click(screen.getByLabelText('Next page'));
+      expect(screen.getByText('item11')).toBeVisible();
+      filter('human_vs_ai');
+      expect(screen.getByText('item0')).toBeVisible();
+      expect(screen.queryByText('item11')).toBeNull();
+      expect(screen.getAllByRole('option', { name: /external_test/ })).toHaveLength(1);
+      mockUserId = 'other';
+      await act(async () => {
+        view.rerender(panel());
+      });
+      expect(select()).toHaveValue('');
+      expect(screen.queryByRole('option', { name: /external_test/ })).toBeNull();
+    });
+  });
+
+  describe('completed game filters', () => {
+    it('keeps hex8 separate from the large hex and both square boards', async () => {
+      const response = rows('small', 'large', 'square', 'big');
+      response.games[1].boardType = 'hexagonal';
+      response.games[2].boardType = 'square8';
+      response.games[3].boardType = 'square19';
+      list.mockResolvedValueOnce(response);
+      await act(async () => {
+        render(panel());
+      });
+      const filter = screen.getByLabelText('Filter by board type');
+      expect(screen.getByRole('option', { name: 'Hex 8' })).toHaveValue('hex8');
+      for (const game of response.games) {
+        fireEvent.change(filter, { target: { value: game.boardType } });
+        expect(screen.getByText(game.id)).toBeVisible();
+        for (const other of response.games.filter((g) => g.id !== game.id)) {
+          expect(screen.queryByText(other.id)).toBeNull();
+        }
+      }
+      fireEvent.change(filter, { target: { value: '' } });
+      expect(screen.getByRole('button', { name: /small.*Hex 8/ })).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['territory', 'territory_control', 'territory', 'Territory'],
+      ['stalemate', 'game_completed', 'stalemate', 'Stalemate'],
+      ['last_player_standing', 'last_player_standing', 'lps', 'LPS'],
+    ])(
+      'matches both spellings of %s without rewriting the result',
+      async (value, standard, legacy, label) => {
+        const response = rows('saved', 'old', 'other');
+        response.games[0].outcome = standard;
+        response.games[1].resultReason = legacy;
+        response.games[2].outcome = 'ring_elimination';
+        list.mockResolvedValueOnce(response);
+        await act(async () => {
+          render(panel());
+        });
+        fireEvent.change(screen.getByLabelText('Filter by outcome'), { target: { value } });
+        for (const id of ['saved', 'old']) {
+          expect(screen.getByRole('button', { name: new RegExp(id + '.*' + label) })).toBeVisible();
+        }
+        expect(screen.queryByText('other')).toBeNull();
+        expect(response.games[0].outcome).toBe(standard);
+        expect(response.games[1].resultReason).toBe(legacy);
+      }
+    );
+
+    it('uses the recorded stalemate reason without confusing plain draws or losing the winner', async () => {
+      const data = rows('human', 'bot', 'neutral', 'ordinary', 'details');
+      Object.assign(data.games[0], {
+        outcome: 'draw',
+        resultReason: 'game_completed',
+        winnerId: 'player',
+        winnerSeat: 1,
+      });
+      Object.assign(data.games[1], {
+        outcome: 'draw',
+        resultReason: 'game_completed',
+        winnerId: null,
+        winnerSeat: 2,
+      });
+      Object.assign(data.games[2], { outcome: 'draw', resultReason: 'game_completed' });
+      data.games[3].outcome = 'draw';
+      data.games[4].resultReason = 'game_completed';
+      const before = JSON.stringify(data);
+      list.mockResolvedValueOnce(data);
+      await act(async () => {
+        render(panel());
+      });
+      const filter = screen.getByLabelText('Filter by outcome');
+      fireEvent.change(filter, { target: { value: 'stalemate' } });
+      expect(screen.getByRole('button', { name: /human.*P1 won.*Stalemate/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /bot.*P2 won.*Stalemate/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /neutral.*Stalemate/ })).toBeVisible();
+      expect(screen.getByRole('button', { name: /details.*Stalemate/ })).toBeVisible();
+      expect(screen.queryByText('ordinary')).not.toBeInTheDocument();
+      fireEvent.change(filter, { target: { value: 'draw' } });
+      expect(screen.getByText('ordinary')).toBeVisible();
+      expect(screen.getByText('neutral')).toBeVisible();
+      expect(screen.queryByText('human')).not.toBeInTheDocument();
+      expect(screen.queryByText('bot')).not.toBeInTheDocument();
+      expect(JSON.stringify(data)).toBe(before);
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['timeout', 'resignation', 'draw', 'abandonment'])(
+      'can isolate the recorded %s outcome',
+      async (outcome) => {
+        const response = rows('selected', 'other');
+        response.games[0].outcome = outcome;
+        list.mockResolvedValueOnce(response);
+        await act(async () => {
+          render(panel());
+        });
+        fireEvent.change(screen.getByLabelText('Filter by outcome'), {
+          target: { value: outcome },
+        });
+        expect(screen.getByText('selected')).toBeVisible();
+        expect(screen.queryByText('other')).toBeNull();
+      }
+    );
+  });
+
+  it('resolves the sandbox sidebar import to the file component', () => {
+    expect(require.resolve('../../../src/client/components/ReplayPanel')).toMatch(
+      /\/ReplayPanel\.tsx$/
+    );
+  });
+  it('displays both real list entries and accepts a selection after a delayed response', async () => {
+    const finish = pending();
+    const page = render(panel());
+    expect(screen.getByText('Loading games...')).toBeVisible();
+    page.rerender(panel());
+    await act(async () => {
+      finish(rows('first', 'second'));
+    });
+    expect(screen.queryByText('Loading games...')).toBeNull();
+    expect(screen.getByText('first')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(1);
+    jest.mocked(gameApi.getGameHistory).mockRejectedValueOnce(new Error('History unavailable'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('second'));
+    });
+    expect(gameApi.getGameHistory).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+    expect(gameApi.getGameDetails).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+  });
+  it.each(['empty', 'error'])(
+    'settles a single %s response and retries on explicit re-expansion',
+    async (outcome) => {
+      if (outcome === 'empty') list.mockResolvedValueOnce(rows());
+      else list.mockRejectedValueOnce(new Error('Service unavailable'));
+      const page = render(panel());
+      await act(async () => {
+        page.rerender(panel());
+      });
+      expect(
+        screen.getByText(outcome === 'empty' ? /No games found/ : /Service unavailable/)
+      ).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(1);
+      toggle();
+      await act(async () => {
+        toggle();
+      });
+      expect(screen.getByText('first')).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(2);
+    }
+  );
+  it('drops a closed lookup and accepts its replacement', async () => {
+    const stale = pending();
+    render(panel());
+    toggle();
+    await act(async () => {
+      toggle();
+    });
+    await act(async () => {
+      stale(rows('obsolete'));
+    });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('second')).toBeVisible();
+    expect(screen.queryByText('obsolete')).toBeNull();
+  });
+  it('retains a nonempty list on reopen until the viewer changes', async () => {
+    const page = render(panel());
+    await act(async () => {
+      page.rerender(panel());
+    });
+    toggle();
+    toggle();
+    expect(screen.getByText('first')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(1);
+    mockUserId = 'other';
+    const finish = pending();
+    page.rerender(panel());
+    expect(screen.queryByText('first')).toBeNull();
+    expect(list).toHaveBeenLastCalledWith(
+      'other',
+      expect.objectContaining({ status: 'completed' })
+    );
+    await act(async () => {
+      finish(rows('new'));
+    });
+    expect(screen.getByText('new')).toBeVisible();
+  });
+  it.each(['unmount', 'sign out'])('replay read lifetime ends on %s', async (reason) => {
+    const page = render(panel());
+    jest.mocked(gameApi.getGameHistory).mockReturnValueOnce(new Promise(() => {}));
+    jest.mocked(gameApi.getGameDetails).mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(await screen.findByText('second'));
+    const signal = jest.mocked(gameApi.getGameHistory).mock.calls[0][1];
+    expect(signal?.aborted).toBe(false);
+    expect(jest.mocked(gameApi.getGameDetails).mock.calls[0][1] === signal).toBe(true);
+    if (reason === 'unmount') page.unmount();
+    else {
+      mockUserId = null;
+      page.rerender(panel());
+    }
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('discards a signed-out lookup and ignores a final response after unmount', async () => {
+    const old = pending();
+    const page = render(panel());
+    mockUserId = null;
+    page.rerender(panel());
+    await act(async () => {
+      old(rows('old'));
+    });
+    expect(screen.getByText(/Log in to view/)).toBeVisible();
+    expect(screen.queryByText('old')).toBeNull();
+    const last = pending();
+    mockUserId = 'fresh';
+    page.rerender(panel());
+    expect(list).toHaveBeenCalledTimes(2);
+    page.unmount();
+    jest.clearAllMocks();
+    await act(async () => {
+      last(rows('departed'));
+    });
+    expect(props.onStateChange).not.toHaveBeenCalled();
+    expect(props.onReplayModeChange).not.toHaveBeenCalled();
+  });
+});

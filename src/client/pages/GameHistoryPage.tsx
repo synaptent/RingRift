@@ -1,5 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
+import {
+  historyDate,
+  historyResult,
+  isCompletedPage,
+  recordedReason,
+} from '../utils/completedGames';
+import { useState, useEffect, useId } from 'react';
 import { Link } from 'react-router-dom';
+import { readWithDeadline } from '../utils/replayRead';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { gameApi, type GameSummary } from '../services/api';
@@ -9,42 +16,113 @@ import type { BoardType, GameResult } from '../../shared/types/game';
 
 function downloadFile(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(blob);
+  try {
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
-function exportGames(games: GameSummary[], userId: string | undefined, format: 'csv' | 'json') {
+function csvField(value: unknown): string {
+  const text = String(value ?? '');
+  // CSV quoting preserves delimiters but spreadsheets may still interpret a
+  // leading operator. Keep the original text (including spaces) after the prefix.
+  const literal = /^[=+@-]/.test(text.trimStart()) ? "'" + text : text;
+  return `"${literal.replace(/"/g, '""')}"`;
+}
+
+function exportGames(
+  games: GameSummary[],
+  userId: string,
+  format: 'csv' | 'json',
+  filename: string
+) {
   const rows = games.map((g) => ({
-    date: new Date(g.createdAt).toISOString(),
+    date: historyDate(g.createdAt)?.toISOString() ?? '',
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
     players: g.playerCount ?? g.maxPlayers,
-    result: g.winnerId === userId ? 'Win' : !g.winnerId && g.winnerSeat == null ? 'Draw' : 'Loss',
-    outcome: g.outcome || '',
+    result: historyResult(g, userId),
+    outcome: g.outcome || g.resultReason || '',
     moves: g.moveCount,
     rated: g.isRated ? 'Yes' : 'No',
     gameId: g.id,
   }));
 
   if (format === 'json') {
-    downloadFile(JSON.stringify(rows, null, 2), 'ringrift-games.json', 'application/json');
+    downloadFile(JSON.stringify(rows, null, 2), `${filename}.json`, 'application/json');
   } else {
     const headers = Object.keys(rows[0] || {});
     const csv = [
       headers.join(','),
-      ...rows.map((r) =>
-        headers
-          .map((h) => `"${String((r as Record<string, unknown>)[h] ?? '').replace(/"/g, '""')}"`)
-          .join(',')
-      ),
+      ...rows.map((row) => Object.values(row).map(csvField).join(',')),
     ].join('\n');
-    downloadFile(csv, 'ringrift-games.csv', 'text/csv');
+    downloadFile(csv, `${filename}.csv`, 'text/csv');
   }
+}
+
+function HistoryDownloads({
+  games,
+  userId,
+  total,
+  page,
+}: {
+  games: GameSummary[];
+  userId: string;
+  total: number;
+  page: number;
+}) {
+  const scopeId = useId();
+  const partial = games.length < total;
+  const filename = partial ? `ringrift-games-partial-page-${page}` : 'ringrift-games';
+  const [error, setError] = useState<string | null>(null);
+
+  function onDownload(format: 'csv' | 'json') {
+    try {
+      exportGames(games, userId, format, filename);
+      setError(null);
+    } catch {
+      setError(`Could not start the ${format.toUpperCase()} download. Try again.`);
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-describedby={partial ? scopeId : undefined}
+          onClick={() => onDownload('csv')}
+          className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
+        >
+          CSV
+        </button>
+        <button
+          type="button"
+          aria-describedby={partial ? scopeId : undefined}
+          onClick={() => onDownload('json')}
+          className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
+        >
+          JSON
+        </button>
+      </div>
+      {partial && (
+        <p id={scopeId} className="mt-1 text-xs text-slate-300">
+          Downloads include only {games.length} of {total} games.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 const PAGE_SIZE = 20;
@@ -76,6 +154,12 @@ function isVictoryReason(reason: string): reason is GameResult['reason'] {
 export default function GameHistoryPage() {
   useDocumentTitle('Game History');
   const { user } = useAuth();
+  // A different account must start with fresh rows, filters and pagination
+  // before an export can become available.
+  return user ? <AccountHistory key={user.id} userId={user.id} /> : <GameHistorySkeleton />;
+}
+
+function AccountHistory({ userId }: { userId: string }) {
   const [games, setGames] = useState<GameSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -84,29 +168,47 @@ export default function GameHistoryPage() {
   const [boardFilter, setBoardFilter] = useState<BoardType | 'all'>('all');
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
 
-  const fetchGames = useCallback(async () => {
-    if (!user) return;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const data = await gameApi.getUserGames(user.id, {
-        limit: PAGE_SIZE,
-        offset,
-        status: 'completed',
-      });
-      setGames(data.games);
-      setTotal(data.pagination.total);
-    } catch (err) {
-      console.error('Failed to fetch game history:', err);
-      setError('Failed to load game history');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [user, offset]);
-
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    fetchGames();
-  }, [fetchGames]);
+    let current = true;
+    const controller = new AbortController();
+    async function load() {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const data = await readWithDeadline(
+          controller,
+          'Game history request timed out.',
+          (signal) =>
+            gameApi.getUserGames(userId, { limit: PAGE_SIZE, offset, status: 'completed', signal })
+        );
+        if (!current) return;
+        if (!isCompletedPage(data, PAGE_SIZE, offset)) {
+          throw new Error('Invalid game history page');
+        }
+        const { games: rows, pagination } = data;
+        // The last page may vanish between reads. Only ever go back to zero.
+        if (!rows.length && offset > 0) {
+          current = false;
+          setOffset(0);
+          return;
+        }
+        setGames(rows);
+        setTotal(pagination.total);
+      } catch (err) {
+        if (!current) return;
+        console.error('Failed to fetch game history:', err);
+        setError('Failed to load game history');
+      } finally {
+        if (current) setIsLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      current = false;
+      controller.abort();
+    };
+  }, [userId, offset, attempt]);
 
   // Client-side filtering (board type and result) applied on top of server data.
   // For a large game library the backend should support these filters, but for
@@ -114,11 +216,10 @@ export default function GameHistoryPage() {
   const filtered = games.filter((g) => {
     if (boardFilter !== 'all' && g.boardType !== boardFilter) return false;
     if (resultFilter !== 'all') {
-      const isWin = g.winnerId === user?.id;
-      const isDraw = g.status === 'completed' && !g.winnerId && g.winnerSeat == null;
-      if (resultFilter === 'wins' && !isWin) return false;
-      if (resultFilter === 'losses' && (isWin || isDraw)) return false;
-      if (resultFilter === 'draws' && !isDraw) return false;
+      const result = historyResult(g, userId);
+      if (resultFilter === 'wins') return result === 'Win';
+      if (resultFilter === 'losses') return result === 'Loss';
+      return result === 'Draw';
     }
     return true;
   });
@@ -132,26 +233,17 @@ export default function GameHistoryPage() {
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 className="text-2xl font-bold text-white">Game History</h1>
         <div className="flex items-center gap-3">
           {!error && filtered.length > 0 && (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => exportGames(filtered, user?.id, 'csv')}
-                className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
-              >
-                CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => exportGames(filtered, user?.id, 'json')}
-                className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 rounded border border-slate-700 hover:border-slate-600 transition-colors"
-              >
-                JSON
-              </button>
-            </div>
+            <HistoryDownloads
+              key={boardFilter + resultFilter}
+              games={filtered}
+              userId={userId}
+              page={currentPage}
+              total={total}
+            />
           )}
           <Link
             to="/profile"
@@ -197,29 +289,45 @@ export default function GameHistoryPage() {
           <p className="text-red-400 mb-4">{error}</p>
           <button
             type="button"
-            onClick={fetchGames}
+            onClick={() => setAttempt((previous) => previous + 1)}
             className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
           >
             Try Again
           </button>
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="text-center py-12 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
-          {games.length === 0 ? 'No completed games yet' : 'No games match the selected filters'}
+          {offset > 0 && (
+            <button
+              type="button"
+              onClick={() => setOffset(0)}
+              className="ml-3 text-slate-300 underline"
+            >
+              Back to first page
+            </button>
+          )}
         </div>
       ) : (
         <>
+          {filtered.length === 0 && (
+            <div className="text-center py-12 text-slate-500 bg-slate-800/50 rounded-xl border border-slate-700">
+              {games.length === 0
+                ? 'No completed games yet'
+                : totalPages > 1
+                  ? 'No games on this page match your filters. Try another page or change your filters.'
+                  : 'No games match the selected filters'}
+            </div>
+          )}
           <div className="space-y-2">
             {filtered.map((game) => {
-              const isWin = game.winnerId === user?.id;
-              const isDraw =
-                game.status === 'completed' && !game.winnerId && game.winnerSeat == null;
-              const reason = game.outcome || game.resultReason;
-              const reasonLabel = reason
-                ? isVictoryReason(reason)
-                  ? formatVictoryReason(reason)
-                  : reason
-                : null;
+              const result = historyResult(game, userId);
+              const isWin = result === 'Win';
+              const isDraw = result === 'Draw';
+              const reason = recordedReason(game);
+              // Draw is already a result, never an explanation for a win or loss.
+              const reasonLabel =
+                reason && reason !== 'draw'
+                  ? isVictoryReason(reason)
+                    ? formatVictoryReason(reason)
+                    : reason
+                  : null;
 
               return (
                 <div
@@ -251,7 +359,9 @@ export default function GameHistoryPage() {
                       )}
                     </div>
                     <div className="flex items-center gap-3 text-xs text-slate-500">
-                      <span>{new Date(game.createdAt).toLocaleDateString()}</span>
+                      <span>
+                        {historyDate(game.createdAt)?.toLocaleDateString() ?? 'Date unavailable'}
+                      </span>
                       <span>{game.moveCount} moves</span>
                       {game.isRated && <span className="text-amber-500/70 font-medium">Rated</span>}
                     </div>
@@ -267,7 +377,7 @@ export default function GameHistoryPage() {
             })}
           </div>
 
-          {/* Pagination */}
+          {/* Filters apply to this page. Other pages may still have matches. */}
           {totalPages > 1 && (
             <div className="flex items-center justify-center gap-2 mt-6">
               <button

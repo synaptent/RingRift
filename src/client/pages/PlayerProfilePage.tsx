@@ -1,8 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import { z } from 'zod';
+import { useEffect, useState } from 'react';
 import { useParams, Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { userApi } from '../services/api';
+import { readWithDeadline } from '../utils/replayRead';
+import { Button } from '../components/ui/Button';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { RatingHistoryChart } from '../components/RatingHistoryChart';
 
@@ -13,60 +16,87 @@ const BOARD_LABELS: Record<string, string> = {
   hexagonal: 'Hex Large',
 };
 
-interface PublicProfile {
-  user: {
-    id: string;
-    username: string;
-    rating: number;
-    gamesPlayed: number;
-    gamesWon: number;
-    winRate: number;
-    isProvisional: boolean;
-    memberSince: string;
-  };
-  recentGames: Array<{
-    id: string;
-    boardType: string;
-    winnerId: string | null;
-    winnerSeat?: number;
-    endedAt: string | null;
-    maxPlayers: number;
-    player1: { id: string; username: string } | null;
-    player2: { id: string; username: string } | null;
-    player3: { id: string; username: string } | null;
-    player4: { id: string; username: string } | null;
-  }>;
-  ratingHistory: Array<{
-    date: string;
-    rating: number;
-    change: number;
-  }>;
-}
+type PublicProfile = Awaited<ReturnType<typeof userApi.getPublicProfile>>;
+
+// Check the public projection before using it in the document title, chart or game list.
+const dateString = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const publicSeat = z.object({ id: z.string().min(1), username: z.string() }).nullable();
+const publicGame = z
+  .object({
+    id: z.string().min(1),
+    boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
+    winnerId: z.string().min(1).nullable(),
+    winnerSeat: z.number().int().positive().optional(),
+    outcomeAvailable: z.boolean().optional(),
+    maxPlayers: z.number().int().min(2).max(4),
+    endedAt: dateString.nullable(),
+    player1: publicSeat,
+    player2: publicSeat,
+    player3: publicSeat,
+    player4: publicSeat,
+  })
+  .refine((game) => game.winnerSeat === undefined || game.winnerSeat <= game.maxPlayers);
+const publicProfile = z.object({
+  user: z.object({
+    id: z.string().min(1),
+    username: z.string().trim().min(1),
+    rating: z.number().finite(),
+    gamesPlayed: z.number().int().nonnegative(),
+    gamesWon: z.number().int().nonnegative(),
+    winRate: z.number().min(0).max(100),
+    isProvisional: z.boolean(),
+    memberSince: dateString,
+  }),
+  recentGamesAvailable: z.boolean().optional(),
+  recentGames: z.array(publicGame),
+  ratingHistory: z.array(
+    z.object({ date: dateString, rating: z.number().finite(), change: z.number().finite() })
+  ),
+});
 
 export default function PlayerProfilePage() {
   const { userId } = useParams<{ userId: string }>();
   const { user: currentUser } = useAuth();
+  if (!userId) return <Navigate to="/leaderboard" replace />;
+  if (currentUser?.id === userId) return <Navigate to="/profile" replace />;
+
+  return <PublicPlayerProfile key={userId} userId={userId} />;
+}
+
+function PublicPlayerProfile({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<PublicProfile | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const isOwnProfile = !!(userId && currentUser?.id === userId);
 
   useDocumentTitle(profile ? `${profile.user.username}'s Profile` : 'Player Profile');
 
   useEffect(() => {
-    if (!userId || isOwnProfile) return;
-
     let cancelled = false;
+    const controller = new AbortController();
 
     const fetchProfile = async () => {
       try {
-        setIsLoading(true);
-        setError(null);
-        const data = await userApi.getPublicProfile(userId);
-        if (!cancelled) setProfile(data);
+        const data = await readWithDeadline(
+          controller,
+          'Player profile request timed out.',
+          (signal) => userApi.getPublicProfile(userId, signal)
+        );
+        if (cancelled) return;
+        if (data?.user?.id !== userId) return;
+        if (!publicProfile.safeParse(data).success) {
+          setError('Failed to load player profile');
+          return;
+        }
+        setProfile(data);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Failed to load player profile';
+        const status = (err as { response?: { status?: number } } | null)?.response?.status;
+        const message =
+          status === 404
+            ? 'Player not found'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to load player profile';
         if (!cancelled) setError(message);
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -76,17 +106,9 @@ export default function PlayerProfilePage() {
     fetchProfile();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [userId, isOwnProfile]);
-
-  // If viewing own profile, redirect to /profile
-  if (isOwnProfile) {
-    return <Navigate to="/profile" replace />;
-  }
-
-  if (!userId) {
-    return <Navigate to="/leaderboard" replace />;
-  }
+  }, [userId, attempt]);
 
   if (isLoading) {
     return (
@@ -100,10 +122,23 @@ export default function PlayerProfilePage() {
     return (
       <div className="container mx-auto px-4 py-8 max-w-4xl">
         <div className="bg-red-900/30 border border-red-700 rounded-xl p-6 text-center">
-          <p className="text-red-400">{error || 'Player not found'}</p>
+          <p role="alert" className="text-red-400 mb-4">
+            {error || 'Player not found'}
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setIsLoading(true);
+              setError(null);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Try again
+          </Button>
           <Link
             to="/leaderboard"
-            className="inline-block mt-4 text-sm text-sky-400 hover:text-sky-300 underline"
+            className="block w-fit mx-auto mt-4 text-sm text-sky-400 hover:text-sky-300 underline"
           >
             Back to Leaderboard
           </Link>
@@ -163,15 +198,20 @@ export default function PlayerProfilePage() {
         <div className="px-5 py-4 border-b border-slate-700">
           <h2 className="text-lg font-semibold text-white">Recent Games</h2>
         </div>
-        {recentGames.length === 0 ? (
-          <div className="px-5 py-8 text-center text-slate-400">No completed games yet</div>
+        {profile.recentGamesAvailable === false || recentGames.length === 0 ? (
+          <div className="px-5 py-8 text-center text-slate-400">
+            {profile.recentGamesAvailable === false
+              ? 'Recent games are unavailable.'
+              : 'No public games to show.'}
+          </div>
         ) : (
           <div className="divide-y divide-slate-700">
             {recentGames.map((game) => {
               const won = game.winnerId === userId;
               const drew = !game.winnerId && game.winnerSeat == null;
-              const players = [game.player1, game.player2, game.player3, game.player4].filter(
-                Boolean
+              const opponents = [game.player1, game.player2, game.player3, game.player4].flatMap(
+                (player) =>
+                  player && player.id !== userId && player.username.trim() ? [player.username] : []
               );
 
               return (
@@ -180,28 +220,30 @@ export default function PlayerProfilePage() {
                   className="px-5 py-3 flex items-center justify-between hover:bg-slate-700/30 transition-colors"
                 >
                   <div className="flex items-center gap-3">
-                    <span
-                      className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
-                        won
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : drew
-                            ? 'bg-slate-500/20 text-slate-400'
-                            : 'bg-red-500/20 text-red-400'
-                      }`}
-                    >
-                      {won ? 'W' : drew ? 'D' : 'L'}
-                    </span>
+                    {game.outcomeAvailable === false ? (
+                      <span className="text-xs text-slate-400">Result unavailable</span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
+                          won
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : drew
+                              ? 'bg-slate-500/20 text-slate-400'
+                              : 'bg-red-500/20 text-red-400'
+                        }`}
+                      >
+                        {won ? 'W' : drew ? 'D' : 'L'}
+                      </span>
+                    )}
                     <div>
                       <span className="text-sm text-white">
                         {BOARD_LABELS[game.boardType] || game.boardType}
                       </span>
-                      <span className="text-xs text-slate-500 ml-2">
-                        vs{' '}
-                        {players
-                          .filter((p) => p!.id !== userId)
-                          .map((p) => p!.username)
-                          .join(', ')}
-                      </span>
+                      {opponents.length > 0 && (
+                        <span className="text-xs text-slate-500 ml-2">
+                          vs {opponents.join(', ')}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <span className="text-xs text-slate-500">

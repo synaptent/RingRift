@@ -1131,7 +1131,10 @@ router.get(
  *     summary: Get public profile for a user
  *     description: |
  *       Returns public profile information for a user, including stats,
- *       recent games, and rating history. No private data is exposed.
+ *       recent public games, and rating history. No private data is exposed.
+ *       If the recent games query times out or fails, recentGamesAvailable is false
+ *       and recentGames is empty. Otherwise recentGamesAvailable is true.
+ *       A game whose outcome cannot be determined has outcomeAvailable set to false.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -1214,7 +1217,10 @@ router.get(
           player4: { select: { id: true, username: true } },
         },
       })
-    );
+    ).catch(() => {
+      httpLogger.warn(req, 'Public recent games unavailable');
+      return { success: false } as const;
+    });
 
     // Rating history (last 30 entries)
     let ratingHistory: Array<{ date: Date; rating: number; change: number }> = [];
@@ -1249,15 +1255,28 @@ router.get(
           isProvisional: user.gamesPlayed < 20,
           memberSince: user.createdAt,
         },
+        recentGamesAvailable: recentGamesResult.success,
         recentGames: recentGamesResult.success
           ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
-              const metadata = replayMetadata({
-                gameState,
-                status: 'completed',
-                maxPlayers: publicFields.maxPlayers,
-              });
-              const winnerSeat = 'result' in metadata ? metadata.result.winner : undefined;
-              return { ...publicFields, ...(winnerSeat != null && { winnerSeat }) };
+              // An unreadable snapshot cannot erase the rest of a public profile.
+              // The winning account, if recorded, is independent of the final seat.
+              try {
+                const metadata = replayMetadata({
+                  gameState,
+                  status: 'completed',
+                  maxPlayers: publicFields.maxPlayers,
+                });
+                if ('result' in metadata) {
+                  const { winner, reason } = metadata.result;
+                  if (winner != null) return { ...publicFields, winnerSeat: winner };
+                  if (reason === 'draw' || reason === 'game_completed') return publicFields;
+                }
+              } catch {
+                httpLogger.warn(req, 'Public game result unavailable', { gameId: publicFields.id });
+              }
+              return publicFields.winnerId
+                ? publicFields
+                : { ...publicFields, outcomeAvailable: false };
             })
           : [],
         ratingHistory,

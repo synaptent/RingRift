@@ -1,22 +1,166 @@
-import { useEffect, useRef, useState } from 'react';
+import { createRef, useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type { Game } from '../../shared/types/game';
+import { BOARD_CONFIGS, type Game } from '../../shared/types/game';
+import { InviteCodeSchema } from '../../shared/validation/schemas';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
 import { gameApi, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
+const LOBBY_READ_TIMEOUT_MS = 15_000;
+
+// Abort the transport and also settle the caller if the transport ignores cancellation.
+function lobbyDeadline(controller: AbortController) {
+  const timer = setTimeout(() => controller.abort(), LOBBY_READ_TIMEOUT_MS);
+  const clear = () => clearTimeout(timer);
+  const stopped = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        clear();
+        reject(new Error('Lobby read stopped'));
+      },
+      { once: true }
+    );
+  });
+  return {
+    bounded: <T>(request: Promise<T>) => Promise.race([request, stopped]),
+    clear,
+  };
+}
+
+// A room ID is used as a single path segment for both reads and navigation.
+function usableRoomId(id: unknown): id is string {
+  return typeof id === 'string' && id !== '.' && id !== '..' && /^[A-Za-z0-9._~-]{1,64}$/.test(id);
+}
+
+function usableRoom(game: Game | GameSummary) {
+  return (
+    usableRoomId(game?.id) &&
+    typeof game.boardType === 'string' &&
+    Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, game.boardType)
+  );
+}
+
+// HTTP rows, socket announcements and refreshed seats all reach the same
+// card. Do not offer a seat with unreadable terms. A rating is display-only.
+function readRoomCard(game: Game): Game | undefined {
+  if (
+    !usableRoom(game) ||
+    !Number.isInteger(game.maxPlayers) ||
+    game.maxPlayers < 2 ||
+    game.maxPlayers > 4
+  )
+    return;
+  const { timeControl: clock, player1: host, createdAt } = game;
+  if (
+    clock != null &&
+    (!Number.isFinite(clock.initialTime) ||
+      clock.initialTime < 0 ||
+      !Number.isFinite(clock.increment) ||
+      clock.increment < 0)
+  )
+    return;
+  if (
+    createdAt != null &&
+    !(createdAt instanceof Date) &&
+    typeof createdAt !== 'string' &&
+    typeof createdAt !== 'number'
+  )
+    return;
+  let card = game;
+  if (host != null) {
+    if (
+      typeof host !== 'object' ||
+      Array.isArray(host) ||
+      (host.username != null && typeof host.username !== 'string')
+    )
+      return;
+    if (host.rating != null && !Number.isFinite(host.rating)) {
+      const player1 = { ...host };
+      delete player1.rating;
+      card = { ...game, player1 };
+    }
+  }
+  // A bad link must not prevent the host from returning to their room.
+  if (game.inviteCode != null && !InviteCodeSchema.safeParse(game.inviteCode).success) {
+    card = { ...card };
+    delete card.inviteCode;
+  }
+  return card;
+}
+
+type ResumeCard = Omit<GameSummary, 'playerCount' | 'moveCount'> & {
+  playerCount: number | '?';
+  moveCount: number | '?';
+};
+
+// Counts are display-only. Keep the link even if an older response omitted
+// a count. The card still needs a timestamp it can format without coercing objects.
+function readResumeCard(game: GameSummary): ResumeCard | undefined {
+  if (!usableRoom(game)) return;
+  const createdAt: unknown = game.createdAt;
+  if (
+    !(
+      createdAt instanceof Date ||
+      typeof createdAt === 'string' ||
+      typeof createdAt === 'number'
+    ) ||
+    !Number.isFinite(new Date(createdAt).getTime())
+  )
+    return;
+
+  const { playerCount, moveCount, maxPlayers } = game;
+  const seats = Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 4 ? maxPlayers : 4;
+  return {
+    ...game,
+    playerCount:
+      Number.isInteger(playerCount) && playerCount > 0 && playerCount <= seats ? playerCount : '?',
+    moveCount: Number.isSafeInteger(moveCount) && moveCount >= 0 ? moveCount : '?',
+  };
+}
+
+// A malformed list should not block its siblings. Distinguish an unreadable
+// active list from a real empty one so it cannot erase a player's resume links.
+function lobbyRows<T, Row>(
+  list: { games: T[] } | undefined,
+  source: 'public' | 'own' | 'active',
+  read: (game: T) => Row | undefined
+): Row[] | undefined {
+  const rows = list?.games;
+  if (!Array.isArray(rows)) {
+    console.error(`Invalid ${source} lobby list`);
+    return;
+  }
+  const valid = rows.map(read).filter((game): game is Row => game !== undefined);
+  if (valid.length !== rows.length) {
+    console.error(`Invalid rows in ${source} lobby list`);
+    if (!valid.length) return;
+  }
+  return valid;
+}
+
 type LobbyActions = { refresh: () => Promise<void>; remove: (id: string) => void };
 
 export function useLobbyGames(userId: string) {
-  const [activeGames, setActiveGames] = useState<GameSummary[]>([]);
+  const [activeGames, setActiveGames] = useState<ResumeCard[]>([]);
   const [availableGames, setAvailableGames] = useState<Game[]>([]);
   const [isLoadingGames, setLoading] = useState(true);
-  const actions = useRef<LobbyActions | null>(null);
+  // Retired callers must not pick up a new account's action handlers,
+  // including after signing back into the original account.
+  const session = useMemo(() => ({ userId, actions: createRef<LobbyActions>() }), [userId]);
+  const [listOwner, setListOwner] = useState(session);
   useEffect(() => {
+    const { userId, actions } = session;
+    setListOwner(session);
     let closed = false;
     let loading: Set<string> | undefined;
-    const pending = new Map<string, symbol>();
+    let lists: AbortController | undefined;
+    const pending = new Map<string, AbortController>();
+    function stopSeatReads() {
+      for (const read of pending.values()) read.abort();
+      pending.clear();
+    }
     setAvailableGames([]);
     setActiveGames([]);
     setLoading(true);
@@ -26,6 +170,7 @@ export function useLobbyGames(userId: string) {
     function replace(id: string, game?: Game) {
       if (closed) return;
       loading?.add(id);
+      pending.get(id)?.abort();
       pending.delete(id);
       setAvailableGames((previous) => {
         const rest = previous.filter((g) => g.id !== id);
@@ -34,31 +179,49 @@ export function useLobbyGames(userId: string) {
     }
 
     async function refresh() {
+      if (closed) return;
+      lists?.abort();
+      const controller = new AbortController();
+      lists = controller;
+      const { signal } = controller;
       const changed = new Set<string>();
       loading = changed;
-      pending.clear();
+      stopSeatReads();
+
+      // One deadline for the batch. Keep completed lists even if a sibling stalls.
+      const { bounded, clear } = lobbyDeadline(controller);
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
       const [available, own, active] = await Promise.allSettled([
-        gameApi.getAvailableGames(),
-        userId ? gameApi.getGames({ status: 'waiting' }) : Promise.resolve(undefined),
+        bounded(gameApi.getAvailableGames({ signal })),
         userId
-          ? gameApi.getUserGames(userId, { status: 'active', limit: 20 })
+          ? bounded(gameApi.getGames({ status: 'waiting', signal }))
+          : Promise.resolve(undefined),
+        userId
+          ? bounded(gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }))
           : Promise.resolve(undefined),
       ]);
+      clear();
       if (closed || changed !== loading) return;
+      lists = undefined;
       loading = undefined;
-      if (active.status === 'fulfilled')
-        setActiveGames((active.value?.games ?? []).filter((game) => game.status === 'active'));
+      if (userId && active.status === 'fulfilled') {
+        const games = lobbyRows(active.value, 'active', readResumeCard);
+        if (games) setActiveGames(games.filter((game) => game.status === 'active'));
+      }
       if (active.status === 'rejected')
         console.error('Failed to fetch active games:', active.reason);
       const byId = new Map<string, Game>();
-      for (const result of [available, own]) {
+      for (const [source, result] of [
+        ['public', available],
+        ['own', own],
+      ] as const) {
+        if (source === 'own' && !userId) continue;
         if (result.status === 'rejected') {
           console.error('Failed to fetch games:', result.reason);
           continue;
         }
-        for (const game of result.value?.games ?? []) {
+        for (const game of lobbyRows(result.value, source, readRoomCard) ?? []) {
           if (!changed.has(game.id)) byId.set(game.id, game);
         }
       }
@@ -69,53 +232,129 @@ export function useLobbyGames(userId: string) {
       setLoading(false);
     }
 
-    async function refreshSeats({ gameId }: { gameId: string }) {
+    async function refreshSeats(event: { gameId: string }) {
+      if (closed || !usableRoomId(event?.gameId)) return;
+      const { gameId } = event;
       // The count alone cannot identify the new host after a departure.
-      const request = Symbol();
+      pending.get(gameId)?.abort();
+      const request = new AbortController();
       pending.set(gameId, request);
+      const { bounded, clear } = lobbyDeadline(request);
+      let game: Game | undefined;
       try {
-        const game = await gameApi.getGame(gameId);
-        if (pending.get(gameId) === request)
-          replace(gameId, game?.id === gameId ? game : undefined);
+        game = await bounded(gameApi.getGame(gameId, request.signal));
       } catch {
-        if (pending.get(gameId) === request) replace(gameId);
+        // The old seat is no longer trustworthy, including on timeout.
+      } finally {
+        clear();
       }
+      if (pending.get(gameId) !== request) return;
+      pending.delete(gameId);
+      replace(gameId, game?.id === gameId ? readRoomCard(game) : undefined);
     }
 
     actions.current = { refresh, remove: replace };
     void refresh();
-    const token = localStorage.getItem('token');
-    let socket: Socket<ServerToClientEvents, ClientToServerEvents> | undefined;
-    let stopSession: (() => void) | undefined;
-    if (token) {
-      socket = io(getSocketBaseUrl(), { transports: ['websocket', 'polling'], auth: { token } });
+    // Live updates are optional. A blocked storage read or a partial socket
+    // setup must not strand the list requests or prevent manual refresh.
+    let stopSocket: (() => void) | undefined;
+    function unavailable() {
+      console.error('Lobby socket error:', 'Live updates unavailable');
+    }
+    function startSocket() {
+      const token = localStorage.getItem('token');
+      if (!token) return;
+      const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(getSocketBaseUrl(), {
+        transports: ['websocket', 'polling'],
+        auth: { token },
+      });
       let subscribed = false;
-      socket.on('connect', () => {
-        socket?.emit('lobby:subscribe');
+      let retired = false;
+      const connected = () => {
+        if (retired || closed) return;
+        try {
+          socket.emit('lobby:subscribe');
+        } catch {
+          unavailable();
+          stopSocket?.();
+          return;
+        }
         if (subscribed) void refresh();
         subscribed = true;
-      });
-      stopSession = bindSocketSession(socket, (err) => console.error('Lobby socket error:', err));
-      socket.on('lobby:my_games_changed', refresh);
-      socket.on('lobby:game_created', (game) => replace(game.id, game));
-      socket.on('lobby:game_joined', refreshSeats);
-      socket.on('lobby:game_started', ({ gameId }) => replace(gameId));
-      socket.on('lobby:game_cancelled', ({ gameId }) => replace(gameId));
+      };
+      const changed = () => (retired ? undefined : refresh());
+      const joined = (event: { gameId: string }) => (retired ? undefined : refreshSeats(event));
+      const created = (game: Game) => {
+        if (retired) return;
+        const room = readRoomCard(game);
+        if (room) replace(room.id, room);
+      };
+      const removed = (event: { gameId: string }) => {
+        if (!retired && usableRoomId(event?.gameId)) replace(event.gameId);
+      };
+
+      // Install cleanup before attaching the first callback. Each release
+      // runs even when a preceding transport operation fails.
+      const detach: Array<() => void> = [
+        () => socket.off?.('connect', connected),
+        () => socket.off?.('lobby:my_games_changed', changed),
+        () => socket.off?.('lobby:game_created', created),
+        () => socket.off?.('lobby:game_joined', joined),
+        () => socket.off?.('lobby:game_started', removed),
+        () => socket.off?.('lobby:game_cancelled', removed),
+      ];
+      stopSocket = () => {
+        if (retired) return;
+        retired = true;
+        let failed = false;
+        for (const release of [
+          ...detach,
+          () => socket.emit('lobby:unsubscribe'),
+          () => socket.disconnect(),
+        ]) {
+          try {
+            release();
+          } catch {
+            failed = true;
+          }
+        }
+        if (failed) unavailable();
+      };
+
+      socket.on('connect', connected);
+      detach.push(
+        bindSocketSession(socket, (err) => {
+          if (!retired) console.error('Lobby socket error:', err);
+        })
+      );
+      socket.on('lobby:my_games_changed', changed);
+      socket.on('lobby:game_created', created);
+      socket.on('lobby:game_joined', joined);
+      socket.on('lobby:game_started', removed);
+      socket.on('lobby:game_cancelled', removed);
+    }
+
+    try {
+      startSocket();
+    } catch {
+      unavailable();
+      stopSocket?.();
     }
     return () => {
       closed = true;
+      lists?.abort();
       actions.current = null;
-      pending.clear();
-      stopSession?.();
-      socket?.emit('lobby:unsubscribe');
-      socket?.disconnect();
+      stopSeatReads();
+      stopSocket?.();
     };
-  }, [userId]);
+  }, [session]);
+  // Account changes render before the effect clears the previous lists.
+  const current = listOwner === session;
   return {
-    availableGames,
-    activeGames,
-    isLoadingGames,
-    fetchAvailableGames: () => actions.current?.refresh(),
-    removeGame: (id: string) => actions.current?.remove(id),
+    availableGames: current ? availableGames : [],
+    activeGames: current ? activeGames : [],
+    isLoadingGames: !current || isLoadingGames,
+    fetchAvailableGames: () => session.actions.current?.refresh(),
+    removeGame: (id: string) => session.actions.current?.remove(id),
   };
 }

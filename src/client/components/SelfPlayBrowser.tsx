@@ -6,7 +6,7 @@
  */
 
 import { apiPath } from '../utils/apiBase';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import type { BoardType, Move, Position } from '../../shared/types/game';
 import { Dialog } from './ui/Dialog';
@@ -23,6 +23,8 @@ interface SelfPlayGameSummary {
   totalTurns: number;
   createdAt: string;
   completedAt: string | null;
+  /** Null means neither status nor timestamp is available in this archive. */
+  completed?: boolean | null;
   source: string | null;
   terminationReason: string | null;
   durationMs: number | null;
@@ -120,17 +122,89 @@ function normalizeRecordedMove(rawMove: Move): Move {
   } as Move;
 }
 
+const BOARD_FILTER_LABELS: Record<BoardType, string> = {
+  square8: 'Square 8x8',
+  square19: 'Square 19x19',
+  hex8: 'Hex 8 (small)',
+  hexagonal: 'Hexagonal',
+};
+
+const PAGE_SIZE = 100;
+const MAX_OFFSET = 100_000; // Matches GET /selfplay/games.
+const ARCHIVE_TIMEOUT_MS = 30_000;
+type ArchiveResult<T> = ({ success: true } & T) | { success: false; error?: string };
+type ArchiveError = { message: string; retry: 'databases' | 'games' | SelfPlayGameSummary };
+
+async function readArchive<T>(
+  path: `/${string}`,
+  label: string,
+  owner: AbortSignal
+): Promise<ArchiveResult<T>> {
+  // Leave the owner's signal intact on timeout so the current request can
+  // report the failure. A superseded owner ignores the result as usual.
+  const transport = new AbortController();
+  const cancel = () => {
+    clearTimeout(timer);
+    transport.abort();
+  };
+  owner.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, ARCHIVE_TIMEOUT_MS);
+  const interrupted = new Promise<ArchiveResult<T>>((resolve) => {
+    transport.signal.addEventListener(
+      'abort',
+      () =>
+        resolve({
+          success: false,
+          error: `Loading ${label} timed out.`,
+        }),
+      { once: true }
+    );
+  });
+  try {
+    // Include JSON decoding even if the transport ignores abort.
+    return await Promise.race([downloadArchive<T>(path, label, transport.signal), interrupted]);
+  } finally {
+    clearTimeout(timer);
+    owner.removeEventListener('abort', cancel);
+  }
+}
+
+async function downloadArchive<T>(
+  path: `/${string}`,
+  label: string,
+  signal: AbortSignal
+): Promise<ArchiveResult<T>> {
+  const response = await fetch(apiPath(path), { signal });
+  if (response.ok) return response.json();
+  let error = `Failed to load ${label} (HTTP ${response.status})`;
+  try {
+    const data: Record<string, unknown> = await response.json();
+    if (data?.error) error = String(data.error);
+  } catch {
+    // Preserve the status message for non-JSON error bodies.
+  }
+  return { success: false, error };
+}
+
 export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
   isOpen,
   onClose,
   onSelectGame,
 }) => {
   const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
-  const [selectedDb, setSelectedDb] = useState<string | null>(null);
-  const [games, setGames] = useState<SelfPlayGameSummary[]>([]);
+  const [preferredDb, setPreferredDb] = useState<string | null>(null);
+  const selectedDb = databases.find((db) => db.path === preferredDb)?.path ?? databases[0]?.path;
+  const detailRequest = useRef<AbortController | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [rows, setRows] = useState<SelfPlayGameSummary[]>([]);
+  const games = rows.slice(0, PAGE_SIZE);
+  const hasMore = rows.length > PAGE_SIZE;
+  const atOffsetLimit = offset + PAGE_SIZE > MAX_OFFSET;
   const [loading, setLoading] = useState(false);
   const [loadingGame, setLoadingGame] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ArchiveError | null>(null);
+  const [databaseAttempt, retryDatabases] = React.useReducer((n) => n + 1, 0);
+  const [gamesAttempt, retryGames] = React.useReducer((n) => n + 1, 0);
 
   // Filters
   const [boardTypeFilter, setBoardTypeFilter] = useState<BoardType | 'all'>('all');
@@ -142,140 +216,155 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
 
   // Load available databases
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setDatabases([]);
+      setOffset(0);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const loadDatabases = async () => {
       setLoading(true);
       setError(null);
       try {
-        const response = await fetch(apiPath('/selfplay/databases'));
-
-        if (!response.ok) {
-          // Attempt to parse an error payload, but tolerate empty/non‑JSON bodies.
-          let errorMessage = `Failed to load databases (HTTP ${response.status})`;
-          try {
-            const data: Record<string, unknown> = await response.json();
-            if (data && typeof data === 'object' && 'error' in data && data.error) {
-              errorMessage = String(data.error);
-            }
-          } catch {
-            // Ignore JSON parse errors for non‑JSON error bodies.
-          }
-          setError(errorMessage);
-          return;
-        }
-
-        const data = await response.json();
+        const data = await readArchive<{ databases: DatabaseInfo[] }>(
+          '/selfplay/databases',
+          'databases',
+          signal
+        );
+        if (signal.aborted) return;
         if (data.success) {
           setDatabases(data.databases);
-          if (data.databases.length > 0 && !selectedDb) {
-            setSelectedDb(data.databases[0].path);
-          }
         } else {
-          setError(data.error || 'Failed to load databases');
+          setError({ message: data.error || 'Failed to load databases', retry: 'databases' });
         }
       } catch (err) {
-        setError('Failed to connect to server');
+        if (signal.aborted) return;
+        setError({ message: 'Failed to connect to server', retry: 'databases' });
         console.error('Failed to load databases:', err);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     loadDatabases();
-  }, [isOpen, selectedDb]);
+    return () => controller.abort();
+  }, [isOpen, databaseAttempt]);
 
   // Load games when database selection or filters change
   useEffect(() => {
-    if (!selectedDb) {
-      setGames([]);
-      return;
-    }
+    setRows([]);
+    if (!isOpen || !selectedDb) return;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const loadGames = async () => {
       setLoading(true);
       setError(null);
       try {
-        const params = new URLSearchParams({ db: selectedDb, limit: '100' });
+        // The endpoint returns no total. Look ahead one row so an exact
+        // multiple of the page size does not lead to a phantom next page.
+        const params = new URLSearchParams({
+          db: selectedDb,
+          limit: String(PAGE_SIZE + 1),
+          offset: String(offset),
+        });
         if (boardTypeFilter !== 'all') params.set('boardType', boardTypeFilter);
         if (playerCountFilter !== 'all') params.set('numPlayers', String(playerCountFilter));
         if (sourceFilter !== 'all') params.set('source', sourceFilter);
         if (hasWinnerFilter !== 'all') params.set('hasWinner', String(hasWinnerFilter));
 
-        const response = await fetch(apiPath(`/selfplay/games?${params}`));
-
-        if (!response.ok) {
-          let errorMessage = `Failed to load games (HTTP ${response.status})`;
-          try {
-            const data: Record<string, unknown> = await response.json();
-            if (data && typeof data === 'object' && 'error' in data && data.error) {
-              errorMessage = String(data.error);
-            }
-          } catch {
-            // Ignore JSON parse errors for non‑JSON error bodies.
-          }
-          setError(errorMessage);
-          return;
-        }
-
-        const data = await response.json();
+        const data = await readArchive<{ games: SelfPlayGameSummary[] }>(
+          `/selfplay/games?${params}`,
+          'games',
+          signal
+        );
+        if (signal.aborted) return;
         if (data.success) {
-          setGames(data.games);
+          setRows(data.games);
         } else {
-          setError(data.error || 'Failed to load games');
+          setError({ message: data.error || 'Failed to load games', retry: 'games' });
         }
       } catch (err) {
-        setError('Failed to load games');
+        if (signal.aborted) return;
+        setError({ message: 'Failed to load games', retry: 'games' });
         console.error('Failed to load games:', err);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     loadGames();
-  }, [selectedDb, boardTypeFilter, playerCountFilter, sourceFilter, hasWinnerFilter]);
+    return () => controller.abort();
+  }, [
+    isOpen,
+    gamesAttempt,
+    offset,
+    selectedDb,
+    boardTypeFilter,
+    playerCountFilter,
+    sourceFilter,
+    hasWinnerFilter,
+  ]);
+
+  // A recording belongs only to the open browser and the result set it came from.
+  useLayoutEffect(() => {
+    setLoadingGame(null);
+    return () => {
+      detailRequest.current?.abort();
+      detailRequest.current = null;
+    };
+  }, [
+    isOpen,
+    offset,
+    selectedDb,
+    boardTypeFilter,
+    playerCountFilter,
+    sourceFilter,
+    hasWinnerFilter,
+  ]);
 
   const handleLoadGame = useCallback(
     async (game: SelfPlayGameSummary) => {
       if (!selectedDb) return;
 
+      detailRequest.current?.abort();
+      const controller = new AbortController();
+      detailRequest.current = controller;
+      const { signal } = controller;
       setLoadingGame(game.gameId);
       setError(null);
 
       try {
-        const response = await fetch(
-          apiPath(
-            `/selfplay/games/${encodeURIComponent(game.gameId)}?db=${encodeURIComponent(selectedDb)}`
-          )
+        const data = await readArchive<{ game: SelfPlayGameDetail }>(
+          `/selfplay/games/${encodeURIComponent(game.gameId)}?db=${encodeURIComponent(selectedDb)}`,
+          'game',
+          signal
         );
-
-        if (!response.ok) {
-          let errorMessage = `Failed to load game (HTTP ${response.status})`;
-          try {
-            const maybeData: Record<string, unknown> = await response.json();
-            if (
-              maybeData &&
-              typeof maybeData === 'object' &&
-              'error' in maybeData &&
-              maybeData.error
-            ) {
-              errorMessage = String(maybeData.error);
-            }
-          } catch {
-            // Ignore JSON parse errors when the server returned a non‑JSON body.
-          }
-          setError(errorMessage);
-          return;
-        }
-
-        const data = await response.json();
+        if (signal.aborted) return;
 
         if (!data.success) {
-          setError(data.error || 'Failed to load game');
+          setError({ message: data.error || 'Failed to load game', retry: game });
           return;
         }
 
         const detail: SelfPlayGameDetail = data.game;
+        if (
+          !detail ||
+          detail.gameId !== game.gameId ||
+          detail.boardType !== game.boardType ||
+          detail.numPlayers !== game.numPlayers
+        ) {
+          setError({ message: 'The recording does not match the selected game.', retry: game });
+          return;
+        }
+        const rawState = detail.initialState;
+        if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
+          setError({ message: 'This recording has no readable starting position.', retry: game });
+          return;
+        }
 
         // Sanitize the initial state for sandbox consumption. Some self-play
         // databases (especially CMA-ES iterative runs) record initial_state_json
@@ -294,13 +383,11 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           history?: unknown[];
           [key: string]: unknown;
         }
-        const rawState = detail.initialState as RawStateData | null | undefined;
-        const sanitizedState: RawStateData | null =
-          rawState && typeof rawState === 'object' ? { ...rawState } : null;
-        if (sanitizedState && Array.isArray(sanitizedState.moveHistory)) {
+        const sanitizedState: RawStateData = { ...rawState };
+        if (Array.isArray(sanitizedState.moveHistory)) {
           sanitizedState.moveHistory = [];
         }
-        if (sanitizedState && Array.isArray(sanitizedState.history)) {
+        if (Array.isArray(sanitizedState.history)) {
           sanitizedState.history = [];
         }
 
@@ -310,7 +397,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         const scenario: LoadableScenario = {
           id: `selfplay-${detail.gameId}`,
           name: `${detail.source || 'Self-Play'} Game (${detail.boardType}, ${detail.numPlayers}P)`,
-          description: `Recorded ${formatDate(detail.createdAt)}. ${detail.totalMoves} moves, ${formatDuration(detail.durationMs)}. ${detail.winner !== null ? `Winner: P${detail.winner}` : 'Draw/Incomplete'}`,
+          description: `Recorded ${formatDate(detail.createdAt)}. ${detail.totalMoves} moves, ${formatDuration(detail.durationMs)}. ${detail.winner != null ? `Winner: P${detail.winner}` : winnerlessOutcome(detail)}`,
           category: 'custom',
           tags: [detail.source || 'selfplay', detail.terminationReason || 'unknown'].filter(
             Boolean
@@ -319,7 +406,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           playerCount: detail.numPlayers,
           createdAt: detail.createdAt,
           source: 'custom',
-          state: (sanitizedState ?? rawState) as unknown as LoadableScenario['state'],
+          state: sanitizedState as unknown as LoadableScenario['state'],
           selfPlayMeta: {
             dbPath: selectedDb,
             gameId: detail.gameId,
@@ -330,7 +417,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               player,
               moveType,
             })),
-            completed: Boolean(detail.completedAt),
+            // With unknown completion require the strict terminal check.
+            completed: recordedCompletion(detail) !== false,
             winner: detail.winner,
             moves: detail.moves.map((m) => normalizeRecordedMove(m.move)),
           },
@@ -339,20 +427,35 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         onSelectGame(scenario);
         onClose();
       } catch (err) {
-        setError('Failed to load game details');
+        if (signal.aborted) return;
+        setError({ message: 'Failed to load game details', retry: game });
         console.error('Failed to load game:', err);
       } finally {
-        setLoadingGame(null);
+        if (!signal.aborted) {
+          detailRequest.current = null;
+          setLoadingGame(null);
+        }
       }
     },
     [selectedDb, onSelectGame, onClose]
   );
 
+  function retryFailedRequest() {
+    if (!error) return;
+    if (error.retry === 'databases') retryDatabases();
+    else if (error.retry === 'games') retryGames();
+    else void handleLoadGame(error.retry);
+  }
+
   if (!isOpen) return null;
 
   // Extract unique sources from games for filter dropdown
   const uniqueSources = Array.from(
-    new Set(games.map((g) => g.source).filter((s): s is string => Boolean(s)))
+    new Set(
+      [...games.map((g) => g.source), sourceFilter === 'all' ? null : sourceFilter].filter(
+        (s): s is string => Boolean(s)
+      )
+    )
   );
 
   return (
@@ -390,7 +493,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         <select
           ref={databaseSelectRef}
           value={selectedDb || ''}
-          onChange={(e) => setSelectedDb(e.target.value || null)}
+          onChange={(e) => {
+            setOffset(0);
+            setPreferredDb(e.target.value || null);
+          }}
           className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           disabled={databases.length === 0}
         >
@@ -412,22 +518,28 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Board Type</label>
           <select
             value={boardTypeFilter}
-            onChange={(e) => setBoardTypeFilter(e.target.value as BoardType | 'all')}
+            onChange={(e) => {
+              setOffset(0);
+              setBoardTypeFilter(e.target.value as BoardType | 'all');
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
-            <option value="square8">Square 8x8</option>
-            <option value="square19">Square 19x19</option>
-            <option value="hex">Hex</option>
+            {Object.entries(BOARD_FILTER_LABELS).map(([type, label]) => (
+              <option value={type} key={type}>
+                {label}
+              </option>
+            ))}
           </select>
         </div>
         <div>
           <label className="block text-xs text-slate-400 mb-1">Players</label>
           <select
             value={playerCountFilter}
-            onChange={(e) =>
-              setPlayerCountFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
-            }
+            onChange={(e) => {
+              setOffset(0);
+              setPlayerCountFilter(e.target.value === 'all' ? 'all' : Number(e.target.value));
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
@@ -440,7 +552,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Source</label>
           <select
             value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value)}
+            onChange={(e) => {
+              setOffset(0);
+              setSourceFilter(e.target.value);
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
@@ -455,14 +570,15 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           <label className="block text-xs text-slate-400 mb-1">Outcome</label>
           <select
             value={String(hasWinnerFilter)}
-            onChange={(e) =>
-              setHasWinnerFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true')
-            }
+            onChange={(e) => {
+              setOffset(0);
+              setHasWinnerFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true');
+            }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
             <option value="true">Has Winner</option>
-            <option value="false">Draw/Incomplete</option>
+            <option value="false">No recorded winner</option>
           </select>
         </div>
       </div>
@@ -474,36 +590,81 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             variant="error"
             title="Error"
             actions={
-              <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
-                Dismiss
-              </Button>
+              <>
+                <Button type="button" variant="secondary" size="sm" onClick={retryFailedRequest}>
+                  Retry
+                </Button>
+                <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
+                  Dismiss
+                </Button>
+              </>
             }
           >
-            {error}
+            {error.message}
           </StatusBanner>
         </div>
+      )}
+
+      {(offset > 0 || games.length === PAGE_SIZE) && (
+        <nav
+          aria-label="Recording pages"
+          className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading || offset === 0}
+            onClick={() => setOffset(offset - PAGE_SIZE)}
+          >
+            Previous
+          </Button>
+          {games.length > 0 && (
+            <span>
+              {games.length === 1
+                ? `Showing game ${offset + 1}`
+                : `Showing ${offset + 1}–${offset + games.length}`}
+            </span>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading || !hasMore || atOffsetLimit}
+            onClick={() => setOffset(offset + PAGE_SIZE)}
+          >
+            Next
+          </Button>
+          {hasMore && atOffsetLimit && <span>Use filters to find older games.</span>}
+        </nav>
       )}
 
       {/* Game List */}
       <div className="flex-1 overflow-y-auto p-4">
         {loading ? (
           <div className="text-center text-slate-400 py-8">Loading games...</div>
-        ) : games.length === 0 ? (
+        ) : games.length === 0 && error ? null : games.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
-            {selectedDb ? 'No games match your filters.' : 'Select a database to browse games.'}
+            {offset > 0
+              ? 'No more games on this page.'
+              : selectedDb
+                ? 'No games match your filters.'
+                : 'Select a database to browse games.'}
           </div>
         ) : (
           <div className="space-y-2">
-            <div className="text-sm text-slate-400 mb-3">
-              Showing {games.length} game{games.length !== 1 ? 's' : ''}
-            </div>
+            {offset === 0 && games.length < PAGE_SIZE && (
+              <div className="text-sm text-slate-400 mb-3">
+                Showing {games.length} game{games.length !== 1 ? 's' : ''}
+              </div>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-slate-400 border-b border-slate-700">
                   <th className="py-2 px-2">Board</th>
                   <th className="py-2 px-2">Players</th>
                   <th className="py-2 px-2">Moves</th>
-                  <th className="py-2 px-2">Winner</th>
+                  <th className="py-2 px-2">Result</th>
                   <th className="py-2 px-2">Source</th>
                   <th className="py-2 px-2">Date</th>
                   <th className="py-2 px-2"></th>
@@ -516,10 +677,10 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
                     <td className="py-2 px-2 text-white">{game.numPlayers}P</td>
                     <td className="py-2 px-2 text-slate-300">{game.totalMoves}</td>
                     <td className="py-2 px-2">
-                      {game.winner !== null ? (
+                      {game.winner != null ? (
                         <span className="text-emerald-400">P{game.winner}</span>
                       ) : (
-                        <span className="text-slate-500">-</span>
+                        <span className="text-slate-400">{winnerlessOutcome(game)}</span>
                       )}
                     </td>
                     <td className="py-2 px-2 text-slate-400">{game.source || '-'}</td>
@@ -544,6 +705,22 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     </Dialog>
   );
 };
+
+function recordedCompletion(game: SelfPlayGameSummary): boolean | null {
+  // Older readers expose only the timestamp, which can also be a last move time.
+  return game.completed === undefined ? Boolean(game.completedAt) : game.completed;
+}
+
+function winnerlessOutcome(game: SelfPlayGameSummary): string {
+  const completed = recordedCompletion(game);
+  if (completed === null) return 'Completion unknown';
+  if (!completed) return 'Unfinished';
+  const reason =
+    typeof game.terminationReason === 'string'
+      ? game.terminationReason.trim().replace(/_/g, ' ')
+      : '';
+  return reason ? `Completed without a winner (${reason})` : 'Completed without a winner';
+}
 
 function formatDate(isoDate: string): string {
   try {

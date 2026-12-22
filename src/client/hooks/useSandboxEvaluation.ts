@@ -22,7 +22,7 @@
  */
 
 import { apiPath } from '../utils/apiBase';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import type { PositionEvaluationPayload } from '../../shared/types/websocket';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { getSandboxAIServiceAvailable } from '../utils/aiServiceAvailability';
@@ -87,19 +87,51 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
   // Derive game state from engine
   const gameState = engine?.getGameState() ?? null;
 
-  // State
-  const [evaluationHistory, setEvaluationHistory] = useState<EvaluationData[]>([]);
+  const gameId = gameState?.id;
+  const source = useMemo(
+    () => ({ engine, gameId, evaluationEndpoint }),
+    [engine, gameId, evaluationEndpoint]
+  );
+  const active = useRef<{ source: typeof source; next: number } | null>(null);
+  const [historySource, setHistorySource] = useState(source);
+  const [scores, setScores] = useState<(EvaluationData | undefined)[]>([]);
+  const evaluationHistory = useMemo(
+    () => scores.filter((item): item is EvaluationData => item !== undefined),
+    [scores]
+  );
   const [evaluationError, setEvaluationError] = useState<string | null>(null);
   const [isEvaluating, setIsEvaluating] = useState(false);
 
   // Ref to track last evaluated move count for auto-evaluation
   const lastEvaluatedMoveRef = useRef<number>(-1);
 
-  // Request evaluation
+  const reset = useCallback(() => {
+    active.current = { source, next: 0 };
+    setHistorySource(source);
+    setScores([]);
+    setEvaluationError(null);
+    setIsEvaluating(false);
+  }, [source]);
+
+  useLayoutEffect(() => {
+    // Clearing scores must not automatically fetch the same move again.
+    lastEvaluatedMoveRef.current = -1;
+    reset();
+    return () => {
+      active.current = null;
+    };
+  }, [reset]);
+
+  const clearHistory = useCallback(() => {
+    if (active.current?.source === source) reset();
+  }, [reset, source]);
+
   const requestEvaluation = useCallback(async () => {
-    // Get game state from engine directly to avoid forward reference issues
+    const session = active.current;
+    if (!session || session.source !== source) return;
+    const { engine, evaluationEndpoint } = source;
     const currentState = engine?.getGameState();
-    if (!engine || !currentState) {
+    if (!engine || !currentState || currentState.id !== source.gameId) {
       return;
     }
 
@@ -108,6 +140,8 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
       return;
     }
 
+    const index = session.next++;
+    const isLatest = () => active.current === session && session.next === index + 1;
     setIsEvaluating(true);
     setEvaluationError(null);
 
@@ -122,6 +156,7 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
         body: JSON.stringify({ state: serialized }),
       });
 
+      if (active.current !== session) return;
       if (!response.ok) {
         let message = 'Sandbox evaluation request failed.';
         try {
@@ -140,33 +175,29 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
               ? 'Sandbox AI evaluation service is unavailable. Ensure the AI service is running.'
               : `HTTP ${response.status}`;
 
-        setEvaluationError(`${message} ${statusHint}`.trim());
+        if (isLatest()) setEvaluationError(`${message} ${statusHint}`.trim());
         return;
       }
 
       const data: EvaluationData = await response.json();
-      setEvaluationHistory((prev) => [...prev, data]);
+      if (active.current !== session) return;
+      // The panel shows the final entry as current. Fill slots in request order,
+      // even when an earlier move takes longer to evaluate.
+      setScores((prev) => {
+        const updated = prev.slice();
+        updated[index] = data;
+        return updated;
+      });
     } catch (err) {
+      if (!isLatest()) return;
       console.warn('[useSandboxEvaluation] Evaluation request threw', err);
       const message =
         err instanceof Error ? err.message : 'Unknown error during sandbox evaluation request';
       setEvaluationError(`Sandbox evaluation failed: ${message}`);
     } finally {
-      setIsEvaluating(false);
+      if (isLatest()) setIsEvaluating(false);
     }
-  }, [engine, evaluationEndpoint]);
-
-  // Clear history
-  const clearHistory = useCallback(() => {
-    setEvaluationHistory([]);
-    setEvaluationError(null);
-    lastEvaluatedMoveRef.current = -1;
-  }, []);
-
-  // Reset on engine change
-  useEffect(() => {
-    clearHistory();
-  }, [engine, clearHistory]);
+  }, [source]);
 
   // Auto-evaluation when developer tools are enabled
   // When developer tools are enabled, automatically request a sandbox AI
@@ -203,10 +234,11 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
     requestEvaluation,
   ]);
 
+  const current = historySource === source;
   return {
-    evaluationHistory,
-    evaluationError,
-    isEvaluating,
+    evaluationHistory: current ? evaluationHistory : [],
+    evaluationError: current ? evaluationError : null,
+    isEvaluating: current && isEvaluating,
     requestEvaluation,
     clearHistory,
   };

@@ -1,8 +1,9 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { SettingsModal } from '../../src/client/components/SettingsModal';
-import { SoundProvider } from '../../src/client/contexts/SoundContext';
+import { SoundSettingsPanel } from '../../src/client/components/SoundSettingsPanel';
+import { SoundProvider, useSound } from '../../src/client/contexts/SoundContext';
 import { ThemeProvider } from '../../src/client/contexts/ThemeContext';
 import * as AccessibilityContext from '../../src/client/contexts/AccessibilityContext';
 
@@ -36,6 +37,81 @@ const defaultMockContext: AccessibilityContext.AccessibilityContextValue = {
   getPlayerColor: mockGetPlayerColor,
   getPlayerColorClass: mockGetPlayerColorClass,
 };
+
+describe('sound preference bounds', () => {
+  const key = 'ringrift-sound-preferences';
+  const persisted = () => JSON.parse(localStorage.getItem(key) ?? 'null');
+  const originalAudio = Object.getOwnPropertyDescriptor(window, 'AudioContext');
+
+  afterEach(() => {
+    localStorage.removeItem(key);
+    if (originalAudio) Object.defineProperty(window, 'AudioContext', originalAudio);
+    else Reflect.deleteProperty(window, 'AudioContext');
+  });
+
+  it.each([
+    ['7', 100],
+    ['-3', 0],
+    ['"loud"', 50],
+    ['null', 50],
+    ['1e999', 50],
+    ['0', 0],
+    ['0.8', 80],
+  ] as const)('shows a bounded percentage for saved volume %s', (raw, percent) => {
+    localStorage.setItem(key, `{"volume":${raw},"muted":true,"turnStartSound":false}`);
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: class {
+        state = 'running';
+      },
+    });
+    render(<SoundSettingsPanel />, { wrapper: SoundProvider });
+    fireEvent.click(document.body);
+    expect(screen.getByText(`${percent}%`)).toBeInTheDocument();
+    const volume = screen.getByRole('slider', { name: 'Volume' });
+    expect(volume).toHaveValue(String(percent));
+    expect(volume).toBeDisabled();
+    expect(persisted()).toEqual({
+      volume: percent / 100,
+      muted: true,
+      turnStartSound: false,
+    });
+  });
+
+  it.each([
+    'null',
+    '42',
+    '"abc"',
+    '[1]',
+    '{oops',
+    '{"muted":"false","turnStartSound":0,"other":4}',
+  ])('restores only supported preferences from %s', (raw) => {
+    localStorage.setItem(key, raw);
+    const { result } = renderHook(useSound, { wrapper: SoundProvider });
+    const defaults = { muted: false, volume: 0.5, turnStartSound: true };
+    expect(result.current).toMatchObject(defaults);
+    expect(persisted()).toEqual(defaults);
+  });
+
+  it.each(['volume', 'preference'])('bounds updates through the %s setter', (setter) => {
+    const { result } = renderHook(useSound, { wrapper: SoundProvider });
+    const change = (value: number) =>
+      act(() => {
+        if (setter === 'volume') result.current.setVolume(value);
+        else result.current.setPreference('volume', value);
+      });
+    change(4);
+    expect(result.current.volume).toBe(1);
+    change(-1);
+    expect(result.current.volume).toBe(0);
+    change(0.35);
+    for (const invalid of [NaN, Infinity, -Infinity]) {
+      change(invalid);
+      expect(result.current.volume).toBe(0.35);
+      expect(persisted()).toHaveProperty('volume', 0.35);
+    }
+  });
+});
 
 describe('SettingsModal', () => {
   beforeEach(() => {

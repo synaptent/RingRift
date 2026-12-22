@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   TeachingOverlay,
+  getTeachingContent,
   parseTeachingTopic,
   TEACHING_TOPICS,
 } from '../components/TeachingOverlay';
@@ -9,13 +10,6 @@ import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { ButtonLink } from '../components/ui/ButtonLink';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-
-function formatTopicLabel(topic: string): string {
-  return topic
-    .split('_')
-    .map((word) => (word.length > 0 ? word[0].toUpperCase() + word.slice(1) : word))
-    .join(' ');
-}
 
 export default function HelpPage() {
   useDocumentTitle(
@@ -30,10 +24,14 @@ export default function HelpPage() {
   const hasInvalidTopicParam = !!topic && !parsedTopic;
 
   const filteredTopics = useMemo(() => {
-    if (!search.trim()) return TEACHING_TOPICS;
-    const q = search.toLowerCase();
+    const q = search.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!q) return TEACHING_TOPICS;
+    // Preserve searches for the old labels and the IDs in shared Help links.
     return TEACHING_TOPICS.filter(
-      (t) => formatTopicLabel(t).toLowerCase().includes(q) || t.includes(q)
+      (t) =>
+        getTeachingContent(t).title.toLowerCase().includes(q) ||
+        t.replace(/_/g, ' ').includes(q) ||
+        t.includes(q)
     );
   }, [search]);
 
@@ -114,7 +112,9 @@ export default function HelpPage() {
                 to={`/help/${t}`}
                 className="rounded-xl border border-slate-700 bg-slate-900/60 px-4 py-3 hover:border-emerald-500/60 hover:bg-slate-900 transition-colors"
               >
-                <div className="text-sm font-semibold text-slate-100">{formatTopicLabel(t)}</div>
+                <div className="text-sm font-semibold text-slate-100">
+                  {getTeachingContent(t).title}
+                </div>
                 <div className="text-xs text-slate-400 mt-0.5 font-mono">/help/{t}</div>
               </Link>
             ))}

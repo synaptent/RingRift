@@ -3,6 +3,7 @@ import { reportClientError } from '../utils/errorReporting';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
+  resetKey?: string;
 }
 
 interface ErrorBoundaryState {
@@ -23,6 +24,18 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
+  }
+
+  componentDidUpdate(previous: ErrorBoundaryProps, previousState: ErrorBoundaryState) {
+    // Only retry after leaving a failed page. The navigation that caused the
+    // first error must not immediately retry that same render.
+    if (
+      previousState.hasError &&
+      this.state.hasError &&
+      previous.resetKey !== this.props.resetKey
+    ) {
+      this.setState({ hasError: false });
+    }
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
@@ -53,6 +66,9 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
           >
             Reload page
           </button>
+          <a href="/" className="mt-4 text-sm text-sky-300 underline hover:text-sky-200">
+            Go home
+          </a>
         </div>
       );
     }

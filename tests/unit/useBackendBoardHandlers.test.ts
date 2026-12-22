@@ -195,6 +195,54 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe('queued movement ownership', () => {
+    it.each(['skip_placement', 'place_ring'] as const)(
+      'limits a %s shortcut to its immediate follow-up',
+      (type) => {
+        for (const scenario of [
+          'next',
+          'different game',
+          'later turn',
+          'disconnected',
+          'spectator',
+          'other turn',
+        ]) {
+          const from = { x: 2, y: 2 };
+          const to = { x: 4, y: 2 };
+          const skip = type === 'skip_placement';
+          const board = createBoardState(skip ? [from] : []);
+          const gameState = createGameState({ board, currentPhase: 'ring_placement' });
+          const initial = createMove(type, 1, from, undefined, { placementCount: 1 });
+          const deps = createDeps({
+            gameState,
+            selected: skip ? from : undefined,
+            validMoves: skip
+              ? [initial]
+              : [initial, createMove(type, 1, from, undefined, { placementCount: 2 })],
+          });
+          const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+          if (!skip) act(() => view.result.current.handleCellClick(from, board));
+          act(() => view.result.current.handleCellClick(to, board));
+          expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type }));
+          const landing = createMove('move_stack', 1, to, from);
+          view.rerender({
+            ...deps,
+            isPlayer: scenario !== 'spectator',
+            isMyTurn: scenario !== 'other turn',
+            isConnectionActive: scenario !== 'disconnected',
+            gameState: createGameState({
+              id: scenario === 'different game' ? 'different' : gameState.id,
+              moveHistory: scenario === 'later turn' ? [initial, landing, initial] : [initial],
+            }),
+            validMoves: [landing],
+          });
+          expect(deps.submitMove).toHaveBeenCalledTimes(scenario === 'next' ? 2 : 1);
+          view.unmount();
+        }
+      }
+    );
+  });
+
   describe('Ring placement phase handling', () => {
     it('should submit place_ring move immediately when only 1 ring can be placed', () => {
       // When ringsInHand is 1, maxCount is 1, so immediate submission is triggered
@@ -404,6 +452,103 @@ describe('useBackendBoardHandlers', () => {
     });
   });
 
+  describe('territory dialog ownership', () => {
+    const cell = { x: 2, y: 2 };
+    const other = { x: 5, y: 5 };
+    function setupDialog(mapOnly = false) {
+      const board = createBoardState();
+      const gameState = createGameState({ currentPhase: 'territory_processing', board });
+      const options = ['left', 'right', 'away'].map((regionId, i) => {
+        const position = i === 2 ? other : cell;
+        board.territories.set(regionId, {
+          spaces: [position],
+          controllingPlayer: 1,
+          isDisconnected: true,
+        });
+        return {
+          regionId,
+          size: 1,
+          moveId: regionId,
+          representativePosition: position,
+          ...(!mapOnly && { spaces: [position] }),
+        };
+      });
+      const choice = {
+        id: 'choice',
+        gameId: gameState.id,
+        playerNumber: 1,
+        type: 'region_order' as const,
+        prompt: 'Choose',
+        options,
+      };
+      const respond = jest.fn();
+      const deps = createDeps({ gameState, pendingChoice: choice, onRespondToChoice: respond });
+      const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      const click = (where = cell) => act(() => view.result.current.handleCellClick(where, board));
+      return { ...view, click, respond, deps, choice, options };
+    }
+
+    it.each([false, true])(
+      'retires a replaced prompt and ignores delayed clicks (map only %s)',
+      (mapOnly) => {
+        const h = setupDialog(mapOnly);
+        h.click();
+        const old = h.result.current;
+        expect(old.territoryRegionPrompt?.options).toHaveLength(2);
+        const replacement = {
+          ...h.choice,
+          id: 'next',
+          options: h.options.map((o) => ({ ...o, moveId: 'new-' + o.moveId })),
+        };
+        h.rerender({ ...h.deps, pendingChoice: replacement });
+        expect(h.result.current.territoryRegionPrompt).toBeNull();
+        h.click();
+        act(() => old.handleConfirmTerritoryRegion(h.options[0]));
+        expect(h.respond).not.toHaveBeenCalled();
+        expect(h.result.current.territoryRegionPrompt?.options[0]).toBe(replacement.options[0]);
+        act(() => h.result.current.handleConfirmTerritoryRegion(replacement.options[1]));
+        expect(h.respond).toHaveBeenCalledWith(replacement, replacement.options[1]);
+      }
+    );
+
+    it.each(['cancel', 'reissue', 'leave', 'disconnect'])('retires choices on %s', (event) => {
+      const h = setupDialog();
+      h.click();
+      const confirm = h.result.current.handleConfirmTerritoryRegion;
+      h.rerender({
+        ...h.deps,
+        ...(event === 'cancel' && { pendingChoice: null }),
+        ...(event === 'reissue' && { pendingChoice: { ...h.choice } }),
+        ...(event === 'leave' && { gameState: createGameState({ id: 'new' }) }),
+        ...(event === 'disconnect' && { isConnectionActive: false }),
+      });
+      act(() => confirm(h.options[0]));
+      expect(h.respond).not.toHaveBeenCalled();
+      expect(h.result.current.territoryRegionPrompt).toBeNull();
+    });
+
+    it('only accepts a displayed option, once', () => {
+      const h = setupDialog();
+      h.click();
+      act(() => h.result.current.handleConfirmTerritoryRegion(h.options[2]));
+      expect(h.respond).not.toHaveBeenCalled();
+      h.click();
+      const confirm = h.result.current.handleConfirmTerritoryRegion;
+      act(() => {
+        confirm(h.options[1]);
+        confirm(h.options[0]);
+      });
+      expect(h.respond.mock.calls).toEqual([[h.choice, h.options[1]]]);
+    });
+
+    it('still answers a single matching region immediately', () => {
+      const h = setupDialog();
+      h.click(other);
+      expect(h.respond.mock.calls).toEqual([[h.choice, h.options[2]]]);
+      expect(h.result.current.territoryRegionPrompt).toBeNull();
+    });
+  });
+
   describe('Territory processing phase handling', () => {
     it('submits the canonical territory option containing the clicked cell', () => {
       const submitMoveById = jest.fn();
@@ -535,6 +680,91 @@ describe('useBackendBoardHandlers', () => {
 
       expect(submitMove).toHaveBeenCalled();
       expect(result.current.ringPlacementCountPrompt).toBeNull();
+    });
+  });
+
+  describe('count dialog ownership', () => {
+    const pos = { x: 3, y: 4 };
+    function openDialog() {
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const validMoves = [1, 2].map((placementCount) =>
+        createMove('place_ring', 1, pos, undefined, { placementCount })
+      );
+      const deps = createDeps({ gameState, validMoves });
+      const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+      act(() => view.result.current.handleCellContextMenu(pos, gameState.board));
+      expect(view.result.current.ringPlacementCountPrompt?.maxCount).toBe(2);
+      return { ...view, deps, gameState, validMoves };
+    }
+
+    it.each(['room', 'turn', 'history', 'phase', 'seat', 'connection', 'count', 'actor', 'stack'])(
+      'dismisses expired options on a change of %s',
+      (change) => {
+        const { result, rerender, deps, gameState, validMoves } = openDialog();
+        const confirm = result.current.handleConfirmRingPlacementCount;
+        const next = { ...gameState };
+        if (change === 'room') next.id = 'other';
+        if (change === 'turn') next.currentPlayer = 2;
+        if (change === 'history') next.moveHistory = [validMoves[0]];
+        if (change === 'phase') next.currentPhase = 'movement';
+        const moves = validMoves.map((m) => ({ ...m }));
+        if (change === 'count') moves.pop();
+        if (change === 'actor') moves[1].player = 2;
+        if (change === 'stack') moves[1].placedOnStack = true;
+        rerender({
+          ...deps,
+          gameState: next,
+          validMoves: moves,
+          isPlayer: change !== 'seat',
+          isConnectionActive: change !== 'connection',
+        });
+        expect(result.current.ringPlacementCountPrompt).toBeNull();
+        act(() => confirm(2));
+        expect(deps.submitMove).not.toHaveBeenCalled();
+      }
+    );
+
+    it('retains equivalent options and consumes the answer only once', () => {
+      const { result, rerender, deps, gameState, validMoves } = openDialog();
+      rerender({
+        ...deps,
+        gameState: { ...gameState },
+        validMoves: validMoves.map((m) => ({ ...m, id: m.id + '-new' })).reverse(),
+      });
+      const confirm = result.current.handleConfirmRingPlacementCount;
+      act(() => {
+        confirm(2);
+        confirm(1);
+      });
+      expect(deps.submitMove).toHaveBeenCalledTimes(1);
+      expect(deps.submitMove).toHaveBeenCalledWith(
+        expect.objectContaining({ to: pos, placementCount: 2 })
+      );
+    });
+
+    it('ignores dismissed handlers when a replacement dialog is open', () => {
+      const { result, gameState, deps } = openDialog();
+      const previous = result.current;
+      act(() => previous.closeRingPlacementPrompt());
+      act(() => result.current.handleCellContextMenu(pos, gameState.board));
+      act(() => {
+        previous.closeRingPlacementPrompt();
+        previous.handleConfirmRingPlacementCount(1);
+      });
+      expect(deps.submitMove).not.toHaveBeenCalled();
+      expect(result.current.ringPlacementCountPrompt).not.toBeNull();
+    });
+
+    it('will not auto-submit an out-of-turn or foreign placement', () => {
+      const gameState = createGameState({ currentPhase: 'ring_placement' });
+      const deps = createDeps({ gameState, validMoves: [createMove('place_ring', 1, pos)] });
+      const { result, rerender } = renderHook(useBackendBoardHandlers, {
+        initialProps: { ...deps, isMyTurn: false },
+      });
+      act(() => result.current.handleCellContextMenu(pos, gameState.board));
+      rerender({ ...deps, isMyTurn: true, validMoves: [createMove('place_ring', 2, pos)] });
+      act(() => result.current.handleCellContextMenu(pos, gameState.board));
+      expect(deps.submitMove).not.toHaveBeenCalled();
     });
   });
 

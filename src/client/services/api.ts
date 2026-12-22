@@ -316,10 +316,12 @@ export const authApi = {
     };
   },
 
-  async getProfile(): Promise<User> {
+  async getProfile(signal?: AbortSignal): Promise<User> {
     // Backend exposes the authenticated user profile under /api/users/profile
     // and wraps it in the standard { success, data: { user } } envelope.
-    const response = await api.get('/users/profile');
+    const response = signal
+      ? await api.get('/users/profile', { signal })
+      : await api.get('/users/profile');
     const { data } = response.data;
     return data.user as User;
   },
@@ -331,6 +333,36 @@ export const authApi = {
   },
 };
 
+interface InvitedGame {
+  id: string;
+  inviteCode: string;
+  boardType: string;
+  maxPlayers: number;
+  status: string;
+  isRated: boolean;
+  allowSpectators: boolean;
+  playerCount: number;
+  players: { id: string; username: string; rating: number }[];
+  createdAt: string;
+}
+
+// Launch and invitation callers use the returned id as a route segment.
+// An invalid response to a POST cannot tell us whether it committed.
+function confirmedGame<T extends { id: string }>(
+  body: { success?: unknown; data?: { game?: T } } | null | undefined,
+  failureMessage: string
+): T {
+  const game = body?.data?.game;
+  if (
+    (body?.success !== undefined && body.success !== true) ||
+    typeof game?.id !== 'string' ||
+    !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
+  ) {
+    throw new Error(failureMessage);
+  }
+  return game;
+}
+
 // Game API
 export const gameApi = {
   /**
@@ -340,25 +372,31 @@ export const gameApi = {
    */
   async createGame(gameData: CreateGameRequest): Promise<Game> {
     const response = await api.post('/games', gameData);
-    return response.data.data.game as Game;
+    return confirmedGame<Game>(
+      response.data,
+      'Could not confirm the new game. Check your games before trying again.'
+    );
   },
 
-  async getGame(gameId: string): Promise<Game> {
-    const response = await api.get(`/games/${gameId}`);
+  async getGame(gameId: string, signal?: AbortSignal): Promise<Game> {
+    const url = `/games/${gameId}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data?.game ?? response.data;
   },
 
   async getGames(params?: {
+    signal?: AbortSignal;
     status?: string;
     boardType?: string;
     page?: number;
     limit?: number;
   }): Promise<{ games: Game[]; total: number; page: number; totalPages: number }> {
+    const { signal, ...filters } = params ?? {};
     const query =
-      params?.page && params.page > 1
-        ? { ...params, offset: (params.page - 1) * (params.limit ?? 20) }
-        : params;
-    const response = await api.get('/games', { params: query });
+      filters.page && filters.page > 1
+        ? { ...filters, offset: (filters.page - 1) * (filters.limit ?? 20) }
+        : params && filters;
+    const response = await api.get('/games', { params: query, ...(signal && { signal }) });
     const list = response.data.data;
     if (!list?.pagination) return response.data;
     const { offset, total, limit } = list.pagination;
@@ -371,10 +409,15 @@ export const gameApi = {
   },
 
   async getAvailableGames(params?: {
+    signal?: AbortSignal;
     boardType?: string;
     maxPlayers?: number;
   }): Promise<{ games: Game[] }> {
-    const response = await api.get('/games/lobby/available', { params });
+    const { signal, ...filters } = params ?? {};
+    const response = await api.get('/games/lobby/available', {
+      params: params && filters,
+      ...(signal && { signal }),
+    });
     const { data } = response.data;
     return {
       games: (data?.games || []) as Game[],
@@ -382,37 +425,43 @@ export const gameApi = {
   },
 
   async joinGame(gameId: string): Promise<Game> {
-    const response = await api.post(`/games/${gameId}/join`);
-    return response.data.data?.game ?? response.data;
+    const { data: body } = await api.post(`/games/${gameId}/join`);
+    const message = 'Could not confirm your seat. Check your games in the lobby.';
+    // Older servers returned the game directly. Never reinterpret a failed envelope as a room.
+    const envelope =
+      body?.data === undefined && body?.success === undefined ? { data: { game: body } } : body;
+    const game = confirmedGame<Game>(envelope, message);
+    if (game.id !== gameId) throw new Error(message);
+    return game;
   },
 
-  async getGameByInvite(inviteCode: string): Promise<{
-    id: string;
-    inviteCode: string;
-    boardType: string;
-    maxPlayers: number;
-    status: string;
-    isRated: boolean;
-    allowSpectators: boolean;
-    playerCount: number;
-    players: { id: string; username: string; rating: number }[];
-    createdAt: string;
-  }> {
-    const response = await api.get(`/games/invite/${inviteCode}`);
-    return response.data.data.game;
+  async getGameByInvite(inviteCode: string, signal?: AbortSignal): Promise<InvitedGame> {
+    const url = `/games/invite/${inviteCode}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    return confirmedGame<InvitedGame>(
+      response.data,
+      'Could not verify the invitation. Please reopen the link.'
+    );
   },
 
-  async joinByInvite(inviteCode: string): Promise<{ id: string }> {
-    const response = await api.post(`/games/invite/${inviteCode}/join`);
-    return response.data.data.game;
+  async joinByInvite(inviteCode: string, signal?: AbortSignal): Promise<{ id: string }> {
+    const url = `/games/invite/${inviteCode}/join`;
+    const response = signal ? await api.post(url, undefined, { signal }) : await api.post(url);
+    return confirmedGame(
+      response.data,
+      'Could not confirm your seat. Check your games in the lobby.'
+    );
   },
 
   async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {
-    if (expectedStatus !== undefined) {
-      await api.post('/games/' + gameId + '/leave', { expectedStatus });
-      return;
+    const url = `/games/${gameId}/leave`;
+    const response =
+      expectedStatus === undefined ? await api.post(url) : await api.post(url, { expectedStatus });
+    // Legacy departures have no response body. A reported failure still matters on HTTP 200.
+    const success = response.data?.success;
+    if (success !== undefined && success !== true) {
+      throw new Error('Could not confirm you left the game. Check the game before trying again.');
     }
-    await api.post(`/games/${gameId}/leave`);
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {
@@ -424,8 +473,9 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameHistoryResponse with all moves
    */
-  async getGameHistory(gameId: string): Promise<GameHistoryResponse> {
-    const response = await api.get(`/games/${gameId}/history`);
+  async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
+    const url = `/games/${gameId}/history`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data as GameHistoryResponse;
   },
 
@@ -434,8 +484,9 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameDetailsResponse with full game details
    */
-  async getGameDetails(gameId: string): Promise<GameDetailsResponse> {
-    const response = await api.get(`/games/${gameId}`);
+  async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
+    const url = `/games/${gameId}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     const game = response.data.data.game;
 
     // Transform the response to match our typed format
@@ -472,6 +523,7 @@ export const gameApi = {
       limit?: number;
       offset?: number;
       status?: string;
+      signal?: AbortSignal;
     }
   ): Promise<UserGamesResponse> {
     const params = new URLSearchParams();
@@ -480,7 +532,9 @@ export const gameApi = {
     if (options?.status) params.set('status', options.status);
 
     const url = `/games/user/${userId}${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = await api.get(url);
+    const response = options?.signal
+      ? await api.get(url, { signal: options.signal })
+      : await api.get(url);
     return response.data.data as UserGamesResponse;
   },
 };
@@ -546,19 +600,25 @@ export interface UserStatsResponse {
 }
 
 export const userApi = {
-  async getLeaderboard(params?: LeaderboardParams): Promise<LeaderboardResponse> {
-    const response = await api.get('/users/leaderboard', { params });
+  async getLeaderboard(
+    params?: LeaderboardParams,
+    signal?: AbortSignal
+  ): Promise<LeaderboardResponse> {
+    const response = await api.get('/users/leaderboard', { params, ...(signal && { signal }) });
     return response.data.data as LeaderboardResponse;
   },
 
-  async getStats(): Promise<UserStatsResponse> {
-    const response = await api.get('/users/stats');
+  async getStats(signal?: AbortSignal): Promise<UserStatsResponse> {
+    const response = signal
+      ? await api.get('/users/stats', { signal })
+      : await api.get('/users/stats');
     return response.data.data as UserStatsResponse;
   },
 
   async searchUsers(
     q: string,
-    limit?: number
+    limit?: number,
+    signal?: AbortSignal
   ): Promise<{
     users: Array<{
       id: string;
@@ -570,11 +630,14 @@ export const userApi = {
   }> {
     const params: Record<string, string | number> = { q };
     if (limit) params.limit = limit;
-    const response = await api.get('/users/search', { params });
+    const response = await api.get('/users/search', { params, ...(signal && { signal }) });
     return response.data.data;
   },
 
-  async getPublicProfile(userId: string): Promise<{
+  async getPublicProfile(
+    userId: string,
+    signal?: AbortSignal
+  ): Promise<{
     user: {
       id: string;
       username: string;
@@ -585,10 +648,12 @@ export const userApi = {
       isProvisional: boolean;
       memberSince: string;
     };
+    recentGamesAvailable?: boolean;
     recentGames: Array<{
       id: string;
       boardType: string;
       winnerId: string | null;
+      outcomeAvailable?: boolean;
       winnerSeat?: number;
       endedAt: string | null;
       maxPlayers: number;
@@ -603,7 +668,8 @@ export const userApi = {
       change: number;
     }>;
   }> {
-    const response = await api.get(`/users/${userId}/public-profile`);
+    const url = `/users/${userId}/public-profile`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data;
   },
 };

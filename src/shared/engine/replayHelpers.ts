@@ -136,15 +136,15 @@ export function reconstructStateAtMoveWithOptions(
   return applyRecordedMoves(record, initialState, clampedIndex, options, substitutions);
 }
 
-type RecordedActions = Pick<
+type RecordedActions<ExtraReason extends string> = Pick<
   GameRecord,
-  'id' | 'numPlayers' | 'winner' | 'outcome' | 'moves' | 'totalMoves' | 'finalScore'
->;
+  'id' | 'numPlayers' | 'winner' | 'moves' | 'totalMoves' | 'finalScore'
+> & { outcome: GameRecord['outcome'] | ExtraReason };
 
 /** An offline sandbox can start from a custom opening, including a lesson.
  * Always use the full strict path, with no legacy options or outcome bypass. */
 export function replaySandboxActions(
-  record: RecordedActions,
+  record: RecordedActions<'game_completed'>,
   opening: GameState,
   onBeforeMove: (state: GameState) => void
 ): GameState {
@@ -156,7 +156,13 @@ export function replaySandboxActions(
   )
     throw new Error('Invalid replay opening.');
   return applyRecordedMoves(
-    { ...record, metadata: undefined },
+    {
+      ...record,
+      // SandboxOrchestratorAdapter saves this terminal tiebreak as game_completed.
+      // Require the exact engine reason on replay, never a generic completion.
+      outcome: record.outcome === 'game_completed' ? 'tiebreaker_by_player_number' : record.outcome,
+      metadata: undefined,
+    },
     opening,
     record.moves.length,
     { onBeforeMove },
@@ -165,7 +171,9 @@ export function replaySandboxActions(
 }
 
 function applyRecordedMoves(
-  record: RecordedActions & { metadata: GameRecord['metadata'] | undefined },
+  record: RecordedActions<'tiebreaker_by_player_number'> & {
+    metadata: GameRecord['metadata'] | undefined;
+  },
   initialState: GameState,
   clampedIndex: number,
   options: ReplayReconstructOptions,

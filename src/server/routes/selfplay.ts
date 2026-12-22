@@ -8,7 +8,10 @@
 import { Router, Request, Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getSelfPlayGameService } from '../services/SelfPlayGameService';
+import {
+  getSelfPlayGameService,
+  SelfPlayRecordDamagedError,
+} from '../services/SelfPlayGameService';
 import { httpLogger } from '../utils/logger';
 import { config } from '../config';
 
@@ -335,6 +338,8 @@ router.get('/games', (req: Request, res: Response) => {
  *         description: Full game data
  *       404:
  *         description: Game not found
+ *       422:
+ *         description: The recording contains unreadable data
  */
 router.get('/games/:gameId', (req: Request, res: Response) => {
   const { gameId } = req.params;
@@ -374,6 +379,10 @@ router.get('/games/:gameId', (req: Request, res: Response) => {
       game,
     });
   } catch (error) {
+    if (error instanceof SelfPlayRecordDamagedError) {
+      res.status(422).json({ success: false, error: error.message });
+      return;
+    }
     httpLogger.error(req, 'Failed to get game', { error, gameId, dbPath });
     res.status(500).json({
       success: false,
@@ -416,6 +425,8 @@ router.get('/games/:gameId', (req: Request, res: Response) => {
  *         description: Game state at the specified move
  *       404:
  *         description: Game or state not found
+ *       422:
+ *         description: The recording contains unreadable data
  */
 router.get('/games/:gameId/state', (req: Request, res: Response) => {
   const { gameId } = req.params;
@@ -489,6 +500,10 @@ router.get('/games/:gameId/state', (req: Request, res: Response) => {
           : state,
     });
   } catch (error) {
+    if (error instanceof SelfPlayRecordDamagedError) {
+      res.status(422).json({ success: false, error: error.message });
+      return;
+    }
     httpLogger.error(req, 'Failed to get state', { error, gameId, dbPath, moveNumber });
     res.status(500).json({
       success: false,

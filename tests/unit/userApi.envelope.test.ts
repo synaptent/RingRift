@@ -93,6 +93,33 @@ describe('userApi envelope unwrapping', () => {
     mockGet.mockReset();
   });
 
+  it('bounded public profile forwards only the supplied signal and unwraps both responses', async () => {
+    const profile = { user: { id: 'A' } };
+    mockGet.mockResolvedValue({ data: { data: profile } });
+    const { signal } = new AbortController();
+    expect(await userApi.getPublicProfile('A', signal)).toBe(profile);
+    expect(mockGet.mock.calls[0][0]).toBe('/users/A/public-profile');
+    expect(mockGet.mock.calls[0][1]?.signal === signal).toBe(true);
+    expect(await userApi.getPublicProfile('A')).toBe(profile);
+    expect(mockGet.mock.calls[1]).toEqual(['/users/A/public-profile']);
+  });
+
+  it('forwards the ranking and player search signals outside the query parameters', async () => {
+    mockGet.mockResolvedValue({ data: { data: leaderboardPayload } });
+    const { signal } = new AbortController();
+    await userApi.getLeaderboard({ limit: 50 }, signal);
+    await userApi.searchUsers('player', 10, signal);
+    expect(mockGet.mock.calls[0][1].signal).toBe(signal);
+    expect(mockGet.mock.calls[1][1].signal).toBe(signal);
+    expect(mockGet.mock.calls[0][1].params).toEqual({ limit: 50 });
+    expect(mockGet.mock.calls[1][1].params).toEqual({ q: 'player', limit: 10 });
+    await userApi.searchUsers('player', 10);
+    expect(mockGet.mock.calls[2]).toStrictEqual([
+      '/users/search',
+      { params: { q: 'player', limit: 10 } },
+    ]);
+  });
+
   describe('getLeaderboard', () => {
     it('resolves with the inner payload, not the envelope', async () => {
       const reply = { data: { success: true, data: leaderboardPayload } };

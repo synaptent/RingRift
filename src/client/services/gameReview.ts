@@ -1,6 +1,8 @@
 import type { BoardState, GameState, Move } from '../../shared/types/game';
 import { getGuestGame } from './LocalGameStorage';
 import { readStoredMove } from '../../shared/replay/storedMove';
+import { summarizeBoard } from '../../shared/engine/core';
+import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import {
@@ -21,16 +23,59 @@ export async function loadSandboxReview(
   snapshot: (step: number) => GameState | null
 ): Promise<GameReview> {
   // Scenarios may start partway through a game. Never invent their opening.
-  const moves = game.moveHistory;
-  if (!moves.length || game.history.length !== moves.length || !snapshot(0)) {
-    throw new Error('No complete set of snapshots is available for this game.');
+  const moves = game.moveHistory.slice();
+  const incomplete = 'No complete set of snapshots is available for this game.';
+  if (!moves.length || game.history.length !== moves.length) throw new Error(incomplete);
+
+  // The review labels and sidebar read moveHistory. Verify each choice against
+  // the recorded action without relying on regenerated IDs or timings.
+  for (const [index, move] of moves.entries()) {
+    const entry = game.history[index];
+    if (
+      !move ||
+      !entry?.action ||
+      entry.actor !== move.player ||
+      entry.action.type !== move.type ||
+      moveMatchKey(entry.action) !== moveMatchKey(move)
+    ) {
+      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
+    }
   }
+
+  // Resolve once. Scrubbing must not ask a reset engine for an earlier game's boards.
+  const boards: BoardState[] = [];
+  for (let step = 0; step <= moves.length; step++) {
+    const state = snapshot(step);
+    if (
+      !state ||
+      state.id !== game.id ||
+      state.board.type !== game.boardType ||
+      state.board.size !== game.board.size
+    )
+      throw new Error(incomplete);
+    // Some snapshots are taken before the action is appended to moveHistory.
+    // Compare the recorded board instead of inferring the step from that length.
+    const before = game.history[step]?.boardBeforeSummary;
+    const after = game.history[step - 1]?.boardAfterSummary;
+    if (before || after) {
+      const actual = summarizeBoard(state.board);
+      for (const expected of [before, after]) {
+        if (!expected) continue;
+        for (const key of ['stacks', 'markers', 'collapsedSpaces'] as const) {
+          if (
+            actual[key].length !== expected[key].length ||
+            actual[key].some((value, i) => value !== expected[key][i])
+          )
+            throw new Error(incomplete);
+        }
+      }
+    }
+    boards.push(state.board);
+  }
+  if (!sameBoard(game.board, boards[moves.length])) throw new Error(incomplete);
   return {
     moves,
-    boardAt: (step) =>
-      Number.isInteger(step) && step >= 0 && step <= moves.length
-        ? (snapshot(step)?.board ?? null)
-        : null,
+    boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
   };
 }
 
@@ -63,17 +108,62 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+export type GameReviewLoader = (signal: AbortSignal) => Promise<GameReview>;
+
+async function readHostedRecording(id: string, parent?: AbortSignal) {
+  const cancelled = () => new DOMException('Review cancelled.', 'AbortError');
+  if (parent?.aborted) throw cancelled();
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = () => controller.abort();
+  parent?.addEventListener('abort', abort, { once: true });
+  try {
+    const reads = Promise.all([
+      gameApi.getGameHistory(id, signal),
+      gameApi.getGameDetails(id, signal),
+    ]);
+    // Do not start reconstruction if an adapter ignores the cancellation.
+    const stopped = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(cancelled()), { once: true });
+    });
+    return await Promise.race([reads, stopped]);
+  } catch (error) {
+    // Stop a pending sibling, keeping the first failure for the caller.
+    controller.abort();
+    throw error;
+  } finally {
+    parent?.removeEventListener('abort', abort);
+  }
+}
+
 /** Collect the immutable board references in one strict pass. Replaying
  * every prefix on every slider tick is prohibitively slow on large boards. */
-export async function loadOnlineReview(game: GameState): Promise<GameReview> {
-  const [history, details] = await Promise.all([
-    gameApi.getGameHistory(game.id),
-    gameApi.getGameDetails(game.id),
-  ]);
+export async function loadOnlineReview(game: GameState, signal?: AbortSignal): Promise<GameReview> {
+  const [history, details] = await readHostedRecording(game.id, signal);
   if (history.gameId !== game.id || !history.result || !history.moves.length) {
     throw new Error('No completed move record is available for this game.');
   }
   const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
+  if (record.numPlayers !== game.players.length)
+    throw new Error('The recorded player count differs from this game.');
+
+  // A resignation can leave the same board after different actions. When
+  // the host supplied a timeline, check it as well as the final position.
+  if (game.moveHistory.length && game.moveHistory.length !== movesForDisplay.length)
+    throw new Error('The recorded history length differs from this game.');
+  for (const [index, live] of game.moveHistory.entries()) {
+    const saved = movesForDisplay[index];
+    if (
+      !live ||
+      live.moveNumber !== saved.moveNumber ||
+      live.type !== saved.type ||
+      moveMatchKey(live) !== moveMatchKey(saved)
+    ) {
+      throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
+    }
+  }
+
   const boards: BoardState[] = [];
   const final = reconstructStateAtMoveWithOptions(record, record.totalMoves, {
     onBeforeMove: (state) => {
@@ -129,6 +219,7 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     outcome !== 'territory_control' &&
     outcome !== 'last_player_standing' &&
     outcome !== 'timeout' &&
+    outcome !== 'game_completed' &&
     outcome !== 'draw'
   ) {
     throw new Error('The recorded result is unavailable for review.');

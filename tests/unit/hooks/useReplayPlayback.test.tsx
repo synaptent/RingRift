@@ -5,8 +5,7 @@
  * stepping through moves, and auto-play functionality.
  */
 
-import React, { useState } from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
+import { render, renderHook, screen, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useReplayPlayback } from '../../../src/client/hooks/useReplayPlayback';
@@ -71,7 +70,7 @@ function createMockStateResponse(moveNumber: number): ReplayStateResponse {
 function createMockMovesResponse(count = 10): ReplayMovesResponse {
   return {
     moves: Array.from({ length: count }, (_, i) => ({
-      moveNumber: i + 1,
+      moveNumber: i, // Archive row indexes start at zero.
       turnNumber: Math.ceil((i + 1) / 2),
       player: (i % 2) + 1,
       phase: 'movement',
@@ -82,6 +81,16 @@ function createMockMovesResponse(count = 10): ReplayMovesResponse {
     })),
     hasMore: false,
   };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 
 // Test harness component
@@ -176,6 +185,247 @@ describe('useReplayPlayback', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  describe('overlapping replay requests', () => {
+    function setup() {
+      const client = new QueryClient();
+      // Only explicit seeks should consume the controlled state responses.
+      jest.spyOn(client, 'prefetchQuery').mockResolvedValue(undefined);
+      mockService.getGame.mockImplementation(async (id: string) => ({
+        ...createMockMetadata(),
+        gameId: id,
+      }));
+      mockService.getStateAtMove.mockImplementation(async (id: string, move: number) => ({
+        ...createMockStateResponse(move),
+        gameState: createTestGameState({ id: id + '-' + move }),
+      }));
+      const { result, unmount } = renderHook(useReplayPlayback, {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      });
+      return { result, client, unmount };
+    }
+
+    describe('autoplay with a pending move', () => {
+      async function tick(ms = 1000) {
+        await act(async () => {
+          jest.advanceTimersByTime(ms);
+        });
+      }
+
+      async function start() {
+        const { result } = setup();
+        await act(() => result.current.loadGame('A'));
+        const first = deferred<ReplayStateResponse>();
+        mockService.getStateAtMove.mockClear().mockReturnValueOnce(first.promise);
+        act(() => result.current.play());
+        await tick();
+        expect(mockService.getStateAtMove.mock.calls).toEqual([['A', 1]]);
+        return { result, first };
+      }
+
+      it('keeps just one timer after pausing and resuming before the move arrives', async () => {
+        const { result, first } = await start();
+        act(() => result.current.pause());
+        act(() => result.current.play());
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick();
+        expect(result.current.currentMoveNumber).toBe(2);
+        await tick();
+        expect(result.current.currentMoveNumber).toBe(3);
+        expect(mockService.getStateAtMove.mock.calls).toEqual([
+          ['A', 1],
+          ['A', 2],
+          ['A', 3],
+        ]);
+      });
+
+      it('waits for an outstanding request instead of fetching the same move twice', async () => {
+        const { result, first } = await start();
+        act(() => result.current.pause());
+        act(() => result.current.play());
+        await tick(2000);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(1);
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick();
+        expect(result.current.currentMoveNumber).toBe(2);
+      });
+
+      it('includes fetch time in the interval at the new speed', async () => {
+        const { result, first } = await start();
+        await tick(200);
+        act(() => result.current.setSpeed(2));
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick(299);
+        expect(result.current.currentMoveNumber).toBe(1);
+        await tick(1);
+        expect(result.current.currentMoveNumber).toBe(2);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(2);
+      });
+
+      it('stays paused when a pending move arrives', async () => {
+        const { result, first } = await start();
+        act(() => result.current.pause());
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick(3000);
+        expect(result.current.isPlaying).toBe(false);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(1);
+      });
+
+      it('cancels the next tick when the replay panel closes', async () => {
+        const { result, unmount } = setup();
+        await act(() => result.current.loadGame('A'));
+        mockService.getStateAtMove.mockClear();
+        act(() => result.current.play());
+        unmount();
+        await tick(3000);
+        expect(mockService.getStateAtMove).not.toHaveBeenCalled();
+      });
+
+      it('stops on failure and retries only when Play is pressed again', async () => {
+        const { result, first } = await start();
+        await act(async () => first.reject(new Error('State unavailable')));
+        await tick(3000);
+        expect(mockService.getStateAtMove).toHaveBeenCalledTimes(1);
+        expect(result.current).toMatchObject({
+          isPlaying: false,
+          isLoading: false,
+          error: 'State unavailable',
+          currentMoveNumber: 0,
+        });
+        act(() => result.current.play());
+        await tick();
+        expect(result.current).toMatchObject({ currentMoveNumber: 1, error: null });
+        await tick();
+        expect(mockService.getStateAtMove.mock.calls).toEqual([
+          ['A', 1],
+          ['A', 1],
+          ['A', 2],
+        ]);
+      });
+
+      it('does not revive an old timer when a different game starts playing', async () => {
+        const { result, first } = await start();
+        act(() => result.current.unloadGame());
+        await act(() => result.current.loadGame('B'));
+        act(() => result.current.play());
+        mockService.getStateAtMove.mockClear();
+        await act(async () => first.resolve(createMockStateResponse(1)));
+        await tick();
+        expect(mockService.getStateAtMove.mock.calls).toEqual([['B', 1]]);
+        expect(result.current).toMatchObject({ gameId: 'B', currentMoveNumber: 1 });
+      });
+    });
+
+    it.each(['resolve', 'reject'] as const)('ignores a late load that will %s', async (outcome) => {
+      const { result, client } = setup();
+      const first = deferred<ReplayGameMetadata>();
+      mockService.getGame.mockReturnValueOnce(first.promise);
+      act(() => void result.current.loadGame('A'));
+      await act(() => result.current.loadGame('B'));
+      const moves = result.current.moves;
+      await act(async () => {
+        if (outcome === 'resolve') first.resolve({ ...createMockMetadata(3), gameId: 'A' });
+        else first.reject(new Error('obsolete failure'));
+      });
+      expect(result.current).toMatchObject({
+        gameId: 'B',
+        metadata: { gameId: 'B' },
+        currentState: { id: 'B-0' },
+        totalMoves: 10,
+        error: null,
+        isLoading: false,
+      });
+      expect(result.current.moves).toBe(moves);
+      expect(mockService.getStateAtMove).not.toHaveBeenCalledWith('A', 0);
+      expect(client.prefetchQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps an unloaded replay closed when the move list arrives', async () => {
+      const { result, client } = setup();
+      const moves = deferred<ReplayMovesResponse>();
+      mockService.getMoves.mockReturnValueOnce(moves.promise);
+      await act(async () => void result.current.loadGame('A'));
+      expect(mockService.getMoves).toHaveBeenCalledTimes(1);
+      act(() => result.current.unloadGame());
+      await act(async () => moves.resolve(createMockMovesResponse()));
+      expect(result.current).toMatchObject({ gameId: null, currentState: null, isLoading: false });
+      expect(client.prefetchQuery).not.toHaveBeenCalled();
+    });
+
+    it('keeps loading the new game when the old initial state arrives', async () => {
+      const { result } = setup();
+      const initial = deferred<ReplayStateResponse>();
+      mockService.getStateAtMove.mockReturnValueOnce(initial.promise);
+      await act(async () => void result.current.loadGame('A'));
+      const second = deferred<ReplayGameMetadata>();
+      mockService.getGame.mockReturnValueOnce(second.promise);
+      act(() => void result.current.loadGame('B'));
+      await act(async () => initial.resolve(createMockStateResponse(0)));
+      expect(result.current.isLoading).toBe(true);
+      expect(mockService.getMoves).not.toHaveBeenCalled();
+      await act(async () => second.resolve({ ...createMockMetadata(), gameId: 'B' }));
+      expect(result.current).toMatchObject({ gameId: 'B', isLoading: false });
+    });
+
+    it('ignores seeks from the previous game while its replacement loads', async () => {
+      const { result } = setup();
+      await act(() => result.current.loadGame('A'));
+      const second = deferred<ReplayGameMetadata>();
+      mockService.getGame.mockReturnValueOnce(second.promise);
+      act(() => void result.current.loadGame('B'));
+      await act(() => result.current.jumpToMove(5));
+      expect(mockService.getStateAtMove).not.toHaveBeenCalledWith('A', 5);
+      expect(result.current.isLoading).toBe(true);
+      await act(async () => second.resolve({ ...createMockMetadata(), gameId: 'B' }));
+      expect(result.current).toMatchObject({ gameId: 'B', currentMoveNumber: 0, isLoading: false });
+    });
+
+    it('does not begin a state request after the replay panel unmounts', async () => {
+      const { result, unmount } = setup();
+      const first = deferred<ReplayGameMetadata>();
+      mockService.getGame.mockReturnValueOnce(first.promise);
+      act(() => void result.current.loadGame('A'));
+      unmount();
+      await act(async () => first.resolve(createMockMetadata()));
+      expect(mockService.getStateAtMove).not.toHaveBeenCalled();
+    });
+
+    it.each(['new seek', 'cached seek', 'late error', 'replacement', 'unload'])(
+      'ignores an outdated seek after %s',
+      async (action) => {
+        const { result, client } = setup();
+        await act(() => result.current.loadGame('A'));
+        const old = deferred<ReplayStateResponse>();
+        mockService.getStateAtMove.mockReturnValueOnce(old.promise);
+        act(() => void result.current.jumpToMove(5));
+        if (action === 'cached seek') {
+          client.setQueryData(['replay', 'games', 'A', 'state', 2], {
+            gameState: createTestGameState({ id: 'A-2' }),
+          });
+        }
+        if (action === 'unload') act(() => result.current.unloadGame());
+        else if (action === 'replacement') await act(() => result.current.loadGame('B'));
+        else await act(() => result.current.jumpToMove(2));
+        const prefetches = jest.mocked(client.prefetchQuery).mock.calls.length;
+        await act(async () => {
+          if (action === 'late error') old.reject(new Error('obsolete seek'));
+          else old.resolve(createMockStateResponse(5));
+        });
+        const gameId = action === 'unload' ? null : action === 'replacement' ? 'B' : 'A';
+        const move = gameId === 'A' ? 2 : 0;
+        expect(result.current).toMatchObject({
+          gameId,
+          currentMoveNumber: move,
+          currentState: gameId ? { id: gameId + '-' + move } : null,
+          error: null,
+          isLoading: false,
+        });
+        expect(client.prefetchQuery).toHaveBeenCalledTimes(prefetches);
+      }
+    );
   });
 
   describe('initial state', () => {
@@ -544,26 +794,45 @@ describe('useReplayPlayback', () => {
       expect(screen.getByTestId('is-playing').textContent).toBe('false');
     });
 
-    it('should auto-advance moves during playback', async () => {
-      // Return sequential states
-      let callCount = 0;
-      mockService.getStateAtMove.mockImplementation((_gameId, moveNumber) => {
-        callCount++;
-        return Promise.resolve(createMockStateResponse(moveNumber));
-      });
-
+    async function tick() {
       await act(async () => {
-        screen.getByTestId('play').click();
+        jest.advanceTimersByTime(1000);
       });
+      return Number(screen.getByTestId('current-move').textContent);
+    }
 
-      // Advance time to trigger move
-      await act(async () => {
-        jest.advanceTimersByTime(1100);
-      });
+    it('plays every move in sequence and stops fetching at the end', async () => {
+      await act(async () => screen.getByTestId('play').click());
 
-      await waitFor(() => {
-        expect(parseInt(screen.getByTestId('current-move').textContent!)).toBeGreaterThan(0);
-      });
+      // Observe the displayed position. Prefetch can request later moves before their turn.
+      const positions = [];
+      for (let i = 0; i < 10; i++) {
+        positions.push(await tick());
+      }
+      expect(positions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(screen.getByTestId('is-playing').textContent).toBe('false');
+      const requests = mockService.getStateAtMove.mock.calls.length;
+      expect(await tick()).toBe(10);
+      expect(await tick()).toBe(10);
+      expect(mockService.getStateAtMove).toHaveBeenCalledTimes(requests);
+    });
+
+    it('resumes from the paused move without repeating it or skipping ahead', async () => {
+      await act(async () => screen.getByTestId('play').click());
+      expect(await tick()).toBe(1);
+      expect(await tick()).toBe(2);
+      await act(async () => screen.getByTestId('pause').click());
+      expect(await tick()).toBe(2);
+      await act(async () => screen.getByTestId('play').click());
+      expect(await tick()).toBe(3);
+      expect(await tick()).toBe(4);
+    });
+
+    it('continues from a manual seek during playback', async () => {
+      await act(async () => screen.getByTestId('play').click());
+      expect(await tick()).toBe(1);
+      await act(async () => screen.getByTestId('jump-to-5').click());
+      expect(await tick()).toBe(6);
     });
 
     it('should stop when reaching end', async () => {
@@ -667,8 +936,8 @@ describe('useReplayPlayback', () => {
         expect(screen.getByTestId('current-move').textContent).toBe('1');
       });
 
-      const moveData = JSON.parse(screen.getByTestId('current-move-data').textContent!);
-      expect(moveData.moveNumber).toBe(1);
+      const moveData = JSON.parse(screen.getByTestId('current-move-data').textContent ?? '');
+      expect(moveData.moveNumber).toBe(0); // The first action produced position 1.
       expect(moveData.moveType).toBe('move_stack');
     });
   });
@@ -902,8 +1171,9 @@ describe('useReplayPlayback', () => {
         expect(screen.getByTestId('current-move').textContent).toBe('5');
       });
 
-      // getStateAtMove should not have been called again since we had cache
-      // (it may have been called for prefetch, but the main navigation used cache)
+      // Prefetch may fetch adjacent positions, but the cached move needs no request.
+      const requested = mockService.getStateAtMove.mock.calls.slice(fetchCallsBefore);
+      expect(requested.map(([, move]) => move)).not.toContain(5);
     });
 
     it('should not step forward when at total moves', async () => {
@@ -936,6 +1206,21 @@ describe('useReplayPlayback', () => {
       });
 
       expect(screen.getByTestId('current-move').textContent).toBe('10');
+    });
+
+    it('shows a load error for a broken move sequence without opening the replay', async () => {
+      const reply = createMockMovesResponse();
+      reply.moves.splice(1, 1);
+      mockService.getMoves.mockResolvedValue(reply);
+      renderWithQueryClient();
+
+      await act(async () => {
+        screen.getByTestId('load-game').click();
+      });
+
+      expect(screen.getByTestId('is-loading').textContent).toBe('false');
+      expect(screen.getByTestId('error').textContent).toMatch(/expected move 1, received 2/);
+      expect(screen.getByTestId('game-id').textContent).toBe('null');
     });
 
     it('should load a long game in pages of at most 1000 moves', async () => {

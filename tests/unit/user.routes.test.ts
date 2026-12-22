@@ -87,6 +87,7 @@ jest.mock('../../src/server/services/RatingService', () => ({
 
 // Import after mocks
 import userRoutes from '../../src/server/routes/user';
+import { httpLogger } from '../../src/server/utils/logger';
 import { authenticate } from '../../src/server/middleware/auth';
 import { withQueryTimeoutStrict } from '../../src/server/database/connection';
 
@@ -125,6 +126,103 @@ describe('User HTTP routes', () => {
       role: 'USER',
     };
     mockAuthError = null;
+  });
+
+  describe('public recent games', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const url = '/api/users/' + id + '/public-profile';
+
+    it('keeps public stats when the optional game lookup rejects', async () => {
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockRejectedValueOnce(new Error('private database failure'));
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data).toMatchObject({
+        user: { id, gamesPlayed: mockUser.gamesPlayed, gamesWon: mockUser.gamesWon },
+        recentGamesAvailable: false,
+        recentGames: [],
+      });
+      expect(res.body.data.ratingHistory).toHaveLength(1);
+      expect(res.text).not.toContain('private database failure');
+      expect(httpLogger.warn).toHaveBeenCalledTimes(1);
+      expect(httpLogger.warn).toHaveBeenCalledWith(
+        expect.anything(),
+        'Public recent games unavailable'
+      );
+    });
+
+    it('keeps the timeout response for the required account', async () => {
+      (withQueryTimeoutStrict as jest.Mock).mockResolvedValueOnce({
+        success: false,
+        reason: 'timeout',
+      });
+      await request(createTestApp()).get(url).expect(504);
+      expect(mockFindMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps the missing account response', async () => {
+      mockFindUnique.mockResolvedValueOnce(null);
+      await request(createTestApp()).get(url).expect(404);
+      expect(mockFindMany).not.toHaveBeenCalled();
+    });
+
+    it('still fails the request when the required account lookup rejects', async () => {
+      mockFindUnique.mockRejectedValueOnce(new Error('account unavailable'));
+      const res = await request(createTestApp()).get(url).expect(500);
+      expect(res.body.success).toBe(false);
+      expect(mockFindMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps stats available when the recent games lookup times out', async () => {
+      (withQueryTimeoutStrict as jest.Mock)
+        .mockResolvedValueOnce({ success: true, data: { ...mockUser, id } })
+        .mockResolvedValueOnce({ success: false });
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data).toMatchObject({
+        user: { id, gamesPlayed: mockUser.gamesPlayed },
+        recentGamesAvailable: false,
+        recentGames: [],
+      });
+    });
+
+    const row = { id: 'unreadable', boardType: 'square8', maxPlayers: 2, winnerId: null };
+
+    it.each([
+      ['malformed JSON', '{private-snapshot'],
+      ['a non-object', '[]'],
+      ['an out-of-range winner', { result: { reason: 'territory', winner: 3 } }],
+      ['a missing result', {}],
+      ['a missing territory winner', { result: { reason: 'territory' } }],
+    ] as const)('isolates %s from other public results and stats', async (_, gameState) => {
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockResolvedValueOnce([
+        { ...row, id: 'bot', gameState: { result: { reason: 'territory', winner: 1 } } },
+        { ...row, gameState },
+        { ...row, id: 'draw', gameState: { result: { reason: 'draw' } } },
+        { ...row, id: 'human', winnerId: id, gameState },
+      ]);
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data.user).toMatchObject({ id, gamesPlayed: mockUser.gamesPlayed });
+      expect(res.body.data.recentGamesAvailable).toBe(true);
+      expect(res.body.data.recentGames).toEqual([
+        { ...row, id: 'bot', winnerSeat: 1 },
+        { ...row, outcomeAvailable: false },
+        { ...row, id: 'draw' },
+        { ...row, id: 'human', winnerId: id },
+      ]);
+      expect(res.text).not.toMatch(/gameState|private-snapshot|Invalid saved/);
+    });
+
+    it('distinguishes a successful lookup with no public results', async () => {
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockResolvedValueOnce([]);
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(mockFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ allowSpectators: true, status: 'completed' }),
+        })
+      );
+      expect(res.body.data).toMatchObject({ recentGamesAvailable: true, recentGames: [] });
+    });
   });
 
   describe('GET /api/users/profile', () => {

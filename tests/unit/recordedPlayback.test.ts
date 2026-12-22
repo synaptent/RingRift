@@ -135,6 +135,62 @@ it.each([
   expect(() => prepareRecordedPlayback(scenario)).toThrow(RecordingError);
 });
 
+describe('compact fixture playback', () => {
+  const load = (boardType: BoardType, moveHistory: unknown[]) =>
+    importScenarioFromFile({
+      text: async () =>
+        JSON.stringify({
+          kind: 'ringrift_sandbox_fixture_v1',
+          boardType,
+          rngSeed: 42,
+          moveHistory,
+        }),
+    } as File);
+
+  it.each(['square8', 'hex8'] as const)(
+    'replays the same %s frames with or without ordinal numbers',
+    async (board) => {
+      const numbered = recording(board).game.moves.slice(0, 4);
+      const compact = numbered.map(({ moveNumber: _n, ...move }) => move);
+      const reference = prepareRecordedPlayback(await load(board, numbered));
+      if (!reference) throw new Error('Numbered fixture has no timeline');
+      expect(reference.snapshots).toHaveLength(numbered.length);
+      const loaded = await load(board, compact);
+      const result = prepareRecordedPlayback(loaded);
+      if (!result) throw new Error('Compact fixture has no timeline');
+      expect(result.snapshots.map(digest)).toEqual(reference.snapshots.map(digest));
+      expect(result.final.moveHistory).toEqual(reference.final.moveHistory);
+      expect(result.final.moveHistory.map((move) => move.moveNumber)).toEqual([1, 2, 3, 4]);
+      expect(loaded.selfPlayMeta?.moves).toEqual(compact);
+    }
+  );
+
+  it.each([null, 0, 2])('refuses an explicit incorrect first number (%p)', async (moveNumber) => {
+    const first = recording('square8').game.moves[0];
+    await expect(load('square8', [{ ...first, moveNumber }])).rejects.toThrow('moveHistory[0]');
+    const saved = await load('square8', [first]);
+    const action = saved.selfPlayMeta?.moves?.[0];
+    if (!action) throw new Error('Missing fixture action');
+    Object.assign(action, { moveNumber });
+    expect(() => prepareRecordedPlayback(saved)).toThrow(RecordingError);
+  });
+
+  it('never renumbers a database recording even if its filename matches the fixture marker', () => {
+    const { scenario } = recording('square8');
+    const meta = scenario.selfPlayMeta;
+    if (!meta?.moves?.length) throw new Error('Missing archive actions');
+    meta.dbPath = 'sandbox_fixture';
+    Reflect.deleteProperty(meta.moves[0], 'moveNumber');
+    expect(() => prepareRecordedPlayback(scenario)).toThrow(RecordingError);
+  });
+
+  it('still rejects a wrong player when a compact action has no number', async () => {
+    const { moveNumber: _n, ...first } = recording('square8').game.moves[0];
+    const loaded = await load('square8', [{ ...first, player: 2 }]);
+    expect(() => prepareRecordedPlayback(loaded)).toThrow(RecordingError);
+  });
+});
+
 it('keeps an imported mid-turn fixture at its saved position without replaying its own prefix', async () => {
   const { scenario } = recording('hex8');
   const after = prepareRecordedPlayback(scenario)!.snapshots[0];
@@ -173,3 +229,82 @@ it.each(['square8', 'hex8'] as const)(
     expect(result.winner).toBe(timeline.final.winner);
   }
 );
+
+describe('importing a turn in progress', () => {
+  const from = { x: 2, y: 3 };
+  const opponent = { x: 3, y: 3 };
+  const empty = { x: 5, y: 4 };
+  const stack = (position: typeof from, player: number) => ({
+    position,
+    rings: [player],
+    controllingPlayer: player,
+    capHeight: 1,
+    stackHeight: 1,
+  });
+
+  async function open(fields: Record<string, unknown>) {
+    const { state } = recording('square8').scenario;
+    state.board.stacks = { '2,3': stack(from, 1), '3,3': stack(opponent, 2) };
+    const fixture = {
+      kind: 'ringrift_sandbox_fixture_v1',
+      boardType: 'square8',
+      state: { ...state, currentPlayer: 1, currentPhase: 'movement', ...fields },
+    };
+    const scenario = await importScenarioFromFile({
+      text: async () => JSON.stringify(fixture),
+    } as File);
+    const handler = { requestChoice: jest.fn() };
+    const engine = new ClientSandboxEngine({
+      config: { numPlayers: 2, boardType: 'square8', playerKinds: ['human', 'human'] },
+      interactionHandler: handler,
+    });
+    engine.initFromSerializedState(scenario.state, ['human', 'human'], handler);
+    return engine;
+  }
+
+  it('keeps legal destinations when a saved turn is unrestricted or points to the active stack', async () => {
+    for (const fields of [{}, { mustMoveFromStackKey: '2,3' }]) {
+      const engine = await open(fields);
+      expect(engine.getValidLandingPositionsForCurrentPlayer(from)).toContainEqual({ x: 2, y: 4 });
+      expect(engine.getValidMoves(1)).toContainEqual(
+        expect.objectContaining({ type: 'move_stack', from })
+      );
+    }
+  });
+
+  it.each(['5,4', '3,3'])(
+    'refuses a forced origin at %s instead of offering only a pass',
+    async (key) => {
+      await expect(open({ mustMoveFromStackKey: key })).rejects.toThrow(/current player's stack/);
+    }
+  );
+
+  it('keeps chain continuations from an explicit origin or the previous landing', async () => {
+    const moveHistory = [
+      {
+        id: 'hop',
+        type: 'overtaking_capture',
+        player: 1,
+        to: from,
+        moveNumber: 1,
+        thinkTime: 0,
+        timestamp: '2025-01-01T00:00:00Z',
+      },
+    ];
+    for (const fields of [{ chainCapturePosition: from }, { moveHistory }]) {
+      const engine = await open({ currentPhase: 'chain_capture', ...fields });
+      expect(engine.getValidMoves(1)).toContainEqual(
+        expect.objectContaining({ type: 'continue_capture_segment', from })
+      );
+    }
+  });
+
+  it.each([empty, opponent])(
+    'refuses a broken chain origin at %j instead of offering only skip capture',
+    async (pos) => {
+      await expect(
+        open({ currentPhase: 'chain_capture', chainCapturePosition: pos })
+      ).rejects.toThrow(/current player's stack/);
+    }
+  );
+});

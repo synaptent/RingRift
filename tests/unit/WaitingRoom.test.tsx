@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import '@testing-library/jest-dom';
+import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom';
 import { WaitingRoom } from '../../src/client/components/backend/WaitingRoom';
 import { gameApi } from '../../src/client/services/api';
 import type { Game, Player } from '../../src/shared/types/game';
@@ -37,10 +38,10 @@ it('ignores a stale read after the guest becomes host', async () => {
         resolve = done;
       })
     )
-    .mockResolvedValueOnce({ ...details, player1Id: 'B', inviteCode: 'fresh-b' });
+    .mockResolvedValueOnce({ ...details, player1Id: 'B', inviteCode: 'fresh-b_' });
   const { rerender } = render(view([host, guest], 'B'));
   rerender(view([{ ...guest, playerNumber: 1 }], 'B'));
-  expect(await screen.findByText(/join\/fresh-b/)).toBeVisible();
+  expect(await screen.findByText(/join\/fresh-b_/)).toBeVisible();
   await act(async () => resolve(details));
   expect(screen.queryByText(/invite-a/)).toBeNull();
   expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
@@ -73,4 +74,244 @@ it('a failed waiting-room departure never retries as an active resignation', asy
   await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
   expect(leave.mock.calls).toEqual([['room', 'waiting']]);
   expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+});
+
+describe('waiting detail integrity', () => {
+  it.each([
+    ...['seven77', 'longer123', 'bad/code', 'bad code', 42].map((inviteCode) => ({ inviteCode })),
+    ...[1, 5, 2.5, NaN, '3'].map((maxPlayers) => ({ maxPlayers })),
+    { allowSpectators: 'false' },
+    { allowSpectators: null },
+  ])(
+    'keeps the live seats and offers a retry instead of an unusable link (case %#)',
+    async (invalid) => {
+      get.mockResolvedValueOnce({ ...details, ...invalid } as unknown as Game);
+      render(view([host, guest]));
+      await act(async () => {});
+      expect(screen.queryByText(/join\//)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
+      expect(screen.getAllByRole('listitem')).toHaveLength(2);
+      expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not display a capacity smaller than the live roster', async () => {
+    get.mockResolvedValueOnce({ ...details, maxPlayers: 2 });
+    render(view([host, guest, { ...guest, id: 'C', playerNumber: 3 }]));
+    await act(async () => {});
+    expect(screen.queryByText(/3 of 2/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  });
+
+  it('withholds an invalid replacement until the room is confirmed again', async () => {
+    const { rerender } = render(view([host]));
+    expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+    get.mockResolvedValueOnce({ ...details, inviteCode: 'bad' });
+    rerender(view([host, guest]));
+    await act(async () => {});
+    expect(screen.queryByText(/join\//)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  });
+
+  it('still shows room details for a legacy room without an invite', async () => {
+    const legacy = { ...details };
+    delete legacy.inviteCode;
+    get.mockResolvedValueOnce(legacy);
+    render(view([host]));
+    expect(await screen.findByText(/1 of 3 seats filled/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText(/join\//)).toBeNull();
+  });
+});
+
+describe('waiting detail deadline', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('lets the host retry a hung read without accepting a late invite', async () => {
+    let finish!: (game: Game) => void;
+    get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    render(view([host]));
+    act(() => {
+      jest.advanceTimersByTime(14_999);
+    });
+    expect(screen.queryByText(/could not refresh/i)).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByText(/could not refresh/i)).toBeVisible();
+    expect(get.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[1]?.[1]?.aborted).toBe(false);
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    await act(async () => finish({ ...details, inviteCode: 'retired' }));
+    act(() => {
+      jest.advanceTimersByTime(15_000);
+    });
+    expect(screen.queryByText(/retired|could not refresh/i)).toBeNull();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('cancels a replaced read and removes its timer on unmount', async () => {
+    let fail!: (error: Error) => void;
+    get
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        })
+      )
+      .mockReturnValueOnce(new Promise(() => {}));
+    const { rerender, unmount } = render(view([host]));
+    act(() => {
+      jest.advanceTimersByTime(5_000);
+    });
+    rerender(view([host, guest]));
+    expect(get.mock.calls[0]?.[1]?.aborted).toBe(true);
+    await act(async () => fail(new Error('old request')));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
+    expect(screen.queryByText(/could not refresh/i)).toBeNull();
+    expect(get.mock.calls[1]?.[1]?.aborted).toBe(false);
+    unmount();
+    expect(get.mock.calls[1]?.[1]?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the live roster and confirmed invite while a later read stalls', async () => {
+    const { rerender } = render(view([host]));
+    await act(async () => {});
+    expect(screen.getByText(/1 of 3 seats filled/)).toBeVisible();
+    get.mockReturnValueOnce(new Promise(() => {}));
+    rerender(view([host, guest]));
+    act(() => {
+      jest.advanceTimersByTime(15_000);
+    });
+    expect(screen.getByText(/2 of 3 seats filled/)).toBeVisible();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+});
+
+describe('waiting room departure', () => {
+  function Location() {
+    return (
+      <p data-testid="location">
+        {useNavigationType()} {useLocation().pathname}
+      </p>
+    );
+  }
+
+  function session(gameId: string | null = 'room', userId = 'A', keyed = true) {
+    return (
+      <MemoryRouter initialEntries={['/game/room']}>
+        <Location />
+        {gameId && (
+          <WaitingRoom
+            key={keyed ? gameId : undefined}
+            gameId={gameId}
+            boardLabel="Small Hex"
+            players={[host, guest]}
+            userId={userId}
+          />
+        )}
+      </MemoryRouter>
+    );
+  }
+
+  async function begin(keyed = true) {
+    get.mockImplementation(async (id) => ({ ...details, id }));
+    let finish!: () => void;
+    let fail!: () => void;
+    leave.mockReturnValueOnce(
+      new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        fail = () => reject(new Error('Earlier departure failed'));
+      })
+    );
+    const { rerender } = render(session('room', 'A', keyed));
+    await screen.findByText(/2 of 3 seats filled/);
+    fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+    expect(screen.getByRole('button', { name: 'Leaving…' })).toBeDisabled();
+    expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+    return { rerender, finish, fail };
+  }
+
+  it.each(['finish', 'fail'] as const)(
+    'ignores a late %s after leaving the screen',
+    async (result) => {
+      const pending = await begin();
+      pending.rerender(session(null));
+      await act(async () => pending[result]());
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+      expect(screen.queryByRole('alert')).toBeNull();
+    }
+  );
+
+  it.each([true, false])(
+    'does not redirect another room after success (keyed %j)',
+    async (keyed) => {
+      const pending = await begin(keyed);
+      pending.rerender(session('next', 'A', keyed));
+      await act(async () => pending.finish());
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+      expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+    }
+  );
+
+  it('keeps an earlier room failure out of a replacement room', async () => {
+    const pending = await begin(false);
+    pending.rerender(session('next', 'A', false));
+    await act(async () => pending.fail());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+
+  it('lets a new viewer leave independently while the previous request is pending', async () => {
+    const pending = await begin();
+    pending.rerender(session('room', 'B'));
+    await screen.findByText(/2 of 3 seats filled/);
+    leave.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby'));
+    await act(async () => pending.fail());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(leave.mock.calls).toEqual([
+      ['room', 'waiting'],
+      ['room', 'waiting'],
+    ]);
+  });
+
+  it('ignores a stale success across a return to the original account', async () => {
+    const pending = await begin();
+    pending.rerender(session('room', 'B'));
+    pending.rerender(session());
+    await act(async () => pending.finish());
+    expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+  });
+
+  it('still replaces the current history entry after a successful departure', async () => {
+    const pending = await begin();
+    await act(async () => pending.finish());
+    expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
+  });
 });

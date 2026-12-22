@@ -182,16 +182,17 @@ describe('ChatPersistenceService', () => {
 
   describe('getMessagesForGame', () => {
     it('should return messages for a game', async () => {
-      const messages = [mockMessage, { ...mockMessage, id: 'msg-2' }];
+      const messages = [{ ...mockMessage, id: 'msg-2' }, mockMessage];
       mockPrisma.chatMessage.findMany.mockResolvedValue(messages);
 
       const result = await service.getMessagesForGame('game-1');
 
       expect(result).toHaveLength(2);
+      expect(result.map((message) => message.id)).toEqual(['msg-1', 'msg-2']);
       expect(result[0].gameId).toBe('game-1');
       expect(mockPrisma.chatMessage.findMany).toHaveBeenCalledWith({
         where: { gameId: 'game-1' },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 100,
         include: {
           user: {
