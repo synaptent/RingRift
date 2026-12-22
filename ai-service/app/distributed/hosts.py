@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +69,25 @@ BOARD_MEMORY_REQUIREMENTS: dict[str, int] = {
 }
 
 # Default SSH key for cluster operations
+
+def _quote_remote_path(value: str) -> str:
+    """Quote a literal path while keeping the remote user's home expansion."""
+    if value == "~":
+        return value
+    if value.startswith("~/"):
+        return "~/" + shlex.quote(value[2:])
+    return shlex.quote(value)
+
+
+def _decode_subprocess_output(value: str | bytes | None, default: str = "") -> str:
+    """Normalize subprocess stdout/stderr (which may be bytes on TimeoutExpired) to str."""
+    if value is None:
+        return default
+    if isinstance(value, bytes):
+        decoded = value.decode("utf-8", errors="replace")
+        return decoded if decoded else default
+    return value if value else default
+
 DEFAULT_SSH_KEY = "~/.ssh/id_cluster"
 
 
@@ -740,8 +760,8 @@ class SSHExecutor:
         """Heuristic: detect SSH-level failures so we can try fallback targets."""
         if proc.returncode == 255:
             return True
-        stderr = (proc.stderr or "").lower()
-        stdout = (proc.stdout or "").lower()
+        stderr = _decode_subprocess_output(proc.stderr).lower()
+        stdout = _decode_subprocess_output(proc.stdout).lower()
         combined = f"{stderr}\n{stdout}"
         return any(
             token in combined
@@ -799,7 +819,7 @@ class SSHExecutor:
         Returns:
             CompletedProcess with stdout, stderr, and return code
         """
-        work_dir = cwd or self.host.work_directory
+        work_dir = _quote_remote_path(cwd or self.host.work_directory)
         venv_activate = (
             self._normalize_activate(self.host.venv_activate)
             if self.host.venv_activate
@@ -822,8 +842,8 @@ class SSHExecutor:
                 result = subprocess.CompletedProcess(
                     ssh_cmd,
                     returncode=255,
-                    stdout=getattr(exc, "stdout", "") or "",
-                    stderr=getattr(exc, "stderr", "") or "SSH timeout",
+                    stdout=_decode_subprocess_output(getattr(exc, "stdout", None)),
+                    stderr=_decode_subprocess_output(getattr(exc, "stderr", None), "SSH timeout"),
                 )
             last_result = result
             if result.returncode == 0:
@@ -851,15 +871,16 @@ class SSHExecutor:
         Returns:
             CompletedProcess for the SSH connection (command runs in background)
         """
-        work_dir = cwd or self.host.work_directory
+        work_dir = _quote_remote_path(cwd or self.host.work_directory)
         venv_activate = (
             self._normalize_activate(self.host.venv_activate)
             if self.host.venv_activate
             else None
         )
         prefix = f"{venv_activate} && " if venv_activate else ""
-        # Use nohup to detach from SSH session
-        full_cmd = f"cd {work_dir} && {prefix}nohup {command} > {log_file} 2>&1 &"
+        # Use nohup to detach from SSH session (quote log_file safely)
+        quoted_log = _quote_remote_path(log_file)
+        full_cmd = f"cd {work_dir} && {prefix}nohup {command} > {quoted_log} 2>&1 &"
         last_result: subprocess.CompletedProcess | None = None
         for target, use_cloudflare in self._get_connection_attempts():
             ssh_cmd = [*self._build_ssh_cmd(target, use_cloudflare=use_cloudflare), full_cmd]
@@ -874,8 +895,8 @@ class SSHExecutor:
                 result = subprocess.CompletedProcess(
                     ssh_cmd,
                     returncode=255,
-                    stdout=getattr(exc, "stdout", "") or "",
-                    stderr=getattr(exc, "stderr", "") or "SSH timeout",
+                    stdout=_decode_subprocess_output(getattr(exc, "stdout", None)),
+                    stderr=_decode_subprocess_output(getattr(exc, "stderr", None), "SSH timeout"),
                 )
             last_result = result
             if result.returncode == 0:
@@ -927,8 +948,8 @@ class SSHExecutor:
                 result = subprocess.CompletedProcess(
                     cmd,
                     returncode=255,
-                    stdout=getattr(exc, "stdout", "") or "",
-                    stderr=getattr(exc, "stderr", "") or "SCP timeout",
+                    stdout=_decode_subprocess_output(getattr(exc, "stdout", None)),
+                    stderr=_decode_subprocess_output(getattr(exc, "stderr", None), "SCP timeout"),
                 )
             last_result = result
             if result.returncode == 0:
@@ -947,7 +968,8 @@ class SSHExecutor:
         Returns:
             RSS memory in MB, or None if no matching process
         """
-        cmd = f"ps aux | grep '{pattern}' | grep -v grep | awk '{{sum += $6}} END {{print int(sum/1024)}}'"
+        quoted_pattern = shlex.quote(pattern)
+        cmd = f"ps aux | grep -- {quoted_pattern} | grep -v grep | awk '{{sum += $6}} END {{print int(sum/1024)}}'"
         result = self.run(cmd, timeout=10)
 
         if result.returncode == 0 and result.stdout.strip():

@@ -1,5 +1,6 @@
+import { storedKey, positionKeys } from '../positionKeys';
 import { GameState, PlaceRingAction } from '../types';
-import { BoardState, Position, positionToString } from '../../types/game';
+import { BoardState, Position } from '../../types/game';
 import { calculateCapHeight } from '../core';
 
 /**
@@ -27,12 +28,8 @@ export function applyPlacementOnBoard(
     markers: new Map(board.markers),
   };
 
-  const posKey = positionToString(position);
-
-  // Maintain stack/marker exclusivity: any marker at this position is
-  // removed before writing the stack, mirroring BoardManager.setStack
-  // semantics on the backend and sandbox marker behaviour.
-  newBoard.markers.delete(posKey);
+  const posKey = storedKey(board.stacks, position, board.type);
+  for (const key of positionKeys(position, board.type)) newBoard.markers.delete(key);
 
   const existingStack = newBoard.stacks.get(posKey);
   const placementRings = new Array(effectiveCount).fill(playerId);

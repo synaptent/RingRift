@@ -1,3 +1,4 @@
+import { storedKey } from '../positionKeys';
 import { GameState, MoveStackAction } from '../types';
 import { positionToString } from '../../types/game';
 import { calculateCapHeight } from '../core';
@@ -23,7 +24,7 @@ export function mutateMovement(state: GameState, action: MoveStackAction): GameS
     totalRingsInPlay: number;
   };
 
-  const fromKey = positionToString(action.from);
+  const fromKey = storedKey(newState.board.stacks, action.from, state.board.type);
   const toKey = positionToString(action.to);
   const stack = newState.board.stacks.get(fromKey);
 
@@ -35,19 +36,20 @@ export function mutateMovement(state: GameState, action: MoveStackAction): GameS
   newState.board.stacks.delete(fromKey);
 
   // 2. Place marker at origin
-  newState.board.markers.set(fromKey, {
+  newState.board.markers.set(positionToString(action.from), {
     player: action.playerId,
     position: action.from,
     type: 'regular',
   });
 
   // 3. Handle landing
-  const landingMarker = newState.board.markers.get(toKey);
+  const markerKey = storedKey(newState.board.markers, action.to, state.board.type);
+  const landingMarker = newState.board.markers.get(markerKey);
 
   if (landingMarker) {
     // Landing on any marker (own or opponent) per RR-CANON-R091/R092:
     // - Remove the marker (do not collapse)
-    newState.board.markers.delete(toKey);
+    newState.board.markers.delete(markerKey);
 
     // - Eliminate the TOP ring of the moving stack's cap
     // TOP ring is rings[0] per actual codebase convention (consistent with calculateCapHeight)
@@ -55,7 +57,7 @@ export function mutateMovement(state: GameState, action: MoveStackAction): GameS
     const newRings = stack.rings.slice(1); // Remove first element (the top)
 
     // Update elimination counts
-    newState.totalRingsEliminated++;
+    newState.totalRingsEliminated = (newState.totalRingsEliminated || 0) + 1;
     newState.board.eliminatedRings[topRingOwner] =
       (newState.board.eliminatedRings[topRingOwner] || 0) + 1;
 
