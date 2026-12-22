@@ -97,7 +97,22 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
   }
 
   const { points, linePath, areaPath, minRating, maxRating, innerHeight } = chartData;
+  if (points.some((point) => !Number.isFinite(point.date.getTime()))) {
+    return (
+      <p className={clsx('text-red-400 text-sm', className)} role="alert">
+        Could not load rating history
+      </p>
+    );
+  }
   const latestChange = points[points.length - 1]?.change ?? 0;
+  // Both profiles request recent entries, without a calendar cutoff.
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+  const firstDate = dateFormat.format(points[0].date);
+  const lastDate = dateFormat.format(points[points.length - 1].date);
 
   return (
     <div className={clsx('bg-slate-900/50 rounded-lg border border-slate-700 p-4', className)}>
@@ -201,9 +216,9 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       </svg>
 
       {/* Legend */}
-      <div className="flex justify-between items-center mt-2 text-xs text-slate-500">
-        <span>{history.length} games</span>
-        <span>Last 30 days</span>
+      <div className="flex flex-wrap justify-between gap-2 items-center mt-2 text-xs text-slate-500">
+        <span>{points.length} entries</span>
+        <span>{firstDate === lastDate ? firstDate : `${firstDate} – ${lastDate}`}</span>
       </div>
     </div>
   );

@@ -4,7 +4,7 @@
 
 import type { ReplayMoveRecord } from '../../types/replay';
 import type { MoveType } from '../../../shared/types/game';
-import { formatMoveTypeLabel } from '../../utils/moveTypeLabels';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../../utils/moveTypeLabels';
 
 export interface MoveInfoProps {
   move: ReplayMoveRecord | null;
@@ -43,6 +43,7 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
     return <div className={`text-xs text-slate-400 ${className}`}>No move data available</div>;
   }
 
+  const action = positionlessMoveLabel(move.moveType as MoveType);
   const fromPos = move.move?.from as { x: number; y: number; z?: number } | undefined;
   const toPos = move.move?.to as { x: number; y: number; z?: number } | undefined;
 
@@ -55,7 +56,7 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
             Move {moveNumber}
           </span>
           <span className="text-xs text-slate-200">
-            P{move.player}: {formatMoveType(move.moveType)}
+            P{move.player}: {action ?? formatMoveType(move.moveType)}
           </span>
         </div>
         {move.thinkTimeMs !== null && (
@@ -64,7 +65,7 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
       </div>
 
       {/* Position info */}
-      {(fromPos || toPos) && (
+      {!action && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
           {fromPos && <span>{formatPosition(fromPos)}</span>}
           {fromPos && toPos && <span className="mx-1">→</span>}
