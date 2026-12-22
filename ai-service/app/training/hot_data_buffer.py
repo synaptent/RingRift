@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import threading
 import time
 from collections import OrderedDict
@@ -102,9 +103,9 @@ except ImportError:
 # Quality threshold constants (December 2025 consolidation)
 try:
     from app.config.thresholds import (
+        DATA_SAMPLING_QUALITY_WEIGHT,
         HIGH_QUALITY_THRESHOLD,
         MIN_QUALITY_FOR_TRAINING,
-        DATA_SAMPLING_QUALITY_WEIGHT,
     )
     HAS_QUALITY_THRESHOLDS = True
 except ImportError:
@@ -186,7 +187,7 @@ class GameRecord:
                     board_feats, global_feats = encoder.encode_state(raw_state)
                     state_features = board_feats
                     global_features = global_feats
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.warning(f"Failed to encode state in game {self.game_id}: {e}")
                     continue
 
@@ -376,7 +377,7 @@ class HotDataBuffer:
 
             return result.valid, result
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Validation error for game {game.game_id}: {e}")
             return False, None
 
@@ -400,7 +401,7 @@ class HotDataBuffer:
             try:
                 router_publish_sync(event_type_str, payload, source)
                 return
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.debug(f"Router emit failed, falling back to direct bus: {e}")
 
         # Fallback to direct EventBus
@@ -433,7 +434,7 @@ class HotDataBuffer:
                     else:
                         # Can't emit without a running loop - just log
                         logger.debug(f"Event loop not running, skipping event: {event_type_str}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to emit event {event_type_str}: {e}")
 
     async def emit_event_async(self, event_type: DataEventType, payload: dict[str, Any]) -> None:
@@ -452,7 +453,7 @@ class HotDataBuffer:
             try:
                 await router_publish(event_type_str, payload, source)
                 return
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.debug(f"Router emit failed, falling back to direct bus: {e}")
 
         # Fallback to direct EventBus
@@ -473,9 +474,10 @@ class HotDataBuffer:
         should_emit_threshold = False
 
         with self._lock:
-            # Remove if already exists (to update LRU position)
+            # Remove if already exists (to update LRU position and allow re-flushing)
             if game.game_id in self._buffer:
                 del self._buffer[game.game_id]
+                self._flushed_game_ids.discard(game.game_id)
 
             self._buffer[game.game_id] = game
             self._cache_dirty = True
@@ -491,9 +493,10 @@ class HotDataBuffer:
                 should_emit_threshold = True
                 self._training_threshold_emitted = True
 
-            # Evict oldest entries if over capacity
+            # Evict oldest entries if over capacity (and prune flushed-id tracking)
             while len(self._buffer) > self.max_size:
-                self._buffer.popitem(last=False)
+                evicted_id, _ = self._buffer.popitem(last=False)
+                self._flushed_game_ids.discard(evicted_id)
 
         # Emit events outside lock (only if event system available)
         if HAS_EVENT_SYSTEM and should_emit_new_games:
@@ -555,6 +558,7 @@ class HotDataBuffer:
         with self._lock:
             if game_id in self._buffer:
                 del self._buffer[game_id]
+                self._flushed_game_ids.discard(game_id)
                 self._cache_dirty = True
                 return True
             return False
@@ -662,30 +666,34 @@ class HotDataBuffer:
             if not self._sample_cache:
                 return
 
-            for _ in range(epochs):
-                # Shuffle samples for each epoch
-                indices = np.random.permutation(len(self._sample_cache))
+            # Snapshot under lock and release before yielding so writers never deadlock
+            samples_snapshot = list(self._sample_cache)
 
-                for i in range(0, len(indices), batch_size):
-                    batch_indices = indices[i:i + batch_size]
-                    board_features = []
-                    global_features = []
-                    policies = []
-                    values = []
+        effective_batch_size = max(1, int(batch_size))
+        for _ in range(epochs):
+            # Shuffle samples for each epoch
+            indices = np.random.permutation(len(samples_snapshot))
 
-                    for idx in batch_indices:
-                        bf, gf, p, v = self._sample_cache[idx]
-                        board_features.append(bf)
-                        global_features.append(gf)
-                        policies.append(p)
-                        values.append(v)
+            for i in range(0, len(indices), effective_batch_size):
+                batch_indices = indices[i:i + effective_batch_size]
+                board_features = []
+                global_features = []
+                policies = []
+                values = []
 
-                    yield (
-                        np.array(board_features, dtype=np.float32),
-                        np.array(global_features, dtype=np.float32),
-                        np.array(policies, dtype=np.float32),
-                        np.array(values, dtype=np.float32),
-                    )
+                for idx in batch_indices:
+                    bf, gf, p, v = samples_snapshot[idx]
+                    board_features.append(bf)
+                    global_features.append(gf)
+                    policies.append(p)
+                    values.append(v)
+
+                yield (
+                    np.array(board_features, dtype=np.float32),
+                    np.array(global_features, dtype=np.float32),
+                    np.array(policies, dtype=np.float32),
+                    np.array(values, dtype=np.float32),
+                )
 
     @property
     def total_samples(self) -> int:
@@ -762,6 +770,7 @@ class HotDataBuffer:
                     "avg_elo": game.avg_elo,
                     "priority": game.priority,
                     "from_promoted_model": game.from_promoted_model,
+                    "manifest_quality": game.manifest_quality,
                 }
                 f.write(json.dumps(record) + "\n")
                 written += 1
@@ -823,6 +832,7 @@ class HotDataBuffer:
                     "avg_elo": game.avg_elo,
                     "priority": game.priority,
                     "from_promoted_model": game.from_promoted_model,
+                    "manifest_quality": game.manifest_quality,
                 }
                 f.write(json.dumps(record) + "\n")
                 written += 1
@@ -910,29 +920,43 @@ class HotDataBuffer:
         Returns:
             Priority score (higher = more important)
         """
-        # Elo factor: games from stronger players are more valuable
-        # Formula: 2^((avg_elo - base_elo) / elo_scale)
-        elo_factor = 2.0 ** ((game.avg_elo - base_elo) / elo_scale)
-        elo_factor = max(0.25, min(4.0, elo_factor))  # Clamp to [0.25, 4.0]
+        # Guard against non-finite or non-positive scales/inputs
+        safe_elo_scale = float(elo_scale) if (math.isfinite(elo_scale) and elo_scale > 0.0) else 400.0
+        safe_half_life = (
+            float(recency_half_life_hours)
+            if (math.isfinite(recency_half_life_hours) and recency_half_life_hours > 0.0)
+            else 2.0
+        )
+        safe_avg_elo = float(game.avg_elo) if math.isfinite(game.avg_elo) else base_elo
+        safe_timestamp = float(game.timestamp) if math.isfinite(game.timestamp) else time.time()
+        safe_quality = (
+            max(0.0, min(1.0, float(game.manifest_quality)))
+            if math.isfinite(game.manifest_quality)
+            else 0.5
+        )
+        safe_quality_weight = float(quality_weight) if math.isfinite(quality_weight) else 0.3
 
-        # Recency factor: recent games are more valuable
-        # Exponential decay with half-life
-        age_hours = (time.time() - game.timestamp) / 3600.0
-        recency_factor = 0.5 ** (age_hours / recency_half_life_hours)
-        recency_factor = max(0.1, recency_factor)  # Minimum 10% weight
+        # Elo factor: 2^((avg_elo - base_elo) / elo_scale) clamped to [0.25, 4.0]
+        # Clamp exponent before power to prevent OverflowError on extreme Elo values
+        elo_exp = max(-2.0, min(2.0, (safe_avg_elo - base_elo) / safe_elo_scale))
+        elo_factor = 2.0 ** elo_exp
 
-        # Manifest quality factor: games with high quality scores are prioritized
-        # Quality is in [0, 1], so we scale it to [0.5, 1.5] for multiplicative factor
-        # If quality is 0.5 (default), this contributes 1.0 (neutral)
-        # If quality is 1.0, this contributes up to 1.0 + quality_weight
-        # If quality is 0.0, this contributes 1.0 - quality_weight
-        quality_factor = 1.0 + quality_weight * (game.manifest_quality - 0.5) * 2
+        # Recency factor: exponential decay with half-life, clamped to [0.1, 1.0]
+        age_hours = max(0.0, (time.time() - safe_timestamp) / 3600.0)
+        recency_exp = min(100.0, age_hours / safe_half_life)
+        recency_factor = max(0.1, 0.5 ** recency_exp)
+
+        # Manifest quality factor (strictly positive floor)
+        quality_factor = max(0.1, 1.0 + safe_quality_weight * (safe_quality - 0.5) * 2.0)
 
         # Promotion bonus: games that led to model promotion are gold
-        promo_factor = promotion_bonus if game.from_promoted_model else 1.0
+        safe_promo_bonus = (
+            max(0.1, float(promotion_bonus)) if math.isfinite(promotion_bonus) else 1.5
+        )
+        promo_factor = safe_promo_bonus if game.from_promoted_model else 1.0
 
         # Combine factors
-        priority = elo_factor * recency_factor * quality_factor * promo_factor
+        priority = float(elo_factor * recency_factor * quality_factor * promo_factor)
 
         return priority
 
@@ -979,21 +1003,23 @@ class HotDataBuffer:
             if game is None:
                 return False
 
-            if td_error is not None:
-                # TD error boost: prioritize surprising samples
-                # td_factor = 1 + log(1 + |td_error|)
-                td_factor = 1.0 + np.log1p(abs(td_error))
-                game.priority *= td_factor
-
+            recompute_base = False
             if from_promoted is not None:
                 game.from_promoted_model = from_promoted
-                # Recompute priority with promotion bonus
+                recompute_base = True
+
+            if avg_elo is not None and math.isfinite(avg_elo):
+                game.avg_elo = float(avg_elo)
+                recompute_base = True
+
+            if recompute_base:
                 game.priority = self.compute_game_priority(game)
 
-            if avg_elo is not None:
-                game.avg_elo = avg_elo
-                # Recompute priority with new Elo
-                game.priority = self.compute_game_priority(game)
+            if td_error is not None and math.isfinite(td_error):
+                # Apply TD error boost AFTER any base recomputation so it isn't wiped out
+                td_factor = 1.0 + math.log1p(abs(float(td_error)))
+                base_prio = game.priority if (math.isfinite(game.priority) and game.priority > 0.0) else 1.0
+                game.priority = base_prio * td_factor
 
             return True
 
@@ -1001,7 +1027,7 @@ class HotDataBuffer:
         self,
         batch_size: int = 256,
         importance_beta: float = 0.4,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Get a batch of training samples with priority-weighted sampling.
 
         Uses proportional prioritization (Schaul et al., 2015) with
@@ -1012,19 +1038,24 @@ class HotDataBuffer:
             importance_beta: Importance sampling exponent (0=no correction, 1=full)
 
         Returns:
-            Tuple of (states, policies, values, importance_weights) as numpy arrays
+            Tuple of (board_features, global_features, policies, values, importance_weights)
         """
+        empty_result = (
+            np.zeros((0,), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+        )
+        if batch_size <= 0:
+            return empty_result
+
         with self._lock:
             if self._cache_dirty:
                 self._rebuild_sample_cache()
 
             if not self._sample_cache:
-                return (
-                    np.zeros((0,), dtype=np.float32),
-                    np.zeros((0,), dtype=np.float32),
-                    np.zeros((0,), dtype=np.float32),
-                    np.zeros((0,), dtype=np.float32),
-                )
+                return empty_result
 
             # Build priority array aligned with sample cache
             # Each sample inherits priority from its parent game
@@ -1047,16 +1078,27 @@ class HotDataBuffer:
                     sample_priorities.extend([game.priority] * n_samples)
                 sample_priorities = np.array(sample_priorities, dtype=np.float64)
 
+            # Sanitize non-finite or negative priorities
+            sample_priorities = np.where(
+                np.isfinite(sample_priorities) & (sample_priorities > 0.0),
+                sample_priorities,
+                0.0,
+            )
+
             # Compute sampling probabilities
-            total_priority = sample_priorities.sum()
-            if total_priority <= 0:
+            n_samples = min(batch_size, len(self._sample_cache))
+            total_priority = float(sample_priorities.sum())
+            if not math.isfinite(total_priority) or total_priority <= 0.0:
                 # Fallback to uniform
-                probs = np.ones(len(sample_priorities)) / len(sample_priorities)
+                probs = np.ones(len(sample_priorities), dtype=np.float64) / len(sample_priorities)
             else:
+                if int(np.count_nonzero(sample_priorities)) < n_samples:
+                    # Ensure enough positive entries for replace=False without crashing
+                    sample_priorities = sample_priorities + 1e-12
+                    total_priority = float(sample_priorities.sum())
                 probs = sample_priorities / total_priority
 
             # Sample indices with priority weighting
-            n_samples = min(batch_size, len(self._sample_cache))
             indices = np.random.choice(
                 len(self._sample_cache),
                 size=n_samples,
@@ -1067,8 +1109,10 @@ class HotDataBuffer:
             # Compute importance sampling weights
             # w_i = (N * P(i))^(-beta) / max_w
             N = len(self._sample_cache)
-            weights = (N * probs[indices]) ** (-importance_beta)
-            weights = weights / weights.max()  # Normalize to max=1
+            weights = np.power(N * probs[indices], -importance_beta)
+            max_w = float(weights.max())
+            if math.isfinite(max_w) and max_w > 0.0:
+                weights = weights / max_w  # Normalize to max=1
 
             # Gather samples (sample cache has 4 values: board_features, global_features, policy, value)
             board_features = []
@@ -1333,7 +1377,7 @@ class HotDataBuffer:
         except sqlite3.Error as e:
             logger.error(f"Failed to load games from {db_path}: {e}")
             return 0
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Unexpected error loading games from {db_path}: {e}")
             return 0
 
@@ -1419,12 +1463,14 @@ class HotDataBuffer:
             qualities = sorted([g.manifest_quality for g in self._buffer.values()])
             n = len(qualities)
 
-            # Compute percentiles for target ratios
-            high_idx = int(n * (1.0 - target_high_ratio))
-            low_idx = int(n * target_low_ratio)
+            # Compute percentiles for target ratios (clamped strictly to [0, n - 1])
+            safe_high_ratio = max(0.0, min(1.0, float(target_high_ratio)))
+            safe_low_ratio = max(0.0, min(1.0, float(target_low_ratio)))
+            high_idx = min(n - 1, max(0, int(n * (1.0 - safe_high_ratio))))
+            low_idx = min(n - 1, max(0, int(n * safe_low_ratio)))
 
-            high_threshold = qualities[high_idx] if high_idx < n else 0.7
-            low_threshold = qualities[low_idx] if low_idx >= 0 else 0.3
+            high_threshold = qualities[high_idx]
+            low_threshold = qualities[low_idx]
 
             # Sanity check: high must be > low
             if high_threshold <= low_threshold:
@@ -1490,7 +1536,7 @@ class HotDataBuffer:
                     game.priority = self.compute_game_priority(game)
                     recomputed += 1
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.debug(f"Failed to recompute quality for {game.game_id}: {e}")
 
         if recomputed > 0:
