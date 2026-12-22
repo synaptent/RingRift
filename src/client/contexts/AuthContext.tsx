@@ -31,14 +31,6 @@ function isRejectedCredentials(error: unknown): boolean {
   return (response as { status?: unknown }).status === 401;
 }
 
-function readStoredToken(): string | null {
-  try {
-    return localStorage.getItem('token');
-  } catch {
-    return null;
-  }
-}
-
 function writeStoredToken(token: string): void {
   try {
     localStorage.setItem('token', token);
@@ -65,8 +57,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   useEffect(() => {
     let active = true;
     const version = sessionVersionRef.current;
-    // Check if user is already logged in
-    const token = readStoredToken();
+    // Check if user is already logged in (let denied storage propagate to root ErrorBoundary)
+    const token = localStorage.getItem('token');
     if (token) {
       authApi
         .getProfile()
