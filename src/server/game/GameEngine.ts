@@ -1393,7 +1393,11 @@ export class GameEngine {
   }
 
   startGame(): boolean {
-    if (this.gameState.gameStatus !== 'waiting' || this.gameState.players.length === 0) {
+    if (
+      this.gameState.gameStatus === 'completed' ||
+      this.gameState.gameStatus === 'abandoned' ||
+      this.gameState.players.length === 0
+    ) {
       return false;
     }
 

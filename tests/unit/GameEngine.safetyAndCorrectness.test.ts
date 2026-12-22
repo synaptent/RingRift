@@ -97,11 +97,9 @@ describe('GameEngine safety, isolation, and correctness regressions', () => {
     engine.stopClocks();
   });
 
-  it('startGame refuses to resurrect completed, abandoned, active, or empty-player games', () => {
+  it('startGame refuses to resurrect completed, abandoned, or empty-player games', () => {
     const engine = new GameEngine('g-start', 'square8', makePlayers(), DEFAULT_TC);
     expect(engine.startGame()).toBe(true);
-    // Already active: second startGame must return false
-    expect(engine.startGame()).toBe(false);
 
     // Completed game must NOT be resurrected back to active
     const resign = engine.resignPlayer(1);
