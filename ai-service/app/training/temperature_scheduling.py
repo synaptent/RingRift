@@ -1352,8 +1352,9 @@ def wire_exploration_boost(
         bus.subscribe(DataEventType.TRAINING_LOSS_TREND, on_training_loss_trend)
         bus.subscribe(DataEventType.ELO_SIGNIFICANT_CHANGE, on_elo_significant_change)
         bus.subscribe(DataEventType.REGRESSION_DETECTED, on_regression_detected)
-        if hasattr(DataEventType, "EXPLORATION_BOOST_UPDATED"):
-            bus.subscribe(DataEventType.EXPLORATION_BOOST_UPDATED, on_exploration_boost_updated)
+        boost_updated_event = getattr(DataEventType, "EXPLORATION_BOOST_UPDATED", None)
+        if boost_updated_event is not None:
+            bus.subscribe(boost_updated_event, on_exploration_boost_updated)
         # P1.4 Dec 2025: Subscribe to EXPLORATION_BOOST for direct temperature adjustment
         if hasattr(DataEventType, 'EXPLORATION_BOOST'):
             bus.subscribe(DataEventType.EXPLORATION_BOOST, on_exploration_boost)
