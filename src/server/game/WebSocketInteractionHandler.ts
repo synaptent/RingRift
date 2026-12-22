@@ -83,6 +83,7 @@ function timeoutDefault(choice: PlayerChoice): { selection: unknown; label: stri
  */
 export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   private readonly pending = new Map<string, PendingChoice>();
+  private readonly inFlightBeforeChoice = new Set<string>();
 
   /**
    * Diagnostic record of the last known lifecycle state for each choice,
@@ -118,7 +119,7 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   async requestChoice(choice: PlayerChoice): Promise<PlayerChoiceResponse<unknown>> {
     const key = this.getKey(choice.gameId, choice.id, choice.playerNumber);
 
-    if (this.pending.has(key)) {
+    if (this.pending.has(key) || this.inFlightBeforeChoice.has(key)) {
       throw new Error(`WebSocketInteractionHandler: choice already pending for key ${key}`);
     }
 
@@ -131,7 +132,12 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
     // game state before showing the choice UI. This ensures the client sees the
     // board update (e.g., piece moved) while they're deciding (e.g., territory claim).
     if (this.onBeforeChoice) {
-      await this.onBeforeChoice(choice);
+      this.inFlightBeforeChoice.add(key);
+      try {
+        await this.onBeforeChoice(choice);
+      } finally {
+        this.inFlightBeforeChoice.delete(key);
+      }
     }
 
     const target = this.getTargetForPlayer(choice.playerNumber);
@@ -202,8 +208,15 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
       // Emit the choice to the client. This can target a specific socket id,
       // a per-user room, or any other Socket.IO namespace configured by
       // WebSocketServer.
-      if (target)
-        this.io.to(target).emit('player_choice_required', this.wireChoice(choice, timeoutMs));
+      if (target) {
+        try {
+          this.io.to(target).emit('player_choice_required', this.wireChoice(choice, timeoutMs));
+        } catch (emitErr) {
+          clearTimeout(timeoutHandle);
+          this.pending.delete(key);
+          reject(emitErr instanceof Error ? emitErr : new Error(String(emitErr)));
+        }
+      }
     });
   }
 
@@ -388,13 +401,28 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   }
 
   private shallowOptionEquals(a: unknown, b: unknown): boolean {
-    // For now, rely on JSON stringification for simple structural equality.
-    // This is sufficient for the current PlayerChoice option shapes and
-    // mirrors the behaviour of many lightweight deep-equality helpers.
-    try {
-      return JSON.stringify(a) === JSON.stringify(b);
-    } catch {
+    if (Object.is(a, b)) {
+      return true;
+    }
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
       return false;
     }
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+        return false;
+      }
+      return a.every((item, idx) => this.shallowOptionEquals(item, b[idx]));
+    }
+    const aObj = a as Record<string, unknown>;
+    const bObj = b as Record<string, unknown>;
+    const aKeys = Object.keys(aObj).filter((k) => aObj[k] !== undefined);
+    const bKeys = Object.keys(bObj).filter((k) => bObj[k] !== undefined);
+    if (aKeys.length !== bKeys.length) {
+      return false;
+    }
+    return aKeys.every(
+      (k) =>
+        Object.prototype.hasOwnProperty.call(bObj, k) && this.shallowOptionEquals(aObj[k], bObj[k])
+    );
   }
 }
