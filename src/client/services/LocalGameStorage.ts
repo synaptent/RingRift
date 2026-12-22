@@ -248,11 +248,13 @@ export async function withInitialUpload(save: (id?: string) => Promise<void>): P
   }
 }
 
-function owned(record: LocalGameRecord, accountId?: string): boolean {
+function isAccountCopy(record: LocalGameRecord, accountId?: string): boolean {
   return (
-    !!accountId &&
+    typeof accountId === 'string' &&
+    !!accountId.trim() &&
     record.accountId === accountId &&
-    record.synced === false &&
+    typeof record.synced === 'boolean' &&
+    !Array.isArray(record.metadata) &&
     (record.metadata?.syncPolicy === 'account_locked' ||
       record.metadata?.syncPolicy === 'account_pending') &&
     record.metadata.skipServerSync === true &&
@@ -260,6 +262,57 @@ function owned(record: LocalGameRecord, accountId?: string): boolean {
     typeof record.metadata.source === 'string' &&
     !!record.metadata.source.trim()
   );
+}
+
+// If both local writes fail, keep only the key and owner until storage
+// recovers. A later sync can retry cleanup without sending another request.
+const deferredRemoval = new Map<string, string>();
+
+function owned(record: LocalGameRecord, accountId?: string): boolean {
+  return (
+    record.synced === false &&
+    isAccountCopy(record, accountId) &&
+    deferredRemoval.get(record.id) !== accountId
+  );
+}
+
+async function updateAccountCopy(
+  id: string,
+  accountId: string,
+  action: 'acknowledge' | 'remove'
+): Promise<boolean> {
+  try {
+    return await withStore('readwrite', (store) => {
+      const request = store.get(id);
+      let settled = false;
+      request.onsuccess = () => {
+        const row = request.result as LocalGameRecord | undefined;
+        if (row) {
+          if (row.id !== id || !isAccountCopy(row, accountId)) return;
+          if (action === 'remove') store.delete(id);
+          else if (!row.synced) store.put({ ...row, synced: true });
+        }
+        settled = true;
+      };
+      return () => settled;
+    });
+  } catch {
+    return false;
+  }
+}
+
+// Commit the receipt separately. A failed cleanup can no longer make a
+// confirmed recording eligible for upload. A full database may still allow
+// deletion when the receipt write itself was rejected.
+export async function acknowledgeAccountUpload(id: string, accountId: string): Promise<boolean> {
+  const marked = await updateAccountCopy(id, accountId, 'acknowledge');
+  const removed = await updateAccountCopy(id, accountId, 'remove');
+  if (!marked && !removed) deferredRemoval.set(id, accountId);
+  return marked || removed;
+}
+
+export function deferAccountRemoval(id: string, accountId: string): void {
+  deferredRemoval.set(id, accountId);
 }
 
 // A queue read is only a snapshot. Another tab may have sent or discarded this
@@ -281,7 +334,7 @@ export async function retryAccountUpload(
     delete metadata.syncPolicy;
     const sent = await send({ ...row, metadata });
     if (!sent) return sent;
-    return deleteGame(id);
+    return acknowledgeAccountUpload(id, accountId);
   };
   // A fallback written only after a failed network request cannot race a
   // live initial upload. It is recoverable on older browsers without locks.
@@ -334,6 +387,11 @@ async function forEachPending(
  * inaccessible queue from a successfully verified empty queue.
  */
 export async function getUnsyncedGames(accountId?: string): Promise<LocalGameRecord[]> {
+  for (const [id, owner] of deferredRemoval) {
+    if (owner === accountId && (await updateAccountCopy(id, owner, 'remove'))) {
+      deferredRemoval.delete(id);
+    }
+  }
   const games: LocalGameRecord[] = [];
   await forEachPending((record) => games.push(record), accountId);
   return games;
@@ -349,7 +407,7 @@ export async function markGameSynced(id: string): Promise<boolean> {
       let found = false;
       request.onsuccess = () => {
         const record = request.result as LocalGameRecord | undefined;
-        if (record && allowsSync(record.metadata)) {
+        if (record && record.accountId === undefined && allowsSync(record.metadata)) {
           store.put({ ...record, synced: true });
           found = true;
         }
@@ -365,7 +423,8 @@ export async function markGameSynced(id: string): Promise<boolean> {
 /**
  * Delete a synced game from local storage.
  */
-export async function deleteGame(id: string): Promise<boolean> {
+export async function deleteGame(id: string, accountId?: string): Promise<boolean> {
+  if (accountId !== undefined) return updateAccountCopy(id, accountId, 'remove');
   try {
     return await withStore('readwrite', (store) => {
       store.delete(id);
@@ -413,7 +472,7 @@ function isOlderThan(createdAt: unknown, cutoff: number): boolean {
 /**
  * Clear synced games older than a nonnegative whole number of calendar days.
  */
-export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
+export async function cleanupSyncedGames(daysOld = 7, accountId?: string): Promise<number> {
   if (!Number.isSafeInteger(daysOld) || daysOld < 0) return 0;
 
   try {
@@ -432,7 +491,9 @@ export async function cleanupSyncedGames(daysOld = 7): Promise<number> {
           const record = cursor.value as LocalGameRecord;
           if (
             record.synced === true &&
-            allowsSync(record.metadata) &&
+            (record.accountId === undefined
+              ? allowsSync(record.metadata)
+              : isAccountCopy(record, accountId)) &&
             isOlderThan(record.createdAt, cutoff)
           ) {
             cursor.delete();

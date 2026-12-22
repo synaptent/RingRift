@@ -24,6 +24,10 @@ type AnyRequest = {
 };
 
 let abortNextWrite = false;
+let abortNextDelete = false;
+let abortNextPut = false;
+let holdNextDelete: ((done: () => void) => void) | undefined;
+let deleteAttempts = 0;
 let abortNextRead = false;
 let abortAfterFirstRow = false;
 let readStats = { bulk: 0, cursors: 0, maxBatch: 0 };
@@ -109,6 +113,11 @@ function createRequest(initialResult?: unknown): AnyRequest {
               },
               put(record: LocalGameRecord) {
                 putQueued = true;
+                if (abortNextPut) {
+                  abortNextPut = false;
+                  setTimeout(() => transaction.onabort?.(), 0);
+                  return createRequest();
+                }
                 storeData.set(record.id, { ...record });
                 const req = createRequest();
                 setTimeout(() => {
@@ -118,12 +127,24 @@ function createRequest(initialResult?: unknown): AnyRequest {
                 return req;
               },
               delete(id: string) {
-                storeData.delete(id);
+                putQueued = true;
+                deleteAttempts++;
                 const req = createRequest();
-                setTimeout(() => {
+                if (abortNextDelete) {
+                  abortNextDelete = false;
+                  setTimeout(() => transaction.onabort?.(), 0);
+                  return req;
+                }
+                const complete = () => {
+                  storeData.delete(id);
                   req.onsuccess?.({ target: req });
                   transaction.oncomplete?.({});
-                }, 0);
+                };
+                if (holdNextDelete) {
+                  const hold = holdNextDelete;
+                  holdNextDelete = undefined;
+                  hold(complete);
+                } else setTimeout(complete, 0);
                 return req;
               },
               getAll() {
@@ -305,6 +326,11 @@ beforeAll(async () => {
 
 beforeEach(() => {
   storeData.clear();
+  abortNextWrite = false;
+  abortNextDelete = false;
+  deleteAttempts = 0;
+  abortNextPut = false;
+  holdNextDelete = undefined;
   abortNextRead = false;
   abortAfterFirstRow = false;
   readStats = { bulk: 0, cursors: 0, maxBatch: 0 };
@@ -984,6 +1010,215 @@ describe('account recording recovery', () => {
     await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('idle'));
     expect(storeData.size).toBe(0);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'retains exactly one original-account fallback when recording resumes mid-upload (delete abort %s)',
+    async (abort) => {
+      let fail!: () => void;
+      send
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              fail = () => reject(new Error('lost'));
+            })
+        )
+        .mockResolvedValue(response());
+      const v = await play();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      abortNextDelete = abort;
+      act(() => v.result.current.setAutoSaveGames(false));
+      await waitFor(() => expect(deleteAttempts).toBe(1));
+      expect(storeData.size).toBe(abort ? 1 : 0);
+      act(() => v.result.current.setAutoSaveGames(true));
+      await act(async () => fail());
+      await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+      expect(storeData.size).toBe(1);
+      expect(await getPendingCount(owner)).toBe(1);
+      expect(await getPendingCount('another')).toBe(0);
+      expect(await getPendingCount()).toBe(0);
+      await act(async () => GameSyncService.triggerSync());
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(send.mock.calls[1][1].body)).toEqual(
+        JSON.parse(send.mock.calls[0][1].body)
+      );
+      expect(storeData.size).toBe(0);
+    }
+  );
+
+  it.each(['initial', 'retry', 'no-lock retry'])(
+    'retains a durable %s receipt if IndexedDB rejects cleanup',
+    async (stage) => {
+      if (stage === 'no-lock retry') Reflect.deleteProperty(navigator, 'locks');
+      if (stage !== 'initial') send.mockRejectedValueOnce(new Error('lost'));
+      send.mockResolvedValue(response());
+      abortNextDelete = true;
+      const v = await play();
+      if (stage === 'initial') {
+        await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved'));
+      } else {
+        await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+        await act(async () => GameSyncService.triggerSync());
+      }
+      expect(deleteAttempts).toBe(1);
+      const [row] = [...storeData.values()];
+      expect(row).toMatchObject({ accountId: owner, synced: true });
+      if (!row) throw new Error('Receipt missing');
+      expect(await getPendingCount(owner)).toBe(0);
+      await act(async () => GameSyncService.triggerSync());
+      expect(send).toHaveBeenCalledTimes(stage === 'initial' ? 1 : 2);
+      row.createdAt = '2000-01-01T00:00:00.000Z';
+      storeData.set('unknown', { ...row, id: 'unknown', accountId: '' });
+      storeData.set('foreign', {
+        ...row,
+        id: 'foreign',
+        metadata: { ...row.metadata, localOnly: true },
+      });
+      storeData.set('legacy', {
+        ...row,
+        id: 'legacy',
+        metadata: { ...row.metadata, syncPolicy: undefined, skipServerSync: undefined },
+      });
+      expect(await cleanupSyncedGames()).toBe(0);
+      expect(await cleanupSyncedGames(7, 'another')).toBe(0);
+      expect(await cleanupSyncedGames(7, owner)).toBe(1);
+      expect([...storeData.keys()]).toEqual(['unknown', 'foreign', 'legacy']);
+    }
+  );
+
+  it.each(['receipt', 'two toggles', 'quota', 'off again'])(
+    'settles a pending recording after off then on and %s',
+    async (outcome) => {
+      let finish!: () => void;
+      send.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              outcome === 'receipt' ? resolve(response()) : reject(new Error('offline'));
+          })
+      );
+      const v = await play();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      act(() => v.result.current.setAutoSaveGames(false));
+      await waitFor(() => expect(storeData.size).toBe(0));
+      act(() => v.result.current.setAutoSaveGames(true));
+      if (outcome === 'off again') act(() => v.result.current.setAutoSaveGames(false));
+      if (outcome === 'quota') abortNextWrite = true;
+      if (outcome === 'two toggles') {
+        act(() => v.result.current.setAutoSaveGames(false));
+        act(() => v.result.current.setAutoSaveGames(true));
+      }
+      await act(async () => finish());
+      const status =
+        outcome === 'receipt'
+          ? 'saved'
+          : outcome === 'quota'
+            ? 'error'
+            : outcome === 'off again'
+              ? 'idle'
+              : 'saved-local';
+      await waitFor(() => expect(v.result.current.gameSaveStatus).toBe(status));
+      expect(storeData.size).toBe(outcome === 'two toggles' ? 1 : 0);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(held.size).toBe(0);
+    }
+  );
+
+  it.each([false, true])(
+    'keeps the upload lock while an opt-out removal settles (re-enable %s)',
+    async (resume) => {
+      let reject!: () => void;
+      send.mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = () => fail(new Error('offline'));
+          })
+      );
+      const v = await play();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const key = [...storeData.keys()][0];
+      let finish!: () => void;
+      holdNextDelete = (done) => {
+        finish = done;
+      };
+      act(() => v.result.current.setAutoSaveGames(false));
+      await waitFor(() => expect(finish).toBeDefined());
+      await act(async () => reject());
+      expect(v.result.current.gameSaveStatus).toBe('saving');
+      expect(held.size).toBe(1);
+      if (resume) act(() => v.result.current.setAutoSaveGames(true));
+      await act(async () => finish());
+      await waitFor(() => expect(held.size).toBe(0));
+      expect(v.result.current.gameSaveStatus).toBe(resume ? 'saved-local' : 'idle');
+      expect([...storeData.keys()]).toEqual(resume ? [key] : []);
+      expect(send).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([false, true])(
+    'does not repeat a confirmed upload after a receipt-write abort (delete abort %s)',
+    async (failDelete) => {
+      abortNextPut = true;
+      abortNextDelete = failDelete;
+      send.mockResolvedValue(response());
+      const v = await play();
+      await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved'));
+      expect(abortNextPut).toBe(false);
+      expect(deleteAttempts).toBe(1);
+      expect(storeData.size).toBe(failDelete ? 1 : 0);
+      expect(await getPendingCount(owner)).toBe(0);
+      await getUnsyncedGames('another');
+      expect(storeData.size).toBe(failDelete ? 1 : 0);
+      await act(async () => GameSyncService.triggerSync());
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(storeData.size).toBe(0);
+    }
+  );
+
+  it('suppresses another upload when removal fails throughout opt-out', async () => {
+    let reject!: () => void;
+    send.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = () => fail(new Error('offline'));
+        })
+    );
+    const v = await play();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    abortNextDelete = true;
+    act(() => v.result.current.setAutoSaveGames(false));
+    await waitFor(() => expect(deleteAttempts).toBe(1));
+    abortNextDelete = true;
+    await act(async () => reject());
+    await waitFor(() => expect(held.size).toBe(0));
+    expect(v.result.current.gameSaveStatus).toBe('error');
+    expect(storeData.size).toBe(1);
+    expect(await getPendingCount(owner)).toBe(0);
+    await act(async () => GameSyncService.triggerSync());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(storeData.size).toBe(0);
+  });
+
+  it('does not mark or delete a copy reassigned before an acknowledgement arrives', async () => {
+    let finish!: () => void;
+    send.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(response());
+        })
+    );
+    const v = await play();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const [row] = [...storeData.values()];
+    if (!row) throw new Error('No upload');
+    row.accountId = 'another';
+    await act(async () => finish());
+    await waitFor(() => expect(held.size).toBe(0));
+    expect(v.result.current.gameSaveStatus).toBe('saved');
+    expect(await getUnsyncedGames(owner)).toHaveLength(0);
+    expect(await getUnsyncedGames('another')).toEqual([row]);
+    expect(row.synced).toBe(false);
+    expect(deleteAttempts).toBe(0);
   });
 
   it('stops manual sync on sign-out, including a late failure from the original account', async () => {

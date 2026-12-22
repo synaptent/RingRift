@@ -362,7 +362,7 @@ class GameSyncServiceImpl {
   private async cleanupOldGames(): Promise<void> {
     try {
       // Clean games synced more than 7 days ago to save local storage
-      await cleanupSyncedGames(7);
+      await cleanupSyncedGames(7, this.accountId);
     } catch (err) {
       console.error('[GameSyncService] Failed to cleanup old games:', err);
     }
