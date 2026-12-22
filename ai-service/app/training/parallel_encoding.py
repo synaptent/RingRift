@@ -401,12 +401,9 @@ def _encode_single_game(
         if compute_final_state:
             final_state = current_state
 
-        # Set winner on final_state from game_data if available
-        # (GameEngine.apply_move doesn't auto-detect game end and set winner)
-        winner_from_db = game_data.get("winner")
-
         # Validate winner field for ALL player counts (2p, 3p, 4p) and coerce to int
         # Invalid winner values (outside 1..num_players) corrupt value targets.
+        winner_from_db = game_data.get("winner")
         winner_int: int | None = None
         if winner_from_db is not None:
             if isinstance(winner_from_db, bool):
@@ -428,12 +425,29 @@ def _encode_single_game(
                 )
                 return GameEncodingResult(game_id=game_id, samples=[])
 
+        replayed_winner = getattr(final_state, "winner", None) if final_state is not None else None
+        if (
+            replayed_winner is not None
+            and replayed_winner != 0
+            and winner_int is not None
+            and replayed_winner != winner_int
+        ):
+            logger.warning(
+                f"Game {game_id}: Replayed winner {replayed_winner} disagrees with DB winner "
+                f"{winner_int} (ruleset drift); skipping to avoid poisoned value targets"
+            )
+            return GameEncodingResult(
+                game_id=game_id,
+                samples=[],
+                error=f"winner_mismatch:replayed={replayed_winner},db={winner_int}",
+            )
+
         if final_state is not None and winner_int is not None:
             # Create a copy with validated int winner set (pydantic frozen model)
             final_state = final_state.model_copy(update={"winner": winner_int})
 
         # Skip games without valid winner - these produce value=0 which corrupts training
-        if final_state is None or getattr(final_state, "winner", None) is None:
+        if final_state is None or getattr(final_state, "winner", None) in (None, 0):
             if pending_samples:
                 logger.debug(
                     f"Game {game_id}: Discarding {len(pending_samples)} samples - no valid winner"
@@ -503,54 +517,21 @@ def _compute_multi_player_values(
 ) -> np.ndarray:
     """Compute value vector for all player positions.
 
-    IMPORTANT: This iterates over ALL expected players (1 to num_players), not
-    just those remaining in final_state.players. Eliminated players are assigned
-    the worst rank (last place = -1.0 value). The actual game winner ALWAYS
-    ranks first (+1.0), and tied non-winners share averaged rank values so seat
-    order never introduces bias.
+    Delegates to ``app.training.export_core.compute_multi_player_values`` so
+    parallel and single-threaded exports share a single source of truth for
+    draws (``winner == 0``), canonical winner ranking, tied non-winners, and
+    eliminated players (last place ``-1.0``).
     """
-    values = np.zeros(max_players, dtype=np.float32)
+    from app.training.export_core import compute_multi_player_values
 
-    winner = getattr(final_state, "winner", None)
-    if winner is None or not final_state.players or num_players <= 1:
-        return values
-
-    if num_players == 2:
-        for player_num in (1, 2):
-            if player_num - 1 < max_players:
-                values[player_num - 1] = 1.0 if player_num == winner else -1.0
-        return values
-
-    # Build active player scores with winner always strictly ranked first
-    active_by_num = {p.player_number: p for p in final_state.players}
-    player_scores: list[tuple[int, tuple[int, int, int]]] = []
-    for player_num in range(1, num_players + 1):
-        player = active_by_num.get(player_num)
-        if player is not None:
-            is_winner = 1 if player_num == winner else 0
-            score = (is_winner, int(player.eliminated_rings), int(player.territory_spaces))
-        else:
-            # Eliminated player - always behind active players
-            score = (-1, -1, -1)
-        player_scores.append((player_num, score))
-
-    player_scores.sort(key=lambda x: x[1], reverse=True)
-
-    # Compute rank values, averaging across tied scores to prevent seat-order bias
-    rank_values = [1.0 - 2.0 * rank / (num_players - 1) for rank in range(num_players)]
-    idx = 0
-    while idx < num_players:
-        end = idx + 1
-        while end < num_players and player_scores[end][1] == player_scores[idx][1]:
-            end += 1
-        avg_val = sum(rank_values[idx:end]) / (end - idx)
-        for pos in range(idx, end):
-            p_num = player_scores[pos][0]
-            if p_num - 1 < max_players:
-                values[p_num - 1] = avg_val
-        idx = end
-
-    return values
+    return np.asarray(
+        compute_multi_player_values(
+            final_state,
+            num_players=num_players,
+            max_players=max_players,
+        ),
+        dtype=np.float32,
+    )
 
 
 def _value_from_final_ranking(
@@ -560,26 +541,24 @@ def _value_from_final_ranking(
 ) -> float:
     """Compute rank-aware value from final game state.
 
-    Consistent with _compute_multi_player_values(): winner always receives +1.0,
-    eliminated players receive last-place value, and tied non-winners share
-    averaged rank values.
+    Delegates to ``app.training.export_core.value_from_final_ranking`` for
+    strict parity with ``_compute_multi_player_values()``.
     """
-    winner = getattr(final_state, "winner", None)
-    if winner is None or not final_state.players or num_players <= 1:
-        return 0.0
+    from app.training.export_core import value_from_final_ranking
 
-    if num_players == 2:
-        return 1.0 if winner == perspective else -1.0
-
-    if perspective < 1 or perspective > num_players:
+    if num_players > 1 and (perspective < 1 or perspective > num_players):
+        winner = getattr(final_state, "winner", None)
+        if winner is None or winner == 0 or not final_state.players:
+            return 0.0
         return -1.0
 
-    values = _compute_multi_player_values(
-        final_state,
-        num_players=num_players,
-        max_players=max(4, num_players),
+    return float(
+        value_from_final_ranking(
+            final_state,
+            perspective=perspective,
+            num_players=num_players,
+        )
     )
-    return float(values[perspective - 1])
 
 
 class ParallelEncoder:
@@ -741,6 +720,13 @@ class ParallelEncoder:
             logger.info(
                 f"Completed: {len(games)} games -> {len(all_samples)} samples "
                 f"({len(errors)} errors)"
+            )
+
+        mismatches = sum("winner_mismatch:" in error for error in errors)
+        if mismatches:
+            logger.warning(
+                f"Skipped {mismatches} of {len(games)} games because the replay "
+                "disagrees with the stored winner"
             )
 
         return all_samples, errors
