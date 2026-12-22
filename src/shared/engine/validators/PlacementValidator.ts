@@ -1,3 +1,4 @@
+import { storedKey, positionKeys } from '../positionKeys';
 import { GameState, PlaceRingAction, SkipPlacementAction, ValidationResult } from '../types';
 import {
   BoardState,
@@ -112,10 +113,10 @@ export function validatePlacementOnBoard(
     };
   }
 
-  const posKey = positionToString(to);
+  const posKeys = positionKeys(to, ctx.boardType);
 
   // Collapsed territory spaces are never legal for placement.
-  if (board.collapsedSpaces.has(posKey)) {
+  if (posKeys.some((key) => board.collapsedSpaces.has(key))) {
     return {
       valid: false,
       reason: 'Cannot place on collapsed space',
@@ -125,7 +126,7 @@ export function validatePlacementOnBoard(
   }
 
   // Stack/marker exclusivity: never allow placement onto an existing marker.
-  if (board.markers.has(posKey)) {
+  if (posKeys.some((key) => board.markers.has(key))) {
     return {
       valid: false,
       reason: 'Cannot place on a marker',
@@ -134,7 +135,7 @@ export function validatePlacementOnBoard(
     };
   }
 
-  const existingStack = board.stacks.get(posKey);
+  const existingStack = board.stacks.get(storedKey(board.stacks, to, ctx.boardType));
   const isOccupied = !!(existingStack && existingStack.rings.length > 0);
 
   const ringsOnBoard =
@@ -199,13 +200,14 @@ export function validatePlacementOnBoard(
 
   const movementView: MovementBoardView = {
     isValidPosition: (pos: Position) => isValidPosition(pos, ctx.boardType, board.size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
+    isCollapsedSpace: (pos: Position) =>
+      board.collapsedSpaces.has(storedKey(board.collapsedSpaces, pos, ctx.boardType)),
     getStackAt: (pos: Position) => {
       const key = positionToString(pos);
-      if (key === posKey) {
+      if (posKeys.includes(key)) {
         return hypotheticalStack;
       }
-      const stack = board.stacks.get(key);
+      const stack = board.stacks.get(storedKey(board.stacks, pos, ctx.boardType));
       if (!stack) return undefined;
       return {
         controllingPlayer: stack.controllingPlayer,
@@ -214,7 +216,7 @@ export function validatePlacementOnBoard(
       };
     },
     getMarkerOwner: (pos: Position) => {
-      const marker = board.markers.get(positionToString(pos));
+      const marker = board.markers.get(storedKey(board.markers, pos, ctx.boardType));
       return marker?.player;
     },
   };
@@ -349,9 +351,12 @@ export function validateSkipPlacement(
 
   const boardView: MovementBoardView = {
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
-    isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
+    isCollapsedSpace: (pos: Position) =>
+      state.board.collapsedSpaces.has(
+        storedKey(state.board.collapsedSpaces, pos, state.board.type)
+      ),
     getStackAt: (pos: Position) => {
-      const key = positionToString(pos);
+      const key = storedKey(state.board.stacks, pos, state.board.type);
       const stack = state.board.stacks.get(key);
       if (!stack) return undefined;
       return {
@@ -361,7 +366,7 @@ export function validateSkipPlacement(
       };
     },
     getMarkerOwner: (pos: Position) => {
-      const marker = state.board.markers.get(positionToString(pos));
+      const marker = state.board.markers.get(storedKey(state.board.markers, pos, state.board.type));
       return marker?.player;
     },
   };

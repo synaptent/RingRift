@@ -1002,10 +1002,11 @@ function detectTerritoryMiniRegions(
  * Parse a position key string back into a Position object.
  */
 function parsePositionKey(key: string, boardType: string): Position {
-  // Position keys are "x,y" for square boards or "x,y,z" for hexagonal
+  // Position keys are "x,y" for square boards or "x,y,z" for hex boards (hexagonal / hex8)
   const parts = key.split(',').map(Number);
-  if (boardType === 'hexagonal' && parts.length >= 3) {
-    return { x: parts[0], y: parts[1], z: parts[2] };
+  if ((boardType === 'hexagonal' || boardType === 'hex8') && parts.length >= 2) {
+    const z = parts.length >= 3 && !Number.isNaN(parts[2]) ? parts[2] : -parts[0] - parts[1];
+    return { x: parts[0], y: parts[1], z };
   }
   return { x: parts[0], y: parts[1] };
 }
@@ -1081,11 +1082,12 @@ function getTerritoryNeighborsForMiniRegion(pos: Position, board: BoardState): P
       { x: -1, y: 1, z: 0 },
       { x: 0, y: 1, z: -1 },
     ];
+    const baseZ = z ?? -x - y;
     for (const dir of directions) {
       neighbors.push({
         x: x + dir.x,
         y: y + dir.y,
-        z: (z ?? 0) + dir.z,
+        z: baseZ + dir.z,
       });
     }
   } else if (adjacencyType === 'von_neumann') {

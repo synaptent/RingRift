@@ -291,6 +291,37 @@ export function getHeuristicWeightsTS(profileId?: string | null): HeuristicWeigh
 // Geometry Helpers
 // ============================================================================
 
+// Directional lookups on hex boards use cube coordinates. Older records can
+// contain axial keys. Canonicalize those keys for this evaluation only.
+function cubeKeys<T>(cells: Map<string, T>): Map<string, T> {
+  let copy: Map<string, T> | undefined;
+  for (const [key, value] of cells) {
+    if (key.indexOf(',') !== key.lastIndexOf(',')) continue;
+    const [x, y] = key.split(',').map(Number);
+    if (!Number.isInteger(x) || !Number.isInteger(y)) continue;
+    const cube = `${key},${-x - y}`;
+    if (!copy) copy = new Map(cells);
+    copy.delete(key);
+    if (!cells.has(cube)) copy.set(cube, value);
+  }
+  return copy ?? cells;
+}
+
+function withCubeKeys(state: GameState): GameState {
+  if (state.boardType !== 'hex8' && state.boardType !== 'hexagonal') return state;
+  const { board } = state;
+  const stacks = cubeKeys(board.stacks);
+  const markers = cubeKeys(board.markers);
+  const collapsedSpaces = cubeKeys(board.collapsedSpaces);
+  if (
+    stacks === board.stacks &&
+    markers === board.markers &&
+    collapsedSpaces === board.collapsedSpaces
+  )
+    return state;
+  return { ...state, board: { ...board, stacks, markers, collapsedSpaces } };
+}
+
 /**
  * Get a position key string for map lookups.
  */
@@ -309,8 +340,9 @@ function addDirection(pos: Position, dir: Direction, steps: number = 1): Positio
     x: pos.x + dir.x * steps,
     y: pos.y + dir.y * steps,
   };
-  if (pos.z !== undefined && dir.z !== undefined) {
-    result.z = pos.z + dir.z * steps;
+  if (dir.z !== undefined) {
+    const baseZ = pos.z !== undefined ? pos.z : -pos.x - pos.y;
+    result.z = baseZ + dir.z * steps;
   }
   return result;
 }
@@ -323,9 +355,9 @@ function getCenterPositions(boardType: BoardType, size: number): Set<string> {
   const center = new Set<string>();
   const mid = Math.floor(size / 2);
 
-  if (boardType === 'hexagonal') {
-    // For hexagonal boards, center is around (0, 0, 0) in cube coords
-    // and a few adjacent cells
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    // For hexagonal boards (both hex8 and full hexagonal), center is around (0, 0, 0)
+    // in cube coordinates and its 6 ring-1 neighbors.
     center.add('0,0,0');
     const hexDirs = getMovementDirectionsForBoardType('hexagonal');
     for (const dir of hexDirs) {
@@ -351,11 +383,12 @@ function getCenterPositions(boardType: BoardType, size: number): Set<string> {
  * Check if a position is within bounds (simplified check).
  */
 function isWithinBounds(pos: Position, boardType: BoardType, size: number): boolean {
-  if (boardType === 'hexagonal') {
-    // For hexagonal boards with cube coords, check sum and range
-    const z = pos.z ?? 0;
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    // For hexagonal boards with cube coords, infer z = -x - y when omitted and
+    // verify cube-plane invariant and hex radius = (size - 1) / 2.
+    const z = pos.z !== undefined ? pos.z : -pos.x - pos.y;
     if (pos.x + pos.y + z !== 0) return false;
-    const radius = Math.floor(size / 2);
+    const radius = Math.floor((size - 1) / 2);
     return Math.abs(pos.x) <= radius && Math.abs(pos.y) <= radius && Math.abs(z) <= radius;
   } else {
     // Square board bounds check
@@ -1266,6 +1299,7 @@ export function evaluateHeuristicState(
   playerNumber: number,
   weights: HeuristicWeights = HEURISTIC_WEIGHTS_V1_BALANCED
 ): number {
+  state = withCubeKeys(state);
   // Terminal handling: mirror the Python heuristic convention where
   // finished games dominate all other considerations.
   if (state.gameStatus === 'finished') {
@@ -1375,6 +1409,7 @@ export function evaluateHeuristicStateWithBreakdown(
   playerNumber: number,
   weights: HeuristicWeights = HEURISTIC_WEIGHTS_V1_BALANCED
 ): FactorBreakdown {
+  state = withCubeKeys(state);
   if (state.gameStatus === 'finished') {
     const terminalScore = state.winner === playerNumber ? 100_000 : -100_000;
     return {
