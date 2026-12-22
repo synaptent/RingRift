@@ -42,13 +42,14 @@ def _warn_pyg_once(message: str) -> None:
 
 # Check for PyTorch Geometric availability
 try:
+    from torch_geometric.data import Data
     from torch_geometric.nn import (
-        SAGEConv,
         GATConv,
-        global_mean_pool,
+        SAGEConv,
         global_add_pool,
+        global_mean_pool,
     )
-    from torch_geometric.data import Data, Batch
+
     HAS_PYG = True
 except ImportError:
     HAS_PYG = False
@@ -63,10 +64,13 @@ class GraphAttentionPooling(nn.Module):
 
     def __init__(self, hidden_dim: int):
         super().__init__()
+        if hidden_dim <= 0:
+            raise ValueError(f"hidden_dim must be positive, got {hidden_dim}")
+        attn_hidden = max(1, hidden_dim // 2)
         self.attention = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.Linear(hidden_dim, attn_hidden),
             nn.Tanh(),
-            nn.Linear(hidden_dim // 2, 1),
+            nn.Linear(attn_hidden, 1),
         )
 
     def forward(self, x: Tensor, batch: Tensor | None = None) -> Tensor:
@@ -79,6 +83,9 @@ class GraphAttentionPooling(nn.Module):
         Returns:
             Graph-level features (batch_size, hidden_dim)
         """
+        if x.shape[0] == 0:
+            return x.new_zeros((0, x.shape[1]))
+
         # Compute attention scores
         attn_scores = self.attention(x)  # (num_nodes, 1)
 
@@ -136,6 +143,22 @@ class GNNPolicyNet(nn.Module):
                 "Install with: pip install torch-geometric"
             )
 
+        if conv_type not in ("sage", "gat"):
+            raise ValueError(
+                f"Invalid conv_type: {conv_type!r}. Expected 'sage' or 'gat'"
+            )
+        if hidden_dim <= 0:
+            raise ValueError(f"hidden_dim must be positive, got {hidden_dim}")
+        if num_layers < 0:
+            raise ValueError(f"num_layers must be non-negative, got {num_layers}")
+        if conv_type == "gat":
+            if num_heads <= 0:
+                raise ValueError(f"num_heads must be positive for GAT, got {num_heads}")
+            if hidden_dim % num_heads != 0:
+                raise ValueError(
+                    f"hidden_dim ({hidden_dim}) must be divisible by num_heads ({num_heads}) for GAT"
+                )
+
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
         self.action_space_size = action_space_size
@@ -149,13 +172,13 @@ class GNNPolicyNet(nn.Module):
         )
 
         # Edge feature encoder (optional)
-        self.edge_encoder = nn.Linear(edge_attr_dim, hidden_dim // 4)
+        self.edge_encoder = nn.Linear(edge_attr_dim, max(1, hidden_dim // 4))
 
         # GNN layers
         self.convs = nn.ModuleList()
         self.norms = nn.ModuleList()
 
-        for i in range(num_layers):
+        for _ in range(num_layers):
             if conv_type == "gat":
                 # Graph Attention Network
                 conv = GATConv(
@@ -183,7 +206,8 @@ class GNNPolicyNet(nn.Module):
 
         # Policy head
         # Combines per-node features with global context
-        self.policy_node_proj = nn.Linear(hidden_dim, hidden_dim // 2)
+        half_hidden = max(1, hidden_dim // 2)
+        self.policy_node_proj = nn.Linear(hidden_dim, half_hidden)
         self.policy_global_proj = nn.Linear(hidden_dim * 2, hidden_dim)
         self.policy_head = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
@@ -195,9 +219,9 @@ class GNNPolicyNet(nn.Module):
         self.value_head = nn.Sequential(
             nn.Linear(hidden_dim * 2, hidden_dim),
             nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.Linear(hidden_dim, half_hidden),
             nn.ReLU(),
-            nn.Linear(hidden_dim // 2, num_players),
+            nn.Linear(half_hidden, num_players),
         )
 
         self.dropout = nn.Dropout(dropout)
@@ -239,7 +263,7 @@ class GNNPolicyNet(nn.Module):
         h = self.node_encoder(x)
 
         # Message passing layers with residual connections
-        for i, (conv, norm) in enumerate(zip(self.convs, self.norms)):
+        for conv, norm in zip(self.convs, self.norms, strict=True):
             h_new = conv(h, edge_index)
             h_new = norm(h_new)
             h_new = F.relu(h_new)
@@ -275,7 +299,7 @@ class GNNPolicyNet(nn.Module):
 
     def forward_from_data(
         self,
-        data: "Data",
+        data: Data,
         globals_: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         """Forward pass from PyG Data object.
@@ -371,8 +395,16 @@ def create_gnn_policy(
         "hexagonal": {"action_space_size": 25000, "node_feature_dim": 32},
     }
 
-    config = configs.get(board_type, configs["square8"])
-    config.update(kwargs)
+    if board_type not in configs:
+        raise ValueError(
+            f"Unknown board_type: {board_type!r}. Expected one of {sorted(configs)}"
+        )
+    if variant not in ("full", "lite"):
+        raise ValueError(
+            f"Unknown variant: {variant!r}. Expected 'full' or 'lite'"
+        )
+
+    config = {**configs[board_type], **kwargs}
 
     if variant == "lite":
         return GNNPolicyNetLite(**config)
@@ -380,9 +412,9 @@ def create_gnn_policy(
 
 
 __all__ = [
+    "HAS_PYG",
     "GNNPolicyNet",
     "GNNPolicyNetLite",
     "GraphAttentionPooling",
     "create_gnn_policy",
-    "HAS_PYG",
 ]
