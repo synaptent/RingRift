@@ -1,0 +1,215 @@
+"""Unit tests for UniversalAI NNUE/CNN policy selection, evaluation, and seeding."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+import torch.nn as nn
+
+from app.ai.neural_net.square_encoding import ActionEncoderSquare8
+from app.ai.unified_loader import InferredModelConfig, LoadedModel, ModelArchitecture
+from app.ai.universal_ai import UniversalAI
+from app.models import AIConfig, BoardType, Move, MoveType, Position
+from app.training.initial_state import create_initial_state
+
+
+class _FakeNNUEPolicyModel(nn.Module):
+    """Minimal NNUE-with-policy model returning (value, from_logits, to_logits)."""
+
+    def __init__(self, board_cells: int, preferred_to_idx: int, value_scalar: float = 0.42):
+        super().__init__()
+        self.board_cells = board_cells
+        self.preferred_to_idx = preferred_to_idx
+        self.value_scalar = value_scalar
+        self.calls = 0
+
+    def forward(self, features: torch.Tensor):
+        self.calls += 1
+        batch = features.shape[0]
+        value = torch.full((batch, 1), self.value_scalar, dtype=torch.float32)
+        from_logits = torch.zeros((batch, self.board_cells), dtype=torch.float32)
+        to_logits = torch.full((batch, self.board_cells), -5.0, dtype=torch.float32)
+        to_logits[:, self.preferred_to_idx] = 10.0
+        return value, from_logits, to_logits
+
+
+class _FakeCNNModel(nn.Module):
+    """Minimal v2-style CNN model requiring both spatial x and globals g."""
+
+    def __init__(self, policy_size: int, preferred_idx: int, values: list[float]):
+        super().__init__()
+        self.policy_size = policy_size
+        self.preferred_idx = preferred_idx
+        self.values = values
+        self.calls = 0
+
+    def forward(self, x: torch.Tensor, globals_vec: torch.Tensor):
+        self.calls += 1
+        batch = x.shape[0]
+        val = torch.tensor(self.values, dtype=torch.float32).unsqueeze(0).expand(batch, -1)
+        policy = torch.full((batch, self.policy_size), -5.0, dtype=torch.float32)
+        policy[:, self.preferred_idx] = 12.0
+        return val, policy
+
+
+def _make_loaded(
+    model: nn.Module,
+    arch: ModelArchitecture,
+    board_type: BoardType,
+    *,
+    num_players: int = 2,
+    policy_size: int = 64,
+) -> LoadedModel:
+    return LoadedModel(
+        model=model,
+        architecture=arch,
+        config=InferredModelConfig(
+            architecture=arch,
+            board_type=board_type,
+            num_players=num_players,
+            policy_size=policy_size,
+        ),
+        checkpoint_path=Path("fake.pth"),
+        device=torch.device("cpu"),
+        has_policy=arch != ModelArchitecture.NNUE_VALUE_ONLY,
+        is_multiplayer_value=num_players > 1,
+    )
+
+
+def test_nnue_policy_selects_highest_scoring_move_without_fallback() -> None:
+    """_select_move_nnue_policy must extract features with player_number and map Move.to (x,y)."""
+    state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    # Target cell (3, 4) -> flat index 4 * 8 + 3 = 35
+    target_idx = 4 * 8 + 3
+    model = _FakeNNUEPolicyModel(board_cells=64, preferred_to_idx=target_idx)
+    loaded = _make_loaded(model, ModelArchitecture.NNUE_WITH_POLICY, BoardType.SQUARE8)
+
+    ai = UniversalAI(
+        player_number=1,
+        config=AIConfig(difficulty=5, rng_seed=7),
+        loaded_model=loaded,
+        board_type=BoardType.SQUARE8,
+        policy_temperature=0.0,
+    )
+    move = ai.select_move(state)
+
+    assert model.calls >= 1, "NNUE policy model was never invoked (silent fallback occurred)"
+    assert move is not None
+    assert move.to == Position(x=3, y=4)
+
+
+def test_nnue_policy_maps_hex8_positions_correctly() -> None:
+    """_get_move_positions / _pos_to_idx must map HEX8 cube coordinates via pos_to_flat_index."""
+    state = create_initial_state(BoardType.HEX8, num_players=2)
+    # Center (0, 0, 0) on hex8 (size=9, offset=4) -> row=4, col=4 -> flat index 4 * 9 + 4 = 40
+    center_idx = 4 * 9 + 4
+    model = _FakeNNUEPolicyModel(board_cells=81, preferred_to_idx=center_idx)
+    loaded = _make_loaded(model, ModelArchitecture.NNUE_WITH_POLICY, BoardType.HEX8)
+
+    ai = UniversalAI(
+        player_number=1,
+        config=AIConfig(difficulty=5, rng_seed=11),
+        loaded_model=loaded,
+        board_type=BoardType.HEX8,
+        policy_temperature=0.0,
+    )
+    move = ai.select_move(state)
+
+    assert model.calls >= 1
+    assert move is not None
+    assert move.to == Position(x=0, y=0, z=0)
+
+
+def test_nnue_evaluate_position_passes_player_number_not_board_type() -> None:
+    """evaluate_position NNUE branch must pass player_number (int), not board_type."""
+    state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    model = _FakeNNUEPolicyModel(board_cells=64, preferred_to_idx=0, value_scalar=0.625)
+    loaded = _make_loaded(model, ModelArchitecture.NNUE_WITH_POLICY, BoardType.SQUARE8)
+
+    ai = UniversalAI(
+        player_number=1,
+        config=AIConfig(difficulty=5, rng_seed=3),
+        loaded_model=loaded,
+        board_type=BoardType.SQUARE8,
+    )
+    score = ai.evaluate_position(state)
+
+    assert model.calls == 1, "evaluate_position silently fell back to heuristic instead of calling NNUE"
+    assert score == pytest.approx(0.625)
+
+
+def test_cnn_policy_passes_board_to_encode_move_and_picks_preferred_move() -> None:
+    """_select_move_cnn_policy must pass game_state.board to encoder.encode_move."""
+    state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    # Find canonical action index for placing 1 ring at (5, 2)
+    dummy_ai = UniversalAI(
+        player_number=1,
+        config=AIConfig(difficulty=5, rng_seed=1),
+        loaded_model=None,
+        board_type=BoardType.SQUARE8,
+    )
+    action_encoder = ActionEncoderSquare8()
+    valid_moves = dummy_ai.get_valid_moves(state)
+    target_move = next(
+        m for m in valid_moves if m.type == MoveType.PLACE_RING and m.to == Position(x=5, y=2) and (m.placement_count or 1) == 1
+    )
+    target_idx = action_encoder.encode_move(target_move, state.board)
+    assert target_idx >= 0
+
+    model = _FakeCNNModel(policy_size=max(target_idx + 10, 4096), preferred_idx=target_idx, values=[0.75, -0.75])
+    loaded = _make_loaded(model, ModelArchitecture.CNN_V2, BoardType.SQUARE8, policy_size=max(target_idx + 10, 4096))
+
+    ai = UniversalAI(
+        player_number=1,
+        config=AIConfig(difficulty=5, rng_seed=1),
+        loaded_model=loaded,
+        board_type=BoardType.SQUARE8,
+        policy_temperature=0.0,
+    )
+    chosen = ai.select_move(state)
+
+    assert model.calls == 1
+    assert chosen is not None
+    assert chosen.to == Position(x=5, y=2)
+    assert (chosen.placement_count or 1) == 1
+
+
+def test_cnn_evaluate_position_passes_globals_and_selects_player_seat() -> None:
+    """evaluate_position CNN branch must pass globals_vec for v2 models and index self.player_number."""
+    state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    model = _FakeCNNModel(policy_size=4096, preferred_idx=0, values=[0.25, -0.85])
+    loaded = _make_loaded(model, ModelArchitecture.CNN_V2, BoardType.SQUARE8)
+
+    ai = UniversalAI(
+        player_number=2,
+        config=AIConfig(difficulty=5, rng_seed=1),
+        loaded_model=loaded,
+        board_type=BoardType.SQUARE8,
+    )
+    score = ai.evaluate_position(state)
+
+    assert model.calls == 1, "CNN evaluate_position failed to pass globals_vec and fell back to heuristic"
+    assert score == pytest.approx(-0.85)
+
+
+def test_sample_move_uses_seeded_self_rng_not_global_np_random() -> None:
+    """_sample_move with temperature > 0 must be reproducible via AIConfig.rng_seed."""
+    moves = [
+        Move(id=f"m{i}", type=MoveType.PLACE_RING, player=1, to=Position(x=i, y=0))
+        for i in range(6)
+    ]
+    scores = np.array([0.1, 0.2, 0.15, 0.25, 0.05, 0.2], dtype=np.float32)
+
+    ai1 = UniversalAI(player_number=1, config=AIConfig(difficulty=5, rng_seed=42), policy_temperature=1.0)
+    ai2 = UniversalAI(player_number=1, config=AIConfig(difficulty=5, rng_seed=42), policy_temperature=1.0)
+
+    # Perturb global numpy RNG between runs to prove self.rng is used instead
+    np.random.seed(999)
+    seq1 = [ai1._sample_move(moves, scores.copy()).id for _ in range(15)]
+    np.random.seed(12345)
+    seq2 = [ai2._sample_move(moves, scores.copy()).id for _ in range(15)]
+
+    assert seq1 == seq2
