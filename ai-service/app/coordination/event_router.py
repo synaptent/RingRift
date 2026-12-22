@@ -42,6 +42,7 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -60,9 +61,9 @@ logger = logging.getLogger(__name__)
 
 # Import event normalization (December 2025)
 from app.coordination.event_normalization import (
+    UnknownEventTypeError,
     normalize_event_type,
     validate_event_type,
-    UnknownEventTypeError,
 )
 
 if TYPE_CHECKING:
@@ -70,6 +71,7 @@ if TYPE_CHECKING:
 
 # Import the 3 event systems
 try:
+    import app.distributed.data_events.event_bus as _data_event_bus_module
     from app.distributed.data_events import (
         DataEvent,
         DataEventType,
@@ -99,7 +101,6 @@ try:
         emit_training_loss_anomaly,
         emit_training_loss_trend,
     )
-    import app.distributed.data_events.event_bus as _data_event_bus_module
     HAS_DATA_EVENTS = True
 except ImportError:
     HAS_DATA_EVENTS = False
@@ -175,22 +176,47 @@ except ImportError:
     get_dead_letter_queue = None
 
 
-def _is_dlq_retry_event(event: "RouterEvent") -> bool:
+def _is_dlq_retry_event(event: RouterEvent) -> bool:
     """Check if an event originated from DLQ retry/replay.
 
     Feb 2026: Events re-published from DLQ retry should NOT be re-captured
     to the DLQ on failure, as this would create infinite retry loops.
     """
-    return event.source.startswith("dlq_retry:") or event.source.startswith("dlq_replay:")
+    source = getattr(event, "source", None)
+    return isinstance(source, str) and (
+        source.startswith("dlq_retry:") or source.startswith("dlq_replay:")
+    )
+
+
+def _parse_handler_timeout(default: float = 120.0) -> float:
+    """Parse RINGRIFT_EVENT_HANDLER_TIMEOUT safely with finite > 0 validation."""
+    raw = os.environ.get("RINGRIFT_EVENT_HANDLER_TIMEOUT")
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "[EventRouter] Invalid RINGRIFT_EVENT_HANDLER_TIMEOUT=%r; defaulting to %.1fs",
+            raw,
+            default,
+        )
+        return default
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        logger.warning(
+            "[EventRouter] Non-positive/non-finite RINGRIFT_EVENT_HANDLER_TIMEOUT=%r; defaulting to %.1fs",
+            raw,
+            default,
+        )
+        return default
+    return parsed
 
 
 # Handler timeout to prevent hung event handlers from blocking dispatch
 # Environment variable override: RINGRIFT_EVENT_HANDLER_TIMEOUT
 # April 2026: Reduced from 600s to 120s. Long operations (gauntlet, sync, export)
 # should use fire_and_forget() instead of blocking the event dispatch loop.
-DEFAULT_HANDLER_TIMEOUT_SECONDS = float(
-    os.environ.get("RINGRIFT_EVENT_HANDLER_TIMEOUT", "120.0")
-)
+DEFAULT_HANDLER_TIMEOUT_SECONDS = _parse_handler_timeout()
 
 
 class EventHandlerTimeout(Exception):
@@ -261,7 +287,7 @@ def _validate_event_subsystems() -> None:
 _validate_event_subsystems()
 
 
-def _get_data_event_bus_internal() -> "EventBus | None":
+def _get_data_event_bus_internal() -> EventBus | None:
     """Return the data-event singleton without using deprecated public getters."""
     if not HAS_DATA_EVENTS or _data_event_bus_module is None:
         return None
@@ -273,7 +299,7 @@ def _get_data_event_bus_internal() -> "EventBus | None":
     return bus
 
 
-def _get_stage_event_bus_internal() -> "StageEventBus | None":
+def _get_stage_event_bus_internal() -> StageEventBus | None:
     """Return the stage-event singleton without using deprecated public getters."""
     if not HAS_STAGE_EVENTS or _stage_events_module is None:
         return None
@@ -306,7 +332,7 @@ def _generate_event_id() -> str:
     return str(uuid.uuid4())
 
 
-def _compute_content_hash(event_type: str, payload: dict[str, Any]) -> str:
+def _compute_content_hash(event_type: str, payload: dict[str, Any] | None) -> str:
     """Compute a hash of event content for deduplication.
 
     This allows detecting duplicate events even if they have different event_ids
@@ -314,13 +340,18 @@ def _compute_content_hash(event_type: str, payload: dict[str, Any]) -> str:
 
     Only considers stable payload fields - excludes timestamps and node-specific data.
     """
+    safe_payload = payload if isinstance(payload, dict) else {}
     # Extract stable fields for hashing (exclude timestamps, node names, etc.)
     stable_payload = {
-        k: v for k, v in payload.items()
+        k: v for k, v in safe_payload.items()
         if k not in ("timestamp", "created_at", "node_name", "source", "routed")
     }
-    # Create deterministic string representation
-    content = f"{event_type}:{sorted(stable_payload.items())}"
+    # Create deterministic string representation independent of nested dict key order
+    try:
+        serialized = json.dumps(stable_payload, sort_keys=True, default=str, separators=(",", ":"))
+    except (TypeError, ValueError):
+        serialized = repr(sorted((str(k), repr(v)) for k, v in stable_payload.items()))
+    content = f"{event_type}:{serialized}"
     return hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
@@ -357,6 +388,8 @@ class RouterEvent:
 
     def __post_init__(self):
         """Compute content hash after initialization and auto-populate trace context."""
+        if not isinstance(self.payload, dict):
+            self.payload = {}
         # Content hash for detecting duplicate events forwarded through different buses
         self._content_hash: str = _compute_content_hash(self.event_type, self.payload)
 
@@ -420,15 +453,26 @@ class UnifiedEventRouter:
         self._seen_hashes_order: deque[tuple[str, float]] = deque()  # For TTL + LRU eviction (content hash)
         # Dec 30, 2025: Counter for O(1) hash occurrence tracking (replaces O(n) deque search)
         self._hash_counts: Counter[str] = Counter()
-        self._max_seen_events = max_seen_events
+        self._max_seen_events = max(1, int(max_seen_events)) if not isinstance(max_seen_events, bool) else 2000
         # Mar 2026: TTL-based eviction - events older than this are purged automatically.
         # With 132 active daemons, the old 10K size-only cache filled in ~20s and used
         # O(n) eviction per dispatch. TTL eviction keeps the cache small (entries expire
         # after 30s) while the reduced size cap (2K) acts as a safety bound.
-        self._dedup_ttl_seconds = dedup_ttl_seconds
+        if (
+            isinstance(dedup_ttl_seconds, bool)
+            or not isinstance(dedup_ttl_seconds, (int, float))
+            or not math.isfinite(dedup_ttl_seconds)
+            or dedup_ttl_seconds < 0.0
+        ):
+            self._dedup_ttl_seconds = 30.0
+        else:
+            self._dedup_ttl_seconds = float(dedup_ttl_seconds)
         self._duplicates_prevented = 0
         self._content_duplicates_prevented = 0  # Content-hash based duplicates
         self._handler_timeouts = 0  # Phase 5.1 (Dec 29, 2025): Track handler timeouts
+        self._dlq_replay_interval: float = 300.0
+        self._dlq_events_replayed: int = 0
+        self._running: bool = True
 
         # Metrics
         self._events_routed: dict[str, int] = {}
@@ -495,31 +539,13 @@ class UnifiedEventRouter:
 
         December 27, 2025: Added to fix 'UnifiedEventRouter has no attribute start'.
         """
+        self._running = True
         logger.info("[UnifiedEventRouter] Router active (initialized during __init__)")
-
-    async def stop(self) -> None:
-        """Stop the event router and cleanup resources.
-
-        December 27, 2025: Added for daemon lifecycle consistency.
-        """
-        if self._cp_poller:
-            try:
-                self._cp_poller.stop()
-            except (RuntimeError, AttributeError, OSError) as e:
-                # RuntimeError - event loop issues, AttributeError - poller not initialized
-                # OSError - I/O errors during cleanup
-                logger.warning(f"[UnifiedEventRouter] Error stopping poller: {e}")
-
-        # Shutdown thread pool (December 2025 - prevent resource leak)
-        if hasattr(self, "_thread_pool"):
-            self._thread_pool.shutdown(wait=False)
-
-        logger.info("[UnifiedEventRouter] Router stopped")
 
     @property
     def is_running(self) -> bool:
         """Check if router is running (for daemon lifecycle compatibility)."""
-        return True  # Router is always running after init
+        return self._running
 
     async def _on_stage_event(self, result: StageCompletionResult) -> None:
         """Handle events from StageEventBus."""
@@ -734,8 +760,15 @@ class UnifiedEventRouter:
                     metadata.setdefault("routed", True)
 
                     timestamp_value = payload.get("timestamp")
-                    if isinstance(timestamp_value, (int, float)):
-                        timestamp = datetime.fromtimestamp(timestamp_value).isoformat()
+                    if (
+                        isinstance(timestamp_value, (int, float))
+                        and not isinstance(timestamp_value, bool)
+                        and math.isfinite(timestamp_value)
+                    ):
+                        try:
+                            timestamp = datetime.fromtimestamp(timestamp_value).isoformat()
+                        except (OSError, OverflowError, ValueError):
+                            timestamp = datetime.now().isoformat()
                     elif isinstance(timestamp_value, str) and timestamp_value:
                         timestamp = timestamp_value
                     else:
@@ -780,7 +813,7 @@ class UnifiedEventRouter:
                     self._cross_process_failures += 1
                     self._cross_process_degraded = True
                     self._last_cp_failure_time = time.time()
-                    payload_size = len(json.dumps(payload or {})) if payload else 0
+                    payload_size = len(json.dumps(payload or {}, default=str)) if payload else 0
                     logger.warning(
                         f"[EventRouter] Cross-process degraded: {event_type_str} "
                         f"(payload_size={payload_size}B, failures={self._cross_process_failures})"
@@ -789,7 +822,7 @@ class UnifiedEventRouter:
                     # Recovered from degraded state
                     self._cross_process_degraded = False
                     logger.info("[EventRouter] Cross-process recovered from degradation")
-            except Exception as e:
+            except (OSError, RuntimeError, TypeError, ValueError) as e:
                 self._cross_process_failures += 1
                 self._cross_process_degraded = True
                 self._last_cp_failure_time = time.time()
@@ -947,9 +980,13 @@ class UnifiedEventRouter:
                     del self._hash_counts[oldest_hash]  # Clean up counter entry
 
             # Track in history (bounded by _max_history)
-            self._event_history.append(event)
-            while len(self._event_history) > self._max_history:
-                self._event_history.popleft()
+            max_history = max(0, int(self._max_history))
+            if max_history > 0:
+                self._event_history.append(event)
+                while len(self._event_history) > max_history:
+                    self._event_history.popleft()
+            else:
+                self._event_history.clear()
 
             # Update metrics
             self._events_routed[event.event_type] = (
@@ -1130,9 +1167,13 @@ class UnifiedEventRouter:
                     del self._hash_counts[oldest_hash]  # Clean up counter entry
 
             # Track in history (bounded by _max_history)
-            self._event_history.append(event)
-            while len(self._event_history) > self._max_history:
-                self._event_history.popleft()
+            max_history = max(0, int(self._max_history))
+            if max_history > 0:
+                self._event_history.append(event)
+                while len(self._event_history) > max_history:
+                    self._event_history.popleft()
+            else:
+                self._event_history.clear()
 
             # Update metrics
             self._events_routed[event.event_type] = (
@@ -1155,22 +1196,30 @@ class UnifiedEventRouter:
                 # Run async callbacks in thread pool (non-blocking)
                 # Previously used asyncio.run() which blocked and failed on nested loops
                 if asyncio.iscoroutine(result):
-                    def run_async_in_thread(coro):
-                        """Run async callback in a new thread with its own event loop."""
-                        try:
-                            asyncio.run(coro)
-                        except (SystemExit, KeyboardInterrupt):
-                            # Signal exceptions propagate even in thread pool (Dec 2025)
-                            raise
-                        except Exception as e:  # noqa: BLE001 - only runtime errors reach here
-                            logger.error(f"[EventRouter] Async callback failed: {e}")
+                    callback_name = getattr(callback, "__name__", str(callback))
+                    if self._thread_pool is None:
+                        result.close()
+                        logger.debug(
+                            f"[EventRouter] Skipping async callback {callback_name} "
+                            f"for {event.event_type}: router stopped"
+                        )
+                    else:
+                        def run_async_in_thread(coro):
+                            """Run async callback in a new thread with its own event loop."""
+                            try:
+                                asyncio.run(coro)
+                            except (SystemExit, KeyboardInterrupt):
+                                # Signal exceptions propagate even in thread pool (Dec 2025)
+                                raise
+                            except Exception as e:  # noqa: BLE001 - only runtime errors reach here
+                                logger.error(f"[EventRouter] Async callback failed: {e}")
 
-                    # Use thread pool (initialized in __init__)
-                    self._thread_pool.submit(run_async_in_thread, result)
-                    logger.debug(
-                        f"[EventRouter] Dispatched async callback {callback.__name__} "
-                        f"for {event.event_type} to thread pool"
-                    )
+                        # Use thread pool (initialized in __init__)
+                        self._thread_pool.submit(run_async_in_thread, result)
+                        logger.debug(
+                            f"[EventRouter] Dispatched async callback {callback_name} "
+                            f"for {event.event_type} to thread pool"
+                        )
             except (SystemExit, KeyboardInterrupt):
                 # Signal exceptions must propagate for graceful shutdown (Dec 2025)
                 raise
@@ -1349,6 +1398,8 @@ class UnifiedEventRouter:
 
             if event_type_str in self._subscribers and callback in self._subscribers[event_type_str]:
                 self._subscribers[event_type_str].remove(callback)
+                if not self._subscribers[event_type_str]:
+                    del self._subscribers[event_type_str]
 
                 # P0 Dec 2025: Deactivate persisted subscription
                 if subscriber_name:
@@ -1524,7 +1575,7 @@ class UnifiedEventRouter:
             except asyncio.CancelledError:
                 logger.info("[EventRouter] DLQ auto-replay loop cancelled")
                 break
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 consecutive_errors += 1
                 logger.warning(
                     f"[EventRouter] DLQ replay loop error ({consecutive_errors}/{max_consecutive_errors}): {e}"
@@ -1590,9 +1641,16 @@ class UnifiedEventRouter:
         self._seen_content_hashes.clear()
         self._seen_hashes_order.clear()
         self._hash_counts.clear()  # Dec 30, 2025: Clear O(1) counter
-        # Also clear statistics
+        # Also clear statistics and degradation state
         self._events_routed.clear()
         self._events_by_source.clear()
+        self._duplicates_prevented = 0
+        self._content_duplicates_prevented = 0
+        self._handler_timeouts = 0
+        self._cross_process_failures = 0
+        self._cross_process_degraded = False
+        self._last_cp_failure_time = 0.0
+        self._dlq_events_replayed = 0
         logger.debug("[EventRouter] Reset: cleared all subscriptions and state")
 
     def unsubscribe_all(self, event_type: str | DataEventType | StageEvent | None = None) -> int:
@@ -1634,24 +1692,27 @@ class UnifiedEventRouter:
 
     def get_history(
         self,
-        event_type: str | None = None,
+        event_type: str | DataEventType | StageEvent | None = None,
         origin: EventSource | None = None,
         since: float | None = None,
         limit: int = 100,
     ) -> list[RouterEvent]:
         """Get event history with optional filters."""
-        events = self._event_history
+        if limit <= 0:
+            return []
 
-        if event_type:
-            events = [e for e in events if e.event_type == event_type]
-        if origin:
+        events = list(self._event_history)
+
+        if event_type is not None:
+            raw_type = event_type.value if hasattr(event_type, "value") else str(event_type)
+            normalized_type = normalize_event_type(raw_type)
+            events = [e for e in events if e.event_type == normalized_type]
+        if origin is not None:
             events = [e for e in events if e.origin == origin]
-        if since:
+        if since is not None:
             events = [e for e in events if e.timestamp > since]
 
-        # Ensure slicing works regardless of whether we filtered into a list
-        events_list = list(events)
-        return events_list[-limit:]
+        return events[-limit:]
 
     def get_stats(self) -> dict[str, Any]:
         """Get router statistics."""
@@ -1695,8 +1756,8 @@ class UnifiedEventRouter:
             - "subscribed_event_types": All event types that have subscribers
             - "emitted_event_types": All event types that have been routed
         """
-        # Get all subscribed event types (from self._subscribers)
-        subscribed_types = set(self._subscribers.keys())
+        # Get all subscribed event types (non-empty subscriber lists only)
+        subscribed_types = {k for k, cbs in self._subscribers.items() if cbs}
 
         # Get all emitted event types (from routing stats)
         emitted_types = set(self._events_routed.keys())
@@ -1752,8 +1813,8 @@ class UnifiedEventRouter:
             issues.append("No event subscribers registered")
             recommendations.append("Ensure pipeline components are initialized with wire_pipeline_events()")
 
-        # Get recent event types
-        recent_events = [e.event_type for e in self._event_history[-20:]] if self._event_history else []
+        # Get recent event types safely (deque does not support slicing)
+        recent_events = [e.event_type for e in list(self._event_history)[-20:]] if self._event_history else []
         recent_event_types = list(set(recent_events))
 
         # Check for orphaned events (December 2025 - semantic validation)
@@ -1833,7 +1894,7 @@ class UnifiedEventRouter:
 
         return {
             "name": "UnifiedEventRouter",
-            "running": True,  # Router is always running once initialized
+            "running": self._running,
             "healthy": validation["healthy"],
             "stats": {
                 "total_events_routed": stats["total_events_routed"],
@@ -1866,10 +1927,14 @@ class UnifiedEventRouter:
             },
         }
 
-    def stop(self) -> None:  # noqa: F811
+    def stop(self) -> None:
         """Stop the router (cleanup cross-process poller and thread pool)."""
+        self._running = False
         if self._cp_poller:
-            self._cp_poller.stop()
+            try:
+                self._cp_poller.stop()
+            except (RuntimeError, AttributeError, OSError) as e:
+                logger.warning(f"[UnifiedEventRouter] Error stopping poller: {e}")
             self._cp_poller = None
 
         # Shutdown thread pool gracefully
@@ -2035,8 +2100,8 @@ def validate_event_wiring(
         "selfplay_complete",  # SELFPLAY_COMPLETE.value
     ]
 
-    # Get all subscribed event types from router
-    subscribed_types = set(router._subscribers.keys())
+    # Get all subscribed event types from router (non-empty subscriber lists only)
+    subscribed_types = {k for k, cbs in router._subscribers.items() if cbs}
 
     # Check critical events
     missing_critical = []
@@ -2261,12 +2326,12 @@ __all__ = [  # noqa: RUF022
 
 # Re-export get_event_bus for backward compatibility
 # Many files import: from app.coordination.event_router import get_event_bus
-def get_event_bus() -> "EventBus | None":
+def get_event_bus() -> EventBus | None:
     """Get the data event bus (re-exported for backward compatibility)."""
     return _get_data_event_bus_internal()
 
 
-def get_stage_event_bus() -> "StageEventBus | None":
+def get_stage_event_bus() -> StageEventBus | None:
     """Get the stage event bus without routing through deprecated compatibility APIs."""
     return _get_stage_event_bus_internal()
 
@@ -2285,7 +2350,6 @@ from app.coordination.event_router_compat_emitters import (
     emit_training_started_sync,
     safe_emit_event,
 )
-
 
 # =============================================================================
 # Module Validation
