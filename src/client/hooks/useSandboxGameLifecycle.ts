@@ -49,6 +49,8 @@ export interface QuickStartPreset {
     boardType: BoardType;
     numPlayers: number;
     playerTypes: LocalPlayerType[];
+    /** Computer level for every seat. Without it, the player's current levels are kept. */
+    aiDifficulty?: number;
   };
 }
 
@@ -358,7 +360,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         boardType: preset.config.boardType,
         numPlayers: preset.config.numPlayers,
         playerTypes: updatedTypes,
-        aiDifficulties: [...config.aiDifficulties],
+        aiDifficulties: config.aiDifficulties.map((level) => preset.config.aiDifficulty ?? level),
       };
 
       setConfig(snapshot);

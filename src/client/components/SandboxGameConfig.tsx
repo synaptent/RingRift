@@ -32,6 +32,8 @@ export interface QuickStartPreset {
     boardType: BoardType;
     numPlayers: number;
     playerTypes: LocalPlayerType[];
+    /** Computer level for every seat. Without it, the player's current levels are kept. */
+    aiDifficulty?: number;
   };
 }
 
@@ -137,6 +139,7 @@ export const QUICK_START_PRESETS: QuickStartPreset[] = [
       boardType: 'square8',
       numPlayers: 2,
       playerTypes: ['human', 'ai', 'human', 'human'],
+      aiDifficulty: 2,
     },
   },
   // ===== sq8 presets (5) =====
@@ -228,6 +231,7 @@ export const QUICK_START_PRESETS: QuickStartPreset[] = [
       boardType: 'hex8',
       numPlayers: 2,
       playerTypes: ['human', 'ai', 'human', 'human'],
+      aiDifficulty: 2,
     },
   },
   {
