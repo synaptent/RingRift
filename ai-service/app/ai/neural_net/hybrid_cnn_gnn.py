@@ -60,8 +60,8 @@ def _warn_pyg_once(message: str) -> None:
 
 # Check for PyTorch Geometric
 try:
-    from torch_geometric.nn import SAGEConv, global_mean_pool
-    from torch_geometric.data import Data
+    from torch_geometric.nn import SAGEConv
+
     HAS_PYG = True
 except ImportError:
     HAS_PYG = False
@@ -73,11 +73,16 @@ class SEBlock(nn.Module):
 
     def __init__(self, channels: int, reduction: int = 16):
         super().__init__()
-        self.fc1 = nn.Linear(channels, channels // reduction)
-        self.fc2 = nn.Linear(channels // reduction, channels)
+        if channels <= 0:
+            raise ValueError(f"channels must be positive, got {channels}")
+        if reduction <= 0:
+            raise ValueError(f"reduction must be positive, got {reduction}")
+        reduced = max(1, channels // reduction)
+        self.fc1 = nn.Linear(channels, reduced)
+        self.fc2 = nn.Linear(reduced, channels)
 
     def forward(self, x: Tensor) -> Tensor:
-        b, c, h, w = x.shape
+        b, c, _, _ = x.shape
         y = x.mean(dim=(2, 3))  # Global average pooling
         y = F.relu(self.fc1(y))
         y = torch.sigmoid(self.fc2(y))
@@ -185,7 +190,7 @@ class GNNRefinement(nn.Module):
             return self.fallback(node_features)
 
         h = node_features
-        for layer, norm in zip(self.layers, self.norms):
+        for layer, norm in zip(self.layers, self.norms, strict=True):
             h_new = layer(h, edge_index)
             h_new = norm(h_new)
             h_new = F.relu(h_new)
@@ -230,10 +235,14 @@ class HybridPolicyNet(nn.Module):
     ):
         super().__init__()
 
+        if board_size <= 0:
+            raise ValueError(f"board_size must be positive, got {board_size}")
+
         self.board_size = board_size
         self.hidden_channels = hidden_channels
         self.is_hex = is_hex
         self.action_space_size = action_space_size
+        self.num_players = num_players
         self.dropout_rate = dropout
 
         # CNN backbone
@@ -293,8 +302,9 @@ class HybridPolicyNet(nn.Module):
         ])
         self.value_fc = nn.Sequential(*value_fc_layers)
 
-        # Pre-compute edge index for board
-        self._edge_index = self._build_edge_index()
+        # Pre-compute edge index for board as a non-persistent buffer so .to(device)
+        # moves it automatically without altering saved state_dict keys.
+        self.register_buffer("_edge_index", self._build_edge_index(), persistent=False)
 
         # Initialize weights
         self.apply(self._init_weights)
@@ -312,18 +322,29 @@ class HybridPolicyNet(nn.Module):
 
     def _build_edge_index(self) -> Tensor:
         """Build edge index for the board connectivity."""
-        edges = []
+        edges: list[list[int]] = []
         size = self.board_size
 
         if self.is_hex:
-            # 6-connectivity for hex
+            # 6-connectivity for valid hex cells only (exclude invalid corner padding)
+            radius = size // 2
             hex_dirs = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]
+
+            def _is_valid_hex(gx: int, gy: int) -> bool:
+                if not (0 <= gx < size and 0 <= gy < size):
+                    return False
+                q = gx - radius
+                r = gy - radius
+                return abs(q) <= radius and abs(r) <= radius and abs(q + r) <= radius
+
             for y in range(size):
                 for x in range(size):
+                    if not _is_valid_hex(x, y):
+                        continue
                     node_idx = y * size + x
                     for dx, dy in hex_dirs:
                         nx, ny = x + dx, y + dy
-                        if 0 <= nx < size and 0 <= ny < size:
+                        if _is_valid_hex(nx, ny):
                             neighbor_idx = ny * size + nx
                             edges.append([node_idx, neighbor_idx])
         else:
@@ -337,6 +358,8 @@ class HybridPolicyNet(nn.Module):
                             neighbor_idx = ny * size + nx
                             edges.append([node_idx, neighbor_idx])
 
+        if not edges:
+            return torch.zeros((2, 0), dtype=torch.long)
         return torch.tensor(edges, dtype=torch.long).t().contiguous()
 
     def forward(
@@ -358,6 +381,12 @@ class HybridPolicyNet(nn.Module):
         B = features.shape[0]
         device = features.device
 
+        if B == 0:
+            return (
+                torch.empty((0, self.action_space_size), device=device, dtype=features.dtype),
+                torch.empty((0, self.num_players), device=device, dtype=features.dtype),
+            )
+
         # CNN feature extraction
         cnn_features = self.cnn(features)  # (B, hidden, H, W)
 
@@ -366,20 +395,22 @@ class HybridPolicyNet(nn.Module):
         node_features = cnn_features.permute(0, 2, 3, 1)  # (B, H, W, hidden)
         node_features = node_features.reshape(B * H * W, -1)
 
-        # Build batched edge index
-        edge_index = self._edge_index.to(device)
+        # Build batched edge index cleanly on target device without Python loops
+        edge_index = self._edge_index
+        if edge_index.device != device:
+            edge_index = edge_index.to(device)
         num_nodes_per_graph = H * W
 
-        # Create batch-adjusted edge indices
-        batch_edge_list = []
-        batch_assignment = []
-        for b in range(B):
-            offset = b * num_nodes_per_graph
-            batch_edge_list.append(edge_index + offset)
-            batch_assignment.extend([b] * num_nodes_per_graph)
-
-        batched_edge_index = torch.cat(batch_edge_list, dim=1)
-        batch_tensor = torch.tensor(batch_assignment, device=device)
+        if edge_index.numel() == 0:
+            batched_edge_index = edge_index.new_empty((2, 0))
+        else:
+            offsets = torch.arange(B, device=device, dtype=torch.long) * num_nodes_per_graph
+            batched_edge_index = (
+                edge_index.unsqueeze(0) + offsets.view(B, 1, 1)
+            ).permute(1, 0, 2).reshape(2, -1)
+        batch_tensor = torch.arange(B, device=device, dtype=torch.long).repeat_interleave(
+            num_nodes_per_graph
+        )
 
         # GNN refinement
         gnn_features = self.gnn(node_features, batched_edge_index, batch_tensor)
@@ -453,16 +484,23 @@ def create_hybrid_model(
         "large": {"hidden_channels": 192, "cnn_blocks": 8, "gnn_layers": 4},
     }
 
-    config = configs.get(board_type, configs["square8"])
-    config.update(variants.get(variant, variants["standard"]))
-    config.update(kwargs)
+    if board_type not in configs:
+        raise ValueError(
+            f"Unknown board_type: {board_type!r}. Expected one of {sorted(configs)}"
+        )
+    if variant not in variants:
+        raise ValueError(
+            f"Unknown variant: {variant!r}. Expected one of {sorted(variants)}"
+        )
+
+    config = {**configs[board_type], **variants[variant], **kwargs}
 
     return HybridPolicyNet(**config)
 
 
 __all__ = [
-    "HybridPolicyNet",
     "CNNBackbone",
     "GNNRefinement",
+    "HybridPolicyNet",
     "create_hybrid_model",
 ]
