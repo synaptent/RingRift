@@ -44,6 +44,13 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
   },
 }));
 
+// Hook under test has no timers: flush queued promise callbacks instead of sleeping on the real clock.
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
+};
+
 describe('useSandboxPersistence', () => {
   // Create mock engine
   const createMockEngine = (
@@ -311,7 +318,7 @@ describe('useSandboxPersistence', () => {
       rerender({ victoryResult: { winner: 1, reason: 'five_in_row' } });
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 50));
+        await flushMicrotasks();
       });
 
       expect(mockStoreGame).not.toHaveBeenCalled();
@@ -332,7 +339,7 @@ describe('useSandboxPersistence', () => {
       );
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 50));
+        await flushMicrotasks();
       });
 
       expect(mockStoreGame).not.toHaveBeenCalled();
@@ -647,7 +654,7 @@ describe('useSandboxPersistence', () => {
       rerender({ stateVersion: 2 });
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 100));
+        await flushMicrotasks();
       });
 
       // Should not have been called again (gameSavedRef prevents re-save)
