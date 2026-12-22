@@ -183,3 +183,19 @@ class TestZobristHashThreadSafety:
         assert len(results) == 10
 
 
+def test_feature_indices_preserve_order_and_table_size(monkeypatch):
+    from app.models import GamePhase
+
+    zobrist = ZobristHash()
+    keys = ["2,3|stack|1|3|1,1,2", "2,3|stack|1|3|1,2,1", "phase|movement"]
+    for size in (1000000, 97, 1000000):
+        monkeypatch.setattr(zobrist, "table_size", size)
+        for key in keys:
+            index = 1469598103934665603
+            for byte in key.encode():
+                index = ((index ^ byte) * 1099511628211) % (1 << 64)
+            assert zobrist._index_for(key) == index % size
+        assert zobrist.get_phase_hash(GamePhase.MOVEMENT) == zobrist.get_phase_hash("movement")
+
+
+

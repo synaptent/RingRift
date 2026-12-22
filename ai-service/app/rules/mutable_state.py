@@ -257,58 +257,20 @@ class _FirstTouchSet(set):
         super().add(key)
 
 
-@dataclass
+@dataclass(slots=True)
 class MoveUndo:
     """Token capturing all state changes for move reversal.
 
     This structure is designed to capture the minimal information needed
-    to reverse any move type. It uses dictionaries to store original
-    values only for fields that were actually modified.
-
-    Memory Footprint Estimate:
-    - Simple placement: ~100-200 bytes
-    - Movement with path markers: ~200-500 bytes
-    - Complex capture chain: ~500-1000 bytes
-
-    This is much smaller than a full GameState copy (~5-20KB).
+    to reverse any move type. Slotted fields and lazy on-first-access
+    collections avoid allocating unused undo maps on ordinary moves while
+    preserving exact first-touch restoration semantics.
     """
 
     # The move being undone (for debugging/validation)
     move: Move
 
-    # === Stack Changes ===
-    # Stacks that were removed (key -> original stack copy)
-    removed_stacks: dict[str, MutableStack] = field(default_factory=dict)
-    # Keys of stacks that were added (will be deleted on undo)
-    added_stacks: set[str] = field(default_factory=set)
-    # Stacks modified (key -> original stack copy before modification)
-    modified_stacks: dict[str, MutableStack] = field(default_factory=dict)
-
-    # === Marker Changes ===
-    # Markers that were removed (key -> original marker copy)
-    removed_markers: dict[str, MutableMarker] = field(default_factory=dict)
-    # Keys of markers that were added (will be deleted on undo)
-    added_markers: set[str] = field(default_factory=set)
-    # Markers that were modified (key -> original marker copy)
-    modified_markers: dict[str, MutableMarker] = field(default_factory=dict)
-
-    # === Collapsed Space Changes ===
-    # Collapsed spaces that were removed (key -> original owner)
-    removed_collapsed: dict[str, int] = field(default_factory=dict)
-    # Keys of collapsed spaces that were added
-    added_collapsed: set[str] = field(default_factory=set)
-
-    # === Player State Changes ===
-    # Previous rings_in_hand for modified players (player_number -> count)
-    prev_rings_in_hand: dict[int, int] = field(default_factory=dict)
-    # Previous eliminated_rings for modified players (player_number -> count)
-    prev_eliminated_rings: dict[int, int] = field(default_factory=dict)
-    # Previous territory_spaces for modified players (player_number -> count)
-    prev_territory_spaces: dict[int, int] = field(default_factory=dict)
-
     # === Board Aggregate Changes ===
-    # Previous board.eliminated_rings dict entries (player_id_str -> count)
-    prev_board_eliminated_rings: dict[str, int] = field(default_factory=dict)
     # Previous total_rings_eliminated
     prev_total_rings_eliminated: int = 0
 
@@ -334,20 +296,110 @@ class MoveUndo:
     # === Optional for chain captures ===
     chain_capture_stack: list["MoveUndo"] | None = None
 
-    # === Value of each touched key before the move (see _FirstTouchDict) ===
-    original_stacks: dict = field(default_factory=dict)
-    original_markers: dict = field(default_factory=dict)
-    original_collapsed: dict = field(default_factory=dict)
+    # === Lazy backing containers (allocated on first touch) ===
+    original_stacks: dict | None = field(default=None, init=False, repr=False)
+    original_markers: dict | None = field(default=None, init=False, repr=False)
+    original_collapsed: dict | None = field(default=None, init=False, repr=False)
+    _removed_stacks: _FirstTouchDict | None = field(default=None, init=False, repr=False)
+    _modified_stacks: _FirstTouchDict | None = field(default=None, init=False, repr=False)
+    _added_stacks: _FirstTouchSet | None = field(default=None, init=False, repr=False)
+    _removed_markers: _FirstTouchDict | None = field(default=None, init=False, repr=False)
+    _modified_markers: _FirstTouchDict | None = field(default=None, init=False, repr=False)
+    _added_markers: _FirstTouchSet | None = field(default=None, init=False, repr=False)
+    _removed_collapsed: _FirstTouchDict | None = field(default=None, init=False, repr=False)
+    _added_collapsed: _FirstTouchSet | None = field(default=None, init=False, repr=False)
+    _prev_rings_in_hand: dict[int, int] | None = field(default=None, init=False, repr=False)
+    _prev_eliminated_rings: dict[int, int] | None = field(default=None, init=False, repr=False)
+    _prev_territory_spaces: dict[int, int] | None = field(default=None, init=False, repr=False)
+    _prev_board_eliminated_rings: dict[str, int] | None = field(default=None, init=False, repr=False)
 
-    def __post_init__(self) -> None:
-        self.removed_stacks = _FirstTouchDict(self.original_stacks)
-        self.modified_stacks = _FirstTouchDict(self.original_stacks)
-        self.added_stacks = _FirstTouchSet(self.original_stacks)
-        self.removed_markers = _FirstTouchDict(self.original_markers)
-        self.modified_markers = _FirstTouchDict(self.original_markers)
-        self.added_markers = _FirstTouchSet(self.original_markers)
-        self.removed_collapsed = _FirstTouchDict(self.original_collapsed)
-        self.added_collapsed = _FirstTouchSet(self.original_collapsed)
+    @property
+    def removed_stacks(self) -> _FirstTouchDict:
+        if self._removed_stacks is None:
+            if self.original_stacks is None:
+                self.original_stacks = {}
+            self._removed_stacks = _FirstTouchDict(self.original_stacks)
+        return self._removed_stacks
+
+    @property
+    def modified_stacks(self) -> _FirstTouchDict:
+        if self._modified_stacks is None:
+            if self.original_stacks is None:
+                self.original_stacks = {}
+            self._modified_stacks = _FirstTouchDict(self.original_stacks)
+        return self._modified_stacks
+
+    @property
+    def added_stacks(self) -> _FirstTouchSet:
+        if self._added_stacks is None:
+            if self.original_stacks is None:
+                self.original_stacks = {}
+            self._added_stacks = _FirstTouchSet(self.original_stacks)
+        return self._added_stacks
+
+    @property
+    def removed_markers(self) -> _FirstTouchDict:
+        if self._removed_markers is None:
+            if self.original_markers is None:
+                self.original_markers = {}
+            self._removed_markers = _FirstTouchDict(self.original_markers)
+        return self._removed_markers
+
+    @property
+    def modified_markers(self) -> _FirstTouchDict:
+        if self._modified_markers is None:
+            if self.original_markers is None:
+                self.original_markers = {}
+            self._modified_markers = _FirstTouchDict(self.original_markers)
+        return self._modified_markers
+
+    @property
+    def added_markers(self) -> _FirstTouchSet:
+        if self._added_markers is None:
+            if self.original_markers is None:
+                self.original_markers = {}
+            self._added_markers = _FirstTouchSet(self.original_markers)
+        return self._added_markers
+
+    @property
+    def removed_collapsed(self) -> _FirstTouchDict:
+        if self._removed_collapsed is None:
+            if self.original_collapsed is None:
+                self.original_collapsed = {}
+            self._removed_collapsed = _FirstTouchDict(self.original_collapsed)
+        return self._removed_collapsed
+
+    @property
+    def added_collapsed(self) -> _FirstTouchSet:
+        if self._added_collapsed is None:
+            if self.original_collapsed is None:
+                self.original_collapsed = {}
+            self._added_collapsed = _FirstTouchSet(self.original_collapsed)
+        return self._added_collapsed
+
+    @property
+    def prev_rings_in_hand(self) -> dict[int, int]:
+        if self._prev_rings_in_hand is None:
+            self._prev_rings_in_hand = {}
+        return self._prev_rings_in_hand
+
+    @property
+    def prev_eliminated_rings(self) -> dict[int, int]:
+        if self._prev_eliminated_rings is None:
+            self._prev_eliminated_rings = {}
+        return self._prev_eliminated_rings
+
+    @property
+    def prev_territory_spaces(self) -> dict[int, int]:
+        if self._prev_territory_spaces is None:
+            self._prev_territory_spaces = {}
+        return self._prev_territory_spaces
+
+    @property
+    def prev_board_eliminated_rings(self) -> dict[str, int]:
+        if self._prev_board_eliminated_rings is None:
+            self._prev_board_eliminated_rings = {}
+        return self._prev_board_eliminated_rings
 
 
 # =============================================================================
@@ -998,39 +1050,46 @@ class MutableGameState:
             undo: The MoveUndo token returned from make_move()
         """
         # Restore every touched cell to its value before the move.
-        for key, stack in undo.original_stacks.items():
-            if stack is _ABSENT:
-                self._stacks.pop(key, None)
-            else:
-                self._stacks[key] = stack.copy()
-        for key, marker in undo.original_markers.items():
-            if marker is _ABSENT:
-                self._markers.pop(key, None)
-            else:
-                self._markers[key] = marker.copy()
-        for key, owner in undo.original_collapsed.items():
-            if owner is _ABSENT:
-                self._collapsed.pop(key, None)
-            else:
-                self._collapsed[key] = owner
+        if undo.original_stacks:
+            for key, stack in undo.original_stacks.items():
+                if stack is _ABSENT:
+                    self._stacks.pop(key, None)
+                else:
+                    self._stacks[key] = stack.copy()
+        if undo.original_markers:
+            for key, marker in undo.original_markers.items():
+                if marker is _ABSENT:
+                    self._markers.pop(key, None)
+                else:
+                    self._markers[key] = marker.copy()
+        if undo.original_collapsed:
+            for key, owner in undo.original_collapsed.items():
+                if owner is _ABSENT:
+                    self._collapsed.pop(key, None)
+                else:
+                    self._collapsed[key] = owner
 
         # Restore player state
-        for player_num, rings in undo.prev_rings_in_hand.items():
-            if player_num in self._players:
-                self._players[player_num].rings_in_hand = rings
-        for player_num, elim in undo.prev_eliminated_rings.items():
-            if player_num in self._players:
-                self._players[player_num].eliminated_rings = elim
-        for player_num, terr in undo.prev_territory_spaces.items():
-            if player_num in self._players:
-                self._players[player_num].territory_spaces = terr
+        if undo._prev_rings_in_hand:
+            for player_num, rings in undo._prev_rings_in_hand.items():
+                if player_num in self._players:
+                    self._players[player_num].rings_in_hand = rings
+        if undo._prev_eliminated_rings:
+            for player_num, elim in undo._prev_eliminated_rings.items():
+                if player_num in self._players:
+                    self._players[player_num].eliminated_rings = elim
+        if undo._prev_territory_spaces:
+            for player_num, terr in undo._prev_territory_spaces.items():
+                if player_num in self._players:
+                    self._players[player_num].territory_spaces = terr
 
         # Restore aggregate tracking
         self._total_rings_eliminated = undo.prev_total_rings_eliminated
 
         # Restore board eliminated_rings dict
-        for key, count in undo.prev_board_eliminated_rings.items():
-            self._board_eliminated_rings[key] = count
+        if undo._prev_board_eliminated_rings:
+            for key, count in undo._prev_board_eliminated_rings.items():
+                self._board_eliminated_rings[key] = count
 
         # Restore turn/phase state
         self._zobrist_hash = undo.prev_zobrist_hash
