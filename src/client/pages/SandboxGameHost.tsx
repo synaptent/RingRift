@@ -543,18 +543,24 @@ export const SandboxGameHost: React.FC = () => {
   // SCENARIO/REPLAY STATE - using extracted scenarios hook
   // ═══════════════════════════════════════════════════════════════════════════
 
-  // Callback to reset UI state when loading a new scenario
-  const resetGameUIState = useCallback(() => {
-    setSelected(undefined);
-    setValidTargets([]);
+  // A restored board may show a payment without asking for a response.
+  // Its click must never resolve a promise left by the previous board.
+  const clearSandboxChoices = useCallback(() => {
+    sandboxChoiceResolverRef.current = null;
     setSandboxPendingChoice(null);
-    setIsSandboxVictoryModalDismissed(false);
-    setBackendSandboxError(null);
     setSandboxCaptureChoice(null);
     setSandboxCaptureTargets([]);
+  }, [setSandboxPendingChoice, setSandboxCaptureChoice, setSandboxCaptureTargets]);
+
+  const { clearSelection: clearBoardSelection } = boardSelectionActions;
+  const resetGameUIState = useCallback(() => {
+    clearSandboxChoices();
+    clearBoardSelection();
+    setIsSandboxVictoryModalDismissed(false);
+    setBackendSandboxError(null);
     setSandboxStallWarning(null);
     setSandboxLastProgressAt(null);
-  }, []);
+  }, [clearSandboxChoices, clearBoardSelection, setSandboxStallWarning, setSandboxLastProgressAt]);
 
   useEffect(() => {
     if (sandboxFlaggedPlayer == null || !sandboxEngine) return;
@@ -860,9 +866,7 @@ export const SandboxGameHost: React.FC = () => {
     setBackendSandboxError,
     setSelected,
     setValidTargets,
-    setSandboxPendingChoice,
-    setSandboxCaptureChoice,
-    setSandboxCaptureTargets,
+    clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
     setSandboxStateVersion,
@@ -2605,13 +2609,7 @@ export const SandboxGameHost: React.FC = () => {
               onResetScenario={handleResetScenario}
               onChangeSetup={() => {
                 resetSandboxEngine();
-                setSelected(undefined);
-                setValidTargets([]);
-                setBackendSandboxError(null);
-                setSandboxPendingChoice(null);
-                setSandboxStallWarning(null);
-                setSandboxLastProgressAt(null);
-                setIsSandboxVictoryModalDismissed(false);
+                resetGameUIState();
               }}
               onModeChange={setSandboxMode}
             />

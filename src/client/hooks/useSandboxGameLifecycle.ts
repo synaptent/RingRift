@@ -26,7 +26,7 @@ import { checkOpponents } from '../utils/aiOpponent';
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import type { BoardType, CreateGameRequest, Position, PlayerChoice } from '../../shared/types/game';
+import type { BoardType, CreateGameRequest, Position } from '../../shared/types/game';
 import type { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import type {
   ClientSandboxEngine,
@@ -92,12 +92,8 @@ export interface GameLifecycleDeps {
   setSelected: (pos: Position | undefined) => void;
   /** Set valid target cells */
   setValidTargets: (targets: Position[]) => void;
-  /** Set pending player choice */
-  setSandboxPendingChoice: (choice: PlayerChoice | null) => void;
-  /** Set capture choice */
-  setSandboxCaptureChoice: (choice: PlayerChoice | null) => void;
-  /** Set capture targets */
-  setSandboxCaptureTargets: (targets: Position[]) => void;
+  /** Retire the old board's outstanding human decisions and promise. */
+  clearSandboxChoices: () => void;
   /** Set stall warning */
   setSandboxStallWarning: (warning: string | null) => void;
   /** Set last progress timestamp */
@@ -204,9 +200,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setBackendSandboxError,
     setSelected,
     setValidTargets,
-    setSandboxPendingChoice,
-    setSandboxCaptureChoice,
-    setSandboxCaptureTargets,
+    clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
     setSandboxStateVersion: _setSandboxStateVersion,
@@ -220,6 +214,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    */
   const startLocalGame = useCallback(
     (snapshot: LocalConfig, localOnly = false) => {
+      clearSandboxChoices();
       const interactionHandler = createSandboxInteractionHandler(
         snapshot.playerTypes.slice(0, snapshot.numPlayers)
       );
@@ -233,7 +228,6 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
       setSelected(undefined);
       setValidTargets([]);
-      setSandboxPendingChoice(null);
 
       // If the first player is an AI, immediately start the sandbox AI turn loop.
       if (engine) {
@@ -251,7 +245,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       maybeRunSandboxAiIfNeeded,
       setSelected,
       setValidTargets,
-      setSandboxPendingChoice,
+      clearSandboxChoices,
     ]
   );
 
@@ -385,7 +379,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setSelected(undefined);
     setValidTargets([]);
     setBackendSandboxError(null);
-    setSandboxPendingChoice(null);
+    clearSandboxChoices();
     setIsSandboxVictoryModalDismissed(false);
     setLastLoadedScenario(null);
   }, [
@@ -394,7 +388,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setSelected,
     setValidTargets,
     setBackendSandboxError,
-    setSandboxPendingChoice,
+    clearSandboxChoices,
     setIsSandboxVictoryModalDismissed,
     setLastLoadedScenario,
   ]);
@@ -416,9 +410,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       setIsSandboxVictoryModalDismissed(false);
       setSelected(undefined);
       setValidTargets([]);
-      setSandboxPendingChoice(null);
-      setSandboxCaptureChoice(null);
-      setSandboxCaptureTargets([]);
+      clearSandboxChoices();
       setSandboxStallWarning(null);
       setSandboxLastProgressAt(null);
       setLastLoadedScenario(null);
@@ -456,9 +448,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setIsSandboxVictoryModalDismissed,
     setSelected,
     setValidTargets,
-    setSandboxPendingChoice,
-    setSandboxCaptureChoice,
-    setSandboxCaptureTargets,
+    clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
     setLastLoadedScenario,
