@@ -130,9 +130,11 @@ function buildScenario(gameState: GameState, metadata: SavedGameMetadata): Loada
   const turnNumber = (gameState.moveHistory?.length ?? 0) + 1;
   const defaultDescription = `Saved at turn ${turnNumber}, ${gameState.currentPhase} phase`;
 
+  const trimmedName = typeof metadata.name === 'string' ? metadata.name.trim() : '';
+
   return {
     id,
-    name: metadata.name || `Saved Game - ${new Date().toLocaleDateString()}`,
+    name: trimmedName || `Saved Game - ${new Date().toLocaleDateString()}`,
     description: metadata.description || defaultDescription,
     category: metadata.category || inferCategoryFromPhase(gameState.currentPhase),
     tags: metadata.tags || ['saved', gameState.currentPhase],
@@ -154,10 +156,11 @@ export function exportScenarioToFile(scenario: LoadableScenario): void {
   const blob = new Blob([json], { type: 'application/json' });
 
   // Create safe filename
-  const safeName = scenario.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_|_$/g, '');
+  const safeName =
+    scenario.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '') || 'scenario';
   const filename = `ringrift_scenario_${safeName}.json`;
 
   // Create download link and trigger click
@@ -395,10 +398,10 @@ function validateScenario(data: unknown): ScenarioValidationResult {
   }
 
   // Required fields
-  if (!obj.id || typeof obj.id !== 'string') {
+  if (typeof obj.id !== 'string' || !obj.id.trim()) {
     errors.push('Missing or invalid "id" field');
   }
-  if (!obj.name || typeof obj.name !== 'string') {
+  if (typeof obj.name !== 'string' || !obj.name.trim()) {
     errors.push('Missing or invalid "name" field');
   }
   if (!obj.state || typeof obj.state !== 'object') {
@@ -437,8 +440,8 @@ function validateScenario(data: unknown): ScenarioValidationResult {
 
   // Construct validated scenario
   const scenario: LoadableScenario = {
-    id: `imported_${Date.now()}_${String(obj.id)}`,
-    name: String(obj.name),
+    id: `imported_${Date.now()}_${String(obj.id).trim()}`,
+    name: String(obj.name).trim(),
     ...scenarioDisplayMetadata(obj),
     boardType: obj.boardType as BoardType,
     playerCount,

@@ -63,13 +63,51 @@ export interface HistoryEntryOptions {
 export function cloneGameState(state: GameState): GameState {
   const board = state.board;
 
+  const clonedStacks = new Map(
+    Array.from(board.stacks.entries(), ([key, stack]) => [
+      key,
+      {
+        ...stack,
+        position: stack.position ? { ...stack.position } : stack.position,
+        rings: Array.isArray(stack.rings) ? [...stack.rings] : stack.rings,
+      },
+    ])
+  );
+  const clonedMarkers = new Map(
+    Array.from(board.markers.entries(), ([key, marker]) => [
+      key,
+      {
+        ...marker,
+        position: marker.position ? { ...marker.position } : marker.position,
+      },
+    ])
+  );
+  const clonedTerritories = new Map(
+    Array.from(board.territories.entries(), ([key, territory]) => [
+      key,
+      {
+        ...territory,
+        spaces: Array.isArray(territory.spaces)
+          ? territory.spaces.map((pos) => (pos ? { ...pos } : pos))
+          : territory.spaces,
+      },
+    ])
+  );
+  const clonedFormedLines = board.formedLines.map((line) => ({
+    ...line,
+    positions: Array.isArray(line.positions)
+      ? line.positions.map((pos) => (pos ? { ...pos } : pos))
+      : line.positions,
+    direction: line.direction ? { ...line.direction } : line.direction,
+  }));
+
   const clonedBoard: BoardState = {
     ...board,
-    stacks: new Map(board.stacks),
-    markers: new Map(board.markers),
+    stacks: clonedStacks,
+    markers: clonedMarkers,
     collapsedSpaces: new Map(board.collapsedSpaces),
-    territories: new Map(board.territories),
-    formedLines: [...board.formedLines],
+    territories: clonedTerritories,
+    formedLines: clonedFormedLines,
     eliminatedRings: { ...board.eliminatedRings },
   };
 
@@ -178,6 +216,11 @@ export function getStateAtMoveIndex(
   hooks: HistoryManagerHooks,
   moveIndex: number
 ): GameState | null {
+  // Reject negative, NaN, infinite, or fractional indices before indexing snapshots
+  if (!Number.isInteger(moveIndex) || moveIndex < 0) {
+    return null;
+  }
+
   const currentState = hooks.getGameState();
   // Count the move list, as the playback panel does. The history entries
   // restart empty when a saved game is loaded, so counting them made every
@@ -187,11 +230,6 @@ export function getStateAtMoveIndex(
   // If at or beyond total moves, return current state
   if (moveIndex >= totalMoves) {
     return cloneGameState(currentState);
-  }
-
-  // If negative, invalid
-  if (moveIndex < 0) {
-    return null;
   }
 
   // For index 0 (initial state), return the initial state snapshot
@@ -241,37 +279,39 @@ export function rebuildSnapshotsFromMoveHistory(
   }
 
   try {
-    // Create a fresh initial state matching the fixture's configuration.
-    // We use the final state's metadata (boardType, players, timeControl, etc.)
-    // but with an empty board and no moves.
-    const initialState = createInitialGameState(
-      finalState.id,
-      finalState.boardType,
-      // Reset player state to initial values
-      finalState.players.map((p) => ({
-        ...p,
-        ringsInHand:
-          finalState.rulesOptions?.ringsPerPlayer ??
-          BOARD_CONFIGS[finalState.boardType].ringsPerPlayer,
-        eliminatedRings: 0,
-        territorySpaces: 0,
-      })),
-      finalState.timeControl,
-      finalState.isRated,
-      finalState.rngSeed,
-      finalState.rulesOptions
-    );
-
-    // Mark the game as active (createInitialGameState sets it to 'waiting').
     // A known start position with no moves of its own (a scenario's recorded
     // start, or the game's existing initial snapshot) is replayed from as is.
-    let currentState: GameState =
-      startState && startState.moveHistory.length === 0
-        ? cloneGameState(startState)
-        : {
-            ...initialState,
-            gameStatus: 'active',
-          };
+    let currentState: GameState;
+    if (startState && startState.moveHistory.length === 0) {
+      currentState = cloneGameState(startState);
+    } else {
+      // Create a fresh initial state matching the fixture's configuration.
+      // We use the final state's metadata (boardType, players, timeControl, etc.)
+      // but with an empty board and no moves.
+      const initialState = createInitialGameState(
+        finalState.id,
+        finalState.boardType,
+        // Reset player state to initial values
+        finalState.players.map((p) => ({
+          ...p,
+          ringsInHand:
+            finalState.rulesOptions?.ringsPerPlayer ??
+            BOARD_CONFIGS[finalState.boardType].ringsPerPlayer,
+          eliminatedRings: 0,
+          territorySpaces: 0,
+        })),
+        finalState.timeControl,
+        finalState.isRated,
+        finalState.rngSeed,
+        finalState.rulesOptions
+      );
+
+      // Mark the game as active (createInitialGameState sets it to 'waiting').
+      currentState = {
+        ...initialState,
+        gameStatus: 'active',
+      };
+    }
 
     // Store the initial state snapshot (state before any moves)
     hooks.setInitialStateSnapshot(cloneGameState(currentState));
@@ -318,7 +358,9 @@ export function rebuildSnapshotsFromMoveHistory(
       );
     }
   } catch (err) {
-    // If initial state creation fails, leave snapshots empty
+    // If initial state creation fails, clear any stale snapshots from prior games
+    hooks.setStateSnapshots([]);
+    hooks.setInitialStateSnapshot(null);
     if (process.env.NODE_ENV === 'development') {
       console.warn('[sandboxHistoryManager] Failed to rebuild snapshots from move history:', err);
     }
