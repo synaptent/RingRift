@@ -310,15 +310,17 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
           isRegionOrderChoice ||
           (pendingChoice.type === 'line_reward_option' && !!pendingChoice.segments?.length)) && (
           <p className="rounded-lg border border-amber-500/50 p-2 text-amber-100">
-            {reconciledDecisionTimeRemainingMs !== null && (
-              <strong role="timer">
-                {Math.ceil(Math.max(0, reconciledDecisionTimeRemainingMs) / 1000)}s remaining.{' '}
-              </strong>
-            )}
+            {typeof reconciledDecisionTimeRemainingMs === 'number' &&
+              Number.isFinite(reconciledDecisionTimeRemainingMs) && (
+                <strong role="timer">
+                  {Math.ceil(Math.max(0, reconciledDecisionTimeRemainingMs) / 1000)}s
+                  remaining.{' '}
+                </strong>
+              )}
             When time runs out, the game will {pendingChoice.timeoutAction}.
           </p>
         )}
-      {isRingEliminationChoice && (
+      {isPlayer && isRingEliminationChoice && (
         <div className="p-3 border-2 border-amber-400 rounded-2xl bg-amber-900/60 text-xs animate-pulse shadow-lg shadow-amber-500/30">
           <div className="font-semibold text-amber-200 mb-1">⚠️ Self-Elimination Required</div>
           <p className="text-amber-100/90">
@@ -328,7 +330,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
       )}
 
       {/* Territory region order alert - direct board selection */}
-      {isRegionOrderChoice && (
+      {isPlayer && isRegionOrderChoice && (
         <div className="p-3 border-2 border-emerald-400 rounded-2xl bg-emerald-900/60 text-xs animate-pulse shadow-lg shadow-emerald-500/30">
           <div className="font-semibold text-emerald-200 mb-1">Territory Order Choice</div>
           <p className="text-emerald-100/90">
@@ -501,7 +503,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
       )}
 
       {/* Swap sides prompt for 2-player games with swap rule */}
-      {showSwapSidesPrompt && (
+      {isPlayer && showSwapSidesPrompt && (
         <div className="mt-2 p-3 border border-amber-500/60 rounded-xl bg-amber-900/40 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-amber-100">
@@ -509,7 +511,8 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
             </span>
             <button
               type="button"
-              className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold"
+              disabled={!isConnectionActive}
+              className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
               onClick={onSwapSides}
             >
               Swap colours
