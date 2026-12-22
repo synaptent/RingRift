@@ -64,6 +64,35 @@ class MoveTypePriority(IntEnum):
     DEFAULT = 0
 
 
+# Default priority mapping hoisted to module scope to avoid per-move allocations
+_DEFAULT_TYPE_PRIORITIES: dict[str, int] = {
+    "choose_territory_option": MoveTypePriority.TERRITORY_CLAIM,
+    "eliminate_rings_from_stack": MoveTypePriority.TERRITORY_CLAIM,
+    "process_line": MoveTypePriority.LINE_FORMATION,
+    "choose_line_option": MoveTypePriority.LINE_FORMATION,
+    "recovery_slide": MoveTypePriority.RECOVERY_SLIDE,
+    "continue_capture_segment": MoveTypePriority.CHAIN_CAPTURE,
+    "overtaking_capture": MoveTypePriority.OVERTAKING_CAPTURE,
+    "move_stack": MoveTypePriority.MOVE_STACK,
+    "place_ring": MoveTypePriority.PLACE_RING,
+    "skip_placement": MoveTypePriority.SKIP_PLACEMENT,
+    "no_line_action": MoveTypePriority.NO_ACTION,
+    "no_territory_action": MoveTypePriority.NO_ACTION,
+    "no_movement_action": MoveTypePriority.NO_ACTION,
+    "no_placement_action": MoveTypePriority.NO_ACTION,
+}
+
+_NOISY_MOVE_TYPES: frozenset[str] = frozenset({
+    "choose_territory_option",
+    "eliminate_rings_from_stack",
+    "process_line",
+    "choose_line_option",
+    "continue_capture_segment",
+    "overtaking_capture",
+    "recovery_slide",  # RR-CANON-R110–R115: tactical marker recovery
+})
+
+
 # Bonus multipliers for scored move ordering
 PRIORITY_BONUS_MULTIPLIER = {
     "choose_territory_option": 10000.0,
@@ -120,25 +149,7 @@ class MovePriorityScorer:
         if move_type in self.custom_priorities:
             return self.custom_priorities[move_type]
 
-        # Map to enum
-        type_map = {
-            "choose_territory_option": MoveTypePriority.TERRITORY_CLAIM,
-            "eliminate_rings_from_stack": MoveTypePriority.TERRITORY_CLAIM,
-            "process_line": MoveTypePriority.LINE_FORMATION,
-            "choose_line_option": MoveTypePriority.LINE_FORMATION,
-            "recovery_slide": MoveTypePriority.RECOVERY_SLIDE,
-            "continue_capture_segment": MoveTypePriority.CHAIN_CAPTURE,
-            "overtaking_capture": MoveTypePriority.OVERTAKING_CAPTURE,
-            "move_stack": MoveTypePriority.MOVE_STACK,
-            "place_ring": MoveTypePriority.PLACE_RING,
-            "skip_placement": MoveTypePriority.SKIP_PLACEMENT,
-            "no_line_action": MoveTypePriority.NO_ACTION,
-            "no_territory_action": MoveTypePriority.NO_ACTION,
-            "no_movement_action": MoveTypePriority.NO_ACTION,
-            "no_placement_action": MoveTypePriority.NO_ACTION,
-        }
-
-        return type_map.get(move_type, MoveTypePriority.DEFAULT)
+        return _DEFAULT_TYPE_PRIORITIES.get(move_type, MoveTypePriority.DEFAULT)
 
     def get_bonus(self, move: Move) -> float:
         """Get float bonus for scored move ordering.
@@ -178,16 +189,7 @@ class MovePriorityScorer:
         """
         raw_move_type = str(move.type.value if hasattr(move.type, "value") else move.type)
         move_type = convert_legacy_move_type(raw_move_type, warn=False)
-        noisy_types = {
-            "choose_territory_option",
-            "eliminate_rings_from_stack",
-            "process_line",
-            "choose_line_option",
-            "continue_capture_segment",
-            "overtaking_capture",
-            "recovery_slide",  # RR-CANON-R110–R115: tactical marker recovery
-        }
-        return move_type in noisy_types
+        return move_type in _NOISY_MOVE_TYPES
 
 
 class KillerMoveTable:
@@ -240,7 +242,7 @@ class KillerMoveTable:
         depth : int
             Search depth where cutoff occurred.
         """
-        if depth > self.max_depth:
+        if depth < 0 or depth > self.max_depth or self.max_killers <= 0:
             return
 
         killers = self._table.get(depth, [])
@@ -296,21 +298,28 @@ def moves_equal(move1: Move, move2: Move) -> bool:
     if move1.type != move2.type:
         return False
 
-    # Handle None positions
-    if move1.to is None or move2.to is None:
-        return move1.to is None and move2.to is None
-
-    if move1.to.x != move2.to.x or move1.to.y != move2.to.y:
+    # Compare target positions (including hex z when present)
+    if (move1.to is None) != (move2.to is None):
+        return False
+    if move1.to is not None and move2.to is not None and (
+        move1.to.x != move2.to.x
+        or move1.to.y != move2.to.y
+        or move1.to.z != move2.to.z
+    ):
         return False
 
-    # Check from positions
+    # Compare source positions (including hex z when present)
     from1 = getattr(move1, "from_pos", None)
     from2 = getattr(move2, "from_pos", None)
 
     if from1 is None and from2 is None:
         return True
-    if from1 and from2:
-        return from1.x == from2.x and from1.y == from2.y
+    if from1 is not None and from2 is not None:
+        return (
+            from1.x == from2.x
+            and from1.y == from2.y
+            and from1.z == from2.z
+        )
     return False
 
 
@@ -388,6 +397,11 @@ def order_moves_with_scores(
     List[Tuple[Move, float]]
         List of (move, adjusted_score) tuples sorted descending.
     """
+    if len(moves) != len(scores):
+        raise ValueError(
+            f"moves and scores must have equal length (got {len(moves)} vs {len(scores)})"
+        )
+
     if not moves:
         return []
 
@@ -395,7 +409,7 @@ def order_moves_with_scores(
         scorer = MovePriorityScorer()
 
     scored = []
-    for move, score in zip(moves, scores, strict=False):
+    for move, score in zip(moves, scores, strict=True):
         bonus = scorer.get_bonus(move)
         scored.append((move, score + bonus))
 

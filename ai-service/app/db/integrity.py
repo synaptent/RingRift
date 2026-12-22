@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 
+import contextlib
 import os
 import sqlite3
 import subprocess
@@ -101,12 +102,12 @@ def check_database_integrity(
 
 def _check_integrity_direct(db_path: Path) -> tuple[bool, str]:
     """Direct integrity check without timeout (for small DBs or when timeout disabled)."""
+    conn = None
     try:
         conn = sqlite3.connect(str(db_path), timeout=10.0)
         cursor = conn.cursor()
         cursor.execute("PRAGMA integrity_check")
         result = cursor.fetchone()
-        conn.close()
         if result and result[0] == "ok":
             return True, "ok"
         else:
@@ -116,6 +117,9 @@ def _check_integrity_direct(db_path: Path) -> tuple[bool, str]:
     except OSError as e:
         # File system errors (permissions, disk full, etc.)
         return False, f"check failed: {e}"
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _check_integrity_quick(db_path: Path) -> tuple[bool, str]:
@@ -144,10 +148,12 @@ def _check_integrity_quick(db_path: Path) -> tuple[bool, str]:
 
         # Try to open and query schema (validates page structure)
         conn = sqlite3.connect(str(db_path), timeout=5.0)
-        cursor = conn.cursor()
-        cursor.execute("SELECT count(*) FROM sqlite_master")
-        cursor.fetchone()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT count(*) FROM sqlite_master")
+            cursor.fetchone()
+        finally:
+            conn.close()
 
         # Passed quick checks - likely OK but not verified
         return True, "ok (quick check - full check timed out)"
@@ -178,15 +184,18 @@ def _check_integrity_with_interrupt(
             result_container["result"] = cursor.fetchone()
         except sqlite3.Error as e:
             result_container["error"] = e
+        finally:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.ProgrammingError, OSError):
+                    conn.close()
+                conn = None
 
     def interrupt_check():
         if conn is not None:
-            try:
+            with contextlib.suppress(RuntimeError, OSError):
                 conn.interrupt()
-            except (RuntimeError, OSError):
-                pass
 
-    check_thread = threading.Thread(target=run_check)
+    check_thread = threading.Thread(target=run_check, daemon=True)
     check_thread.start()
     check_thread.join(timeout=timeout_seconds)
 
@@ -194,20 +203,8 @@ def _check_integrity_with_interrupt(
         # Timeout - interrupt the connection
         interrupt_check()
         check_thread.join(timeout=2.0)  # Give it a moment to clean up
-        if conn:
-            try:
-                conn.close()
-            except (sqlite3.ProgrammingError, OSError):
-                pass
         # Fall back to quick check
         return _check_integrity_quick(db_path)
-
-    # Thread completed - check result
-    if conn:
-        try:
-            conn.close()
-        except (sqlite3.ProgrammingError, OSError):
-            pass
 
     if result_container["error"]:
         return False, str(result_container["error"])
@@ -243,9 +240,9 @@ def recover_corrupted_database(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = corrupted_dir / f"{db_path.stem}_{timestamp}.db.corrupted"
 
+    dump_path = db_path.with_suffix(".sql")
     try:
         # Try to dump the database
-        dump_path = db_path.with_suffix(".sql")
         result = subprocess.run(
             ["sqlite3", str(db_path), ".dump"],
             capture_output=True,
@@ -255,14 +252,22 @@ def recover_corrupted_database(
             # Dump failed - just archive the corrupted file
             print(f"{log_prefix} Cannot dump {db_path.name}, archiving corrupted file")
             db_path.rename(backup_path)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{db_path}{suffix}")
+                if sidecar.exists():
+                    sidecar.unlink(missing_ok=True)
             return False
 
         # Write dump to file
         with open(dump_path, "wb") as f:
             f.write(result.stdout)
 
-        # Archive the corrupted original
+        # Archive the corrupted original and remove stale WAL/SHM sidecars
         db_path.rename(backup_path)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink(missing_ok=True)
 
         # Reimport from dump
         new_db_path = db_path
@@ -277,7 +282,6 @@ def recover_corrupted_database(
             is_healthy, _ = check_database_integrity(new_db_path)
             if is_healthy:
                 print(f"{log_prefix} Successfully recovered {db_path.name}")
-                dump_path.unlink()  # Remove dump file
                 return True
 
         # Recovery failed - remove partial file
@@ -292,6 +296,9 @@ def recover_corrupted_database(
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"{log_prefix} Recovery error for {db_path.name}: {e}")
         return False
+    finally:
+        if dump_path.exists():
+            dump_path.unlink(missing_ok=True)
 
 
 def check_and_repair_databases(
@@ -336,8 +343,12 @@ def check_and_repair_databases(
         except OSError:
             continue
 
-        # Skip files in corrupted directories
-        if "corrupted" in str(db_path):
+        # Skip files in corrupted subdirectories under data_dir
+        try:
+            rel_parts = db_path.relative_to(data_dir).parts[:-1]
+        except ValueError:
+            rel_parts = db_path.parts[:-1]
+        if "corrupted" in rel_parts:
             continue
 
         results["checked"] += 1
@@ -397,10 +408,27 @@ def get_database_stats(db_path: Path) -> dict[str, Any] | None:
 
             for table in tables:
                 try:
-                    cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                    # Quote reserved keywords or non-identifier names while preserving
+                    # plain unquoted identifiers for standard table names.
+                    if table.isidentifier() and table.upper() not in {
+                        "ADD", "ALL", "ALTER", "AND", "AS", "BETWEEN", "BY", "CASE",
+                        "CHECK", "COLLATE", "COLUMN", "COMMIT", "CONSTRAINT", "CREATE",
+                        "DEFAULT", "DELETE", "DISTINCT", "DROP", "ELSE", "END", "EXISTS",
+                        "FOREIGN", "FROM", "FULL", "GROUP", "HAVING", "IN", "INDEX",
+                        "INNER", "INSERT", "INTO", "IS", "JOIN", "KEY", "LEFT", "LIKE",
+                        "LIMIT", "NOT", "NULL", "ON", "OR", "ORDER", "OUTER", "PRIMARY",
+                        "REFERENCES", "RIGHT", "SELECT", "SET", "TABLE", "THEN", "TO",
+                        "TRANSACTION", "UNION", "UNIQUE", "UPDATE", "VALUES", "WHEN",
+                        "WHERE",
+                    }:
+                        table_sql = table
+                    else:
+                        escaped = table.replace('"', '""')
+                        table_sql = f'"{escaped}"'
+                    cursor.execute(f"SELECT COUNT(*) FROM {table_sql}")
                     count = cursor.fetchone()[0]
                     stats["tables"][table] = count
-                except (sqlite3.Error, OSError) as e:
+                except (sqlite3.Error, OSError):
                     stats["tables"][table] = -1  # Error reading table
 
             return stats
