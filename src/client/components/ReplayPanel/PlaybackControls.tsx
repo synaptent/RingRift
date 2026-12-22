@@ -47,26 +47,35 @@ export function PlaybackControls({
   onSetSpeed,
   className = '',
 }: PlaybackControlsProps) {
-  const canPlay = canStepForward || (canRestart && !isLoading);
-  const progress = totalMoves > 0 ? (currentMove / totalMoves) * 100 : 0;
+  const safeTotal = Number.isFinite(totalMoves) && totalMoves > 0 ? Math.floor(totalMoves) : 0;
+  const safeCurrent = Number.isFinite(currentMove)
+    ? Math.max(0, Math.min(safeTotal, Math.floor(currentMove)))
+    : 0;
+  const canPlay = !isLoading && (canStepForward || canRestart);
+  const progress = safeTotal > 0 ? (safeCurrent / safeTotal) * 100 : 0;
 
   const handleScrubberChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (isLoading || safeTotal <= 0) return;
       const value = parseInt(e.target.value, 10);
-      onJumpToMove(value);
+      if (!Number.isFinite(value)) return;
+      onJumpToMove(Math.max(0, Math.min(safeTotal, value)));
     },
-    [onJumpToMove]
+    [isLoading, safeTotal, onJumpToMove]
   );
 
   const handleScrubberClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isLoading || safeTotal <= 0) return;
       const rect = e.currentTarget.getBoundingClientRect();
+      if (!Number.isFinite(rect.width) || rect.width <= 0) return;
       const x = e.clientX - rect.left;
       const percent = x / rect.width;
-      const move = Math.round(percent * totalMoves);
-      onJumpToMove(Math.max(0, Math.min(totalMoves, move)));
+      if (!Number.isFinite(percent)) return;
+      const move = Math.round(percent * safeTotal);
+      onJumpToMove(Math.max(0, Math.min(safeTotal, move)));
     },
-    [totalMoves, onJumpToMove]
+    [isLoading, safeTotal, onJumpToMove]
   );
 
   const buttonClass =
@@ -160,8 +169,8 @@ export function PlaybackControls({
           role="slider"
           aria-label="Playback position"
           aria-valuemin={0}
-          aria-valuemax={totalMoves}
-          aria-valuenow={currentMove}
+          aria-valuemax={safeTotal}
+          aria-valuenow={safeCurrent}
         >
           <div
             className="absolute left-0 top-0 h-full bg-emerald-500 rounded-full transition-all duration-100"
@@ -178,8 +187,9 @@ export function PlaybackControls({
         <input
           type="range"
           min={0}
-          max={totalMoves}
-          value={currentMove}
+          max={safeTotal}
+          value={safeCurrent}
+          disabled={isLoading || safeTotal <= 0}
           onChange={handleScrubberChange}
           className="sr-only"
           aria-label="Playback position"
@@ -187,8 +197,8 @@ export function PlaybackControls({
 
         {/* Move counter */}
         <div className="flex items-center justify-between text-[10px] text-slate-400">
-          <span>Move {currentMove}</span>
-          <span>of {totalMoves}</span>
+          <span>Move {safeCurrent}</span>
+          <span>of {safeTotal}</span>
         </div>
       </div>
     </div>

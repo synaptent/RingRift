@@ -33,6 +33,7 @@ function Toggle({ id, label, description, checked, onChange }: ToggleProps) {
         <p className="text-xs text-slate-400 mt-0.5">{description}</p>
       </div>
       <button
+        type="button"
         id={id}
         role="switch"
         aria-checked={checked}
@@ -150,18 +151,20 @@ export function AccessibilitySettingsPanel({
     onSettingsChange?.();
   };
 
-  const colorVisionOptions = [
+  const colorVisionOptions: ReadonlyArray<{ value: ColorVisionMode; label: string }> = [
     { value: 'normal', label: 'Standard Colors' },
     { value: 'deuteranopia', label: 'Deuteranopia (Red-Green)' },
     { value: 'protanopia', label: 'Protanopia (Red-Green)' },
     { value: 'tritanopia', label: 'Tritanopia (Blue-Yellow)' },
   ];
+  const validColorVisionModes = new Set<string>(colorVisionOptions.map((o) => o.value));
 
   return (
     <div className="bg-slate-800 rounded-lg p-4 space-y-1">
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-lg font-semibold text-slate-100">Accessibility</h3>
         <button
+          type="button"
           onClick={() => {
             resetPreferences();
             onSettingsChange?.();
@@ -233,8 +236,12 @@ export function AccessibilitySettingsPanel({
               : 'Select a color palette optimized for different types of color vision deficiency. Players are also distinguished by patterns.'
           }
           value={colorVisionMode}
-          options={colorVisionOptions}
-          onChange={(value) => handleChange('colorVisionMode', value as ColorVisionMode)}
+          options={[...colorVisionOptions]}
+          onChange={(value) => {
+            if (validColorVisionModes.has(value)) {
+              handleChange('colorVisionMode', value as ColorVisionMode);
+            }
+          }}
         />
 
         {/* Color Preview */}

@@ -48,6 +48,15 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
   isRetrying = false,
 }) => {
   const [isRetryingLocal, setIsRetryingLocal] = React.useState(false);
+  const mountedRef = React.useRef(true);
+  const retryingRef = React.useRef(false);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Don't show anything if connected or unavailable by design
   if (status === 'connected' || status === 'unknown') {
@@ -59,17 +68,26 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
     return null;
   }
 
-  // Don't show anything if no message
-  if (!message) {
+  // Don't show anything if no non-blank message
+  if (!message || !message.trim()) {
     return null;
   }
 
   const handleRetry = async () => {
+    if (isRetrying || retryingRef.current) {
+      return;
+    }
+    retryingRef.current = true;
     setIsRetryingLocal(true);
     try {
       await onRetry();
+    } catch {
+      // Retry errors are handled by caller status updates; avoid unhandled rejections.
     } finally {
-      setIsRetryingLocal(false);
+      retryingRef.current = false;
+      if (mountedRef.current) {
+        setIsRetryingLocal(false);
+      }
     }
   };
 

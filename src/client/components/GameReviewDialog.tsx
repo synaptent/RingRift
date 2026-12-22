@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import type { Move, BoardType } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
@@ -23,7 +23,7 @@ function describeMove(move: Move, boardType: BoardType) {
     .join(' → ');
   const count =
     move.type === 'place_ring' && (move.placementCount ?? 1) > 1 ? ' × ' + move.placementCount : '';
-  return prefix + name + count + ' · ' + path;
+  return path ? prefix + name + count + ' · ' + path : prefix + name + count;
 }
 
 export function GameReviewDialog({

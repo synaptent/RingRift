@@ -1,5 +1,5 @@
 import { apiPath } from '../utils/apiBase';
-import React, { useState, FormEvent } from 'react';
+import { useState, useRef, FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -10,14 +10,20 @@ export default function ForgotPasswordPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const submittingRef = useRef(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email) {
+    if (submittingRef.current) {
+      return;
+    }
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
       setError('Please enter your email address.');
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError(null);
 
@@ -27,20 +33,24 @@ export default function ForgotPasswordPage() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: trimmedEmail }),
       });
 
-      const data = await response.json();
+      const data: { error?: { code?: string; message?: string } } = await response.json();
 
       if (!response.ok) {
-        const errorCode = data.error?.code;
+        const errorCode = data?.error?.code;
         const errorMessages: Record<string, string> = {
           RATE_LIMIT_EXCEEDED: 'Too many requests. Please wait before trying again.',
           SERVER_EMAIL_SEND_FAILED: 'Failed to send reset email. Please try again later.',
         };
+        const mappedMessage =
+          errorCode && Object.prototype.hasOwnProperty.call(errorMessages, errorCode)
+            ? errorMessages[errorCode]
+            : undefined;
         setError(
-          (errorCode && errorMessages[errorCode]) ||
-            data.error?.message ||
+          mappedMessage ||
+            (typeof data?.error?.message === 'string' && data.error.message) ||
             'Failed to send reset email. Please try again.'
         );
         return;
@@ -50,6 +60,7 @@ export default function ForgotPasswordPage() {
     } catch {
       setError('Failed to send reset email. Please try again.');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

@@ -644,6 +644,23 @@ export const BoardView: React.FC<BoardViewProps> = ({
     activeKey: string | null;
   }>({ lastTapKey: null, lastTapTime: 0, longPressTimer: null, activeKey: null });
 
+  const clearPendingLongPress = useCallback(() => {
+    const ts = touchStateRef.current;
+    if (ts.longPressTimer) {
+      clearTimeout(ts.longPressTimer);
+      ts.longPressTimer = null;
+    }
+    ts.activeKey = null;
+  }, []);
+
+  useEffect(() => clearPendingLongPress, [clearPendingLongPress]);
+
+  useEffect(() => {
+    if (isSpectator) {
+      clearPendingLongPress();
+    }
+  }, [isSpectator, clearPendingLongPress]);
+
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
 
@@ -2106,11 +2123,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
             }}
             onFocus={() => setFocusedPosition(pos)}
             onTouchStart={(e) => {
-              if (isSpectator || e.touches.length !== 1) return;
+              if (isSpectator || e.touches.length !== 1) {
+                clearPendingLongPress();
+                return;
+              }
               const ts = touchStateRef.current;
               if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
               ts.activeKey = key;
               ts.longPressTimer = setTimeout(() => {
+                ts.longPressTimer = null;
                 if (ts.activeKey === key) {
                   ts.activeKey = null;
                   // Use dedicated long-press handler if provided, otherwise fall back to context menu
@@ -2611,11 +2632,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
             }}
             onFocus={() => setFocusedPosition(pos)}
             onTouchStart={(e) => {
-              if (isSpectator || e.touches.length !== 1) return;
+              if (isSpectator || e.touches.length !== 1) {
+                clearPendingLongPress();
+                return;
+              }
               const ts = touchStateRef.current;
               if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
               ts.activeKey = key;
               ts.longPressTimer = setTimeout(() => {
+                ts.longPressTimer = null;
                 if (ts.activeKey === key) {
                   ts.activeKey = null;
                   // Use dedicated long-press handler if provided, otherwise fall back to context menu

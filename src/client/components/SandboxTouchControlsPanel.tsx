@@ -1,4 +1,4 @@
-import React from 'react';
+import type { FC } from 'react';
 import type { Position } from '../../shared/types/game';
 
 export interface SandboxTouchControlsPanelProps {
@@ -75,7 +75,7 @@ export interface SandboxTouchControlsPanelProps {
  * All state and orchestration are owned by the host and hooks layer; this
  * component remains rules-agnostic and only calls the provided callbacks.
  */
-export const SandboxTouchControlsPanel: React.FC<SandboxTouchControlsPanelProps> = ({
+export const SandboxTouchControlsPanel: FC<SandboxTouchControlsPanelProps> = ({
   selectedPosition,
   selectedStackDetails,
   validTargets,
@@ -105,9 +105,11 @@ export const SandboxTouchControlsPanel: React.FC<SandboxTouchControlsPanelProps>
   onToggleAutoSave,
   gameSaveStatus,
 }) => {
+  const safeValidTargets = Array.isArray(validTargets) ? validTargets : [];
+  const safeCaptureTargets = Array.isArray(captureTargets) ? captureTargets : [];
   const hasSelection = !!selectedPosition;
-  const hasTargets = validTargets.length > 0;
-  const hasCaptureTargets = captureTargets.length > 0;
+  const hasTargets = safeValidTargets.length > 0;
+  const hasCaptureTargets = safeCaptureTargets.length > 0;
 
   const selectionLabel = selectedPosition
     ? `(${selectedPosition.x}, ${selectedPosition.y}${
@@ -142,7 +144,7 @@ export const SandboxTouchControlsPanel: React.FC<SandboxTouchControlsPanelProps>
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-semibold text-[11px]">Selection</span>
-          <span className="text-[11px] text-slate-400">Targets: {validTargets.length}</span>
+          <span className="text-[11px] text-slate-400">Targets: {safeValidTargets.length}</span>
         </div>
 
         {hasSelection ? (
@@ -365,7 +367,7 @@ export const SandboxTouchControlsPanel: React.FC<SandboxTouchControlsPanelProps>
             the chain.
           </p>
           <div className="flex flex-wrap gap-1">
-            {captureTargets.map((pos, idx) => (
+            {safeCaptureTargets.map((pos, idx) => (
               <span
                 key={`${pos.x},${pos.y},${pos.z ?? 0}-${idx}`}
                 className="px-2 py-0.5 rounded-full bg-slate-800/80 border border-slate-600 font-mono text-[10px]"

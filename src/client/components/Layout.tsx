@@ -36,17 +36,20 @@ export default function Layout() {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
-  // Global keyboard shortcut for settings (Ctrl/Cmd + ,)
+  // Global keyboard shortcut for settings (Ctrl/Cmd + ,) and Escape to close mobile menu
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         setSettingsOpen((prev) => !prev);
+      } else if (e.key === 'Escape' && mobileMenuOpen && !settingsOpen) {
+        setMobileMenuOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [mobileMenuOpen, settingsOpen]);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 app-bg">
@@ -127,7 +130,7 @@ export default function Layout() {
                   >
                     {user.username}
                   </span>
-                  {typeof user.rating === 'number' && (
+                  {typeof user.rating === 'number' && Number.isFinite(user.rating) && (
                     <span className="text-slate-400">Rating {user.rating}</span>
                   )}
                 </Link>
@@ -152,7 +155,7 @@ export default function Layout() {
               className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-500 lg:hidden"
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-menu"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
             >
               <span className="sr-only">{mobileMenuOpen ? 'Close menu' : 'Open menu'}</span>
               {mobileMenuOpen ? (
@@ -219,7 +222,7 @@ export default function Layout() {
                     <span className="text-sm break-words font-semibold text-slate-100">
                       {user.username}
                     </span>
-                    {typeof user.rating === 'number' && (
+                    {typeof user.rating === 'number' && Number.isFinite(user.rating) && (
                       <span className="text-xs text-slate-400">Rating {user.rating}</span>
                     )}
                   </Link>
