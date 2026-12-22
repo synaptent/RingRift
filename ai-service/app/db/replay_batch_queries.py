@@ -20,6 +20,14 @@ from .replay_serialization import (
 
 logger = logging.getLogger("app.db.game_replay")
 
+_SQL_IN_CHUNK_SIZE = 500
+
+
+def _iter_chunks(items: list[str], chunk_size: int = _SQL_IN_CHUNK_SIZE):
+    """Yield bounded slices to stay under SQLite's variable limit (999 on older builds)."""
+    for idx in range(0, len(items), chunk_size):
+        yield items[idx : idx + chunk_size]
+
 
 class ReplayBatchQueriesMixin:
     """Batch-access helpers shared by GameReplayDB."""
@@ -32,7 +40,8 @@ class ReplayBatchQueriesMixin:
         if not game_ids:
             return {}
 
-        results: dict[str, GameState | None] = dict.fromkeys(game_ids)
+        unique_ids = list(dict.fromkeys(game_ids))
+        results: dict[str, GameState | None] = dict.fromkeys(unique_ids)
         with self._get_conn() as conn:
             has_table = (
                 conn.execute(
@@ -42,7 +51,6 @@ class ReplayBatchQueriesMixin:
             )
 
             if has_table:
-                placeholders = ",".join("?" * len(game_ids))
                 cols = [
                     row[1]
                     for row in conn.execute(
@@ -56,49 +64,52 @@ class ReplayBatchQueriesMixin:
                     else "state_json"
                 )
 
-                if has_compressed:
-                    rows = conn.execute(
-                        f"SELECT game_id, {json_col}, compressed FROM game_initial_state WHERE game_id IN ({placeholders})",
-                        game_ids,
-                    ).fetchall()
-                    for row in rows:
-                        json_str = row[json_col]
-                        if row["compressed"]:
-                            json_str = _decompress_json(json_str)
-                        results[row["game_id"]] = _deserialize_state(json_str)
-                else:
-                    rows = conn.execute(
-                        f"SELECT game_id, {json_col} FROM game_initial_state WHERE game_id IN ({placeholders})",
-                        game_ids,
-                    ).fetchall()
-                    for row in rows:
-                        results[row["game_id"]] = _deserialize_state(row[json_col])
+                for chunk in _iter_chunks(unique_ids):
+                    placeholders = ",".join("?" * len(chunk))
+                    if has_compressed:
+                        rows = conn.execute(
+                            f"SELECT game_id, {json_col}, compressed FROM game_initial_state WHERE game_id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                        for row in rows:
+                            json_str = row[json_col]
+                            if row["compressed"]:
+                                json_str = _decompress_json(json_str)
+                            results[row["game_id"]] = _deserialize_state(json_str)
+                    else:
+                        rows = conn.execute(
+                            f"SELECT game_id, {json_col} FROM game_initial_state WHERE game_id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                        for row in rows:
+                            results[row["game_id"]] = _deserialize_state(row[json_col])
 
             missing = [game_id for game_id, state in results.items() if state is None]
-            if missing:
-                placeholders = ",".join("?" * len(missing))
-                meta_rows = conn.execute(
-                    f"""
-                    SELECT game_id, board_type, num_players
-                    FROM games
-                    WHERE game_id IN ({placeholders})
-                    """,
-                    missing,
-                ).fetchall()
-
+            if missing and not getattr(self, "_read_only_snapshot", False):
                 from app.training.initial_state import create_initial_state
 
-                for row in meta_rows:
-                    board_type_str = row["board_type"]
-                    board_type = (
-                        BoardType(board_type_str)
-                        if board_type_str
-                        else BoardType.SQUARE8
-                    )
-                    results[row["game_id"]] = create_initial_state(
-                        board_type=board_type,
-                        num_players=row["num_players"],
-                    )
+                for chunk in _iter_chunks(missing):
+                    placeholders = ",".join("?" * len(chunk))
+                    meta_rows = conn.execute(
+                        f"""
+                        SELECT game_id, board_type, num_players
+                        FROM games
+                        WHERE game_id IN ({placeholders})
+                        """,
+                        chunk,
+                    ).fetchall()
+
+                    for row in meta_rows:
+                        board_type_str = row["board_type"]
+                        board_type = (
+                            BoardType(board_type_str)
+                            if board_type_str
+                            else BoardType.SQUARE8
+                        )
+                        results[row["game_id"]] = create_initial_state(
+                            board_type=board_type,
+                            num_players=row["num_players"],
+                        )
 
         return results
 
@@ -107,45 +118,49 @@ class ReplayBatchQueriesMixin:
         if not game_ids:
             return {}
 
-        results: dict[str, list[Move]] = {game_id: [] for game_id in game_ids}
+        unique_ids = list(dict.fromkeys(game_ids))
+        results: dict[str, list[Move]] = {game_id: [] for game_id in unique_ids}
         with self._get_conn() as conn:
-            placeholders = ",".join("?" * len(game_ids))
             if self._has_move_json_column:
-                rows = conn.execute(
-                    f"""
-                    SELECT game_id, move_json
-                    FROM game_moves
-                    WHERE game_id IN ({placeholders})
-                    ORDER BY game_id, move_number
-                    """,
-                    game_ids,
-                ).fetchall()
-                for row in rows:
-                    results[row["game_id"]].append(_deserialize_move(row["move_json"]))
+                for chunk in _iter_chunks(unique_ids):
+                    placeholders = ",".join("?" * len(chunk))
+                    rows = conn.execute(
+                        f"""
+                        SELECT game_id, move_json
+                        FROM game_moves
+                        WHERE game_id IN ({placeholders})
+                        ORDER BY game_id, move_number
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        results[row["game_id"]].append(_deserialize_move(row["move_json"]))
             elif self._has_column_schema:
-                rows = conn.execute(
-                    f"""
-                    SELECT game_id, move_number, player, position_q, position_r, move_type
-                    FROM game_moves
-                    WHERE game_id IN ({placeholders})
-                    ORDER BY game_id, move_number
-                    """,
-                    game_ids,
-                ).fetchall()
-
                 failed_games: set[str] = set()
-                for row in rows:
-                    game_id = row["game_id"]
-                    if game_id in failed_games:
-                        continue
-                    move = _move_from_columns(row)
-                    if move is not None:
-                        results[game_id].append(move)
-                    else:
-                        results[game_id] = []
-                        failed_games.add(game_id)
+                for chunk in _iter_chunks(unique_ids):
+                    placeholders = ",".join("?" * len(chunk))
+                    rows = conn.execute(
+                        f"""
+                        SELECT game_id, move_number, player, position_q, position_r, move_type
+                        FROM game_moves
+                        WHERE game_id IN ({placeholders})
+                        ORDER BY game_id, move_number
+                        """,
+                        chunk,
+                    ).fetchall()
 
-            games_without_moves = [game_id for game_id in game_ids if not results[game_id]]
+                    for row in rows:
+                        game_id = row["game_id"]
+                        if game_id in failed_games:
+                            continue
+                        move = _move_from_columns(row)
+                        if move is not None:
+                            results[game_id].append(move)
+                        else:
+                            results[game_id] = []
+                            failed_games.add(game_id)
+
+            games_without_moves = [game_id for game_id in unique_ids if not results[game_id]]
             if games_without_moves:
                 self._get_moves_batch_from_inline_json(conn, games_without_moves, results)
 
@@ -161,31 +176,33 @@ class ReplayBatchQueriesMixin:
         if "moves" not in (getattr(self, "_schema_columns", None) or set()):
             return
 
-        placeholders = ",".join("?" * len(game_ids))
-        rows = conn.execute(
-            f"""
-            SELECT game_id, moves
-            FROM games
-            WHERE game_id IN ({placeholders})
-              AND moves IS NOT NULL
-              AND LENGTH(moves) > 10
-            """,
-            game_ids,
-        ).fetchall()
+        unique_ids = list(dict.fromkeys(game_ids))
+        for chunk in _iter_chunks(unique_ids):
+            placeholders = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"""
+                SELECT game_id, moves
+                FROM games
+                WHERE game_id IN ({placeholders})
+                  AND moves IS NOT NULL
+                  AND LENGTH(moves) > 10
+                """,
+                chunk,
+            ).fetchall()
 
-        for row in rows:
-            game_id = row["game_id"]
-            try:
-                moves_data = json.loads(row["moves"])
-                if not isinstance(moves_data, list):
-                    continue
-                for move_dict in moves_data:
-                    if isinstance(move_dict, str):
-                        results[game_id].append(_deserialize_move(move_dict))
-                    elif isinstance(move_dict, dict):
-                        results[game_id].append(Move.model_validate(move_dict))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                logger.debug("Failed to parse inline moves for game %s: %s", game_id, exc)
+            for row in rows:
+                game_id = row["game_id"]
+                try:
+                    moves_data = json.loads(row["moves"])
+                    if not isinstance(moves_data, list):
+                        continue
+                    for move_dict in moves_data:
+                        if isinstance(move_dict, str):
+                            results[game_id].append(_deserialize_move(move_dict))
+                        elif isinstance(move_dict, dict):
+                            results[game_id].append(Move.model_validate(move_dict))
+                except (json.JSONDecodeError, ValidationError) as exc:
+                    logger.debug("Failed to parse inline moves for game %s: %s", game_id, exc)
 
     def get_move_probs_batch(
         self,
@@ -195,28 +212,30 @@ class ReplayBatchQueriesMixin:
         if not game_ids:
             return {}
 
+        unique_ids = list(dict.fromkeys(game_ids))
         results: dict[str, dict[int, dict[str, float]]] = {}
         with self._get_conn() as conn:
-            placeholders = ",".join("?" * len(game_ids))
-            rows = conn.execute(
-                f"""
-                SELECT game_id, move_number, move_probs
-                FROM game_moves
-                WHERE game_id IN ({placeholders})
-                  AND move_probs IS NOT NULL
-                ORDER BY game_id, move_number
-                """,
-                game_ids,
-            ).fetchall()
-            for row in rows:
-                move_probs_json = row["move_probs"]
-                if not move_probs_json:
-                    continue
-                try:
-                    move_probs = json.loads(move_probs_json)
-                    results.setdefault(row["game_id"], {})[row["move_number"]] = move_probs
-                except (json.JSONDecodeError, TypeError):
-                    pass
+            for chunk in _iter_chunks(unique_ids):
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"""
+                    SELECT game_id, move_number, move_probs
+                    FROM game_moves
+                    WHERE game_id IN ({placeholders})
+                      AND move_probs IS NOT NULL
+                    ORDER BY game_id, move_number
+                    """,
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    move_probs_json = row["move_probs"]
+                    if not move_probs_json:
+                        continue
+                    try:
+                        move_probs = json.loads(move_probs_json)
+                        results.setdefault(row["game_id"], {})[row["move_number"]] = move_probs
+                    except (json.JSONDecodeError, TypeError):
+                        pass
 
         return results
 
@@ -264,7 +283,7 @@ class ReplayBatchQueriesMixin:
                     "player": row["player"],
                     "phase": row["phase"],
                     "moveType": row["move_type"],
-                    "move": json.loads(row["move_json"]),
+                    "move": json.loads(row["move_json"]) if row["move_json"] else None,
                     "timestamp": row["timestamp"],
                     "thinkTimeMs": row["think_time_ms"],
                     "timeRemainingMs": row["time_remaining_ms"],
