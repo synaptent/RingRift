@@ -26,9 +26,10 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import time
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
@@ -36,7 +37,6 @@ import torch.nn as nn
 from app.training.train_step import (
     TrainStepConfig,
     TrainStepContext,
-    TrainStepResult,
     parse_batch,
     run_training_step,
     transfer_batch_to_device,
@@ -45,7 +45,6 @@ from app.training.train_step import (
 if TYPE_CHECKING:
     from torch.optim import Optimizer
     from torch.optim.lr_scheduler import _LRScheduler
-    from torch.utils.data import DataLoader
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +86,39 @@ class EpochConfig:
     board_type: str = "hex8"
     num_players: int = 2
 
+    def __post_init__(self) -> None:
+        if isinstance(self.epochs, bool) or not isinstance(self.epochs, int) or self.epochs < 0:
+            raise ValueError(f"epochs must be a non-negative int, got {self.epochs!r}")
+        if isinstance(self.batch_size, bool) or not isinstance(self.batch_size, int) or self.batch_size <= 0:
+            raise ValueError(f"batch_size must be a positive int, got {self.batch_size!r}")
+        if (
+            isinstance(self.validate_every_n_epochs, bool)
+            or not isinstance(self.validate_every_n_epochs, int)
+            or self.validate_every_n_epochs <= 0
+        ):
+            raise ValueError(
+                f"validate_every_n_epochs must be a positive int, got {self.validate_every_n_epochs!r}"
+            )
+        if isinstance(self.patience, bool) or not isinstance(self.patience, int) or self.patience < 0:
+            raise ValueError(f"patience must be a non-negative int, got {self.patience!r}")
+        if (
+            isinstance(self.log_interval, bool)
+            or not isinstance(self.log_interval, int)
+            or self.log_interval <= 0
+        ):
+            raise ValueError(
+                f"log_interval must be a positive int, got {self.log_interval!r}"
+            )
+        if (
+            isinstance(self.min_delta, bool)
+            or not isinstance(self.min_delta, (int, float))
+            or not math.isfinite(self.min_delta)
+            or self.min_delta < 0.0
+        ):
+            raise ValueError(
+                f"min_delta must be finite and >= 0, got {self.min_delta!r}"
+            )
+
 
 @dataclass
 class EpochContext:
@@ -97,14 +129,14 @@ class EpochContext:
 
     # Core components
     model: nn.Module
-    optimizer: "Optimizer"
+    optimizer: Optimizer
     train_loader: Any  # DataLoader or StreamingDataLoader
     val_loader: Any | None
     device: torch.device
     config: EpochConfig
 
     # LR schedulers
-    epoch_scheduler: "_LRScheduler | None" = None
+    epoch_scheduler: _LRScheduler | None = None
     plateau_scheduler: Any | None = None
 
     # Mixed precision
@@ -203,9 +235,17 @@ class EarlyStopState:
     best_epoch: int = 0
 
     def update(self, loss: float, epoch: int, min_delta: float = 1e-5) -> bool:
-        """Update state and return True if improved."""
-        if loss < self.best_loss - min_delta:
-            self.best_loss = loss
+        """Update state and return True if improved (ignores non-finite losses)."""
+        if (
+            isinstance(loss, bool)
+            or not isinstance(loss, (int, float))
+            or not math.isfinite(float(loss))
+        ):
+            self.epochs_without_improvement += 1
+            return False
+        loss_val = float(loss)
+        if loss_val < self.best_loss - min_delta:
+            self.best_loss = loss_val
             self.epochs_without_improvement = 0
             self.best_epoch = epoch
             return True
@@ -239,10 +279,10 @@ def run_train_loop(
         Tuple of (avg_loss, batches_processed, batches_skipped, grad_norms)
     """
     context.model.train()
-    total_loss = torch.tensor(0.0, device=context.device)
+    total_loss = 0.0
     batches_processed = 0
     batches_skipped = 0
-    grad_norms = []
+    grad_norms: list[float] = []
 
     # Create data iterator
     if context.is_streaming:
@@ -275,21 +315,29 @@ def run_train_loop(
             batches_skipped += 1
             continue
 
-        total_loss += result.loss
+        raw_loss = result.loss
+        loss_val = float(raw_loss.detach().item()) if isinstance(raw_loss, torch.Tensor) else float(raw_loss)
+        if not math.isfinite(loss_val):
+            batches_skipped += 1
+            continue
+
+        total_loss += loss_val
         batches_processed += 1
 
         if result.grad_norm is not None:
-            grad_norms.append(result.grad_norm)
+            gn = float(result.grad_norm)
+            if math.isfinite(gn):
+                grad_norms.append(gn)
 
         # Periodic logging
         if batch_idx > 0 and batch_idx % context.config.log_interval == 0:
-            avg_so_far = total_loss.item() / batches_processed if batches_processed > 0 else 0
+            avg_so_far = total_loss / batches_processed if batches_processed > 0 else 0.0
             logger.info(
                 f"  Epoch {epoch+1}, Batch {batch_idx}: "
                 f"avg_loss={avg_so_far:.4f}, skipped={batches_skipped}"
             )
 
-    avg_loss = total_loss.item() / batches_processed if batches_processed > 0 else 0.0
+    avg_loss = total_loss / batches_processed if batches_processed > 0 else 0.0
     return avg_loss, batches_processed, batches_skipped, grad_norms
 
 
@@ -313,21 +361,36 @@ def run_validation_loop(
         return 0.0, 0.0
 
     context.model.eval()
-    val_loss = torch.tensor(0.0, device=context.device)
+    val_loss = 0.0
     val_batches = 0
     policy_correct = 0
     policy_total = 0
 
     value_criterion = nn.MSELoss()
 
+    device_type = context.device.type if context.device.type in ("cuda", "cpu", "mps") else "cpu"
+    amp_active = context.amp_enabled and (
+        device_type == "cuda"
+        or (device_type == "cpu" and context.amp_dtype == torch.bfloat16)
+    )
+
+    if (
+        context.is_streaming
+        and context.has_mp_values
+        and hasattr(context.val_loader, "iter_with_mp")
+    ):
+        val_iter = context.val_loader.iter_with_mp()
+    else:
+        val_iter = iter(context.val_loader)
+
     with torch.no_grad():
-        for batch_data in context.val_loader:
+        for batch_data in val_iter:
             # Parse batch
-            batch = parse_batch(batch_data, is_streaming=False)
+            batch = parse_batch(batch_data, is_streaming=context.is_streaming)
             batch = transfer_batch_to_device(batch, context.device)
 
             # Forward pass
-            with torch.amp.autocast('cuda', enabled=context.amp_enabled, dtype=context.amp_dtype):
+            with torch.amp.autocast(device_type, enabled=amp_active, dtype=context.amp_dtype):
                 out = context.model(batch.features, batch.globals_vec)
 
                 if isinstance(out, tuple) and len(out) >= 2:
@@ -335,8 +398,10 @@ def run_validation_loop(
                 else:
                     value_pred, policy_pred = out
 
-                # Value loss
-                if value_pred.ndim == 2:
+                # Value loss (supports both scalar (B, 1)/(B,) and multi-player (B, P) heads)
+                if value_pred.shape == batch.value_targets.shape:
+                    v_loss = value_criterion(value_pred, batch.value_targets)
+                elif value_pred.ndim == 2 and batch.value_targets.numel() == value_pred.shape[0]:
                     v_loss = value_criterion(value_pred[:, 0], batch.value_targets.reshape(-1))
                 else:
                     v_loss = value_criterion(value_pred.reshape(-1), batch.value_targets.reshape(-1))
@@ -350,10 +415,12 @@ def run_validation_loop(
                     policy_correct += correct
                     policy_total += policy_valid.sum().item()
 
-            val_loss += v_loss
-            val_batches += 1
+            v_loss_val = float(v_loss.detach().item())
+            if math.isfinite(v_loss_val):
+                val_loss += v_loss_val
+                val_batches += 1
 
-    avg_val_loss = val_loss.item() / val_batches if val_batches > 0 else 0.0
+    avg_val_loss = val_loss / val_batches if val_batches > 0 else 0.0
     policy_accuracy = policy_correct / policy_total if policy_total > 0 else 0.0
 
     return avg_val_loss, policy_accuracy
@@ -366,32 +433,42 @@ def run_validation_loop(
 
 def step_schedulers(
     context: EpochContext,
-    val_loss: float,
+    val_loss: float | None,
     epoch: int,
 ) -> None:
     """Step learning rate schedulers.
 
     Args:
         context: Epoch context
-        val_loss: Validation loss for plateau scheduler
+        val_loss: Validation loss for plateau scheduler (may be None)
         epoch: Current epoch number
     """
     if context.epoch_scheduler is not None:
         context.epoch_scheduler.step()
-    elif context.plateau_scheduler is not None:
+    elif (
+        context.plateau_scheduler is not None
+        and val_loss is not None
+        and math.isfinite(val_loss)
+    ):
         context.plateau_scheduler.step(val_loss)
 
-    # Apply curriculum LR scaling from training facade
+    # Apply curriculum LR scaling from training facade (preserving per-group ratios)
     if context.training_facade is not None:
         try:
-            if hasattr(context.training_facade.config, 'enable_curriculum_lr'):
-                if context.training_facade.config.enable_curriculum_lr:
-                    scale = context.training_facade.get_curriculum_lr_scale()
-                    if abs(scale - 1.0) > 0.01:
-                        base_lr = context.optimizer.param_groups[0]['lr']
-                        for param_group in context.optimizer.param_groups:
-                            param_group['lr'] = base_lr * scale
-        except (AttributeError, ValueError) as e:
+            facade_cfg = context.training_facade.config
+            if getattr(facade_cfg, 'enable_curriculum_lr', False):
+                scale = context.training_facade.get_curriculum_lr_scale()
+                if (
+                    not isinstance(scale, bool)
+                    and isinstance(scale, (int, float))
+                    and math.isfinite(float(scale))
+                    and float(scale) > 0.0
+                    and abs(float(scale) - 1.0) > 0.01
+                ):
+                    scale_f = float(scale)
+                    for param_group in context.optimizer.param_groups:
+                        param_group['lr'] = param_group['lr'] * scale_f
+        except (AttributeError, ValueError, TypeError) as e:
             logger.debug(f"Curriculum LR scaling error: {e}")
 
     # Apply evaluation feedback LR adjustment
@@ -481,7 +558,7 @@ def publish_epoch_event(
         return
 
     try:
-        from app.coordination.event_router import get_router, DataEvent, DataEventType
+        from app.coordination.event_router import DataEvent, DataEventType, get_router
 
         router = get_router()
         event_payload = {
@@ -522,7 +599,11 @@ def check_overfitting(
     Returns:
         True if overfitting detected
     """
-    if train_loss <= 0 or epoch < min_epochs:
+    if (
+        not (math.isfinite(train_loss) and math.isfinite(val_loss))
+        or train_loss <= 0
+        or epoch < min_epochs
+    ):
         return False
 
     divergence = (val_loss - train_loss) / train_loss
@@ -574,9 +655,8 @@ def run_training_epoch(
     if context.val_loader is not None and (epoch + 1) % config.validate_every_n_epochs == 0:
         val_loss, policy_accuracy = run_validation_loop(context)
 
-    # Step schedulers
-    if val_loss is not None:
-        step_schedulers(context, val_loss, epoch)
+    # Step schedulers (epoch_scheduler steps every epoch; plateau uses val_loss when present)
+    step_schedulers(context, val_loss, epoch)
 
     # Get current learning rate
     current_lr = context.optimizer.param_groups[0]['lr']
