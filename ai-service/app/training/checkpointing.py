@@ -43,15 +43,22 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import os
+import pickle
 import random
 import signal
+import uuid
 import warnings
 from collections import deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import (
+    CancelledError,
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+)
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +100,18 @@ logger = logging.getLogger(__name__)
 
 
 RNG_STATE_KEY = 'rng_state'
+
+
+def _early_stopping_path(path: str | Path) -> Path:
+    """Build sibling path for early stopping state without corrupting suffix or directories."""
+    p = Path(path)
+    suffix = p.suffix or ".pth"
+    return p.with_name(f"{p.stem}_early_stopping{suffix}")
+
+
+def _unique_temp_path(target: Path) -> Path:
+    """Create a collision-free temporary file path in the target directory."""
+    return target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
 
 
 def capture_rng_state() -> dict[str, Any]:
@@ -232,8 +251,8 @@ def save_checkpoint(
         ):
             # Save early stopping state separately so it survives reloading
             # Use atomic save pattern to prevent corruption
-            es_path = Path(path.replace('.pth', '_early_stopping.pth'))
-            es_temp_path = es_path.with_suffix('.pth.tmp')
+            es_path = _early_stopping_path(path)
+            es_temp_path = _unique_temp_path(es_path)
             try:
                 torch.save(
                     {
@@ -244,13 +263,10 @@ def save_checkpoint(
                     es_temp_path,
                 )
                 # Ensure flushed to disk before rename (December 2025)
-                try:
-                    with open(es_temp_path, 'rb') as f:
-                        os.fsync(f.fileno())
-                except OSError:
-                    pass  # Best effort for early stopping state
-                es_temp_path.rename(es_path)
-            except Exception as e:
+                with contextlib.suppress(OSError), open(es_temp_path, 'rb') as f:
+                    os.fsync(f.fileno())
+                os.replace(es_temp_path, es_path)
+            except (OSError, RuntimeError, ValueError, TypeError, pickle.PickleError) as e:
                 es_temp_path.unlink(missing_ok=True)
                 logger.warning(f"Failed to save early stopping state: {e}")
 
@@ -279,7 +295,7 @@ def save_checkpoint(
 
         # Use atomic save pattern to prevent corruption
         path_obj = Path(path)
-        temp_path = path_obj.with_suffix('.pth.tmp')
+        temp_path = _unique_temp_path(path_obj)
         try:
             torch.save(checkpoint, temp_path)
             # Ensure checkpoint is flushed to disk before rename (December 2025)
@@ -288,10 +304,10 @@ def save_checkpoint(
                     os.fsync(f.fileno())
             except OSError:
                 os.sync()  # Fallback for NFS/network filesystems
-            temp_path.rename(path_obj)
-        except Exception as e:
+            os.replace(temp_path, path_obj)
+        except (OSError, RuntimeError, ValueError, TypeError, pickle.PickleError) as e:
             temp_path.unlink(missing_ok=True)
-            raise RuntimeError(f"Failed to save checkpoint: {e}")
+            raise RuntimeError(f"Failed to save checkpoint: {e}") from e
 
         logger.info(
             "Saved legacy checkpoint to %s (epoch %d, loss %.4f)",
@@ -329,6 +345,9 @@ class AsyncCheckpointer:
             use_shared_executor: If True and AsyncBridgeManager is available,
                 use the shared executor pool. Otherwise create a private executor.
         """
+        if max_pending < 1:
+            raise ValueError(f"max_pending must be >= 1, got {max_pending}")
+
         self._owns_executor = False
         self._use_shared = use_shared_executor and HAS_BRIDGE_MANAGER
 
@@ -343,7 +362,7 @@ class AsyncCheckpointer:
                     self,
                     self._on_bridge_shutdown,
                 )
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError, ImportError) as e:
                 logger.debug(f"Could not register with bridge manager: {e}")
         else:
             # Fallback to private executor
@@ -352,6 +371,12 @@ class AsyncCheckpointer:
 
         self._pending: deque = deque(maxlen=max_pending)
         self._max_pending = max_pending
+
+    def __enter__(self) -> AsyncCheckpointer:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.shutdown()
 
     def _on_bridge_shutdown(self) -> None:
         """Callback when bridge manager is shutting down."""
@@ -378,7 +403,14 @@ class AsyncCheckpointer:
             oldest_path, oldest_future = self._pending.popleft()
             try:
                 oldest_future.result(timeout=120)
-            except Exception as e:
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                FuturesTimeoutError,
+                CancelledError,
+            ) as e:
                 logger.error(f"Async checkpoint save failed for {oldest_path}: {e}")
 
         # Deep copy state dicts to prevent mutation during background save
@@ -443,23 +475,32 @@ class AsyncCheckpointer:
         if early_stopping_state is not None:
             checkpoint['early_stopping'] = early_stopping_state
 
-        # Atomic save with temp file
+        # Atomic save with unique temp file in same directory
         path_obj = Path(path)
-        temp_path = path_obj.with_suffix('.pth.tmp')
+        temp_path = _unique_temp_path(path_obj)
         try:
             torch.save(checkpoint, temp_path)
-            temp_path.rename(path_obj)
+            with contextlib.suppress(OSError), open(temp_path, 'rb') as f:
+                os.fsync(f.fileno())
+            os.replace(temp_path, path_obj)
             logger.info(f"Async checkpoint saved: {path} (epoch {epoch}, loss {loss:.4f})")
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, pickle.PickleError) as e:
             temp_path.unlink(missing_ok=True)
-            raise RuntimeError(f"Failed to save async checkpoint: {e}")
+            raise RuntimeError(f"Failed to save async checkpoint: {e}") from e
 
     def wait_for_pending(self, timeout: float = 120) -> None:
         """Wait for all pending checkpoint saves to complete."""
         for path, future in list(self._pending):
             try:
                 future.result(timeout=timeout)
-            except Exception as e:
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                FuturesTimeoutError,
+                CancelledError,
+            ) as e:
                 logger.error(f"Async checkpoint save failed for {path}: {e}")
         self._pending.clear()
 
@@ -511,7 +552,9 @@ class GracefulShutdownHandler:
         # Install signal handlers (only on main thread)
         try:
             for sig in (signal.SIGINT, signal.SIGTERM):
-                self._original_handlers[sig] = signal.signal(sig, self._handle_signal)
+                prev = signal.signal(sig, self._handle_signal)
+                if sig not in self._original_handlers and prev != self._handle_signal:
+                    self._original_handlers[sig] = prev
             logger.info("Graceful shutdown handlers installed")
         except ValueError:
             # Signal handling can only be set in main thread
@@ -520,25 +563,24 @@ class GracefulShutdownHandler:
     def teardown(self) -> None:
         """Restore original signal handlers."""
         for sig, handler in self._original_handlers.items():
-            try:
+            with contextlib.suppress(ValueError, OSError):
                 signal.signal(sig, handler)
-            except (ValueError, OSError):
-                pass  # May fail if not in main thread
         self._original_handlers.clear()
 
     def _handle_signal(self, signum: int, frame) -> None:
         """Handle shutdown signal."""
         sig_name = signal.Signals(signum).name if hasattr(signal, 'Signals') else str(signum)
         logger.warning(f"Received {sig_name}, initiating graceful shutdown...")
+        already_requested = self._shutdown_requested
         self._shutdown_requested = True
 
-        # Save emergency checkpoint
-        if self._checkpoint_callback:
+        # Save emergency checkpoint (only once, guarding against re-entrant signals)
+        if self._checkpoint_callback and not already_requested:
             try:
                 logger.info("Saving emergency checkpoint before shutdown...")
                 self._checkpoint_callback()
                 logger.info("Emergency checkpoint saved successfully")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.error(f"Failed to save emergency checkpoint: {e}")
 
         # Re-raise the signal to allow normal termination after checkpoint
@@ -616,23 +658,26 @@ def load_checkpoint(
             for key in CRITICAL_KEYS:
                 checkpoint_val = checkpoint_config.get(key)
                 current_val = current_config.get(key)
-                if checkpoint_val is not None and current_val is not None:
-                    if checkpoint_val != current_val:
-                        # Infer memory tier from num_filters for helpful error message
-                        memory_tier = None
-                        if key == "num_filters":
-                            tier_map = {
-                                128: "v4", 192: "v3-high", 96: "v3-low",
-                                160: "v5", 256: "v5-heavy-large", 320: "v5-heavy-xl",
-                            }
-                            memory_tier = tier_map.get(checkpoint_val)
-                        raise ArchitectureMismatchError(
-                            checkpoint_path=path,
-                            key=key,
-                            checkpoint_value=checkpoint_val,
-                            model_value=current_val,
-                            memory_tier=memory_tier,
-                        )
+                if (
+                    checkpoint_val is not None
+                    and current_val is not None
+                    and checkpoint_val != current_val
+                ):
+                    # Infer memory tier from num_filters for helpful error message
+                    memory_tier = None
+                    if key == "num_filters":
+                        tier_map = {
+                            128: "v4", 192: "v3-high", 96: "v3-low",
+                            160: "v5", 256: "v5-heavy-large", 320: "v5-heavy-xl",
+                        }
+                        memory_tier = tier_map.get(checkpoint_val)
+                    raise ArchitectureMismatchError(
+                        checkpoint_path=path,
+                        key=key,
+                        checkpoint_value=checkpoint_val,
+                        model_value=current_val,
+                        memory_tier=memory_tier,
+                    )
 
             model.load_state_dict(state_dict)
             logger.info(
@@ -675,13 +720,27 @@ def load_checkpoint(
             early_stopping.counter = es_state['counter']
             early_stopping.best_state = es_state.get('best_state')
         else:
-            # Check for separate early stopping file
-            es_path = path.replace('.pth', '_early_stopping.pth')
-            if os.path.exists(es_path):
-                es_state = safe_load_checkpoint(es_path, map_location=device, warn_on_unsafe=False)
+            # Check for separate early stopping file (written when best_state is present)
+            es_path = _early_stopping_path(path)
+            if es_path.exists():
+                es_state = safe_load_checkpoint(
+                    str(es_path),
+                    map_location=map_loc,
+                    warn_on_unsafe=False,
+                )
                 early_stopping.best_loss = es_state['best_loss']
                 early_stopping.counter = es_state['counter']
                 early_stopping.best_state = es_state.get('best_state')
+            else:
+                # Fall back to versioned metadata training_info (when best_state was None)
+                meta = checkpoint.get(manager.METADATA_KEY)
+                if isinstance(meta, dict):
+                    es_meta = (meta.get('training_info') or {}).get('early_stopping')
+                    if isinstance(es_meta, dict):
+                        if 'best_loss' in es_meta:
+                            early_stopping.best_loss = es_meta['best_loss']
+                        if 'counter' in es_meta:
+                            early_stopping.counter = es_meta['counter']
 
     # Hand back the saved RNG state (optional key; absent in older checkpoints).
     # Not applied here: see the docstring.
@@ -735,9 +794,18 @@ def load_weights_only(
     checkpoint = safe_load_checkpoint(path, map_location=map_loc, warn_on_unsafe=False)
 
     # Extract state dict from checkpoint
-    if 'model_state_dict' in checkpoint:
+    if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
         state_dict = checkpoint['model_state_dict']
-    elif isinstance(checkpoint, dict) and any('conv' in k or 'res_blocks' in k for k in checkpoint.keys()):
+    elif isinstance(checkpoint, dict) and 'state_dict' in checkpoint and isinstance(checkpoint['state_dict'], dict):
+        state_dict = checkpoint['state_dict']
+    elif (
+        isinstance(checkpoint, dict)
+        and checkpoint
+        and (
+            all(isinstance(v, torch.Tensor) for v in checkpoint.values())
+            or any('conv' in k or 'res_blocks' in k for k in checkpoint)
+        )
+    ):
         state_dict = checkpoint
     else:
         raise ValueError(f"Cannot find model weights in checkpoint: {path}")
