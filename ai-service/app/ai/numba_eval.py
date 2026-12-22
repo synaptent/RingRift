@@ -92,7 +92,7 @@ def encode_key(q: int, r: int) -> int:
     """Encode (q, r) into a single integer key for fast lookup."""
     # Offset to handle negative coordinates (hex boards)
     # Using 16 bits per coordinate allows range [-32768, 32767]
-    return ((q + 32768) << 16) | (r + 32768)
+    return ((q + 32768) << 16) | ((r + 32768) & 0xFFFF)
 
 
 @njit(cache=True)
@@ -373,13 +373,13 @@ def prepare_marker_arrays(markers, player_id):
     all_keys = []
 
     for key, marker in markers.items():
-        # Parse key "q,r" format
+        if marker.player != player_id:
+            continue
+        # Parse key "q,r" or "q,r,s" format
         parts = key.split(",")
         q, r = int(parts[0]), int(parts[1])
         all_keys.append(encode_key(q, r))
-
-        if marker.player == player_id:
-            player_positions.append([q, r])
+        player_positions.append([q, r])
 
     player_arr = np.array(player_positions, dtype=np.int32) if player_positions else np.empty((0, 2), dtype=np.int32)
     keys_arr = np.array(all_keys, dtype=np.int64) if all_keys else np.empty(0, dtype=np.int64)

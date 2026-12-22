@@ -442,3 +442,88 @@ class TestBackwardsCompatibility:
         assert mlvl is multi_player_value_loss
         assert rdl is rank_distribution_loss
         assert rfgr is ranks_from_game_result
+
+
+class TestNeuralLossesCorrectnessRegressions:
+    """Regression tests for gradient NaN safety, survivor ranking, and validation bounds."""
+
+    def test_masked_policy_kl_with_masked_log_softmax_has_finite_gradients(self):
+        """Combining stable_policy_log_softmax (producing -inf) with masked_policy_kl must not yield NaN grads."""
+        logits = torch.tensor([[1.0, 2.0, 0.5, -1e4]], requires_grad=True)
+        valid_mask = torch.tensor([[True, True, True, False]])
+        targets = torch.tensor([[0.5, 0.3, 0.2, 0.0]])
+
+        log_probs = stable_policy_log_softmax(logits, valid_mask)
+        loss = masked_policy_kl(log_probs, targets)
+        assert torch.isfinite(loss)
+        loss.backward()
+        assert logits.grad is not None
+        assert torch.isfinite(logits.grad).all(), f"NaN/Inf in grad: {logits.grad}"
+
+    def test_masked_policy_kl_all_zero_targets_supports_backward(self):
+        """All-zero policy targets must return a 0.0 loss attached to the graph so .backward() works."""
+        logits = torch.tensor([[1.0, 2.0, 0.5]], requires_grad=True)
+        log_probs = torch.log_softmax(logits, dim=1)
+        targets = torch.zeros(1, 3)
+
+        loss = masked_policy_kl(log_probs, targets)
+        assert loss.item() == 0.0
+        loss.backward()
+        assert logits.grad is not None
+        assert torch.all(logits.grad == 0.0)
+
+    def test_masked_log_softmax_all_false_row_produces_finite_grads(self):
+        """An all-False valid_mask row must not produce NaN outputs or NaN gradients."""
+        from app.ai.neural_losses import masked_log_softmax
+
+        logits = torch.tensor([[1.0, 2.0], [0.5, -0.5]], requires_grad=True)
+        valid_mask = torch.tensor([[True, True], [False, False]])
+
+        out = masked_log_softmax(logits, valid_mask, fill_value=0.0)
+        assert not torch.isnan(out).any()
+        out.sum().backward()
+        assert logits.grad is not None
+        assert torch.isfinite(logits.grad).all(), f"NaN/Inf in grad: {logits.grad}"
+
+    def test_ranks_from_game_result_ranks_survivors_above_eliminated_players(self):
+        """Players not eliminated must outrank players who were eliminated when other tiebreakers tie."""
+        ranks = ranks_from_game_result(
+            winner=0,
+            num_players=4,
+            player_territories=[0, 0, 0, 0],
+            player_eliminated_rings=[0, 0, 0, 0],
+            player_markers_on_board=[0, 0, 0, 0],
+            elimination_order=[1],  # Only p1 was eliminated; p2 and p3 survived
+        )
+        assert ranks[0].item() == 0  # Winner
+        assert ranks[1].item() == 3  # Eliminated player must finish last (rank 3)
+        assert {ranks[2].item(), ranks[3].item()} == {1, 2}
+
+    def test_rank_distribution_loss_validates_num_players_and_target_dtype(self):
+        """Invalid num_players must raise ValueError (not 0/0 NaN or OOB), and int32 targets must work."""
+        pred = torch.full((2, 4, 4), 0.25)
+        targets_int32 = torch.tensor([[0, 1, 2, 3], [1, 0, 2, 3]], dtype=torch.int32)
+        loss = rank_distribution_loss(pred, targets_int32, num_players=2)
+        assert torch.isfinite(loss)
+
+        with pytest.raises(ValueError, match="num_players"):
+            rank_distribution_loss(pred, targets_int32, num_players=0)
+        with pytest.raises(ValueError, match="num_players"):
+            rank_distribution_loss(pred, targets_int32, num_players=5)
+
+    def test_detect_masked_policy_output_handles_empty_tensor(self):
+        """Empty policy tensor must return False instead of crashing in .min()."""
+        from app.ai.neural_losses import detect_masked_policy_output
+
+        assert detect_masked_policy_output(torch.empty((0, 10))) is False
+
+    def test_validate_hex_policy_indices_rejects_out_of_range_indices(self):
+        """Policy indices strictly greater than special_base must be flagged as invalid."""
+        import numpy as np
+
+        from app.ai.neural_losses import validate_hex_policy_indices
+
+        # For hex8 (board_size=9): placement=9*9*3=243, movement=9*9*6*8=3888, special_base=4131
+        valid, errors = validate_hex_policy_indices(np.array([[99999]]), board_size=9)
+        assert valid is False
+        assert errors
