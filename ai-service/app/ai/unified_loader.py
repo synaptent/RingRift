@@ -269,8 +269,9 @@ def detect_architecture(
         model_name = metadata.get("model")
         if not model_name:
             # Also check nested config.model
-            config = metadata.get("config", {})
-            model_name = config.get("model")
+            config = metadata.get("config")
+            if isinstance(config, dict):
+                model_name = config.get("model")
 
         if model_name:
             # Map model name to architecture enum
@@ -366,19 +367,26 @@ def infer_config_from_checkpoint(
     metadata = metadata or {}
 
     # Extract metadata hints
-    if "config" in metadata:
-        meta_config = metadata["config"]
+    meta_config = metadata.get("config") if isinstance(metadata, dict) else None
+    if isinstance(meta_config, dict):
         if "board_size" in meta_config:
             size = meta_config["board_size"]
             if size == 8:
                 config.board_type = BoardType.SQUARE8
             elif size == 19:
                 config.board_type = BoardType.SQUARE19
-        if "num_players" in meta_config:
+            elif size == 9:
+                config.board_type = BoardType.HEX8
+                config.hex_radius = 4
+            elif size == 25:
+                config.board_type = BoardType.HEXAGONAL
+                config.hex_radius = 12
+        if meta_config.get("num_players") is not None:
             config.num_players = meta_config["num_players"]
         # Use metadata policy_size if available (most reliable source)
-        if "policy_size" in meta_config and meta_config["policy_size"] > 0:
-            config.policy_size = meta_config["policy_size"]
+        meta_policy_size = meta_config.get("policy_size")
+        if isinstance(meta_policy_size, int) and meta_policy_size > 0:
+            config.policy_size = meta_policy_size
 
     # Infer from conv1 shape: [out_channels, total_in_channels, H, W]
     if "conv1.weight" in state_dict:
@@ -567,6 +575,58 @@ class UnifiedModelLoader:
             return torch.device("mps")
         return torch.device("cpu")
 
+    @staticmethod
+    def _validate_expected_architecture(
+        expected_architecture: ModelArchitecture | str | None,
+        detected: ModelArchitecture,
+        checkpoint_path: Path,
+    ) -> None:
+        """Validate detected architecture against expected_architecture if specified."""
+        if expected_architecture is None:
+            return
+
+        if isinstance(expected_architecture, str):
+            expected_str = expected_architecture.lower().replace("-", "_")
+            expected_enum = None
+            for arch in ModelArchitecture:
+                if arch.name.lower() == expected_str:
+                    expected_enum = arch
+                    break
+                if expected_str in ("v5_heavy", "v5heavy") and arch == ModelArchitecture.CNN_V5_HEAVY:
+                    expected_enum = arch
+                    break
+                if expected_str in ("hex_v5_heavy", "hexv5heavy") and arch == ModelArchitecture.HEX_V5_HEAVY:
+                    expected_enum = arch
+                    break
+                if expected_str in ("v2", "cnn_v2") and arch == ModelArchitecture.CNN_V2:
+                    expected_enum = arch
+                    break
+                if expected_str in ("hex_v2", "hexv2") and arch == ModelArchitecture.HEX_V2:
+                    expected_enum = arch
+                    break
+            if expected_enum is None:
+                logger.warning(
+                    f"Unknown expected_architecture '{expected_architecture}', "
+                    f"skipping validation"
+                )
+                return
+            expected_architecture = expected_enum
+
+        if isinstance(expected_architecture, ModelArchitecture):
+            if detected != expected_architecture:
+                _increment_loading_stat("architecture_mismatch")
+                logger.error(
+                    f"[ARCHITECTURE_MISMATCH] {checkpoint_path}: "
+                    f"expected {expected_architecture.name}, "
+                    f"detected {detected.name}"
+                )
+                raise ArchitectureMismatchError(
+                    expected=expected_architecture,
+                    detected=detected,
+                    checkpoint_path=checkpoint_path,
+                )
+            logger.debug(f"Architecture validation passed: {detected.name}")
+
     def load(
         self,
         checkpoint_path: str | Path,
@@ -604,8 +664,12 @@ class UnifiedModelLoader:
         if self.cache_enabled:
             with self._cache_lock:
                 if cache_key in self._cache:
+                    cached = self._cache[cache_key]
+                    self._validate_expected_architecture(
+                        expected_architecture, cached.architecture, path
+                    )
                     logger.debug(f"Cache hit for {path}")
-                    return self._cache[cache_key]
+                    return cached
 
         # Load checkpoint
         if not path.exists():
@@ -673,54 +737,7 @@ class UnifiedModelLoader:
 
         # Jan 12, 2026: CRITICAL - Validate expected architecture if provided
         # This prevents silent fallback to random weights when loading wrong checkpoint
-        if expected_architecture is not None:
-            # Normalize expected_architecture to ModelArchitecture enum
-            if isinstance(expected_architecture, str):
-                # Convert string like "v5_heavy", "v2", "hex_v5_heavy" to enum
-                expected_str = expected_architecture.lower().replace("-", "_")
-                expected_enum = None
-                for arch in ModelArchitecture:
-                    if arch.name.lower() == expected_str:
-                        expected_enum = arch
-                        break
-                    # Also check common aliases
-                    if expected_str in ("v5_heavy", "v5heavy") and arch == ModelArchitecture.CNN_V5_HEAVY:
-                        expected_enum = arch
-                        break
-                    if expected_str in ("hex_v5_heavy", "hexv5heavy") and arch == ModelArchitecture.HEX_V5_HEAVY:
-                        expected_enum = arch
-                        break
-                    if expected_str in ("v2", "cnn_v2") and arch == ModelArchitecture.CNN_V2:
-                        expected_enum = arch
-                        break
-                    if expected_str in ("hex_v2", "hexv2") and arch == ModelArchitecture.HEX_V2:
-                        expected_enum = arch
-                        break
-                if expected_enum is None:
-                    logger.warning(
-                        f"Unknown expected_architecture '{expected_architecture}', "
-                        f"skipping validation"
-                    )
-                else:
-                    expected_architecture = expected_enum
-
-            # Perform validation
-            if isinstance(expected_architecture, ModelArchitecture):
-                if architecture != expected_architecture:
-                    _increment_loading_stat("architecture_mismatch")
-                    logger.error(
-                        f"[ARCHITECTURE_MISMATCH] {path}: "
-                        f"expected {expected_architecture.name}, "
-                        f"detected {architecture.name}"
-                    )
-                    raise ArchitectureMismatchError(
-                        expected=expected_architecture,
-                        detected=architecture,
-                        checkpoint_path=path,
-                    )
-                logger.debug(
-                    f"Architecture validation passed: {architecture.name}"
-                )
+        self._validate_expected_architecture(expected_architecture, architecture, path)
 
         # Infer configuration
         config = infer_config_from_checkpoint(state_dict, architecture, metadata)
@@ -833,10 +850,10 @@ class UnifiedModelLoader:
             is_multiplayer_value=is_multiplayer,
         )
 
-        # Cache if enabled
-        if self.cache_enabled:
+        # Cache if enabled and capacity allows
+        if self.cache_enabled and self.max_cache_size > 0:
             with self._cache_lock:
-                while len(self._cache) >= self.max_cache_size:
+                while len(self._cache) >= self.max_cache_size and self._cache:
                     oldest_key = next(iter(self._cache))
                     del self._cache[oldest_key]
                 self._cache[cache_key] = loaded
