@@ -24,11 +24,12 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import random
 import sqlite3
 import sys
-import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -37,7 +38,6 @@ from pathlib import Path
 from typing import Any
 
 from app.training.env import get_theoretical_max_moves
-from app.training.composite_participant import make_composite_participant_id
 from app.utils.parallel_defaults import get_parallel_games_default
 
 logger = logging.getLogger(__name__)
@@ -290,11 +290,11 @@ def _ensure_game_modules():
     global HeuristicAI, RandomAI, PolicyOnlyAI, UniversalAI, GumbelMCTSAI
     global create_initial_state, DefaultRulesEngine
 
+    from app.ai.gumbel_mcts_ai import GumbelMCTSAI  # Jan 2026: Search-enabled AI
     from app.ai.heuristic_ai import HeuristicAI
     from app.ai.policy_only_ai import PolicyOnlyAI
     from app.ai.random_ai import RandomAI
     from app.ai.universal_ai import UniversalAI
-    from app.ai.gumbel_mcts_ai import GumbelMCTSAI  # Jan 2026: Search-enabled AI
     from app.models import AIConfig, AIType, BoardType, GameStatus
     from app.rules.default_engine import DefaultRulesEngine
     from app.training.initial_state import create_initial_state
@@ -337,7 +337,9 @@ def verify_model_architecture(
     except ImportError:
         # Fallback if safe_load_checkpoint not available
         import torch
-        safe_load_checkpoint = lambda p: torch.load(p, map_location="cpu", weights_only=False)
+
+        def safe_load_checkpoint(p: Path) -> Any:
+            return torch.load(p, map_location="cpu", weights_only=False)
 
     path = Path(model_path)
     if not path.exists():
@@ -349,6 +351,8 @@ def verify_model_architecture(
         return False, f"Failed to load checkpoint: {e}"
 
     # Get the model state dict
+    if not isinstance(checkpoint, dict):
+        return False, f"Checkpoint does not contain a dict state (got {type(checkpoint).__name__})"
     state_dict = checkpoint.get("model_state_dict", checkpoint)
     if not isinstance(state_dict, dict):
         return False, "Checkpoint does not contain model_state_dict"
@@ -359,7 +363,7 @@ def verify_model_architecture(
     import re
     value_fc_pattern = re.compile(r"value_fc(\d+)\.weight$")
     value_layers = {}
-    for key in state_dict.keys():
+    for key in state_dict:
         match = value_fc_pattern.search(key)
         if match:
             layer_num = int(match.group(1))
@@ -374,6 +378,8 @@ def verify_model_architecture(
     final_layer_num = max(value_layers.keys())
     final_layer_key = value_layers[final_layer_num]
     final_layer_weight = state_dict[final_layer_key]
+    if not hasattr(final_layer_weight, "shape") or len(final_layer_weight.shape) < 1:
+        return False, f"Invalid value head tensor for {final_layer_key}"
     actual_outputs = final_layer_weight.shape[0]
     expected_outputs = num_players
 
@@ -406,6 +412,7 @@ def get_adaptive_max_workers(requested: int = 4) -> int:
     Returns:
         Adjusted worker count based on system load
     """
+    requested = max(1, int(requested))
     try:
         import os
         load_avg = os.getloadavg()[0]
@@ -416,14 +423,14 @@ def get_adaptive_max_workers(requested: int = 4) -> int:
             # Heavy load: use minimal workers
             return max(1, requested // 4)
         elif load_ratio > 0.5:
-            # Moderate load: use half workers
-            return max(2, requested // 2)
+            # Moderate load: use half workers (never exceeding requested)
+            return min(requested, max(2, requested // 2))
         else:
             # Normal load: use requested workers
             return requested
     except (OSError, AttributeError):
         # If we can't check load, use conservative default
-        return min(requested, 2)
+        return max(1, min(requested, 2))
 
 
 def _allow_parallel_opponents() -> bool:
@@ -435,7 +442,7 @@ def _allow_parallel_opponents() -> bool:
         if not main_file:
             return False
         return mp.current_process().name == "MainProcess"
-    except (OSError, AttributeError, RuntimeError) as e:
+    except (OSError, AttributeError, RuntimeError):
         return False
 
 
@@ -518,8 +525,10 @@ def compute_wilson_interval(
     Returns:
         Tuple of (lower_bound, upper_bound) for win rate
     """
-    if total == 0:
+    if total <= 0:
         return (0.0, 1.0)
+
+    wins_clamped = max(0, min(wins, total))
 
     try:
         from scipy import stats
@@ -529,15 +538,16 @@ def compute_wilson_interval(
         z_table = {0.90: 1.645, 0.95: 1.96, 0.99: 2.576}
         z = z_table.get(confidence, 1.96)
 
-    p_hat = wins / total
+    p_hat = wins_clamped / total
     denominator = 1 + z**2 / total
     center = (p_hat + z**2 / (2 * total)) / denominator
-    margin = z * ((p_hat * (1 - p_hat) + z**2 / (4 * total)) / total) ** 0.5 / denominator
+    variance_term = max(0.0, (p_hat * (1 - p_hat) + z**2 / (4 * total)) / total)
+    margin = z * (variance_term ** 0.5) / denominator
 
     lower = max(0.0, center - margin)
     upper = min(1.0, center + margin)
 
-    return (lower, upper)
+    return (float(lower), float(upper))
 
 
 def should_early_stop(
@@ -584,22 +594,22 @@ def should_early_stop(
 try:
     from app.config.thresholds import (
         BASELINE_ELO_HEURISTIC,
-        BASELINE_ELO_RANDOM,
+        BASELINE_ELO_MCTS_GRANDMASTER,
         # Dec 28, 2025: Added 2000+ Elo baselines
         BASELINE_ELO_MCTS_MASTER,
-        BASELINE_ELO_MCTS_GRANDMASTER,
+        BASELINE_ELO_RANDOM,
         GAUNTLET_GAMES_PER_OPPONENT,
         MIN_WIN_RATE_VS_HEURISTIC,
         MIN_WIN_RATE_VS_RANDOM,
-        get_min_win_rate_vs_heuristic,
-        get_min_win_rate_vs_random,
         get_elo_adaptive_win_rate_vs_heuristic,
         get_elo_adaptive_win_rate_vs_random,
+        get_game_count_based_win_rate_vs_heuristic,
         # Dec 30, 2025: Graduated thresholds based on game count
         get_game_count_based_win_rate_vs_random,
-        get_game_count_based_win_rate_vs_heuristic,
-        get_graduated_thresholds,
         get_game_count_tier,
+        get_graduated_thresholds,
+        get_min_win_rate_vs_heuristic,
+        get_min_win_rate_vs_random,
     )
     HAS_ELO_ADAPTIVE = True
     HAS_GRADUATED_THRESHOLDS = True
@@ -797,7 +807,7 @@ class _HarnessToAIWrapper:
         Returns:
             The selected move
         """
-        move, metadata = self.harness.evaluate(game_state, self.player_number)
+        move, _metadata = self.harness.evaluate(game_state, self.player_number)
 
         # Store visit distribution for extraction by play_single_game
         visit_dist = self.harness.get_visit_distribution()
@@ -972,7 +982,7 @@ def create_baseline_ai(
         if num_players < 3:
             # Fall back to Minimax for 2-player games
             logger.warning(
-                f"NNUE_MAXN_D3 is for 3+ players, using NNUE_MINIMAX_D4 for 2-player"
+                "NNUE_MAXN_D3 is for 3+ players, using NNUE_MINIMAX_D4 for 2-player"
             )
             return create_baseline_ai(
                 BaselineOpponent.NNUE_MINIMAX_D4, player, board_type,
@@ -1006,7 +1016,7 @@ def create_baseline_ai(
         if num_players < 3:
             # Fall back to Minimax for 2-player games
             logger.warning(
-                f"NNUE_BRS_D3 is for 3+ players, using NNUE_MINIMAX_D4 for 2-player"
+                "NNUE_BRS_D3 is for 3+ players, using NNUE_MINIMAX_D4 for 2-player"
             )
             return create_baseline_ai(
                 BaselineOpponent.NNUE_MINIMAX_D4, player, board_type,
@@ -1139,10 +1149,10 @@ def create_baseline_ai(
         # GPU-accelerated Gumbel MCTS (~1600 Elo, 2-10x faster)
         # Uses tensor_gumbel_tree.GPUGumbelMCTS with GPU-batched rollouts
         # Jan 2026: Requires model_path, auto-detects CUDA/MPS/CPU
-        from app.ai.harness import HarnessType, create_harness
-
         # Auto-detect device
         import torch
+
+        from app.ai.harness import HarnessType, create_harness
         if torch.cuda.is_available():
             device = "cuda"
         elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
@@ -1298,6 +1308,7 @@ def create_neural_ai(
                         ai_type=AIType.GUMBEL_MCTS,
                         board_type=board_type,
                         difficulty=8,
+                        num_players=num_players,
                         use_neural_net=True,
                         nn_model_id=model_id,
                         nn_model_version=model_version,  # Jan 2026: Support non-v2 architectures
@@ -1336,6 +1347,7 @@ def create_neural_ai(
                 ai_type=AIType.GUMBEL_MCTS,
                 board_type=board_type,
                 difficulty=8,
+                num_players=num_players,
                 use_neural_net=True,
                 nn_model_id=model_id,
                 nn_model_version=model_version,  # Jan 2026: Support non-v2 architectures
@@ -1353,6 +1365,7 @@ def create_neural_ai(
             ai_type=AIType.POLICY_ONLY,
             board_type=board_type,
             difficulty=8,
+            num_players=num_players,
             use_neural_net=True,
             nn_model_id=model_id,
             nn_model_version=model_version,  # Jan 2026: Support non-v2 architectures
@@ -1388,6 +1401,7 @@ def create_neural_ai(
             ai_type=AIType.POLICY_ONLY,
             board_type=board_type,
             difficulty=8,
+            num_players=num_players,
             use_neural_net=True,
             nn_state_dict=state_dict,
             policy_temperature=temperature,
@@ -1468,102 +1482,102 @@ def play_single_game(
                     )
 
     move_count = 0
-    while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
-        current_player = state.current_player
+    recorder_closed = False
+    try:
+        while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
+            current_player = state.current_player
 
-        # Get the AI for the current player
-        ai = player_ais.get(current_player)
-        if ai is None:
-            logger.error(f"No AI assigned for player {current_player}")
-            break
+            # Get the AI for the current player
+            ai = player_ais.get(current_player)
+            if ai is None:
+                logger.error(f"No AI assigned for player {current_player}")
+                break
 
-        move = ai.select_move(state)
+            move = ai.select_move(state)
 
-        if move:
-            # Extract visit distribution from AI if available (Dec 2025 - Phase 1)
-            # Used for richer training signal from MCTS/Gumbel/Descent games
-            move_probs: dict[str, float] | None = None
-            if hasattr(ai, 'get_visit_distribution'):
-                try:
-                    moves, probs = ai.get_visit_distribution()
-                    if moves and probs:
-                        move_probs = {str(m): p for m, p in zip(moves, probs)}
-                except (RuntimeError, ValueError, TypeError, AttributeError):
-                    pass  # Don't fail on visit distribution extraction error
+            if move:
+                # Extract visit distribution from AI if available (Dec 2025 - Phase 1)
+                # Used for richer training signal from MCTS/Gumbel/Descent games
+                move_probs: dict[str, float] | None = None
+                if hasattr(ai, 'get_visit_distribution'):
+                    with contextlib.suppress(RuntimeError, ValueError, TypeError, AttributeError):
+                        moves, probs = ai.get_visit_distribution()
+                        if moves and probs:
+                            move_probs = {str(m): p for m, p in zip(moves, probs, strict=False)}
 
-            # January 9, 2026 (Sprint 17.9): Extract search stats for auxiliary training
-            # GumbelMCTSAI provides Q-values, visit counts, search depth, uncertainty
-            search_stats: dict | None = None
-            if hasattr(ai, 'get_search_stats'):
-                try:
-                    search_stats = ai.get_search_stats()
-                except (RuntimeError, ValueError, TypeError, AttributeError):
-                    pass  # Don't fail on search stats extraction error
+                # January 9, 2026 (Sprint 17.9): Extract search stats for auxiliary training
+                # GumbelMCTSAI provides Q-values, visit counts, search depth, uncertainty
+                search_stats: dict | None = None
+                if hasattr(ai, 'get_search_stats'):
+                    with contextlib.suppress(RuntimeError, ValueError, TypeError, AttributeError):
+                        search_stats = ai.get_search_stats()
 
-            state_before = state
-            state = engine.apply_move(state, move)
+                state_before = state
+                state = engine.apply_move(state, move)
 
-            # Record move if recording enabled (Dec 2025)
-            if recorder is not None:
-                try:
-                    recorder.add_move(
-                        move,
-                        state_after=state,
-                        state_before=state_before,
-                        available_moves_count=0,  # Not tracking for gauntlet
-                        move_probs=move_probs,  # Dec 2025: Visit distribution
-                        search_stats=search_stats,  # Jan 2026: Rich search stats
-                    )
-                except (RuntimeError, sqlite3.Error, OSError, ValueError):
-                    pass  # Don't fail game on recording error
-        else:
-            # No valid move available - this shouldn't happen in normal games
-            logger.warning(f"Player {current_player} returned no move at turn {move_count}")
-            break
-        move_count += 1
+                # Record move if recording enabled (Dec 2025)
+                if recorder is not None:
+                    with contextlib.suppress(RuntimeError, sqlite3.Error, OSError, ValueError):
+                        recorder.add_move(
+                            move,
+                            state_after=state,
+                            state_before=state_before,
+                            available_moves_count=0,  # Not tracking for gauntlet
+                            move_probs=move_probs,  # Dec 2025: Visit distribution
+                            search_stats=search_stats,  # Jan 2026: Rich search stats
+                        )
+            else:
+                # No valid move available - this shouldn't happen in normal games
+                logger.warning(f"Player {current_player} returned no move at turn {move_count}")
+                break
+            move_count += 1
 
-    # Determine outcome
-    # GameState has no victory_reason field, so this was always "unknown".
-    # Derive it from the final state like tournaments do.
-    victory_reason = getattr(state, 'victory_reason', None)
-    if victory_reason is None and state.winner is not None:
-        try:
-            from app.training.tournament import infer_victory_reason
-
-            victory_reason = infer_victory_reason(state)
-        except Exception:  # noqa: BLE001 - labelling only
-            victory_reason = None
-    if hasattr(victory_reason, 'value'):
-        victory_reason = victory_reason.value
-    if victory_reason is None:
-        victory_reason = 'unknown'
-
-    winner = state.winner
-    candidate_won = winner == candidate_player if winner is not None else False
-
-    # Finalize recording if enabled (Dec 2025)
-    if recorder is not None:
-        try:
-            recorder.finalize(state, extra_metadata={
-                "source": "gauntlet",
-                "candidate_player": candidate_player,
-                "candidate_won": candidate_won,
-                "victory_reason": str(victory_reason) if victory_reason else "max_moves",
-            })
-            recorder.__exit__(None, None, None)
-        except (RuntimeError, sqlite3.Error, OSError, ValueError):
+        # Determine outcome
+        # GameState has no victory_reason field, so this was always "unknown".
+        # Derive it from the final state like tournaments do.
+        victory_reason = getattr(state, 'victory_reason', None)
+        if victory_reason is None and state.winner is not None:
             try:
-                recorder.__exit__(None, None, None)
+                from app.training.tournament import infer_victory_reason
+
+                victory_reason = infer_victory_reason(state)
+            except Exception:  # noqa: BLE001 - labelling only
+                victory_reason = None
+        if hasattr(victory_reason, 'value'):
+            victory_reason = victory_reason.value
+        if victory_reason is None:
+            victory_reason = 'unknown'
+
+        winner = state.winner
+        candidate_won = winner == candidate_player if winner is not None else False
+
+        # Finalize recording if enabled (Dec 2025)
+        if recorder is not None:
+            try:
+                recorder.finalize(state, extra_metadata={
+                    "source": "gauntlet",
+                    "candidate_player": candidate_player,
+                    "candidate_won": candidate_won,
+                    "victory_reason": str(victory_reason) if victory_reason else "max_moves",
+                })
             except (RuntimeError, sqlite3.Error, OSError, ValueError):
                 pass
+            finally:
+                recorder_closed = True
+                with contextlib.suppress(RuntimeError, sqlite3.Error, OSError, ValueError):
+                    recorder.__exit__(None, None, None)
 
-    return GameResult(
-        winner=winner,
-        move_count=move_count,
-        victory_reason=str(victory_reason) if victory_reason else "max_moves",
-        candidate_player=candidate_player,
-        candidate_won=candidate_won,
-    )
+        return GameResult(
+            winner=winner,
+            move_count=move_count,
+            victory_reason=str(victory_reason) if victory_reason else "max_moves",
+            candidate_player=candidate_player,
+            candidate_won=candidate_won,
+        )
+    finally:
+        if recorder is not None and not recorder_closed:
+            with contextlib.suppress(RuntimeError, sqlite3.Error, OSError, ValueError):
+                recorder.__exit__(*sys.exc_info())
 
 
 def _emit_gauntlet_result_event(
@@ -1596,7 +1610,7 @@ def _emit_gauntlet_result_event(
 
         # Try to emit in async context, otherwise schedule
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
             asyncio.create_task(
                 emit_evaluation_completed_safe(
                     config=config_key,
@@ -1640,7 +1654,7 @@ def _emit_gauntlet_result_event(
 
 def _play_single_gauntlet_game(
     game_num: int,
-    baseline: "BaselineOpponent",
+    baseline: BaselineOpponent,
     model_path: str | Path | None,
     board_type: Any,
     num_players: int,
@@ -1687,7 +1701,7 @@ def _play_single_gauntlet_game(
                 )
 
         first_opponent = (candidate_player % num_players) + 1
-        opponent_ai = opponent_ais.get(first_opponent, list(opponent_ais.values())[0])
+        opponent_ai = opponent_ais.get(first_opponent, next(iter(opponent_ais.values())))
 
         game_result = play_single_game(
             candidate_ai=candidate_ai,
@@ -1720,7 +1734,7 @@ def _play_single_gauntlet_game(
 
 
 def _evaluate_single_opponent(
-    baseline: "BaselineOpponent",
+    baseline: BaselineOpponent,
     model_path: str | Path | None,
     board_type: Any,
     games_per_opponent: int,
@@ -1827,11 +1841,12 @@ def _evaluate_single_opponent(
                 for future in as_completed(futures):
                     try:
                         game_result = future.result()
-                        result["games"] += 1
 
                         if game_result["error"]:
                             logger.warning(f"[gauntlet] Game {game_result['game_num']} error vs {baseline_name}: {game_result['error']}")
                             continue
+
+                        result["games"] += 1
 
                         if game_result["candidate_won"]:
                             result["wins"] += 1
@@ -1851,8 +1866,8 @@ def _evaluate_single_opponent(
                         # Jan 2026: Record Elo for parallel games (was missing, causing empty gauntlet DBs)
                         try:
                             from app.training.elo_recording import (
-                                record_gauntlet_match,
                                 HarnessType,
+                                record_gauntlet_match,
                             )
 
                             board_value = getattr(board_type, "value", str(board_type))
@@ -1886,9 +1901,8 @@ def _evaluate_single_opponent(
                                 f"[gauntlet] Game {game_result['game_num']+1}/{games_per_opponent} "
                                 f"vs {baseline_name}: {outcome} ({game_result['move_count']} moves)"
                             )
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         logger.error(f"[gauntlet] Parallel game error: {type(e).__name__}: {e}")
-                        result["games"] += 1
 
             game_num += batch_size
 
@@ -1958,7 +1972,7 @@ def _evaluate_single_opponent(
 
             # For backwards compatibility, also pass opponent_ai (player after candidate)
             first_opponent = (candidate_player % num_players) + 1
-            opponent_ai = opponent_ais.get(first_opponent, list(opponent_ais.values())[0])
+            opponent_ai = opponent_ais.get(first_opponent, next(iter(opponent_ais.values())))
 
             game_result = play_single_game(
                 candidate_ai=candidate_ai,
@@ -1984,8 +1998,8 @@ def _evaluate_single_opponent(
             # January 12, 2026: Migrated to elo_recording facade for better error handling
             try:
                 from app.training.elo_recording import (
-                    record_gauntlet_match,
                     HarnessType,
+                    record_gauntlet_match,
                 )
 
                 board_value = getattr(board_type, "value", str(board_type))
@@ -2232,7 +2246,8 @@ def run_baseline_gauntlet(
             # Return early with failure result
             result = GauntletResult()
             result.passed = False
-            result.model_id = Path(model_path).stem if model_path else None
+            result.passes_baseline_gating = False
+            result.model_id = Path(model_path).stem if model_path else ""
             result.failure_reason = error_msg
             return result
 
@@ -2276,7 +2291,10 @@ def run_baseline_gauntlet(
         result.model_id = f"{nn_id}:{harness_type}" if harness_type else nn_id
         # Generate config hash if harness abstraction available
         try:
-            from app.ai.harness import HarnessType as HT, create_harness
+            from app.ai.harness import (
+                HarnessType as HT,
+                create_harness,
+            )
             from app.models import BoardType as BT
             if board_type:
                 harness = create_harness(
@@ -2441,6 +2459,8 @@ def run_baseline_gauntlet(
         # Store opponent-specific stats
         opponent_stats = {
             "wins": eval_result["wins"],
+            "losses": eval_result["losses"],
+            "draws": eval_result["draws"],
             "games": eval_result["games"],
             "win_rate": eval_result["win_rate"],
         }
@@ -2506,9 +2526,9 @@ def run_baseline_gauntlet(
         result.passes_baseline_gating = False
         result.failure_reason = "No games completed successfully"
         logger.error(
-            f"[gauntlet] ZERO games completed across all opponents. "
-            f"All game executions likely failed (model loading, CUDA, architecture mismatch). "
-            f"Marking evaluation as FAILED."
+            "[gauntlet] ZERO games completed across all opponents. "
+            "All game executions likely failed (model loading, CUDA, architecture mismatch). "
+            "Marking evaluation as FAILED."
         )
 
     # Estimate Elo from win rates
@@ -2554,7 +2574,7 @@ def run_baseline_gauntlet(
         )
     else:
         logger.warning(
-            f"[gauntlet] Skipping EVALUATION_COMPLETED event emission: 0 games played"
+            "[gauntlet] Skipping EVALUATION_COMPLETED event emission: 0 games played"
         )
 
     # Store results in gauntlet_results.db (December 2025)
@@ -2576,8 +2596,8 @@ def run_baseline_gauntlet(
                         num_players=num_players,
                         opponent=baseline_name,
                         wins=stats.get("wins", 0),
-                        losses=stats.get("games", 0) - stats.get("wins", 0),
-                        draws=0,
+                        losses=stats.get("losses", stats.get("games", 0) - stats.get("wins", 0)),
+                        draws=stats.get("draws", 0),
                         metadata={
                             "estimated_elo": result.estimated_elo,
                             "model_type": model_type,
@@ -2630,18 +2650,20 @@ def _estimate_elo_from_results(
 
     Uses weighted average of Elo estimates from each opponent.
     """
-    import math
 
     total_elo = 0.0
     total_weight = 0.0
 
     for baseline_name, stats in opponent_results.items():
-        baseline = BaselineOpponent(baseline_name)
-        opponent_elo = BASELINE_ELOS.get(baseline, 1000)
+        try:
+            baseline = BaselineOpponent(baseline_name)
+            opponent_elo = BASELINE_ELOS.get(baseline, 1000)
+        except ValueError:
+            opponent_elo = 1000
         win_rate = stats.get("win_rate", 0.5)
         games = stats.get("games", 0)
 
-        if games == 0:
+        if games <= 0 or win_rate is None or not math.isfinite(win_rate):
             continue
 
         # Elo formula: E = 1 / (1 + 10^((Rb-Ra)/400))
@@ -2817,7 +2839,7 @@ def run_baseline_calibration_sync(
     import asyncio
 
     try:
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
         # Already in async context - create task
         return asyncio.ensure_future(
             run_baseline_calibration(board_type, num_players, games_per_matchup, save_games)
@@ -2888,69 +2910,69 @@ def run_model_vs_model(
     """
     _ensure_game_modules()
 
-    from app.ai.mcts_ai import MCTSAI
-    from app.models import GameState
-    from app.game_engine import GameEngine
+    board_type_enum = (
+        board_type if isinstance(board_type, BoardType) else BoardType(str(board_type).lower())
+    )
 
     # Load models
     if verbose:
         logger.info(f"Loading model A: {model_a_path}")
         logger.info(f"Loading model B: {model_b_path}")
 
-    # Create AI instances with the models
-    # Jan 17, 2026: Scale simulation budget for multiplayer (3p/4p need more sims)
+    # Scale simulation budget for multiplayer (3p/4p need more sims)
     from app.config.thresholds import get_gauntlet_simulations
-    board_type_str = board_type.value if hasattr(board_type, "value") else str(board_type)
+    board_type_str = board_type_enum.value
     sim_budget = get_gauntlet_simulations(num_players, board_type=board_type_str)
-
-    ai_a = MCTSAI(
-        str(model_a_path),
-        simulations=sim_budget,
-        board_type=board_type,
-        num_players=num_players,
-    )
-    ai_b = MCTSAI(
-        str(model_b_path),
-        simulations=sim_budget,
-        board_type=board_type,
-        num_players=num_players,
-    )
+    max_moves = get_theoretical_max_moves(board_type_enum, num_players)
 
     wins = 0
     losses = 0
     draws = 0
 
     for game_idx in range(num_games):
-        # Alternate who goes first
-        if game_idx % 2 == 0:
-            players = [ai_a, ai_b]
-            a_is_player = 0
-        else:
-            players = [ai_b, ai_a]
-            a_is_player = 1
+        # Rotate 1-indexed seat for model A across players 1..num_players
+        a_player = (game_idx % num_players) + 1
+        game_seed = random.randint(0, 0xFFFFFFFF)
 
-        # Initialize game
-        state = GameState.create(board_type=board_type, num_players=num_players)
-        max_moves = get_theoretical_max_moves(board_type, num_players)
-        move_count = 0
+        ai_a = create_neural_ai(
+            player=a_player,
+            board_type=board_type_enum,
+            model_path=model_a_path,
+            game_seed=game_seed,
+            num_players=num_players,
+            use_search=True,
+            search_budget=sim_budget,
+        )
+        opponent_ais = {
+            p: create_neural_ai(
+                player=p,
+                board_type=board_type_enum,
+                model_path=model_b_path,
+                game_seed=game_seed,
+                num_players=num_players,
+                use_search=True,
+                search_budget=sim_budget,
+            )
+            for p in range(1, num_players + 1)
+            if p != a_player
+        }
+        first_opponent = (a_player % num_players) + 1
+        ai_b = opponent_ais[first_opponent]
 
-        # Play game
-        from app.models import GameStatus as _GS
-        while state.game_status != _GS.COMPLETED and move_count < max_moves:
-            current_player = state.current_player
-            ai = players[current_player]
-            move = ai.get_move(state)
-            if move is None:
-                break
-            state = GameEngine.apply_move(state, move)
-            move_count += 1
+        game_result = play_single_game(
+            candidate_ai=ai_a,
+            opponent_ai=ai_b,
+            board_type=board_type_enum,
+            num_players=num_players,
+            candidate_player=a_player,
+            max_moves=max_moves,
+            opponent_ais=opponent_ais,
+        )
 
-        # Determine winner
-        if state.game_status == _GS.COMPLETED and state.winner is not None:
-            if state.winner == a_is_player:
-                wins += 1
-            else:
-                losses += 1
+        if game_result.candidate_won:
+            wins += 1
+        elif game_result.winner is not None:
+            losses += 1
         else:
             draws += 1
 

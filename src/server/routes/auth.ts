@@ -74,6 +74,38 @@ const getRefreshTokenCookieOptions = (
   path: '/api/auth', // Only send cookie to auth endpoints
 });
 
+const getClearRefreshTokenCookieOptions = (): {
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: 'strict' | 'lax' | 'none';
+  path: string;
+} => ({
+  httpOnly: true,
+  secure: config.isProduction,
+  sameSite: config.isProduction ? 'strict' : 'lax',
+  path: '/api/auth',
+});
+
+const parseTimestampMs = (value: unknown): number => {
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return Date.parse(value);
+  }
+  return Number.NaN;
+};
+
+const formatTimestampIso = (value: unknown): string => {
+  const ms = parseTimestampMs(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : String(value);
+};
+
+const MAX_IN_MEMORY_LOGIN_RECORDS = 10_000;
+
 /**
  * Generate a new token family ID for tracking refresh token chains.
  * Each login creates a new family; rotated tokens inherit the family.
@@ -94,8 +126,8 @@ let lastLoginStatePruneAt = 0;
  * and lockouts whose expiry has passed. Runs at most once per window so the
  * cost is amortised; map size stays bounded by recent activity.
  */
-const pruneExpiredLoginState = (now: number, windowMs: number): void => {
-  if (now - lastLoginStatePruneAt < windowMs) {
+const pruneExpiredLoginState = (now: number, windowMs: number, force = false): void => {
+  if (!force && now - lastLoginStatePruneAt < windowMs) {
     return;
   }
   lastLoginStatePruneAt = now;
@@ -108,6 +140,16 @@ const pruneExpiredLoginState = (now: number, windowMs: number): void => {
     if (lockoutUntil <= now) {
       inMemoryLockouts.delete(email);
     }
+  }
+};
+
+const enforceMapCapacity = <K, V>(map: Map<K, V>, maxSize: number): void => {
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    map.delete(oldestKey);
   }
 };
 
@@ -243,6 +285,13 @@ const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<voi
   }
 
   if (record.count >= maxFailedLoginAttempts) {
+    if (
+      !inMemoryLockouts.has(normalizedEmail) &&
+      inMemoryLockouts.size >= MAX_IN_MEMORY_LOGIN_RECORDS
+    ) {
+      pruneExpiredLoginState(now, windowMs, true);
+      enforceMapCapacity(inMemoryLockouts, MAX_IN_MEMORY_LOGIN_RECORDS);
+    }
     inMemoryLockouts.set(normalizedEmail, now + lockoutDurationSeconds * 1000);
     inMemoryFailedLogins.delete(normalizedEmail);
 
@@ -260,6 +309,13 @@ const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<voi
       lockoutDuration: lockoutDurationSeconds,
     });
   } else {
+    if (
+      !inMemoryFailedLogins.has(normalizedEmail) &&
+      inMemoryFailedLogins.size >= MAX_IN_MEMORY_LOGIN_RECORDS
+    ) {
+      pruneExpiredLoginState(now, windowMs, true);
+      enforceMapCapacity(inMemoryFailedLogins, MAX_IN_MEMORY_LOGIN_RECORDS);
+    }
     inMemoryFailedLogins.set(normalizedEmail, record);
   }
 };
@@ -412,6 +468,15 @@ router.post(
         'code' in err &&
         (err as { code: string }).code === 'P2002'
       ) {
+        const metaTarget = (err as { meta?: { target?: unknown } }).meta?.target;
+        const targets = Array.isArray(metaTarget)
+          ? metaTarget.map(String)
+          : typeof metaTarget === 'string'
+            ? [metaTarget]
+            : [];
+        if (targets.includes('username') && !targets.includes('email')) {
+          throw createError('Username already taken', 409, 'USERNAME_EXISTS');
+        }
         throw createError('Email or username already registered', 409, 'EMAIL_EXISTS');
       }
       throw err;
@@ -928,7 +993,7 @@ router.post(
         details: {
           familyId: storedToken.familyId,
           tokenId: storedToken.id,
-          revokedAt: storedToken.revokedAt.toISOString(),
+          revokedAt: formatTimestampIso(storedToken.revokedAt),
         },
       });
 
@@ -946,6 +1011,8 @@ router.post(
         data: { tokenVersion: { increment: 1 } },
       });
 
+      res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
+
       throw createError(
         'Refresh token has been revoked due to suspicious activity',
         401,
@@ -954,7 +1021,8 @@ router.post(
     }
 
     // Check expiry (only for non-revoked tokens)
-    if (new Date() > storedToken.expiresAt) {
+    const expiresAtMs = parseTimestampMs(storedToken.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
       throw createError('Refresh token has expired', 401, 'REFRESH_TOKEN_EXPIRED');
     }
 
@@ -1068,8 +1136,12 @@ router.post(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const prisma = getDatabaseClient();
 
-    // Best-effort: revoke the refresh token if present
-    const refreshToken = readCookie(req, 'refreshToken') || req.body?.refreshToken;
+    // Best-effort: revoke the refresh token if present (must be a non-empty string)
+    const bodyRefreshToken =
+      typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim().length > 0
+        ? req.body.refreshToken
+        : undefined;
+    const refreshToken = readCookie(req, 'refreshToken') || bodyRefreshToken;
 
     if (prisma && refreshToken && req.user?.id) {
       try {
@@ -1093,12 +1165,7 @@ router.post(
     }
 
     // Clear the refresh token cookie
-    res.clearCookie('refreshToken', {
-      httpOnly: true,
-      secure: config.isProduction,
-      sameSite: config.isProduction ? 'strict' : 'lax',
-      path: '/api/auth',
-    });
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     // Audit log the logout
     if (req.user?.id) {
@@ -1176,6 +1243,9 @@ router.post(
     await prisma.refreshToken.deleteMany({
       where: { userId: req.user.id },
     });
+
+    // Clear the refresh token cookie on this device as well
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     // Audit log the logout-all action
     auditLogout(req.user.id, req);
@@ -1420,6 +1490,20 @@ router.post(
         throw createError('Failed to send password reset email', 500, 'EMAIL_SEND_FAILED');
       }
     } catch (emailError) {
+      try {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            passwordResetToken: null,
+            passwordResetExpires: null,
+          },
+        });
+      } catch (rollbackError) {
+        httpLogger.warn(req, 'Failed to clear password reset token after email send failure', {
+          userId: user.id,
+          error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+        });
+      }
       httpLogger.error(req, 'Failed to send password reset email', {
         userId: user.id,
         email: redactEmail(user.email),
@@ -1561,6 +1645,12 @@ router.post(
         error: err instanceof Error ? err.message : String(err),
       });
     }
+
+    // Clear any prior login lockout/failure state so the user can log in immediately
+    await resetLoginFailures(user.email);
+
+    // Clear any stale refresh token cookie on this browser
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     httpLogger.info(req, 'Password reset successfully - all sessions invalidated', {
       userId: user.id,

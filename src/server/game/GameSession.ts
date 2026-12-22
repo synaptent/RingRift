@@ -324,10 +324,12 @@ export class GameSession {
     // Optional AI opponents and per-game rules configuration (e.g., swap rule).
     // The gameState field is stored as JSON in Prisma and deserialized here.
     const rawGameState = game.gameState;
+    const parsedGameState: unknown =
+      typeof rawGameState === 'string' ? JSON.parse(rawGameState) : rawGameState;
     const gameStateSnapshot: PersistedGameStateSnapshot =
-      typeof rawGameState === 'string'
-        ? (JSON.parse(rawGameState) as PersistedGameStateSnapshot)
-        : ((rawGameState || {}) as PersistedGameStateSnapshot);
+      parsedGameState && typeof parsedGameState === 'object' && !Array.isArray(parsedGameState)
+        ? (parsedGameState as PersistedGameStateSnapshot)
+        : {};
     await verifyHostedHistory(game, game.moves);
     const aiOpponents = gameStateSnapshot.aiOpponents;
     this.calibrationGame = gameStateSnapshot.calibration?.isCalibrationGame === true;
@@ -339,14 +341,38 @@ export class GameSession {
     }
     const rulesOptions = gameStateSnapshot.rulesOptions;
 
+    // Create time control once (preserve legacy fallback shape when missing)
+    let timeControl: TimeControl;
+    let initialTimeMs = 600000;
+    if (typeof game.timeControl === 'string') {
+      timeControl = JSON.parse(game.timeControl) as TimeControl;
+      if (
+        typeof timeControl.initialTime === 'number' &&
+        Number.isFinite(timeControl.initialTime) &&
+        timeControl.initialTime >= 0
+      ) {
+        initialTimeMs = timeControl.initialTime * 1000;
+      }
+    } else if (game.timeControl && typeof game.timeControl === 'object') {
+      timeControl = game.timeControl as unknown as TimeControl;
+      if (
+        typeof timeControl.initialTime === 'number' &&
+        Number.isFinite(timeControl.initialTime) &&
+        timeControl.initialTime >= 0
+      ) {
+        initialTimeMs = timeControl.initialTime * 1000;
+      }
+    } else {
+      timeControl = { type: 'rapid', initialTime: 600000, increment: 0 };
+    }
+
     // Create players array
     const players: Player[] = [];
     const boardConfig = BOARD_CONFIGS[game.boardType as keyof typeof BOARD_CONFIGS];
+    if (!boardConfig) {
+      throw new Error(`Unsupported board type: ${String(game.boardType)}`);
+    }
     const effectiveRingsPerPlayer = rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
-    const initialTimeMs =
-      typeof game.timeControl === 'string'
-        ? (JSON.parse(game.timeControl).initialTime as number) * 1000 // Convert seconds to ms
-        : 600000;
 
     if (game.player1) {
       this.aiHostId = game.player1.id;
@@ -416,15 +442,6 @@ export class GameSession {
 
     for (const player of players) {
       if (player.aiProfile?.mode === 'local_heuristic') this.localOpponents.add(player.id);
-    }
-    // Create time control
-    let timeControl: TimeControl;
-    if (typeof game.timeControl === 'string') {
-      timeControl = JSON.parse(game.timeControl) as TimeControl;
-    } else if (game.timeControl && typeof game.timeControl === 'object') {
-      timeControl = game.timeControl as unknown as TimeControl;
-    } else {
-      timeControl = { type: 'rapid', initialTime: 600000, increment: 0 };
     }
 
     // Setup interaction handlers
@@ -1013,16 +1030,20 @@ export class GameSession {
 
     if (typeof moveData.position === 'string') {
       try {
-        const parsed = JSON.parse(moveData.position);
-        from = parsed.from as Position | undefined;
-        to = (parsed.to as Position | undefined) ?? (parsed as Position);
+        const parsed: unknown = JSON.parse(moveData.position);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Parsed move position is not an object');
+        }
+        const parsedObj = parsed as Record<string, unknown>;
+        from = parsedObj.from as Position | undefined;
+        to = (parsedObj.to as Position | undefined) ?? (parsedObj as unknown as Position);
         // Extract placement-specific fields for ring placement moves
         placementCount =
-          typeof parsed.placementCount === 'number' ? parsed.placementCount : undefined;
+          typeof parsedObj.placementCount === 'number' ? parsedObj.placementCount : undefined;
         placedOnStack =
-          typeof parsed.placedOnStack === 'boolean' ? parsed.placedOnStack : undefined;
+          typeof parsedObj.placedOnStack === 'boolean' ? parsedObj.placedOnStack : undefined;
         // Extract capture-specific fields for capture moves
-        captureTarget = parsed.captureTarget as Position | undefined;
+        captureTarget = parsedObj.captureTarget as Position | undefined;
       } catch (err) {
         logger.warn('Failed to parse move.position payload', {
           gameId: this.gameId,
@@ -1348,6 +1369,12 @@ export class GameSession {
       // Game is over – clear any pending decision-phase timeout.
       this.resetDecisionPhaseTimeout();
 
+      // Game is over – stop the AI watchdog interval so it does not keep polling.
+      if (this.aiWatchdogHandle) {
+        clearInterval(this.aiWatchdogHandle);
+        this.aiWatchdogHandle = null;
+      }
+
       // Game is over – cancel any in-flight player choices so UI and
       // decision Promises don't linger past the terminal state.
       this.wsHandler?.cancelAllChoices();
@@ -1407,6 +1434,7 @@ export class GameSession {
 
       // Update session status
       this.recomputeSessionStatus(updatedState);
+      this.lastAITurnCheck = Date.now();
 
       // (Re)schedule decision-phase timeout based on the new state.
       this.scheduleDecisionPhaseTimeout(updatedState);
@@ -1438,6 +1466,9 @@ export class GameSession {
     try {
       const aiClient = getAIServiceClient();
       const response = await aiClient.evaluatePositionMulti(state);
+      if (this.sessionCancellationSource.token.isCanceled) {
+        return;
+      }
 
       const payload: PositionEvaluationPayload = {
         type: 'position_evaluation',
@@ -1631,6 +1662,7 @@ export class GameSession {
         ) {
           const decisionCandidates = this.gameEngine.getValidMoves(currentPlayerNumber);
           if (decisionCandidates.length === 0) {
+            this.aiRequestState = idleAIRequest;
             this.aiAbortController = null;
             return;
           }
@@ -1643,6 +1675,7 @@ export class GameSession {
           );
 
           if (!selected) {
+            this.aiRequestState = idleAIRequest;
             this.aiAbortController = null;
             return;
           }
@@ -2235,6 +2268,10 @@ export class GameSession {
     // auto-resolution or warning events fire after session termination.
     this.resetDecisionPhaseTimeout();
 
+    // Cancel any in-flight player choices so pending WebSocket timers and
+    // decision Promises do not linger after session teardown/suspension.
+    this.wsHandler?.cancelAllChoices?.();
+
     // Clear the AI watchdog interval to prevent timer leaks
     if (this.aiWatchdogHandle) {
       clearInterval(this.aiWatchdogHandle);
@@ -2654,22 +2691,12 @@ export class GameSession {
 
       // Check if AI turn has been going for too long (15+ seconds without activity)
       const now = Date.now();
+      const requestActive = Boolean(this.aiRequestState && isCancelable(this.aiRequestState));
+      const aiRequestAge = now - this.lastAITurnCheck;
 
-      // Get request age from the aiRequestState if available
-      let aiRequestAge: number;
-      if (
-        this.aiRequestState &&
-        this.aiRequestState.kind !== 'idle' &&
-        'requestedAt' in this.aiRequestState
-      ) {
-        aiRequestAge = now - this.aiRequestState.requestedAt;
-      } else {
-        aiRequestAge = now - this.lastAITurnCheck;
-      }
-
-      // If no AI request is in progress and it's been >15s, something may be stuck
-      const isStalled =
-        (!this.aiRequestState || this.aiRequestState.kind === 'idle') && aiRequestAge > 15000;
+      // If no AI request is currently in flight (idle or terminal state from a prior turn)
+      // and it has been >15s since turn activity, recover under the game lock.
+      const isStalled = !requestActive && aiRequestAge > 15000;
 
       if (isStalled) {
         logger.warn('[AI Watchdog] AI turn appears stalled, triggering maybePerformAITurn', {
@@ -2681,7 +2708,24 @@ export class GameSession {
         });
 
         this.lastAITurnCheck = now;
-        await this.maybePerformAITurn();
+        await this.withLock(async () => {
+          if (
+            this.pendingAI ||
+            this.savingOpponentDecision ||
+            this.persistenceFailed ||
+            this.sessionCancellationSource.token.isCanceled
+          ) {
+            return;
+          }
+          const lockedState = this.gameEngine.getGameState();
+          if (lockedState.gameStatus !== 'active') return;
+          const lockedPlayer = lockedState.players.find(
+            (p) => p.playerNumber === lockedState.currentPlayer
+          );
+          if (!lockedPlayer || lockedPlayer.type !== 'ai') return;
+          if (this.aiRequestState && isCancelable(this.aiRequestState)) return;
+          await this.maybePerformAITurn();
+        });
       }
     } catch (err) {
       logger.error('[AI Watchdog] Error checking AI turn status', {

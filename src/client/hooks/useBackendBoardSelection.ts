@@ -60,6 +60,26 @@ export interface UseBackendBoardSelectionReturn extends BackendBoardSelectionSta
   clearSelection: () => void;
 }
 
+function parseStackKey(key: string): Position | undefined {
+  const parts = key.split(',');
+  if (parts.length !== 2 && parts.length !== 3) {
+    return undefined;
+  }
+  const nums: number[] = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      return undefined;
+    }
+    const value = Number(trimmed);
+    if (!Number.isSafeInteger(value)) {
+      return undefined;
+    }
+    nums.push(value);
+  }
+  return nums.length === 3 ? { x: nums[0], y: nums[1], z: nums[2] } : { x: nums[0], y: nums[1] };
+}
+
 /**
  * Custom hook for managing backend game board selection state.
  *
@@ -100,9 +120,9 @@ export function useBackendBoardSelection(
 
     // Priority 1: Use server-provided mustMoveFromStackKey (set after ring placement)
     if (gameState.mustMoveFromStackKey) {
-      const [x, y] = gameState.mustMoveFromStackKey.split(',').map(Number);
-      if (!isNaN(x) && !isNaN(y)) {
-        return { x, y };
+      const parsed = parseStackKey(gameState.mustMoveFromStackKey);
+      if (parsed) {
+        return parsed;
       }
     }
 
@@ -154,8 +174,11 @@ export function useBackendBoardSelection(
         path.unshift(move.to);
       }
 
-      if (move.type === 'overtaking_capture' && move.from) {
-        path.unshift(move.from);
+      if (move.type === 'overtaking_capture') {
+        if (move.from) {
+          path.unshift(move.from);
+        }
+        break;
       }
     }
 
@@ -170,7 +193,9 @@ export function useBackendBoardSelection(
     if (!gameState || currentPhase !== 'ring_placement') return;
 
     if (Array.isArray(validMoves) && validMoves.length > 0) {
-      const placementTargets = validMoves.filter((m) => m.type === 'place_ring').map((m) => m.to);
+      const placementTargets = validMoves
+        .filter((m) => m.type === 'place_ring' && m.to !== undefined)
+        .map((m) => m.to as Position);
 
       setValidTargets((prev) => {
         if (prev.length !== placementTargets.length) return placementTargets;

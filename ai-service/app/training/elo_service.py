@@ -31,9 +31,11 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -50,26 +52,26 @@ logger = logging.getLogger(__name__)
 # Path setup
 from app.training.elo_algorithms import compute_elo_update, is_random_participant
 from app.training.elo_api import (
-    get_database_stats,
-    get_elo_trend,
-    get_elo_trend_for_config,
-    get_head_to_head,
-    get_leaderboard,
-    get_match_history,
-    get_rating_history,
-    register_models,
-    update_elo_after_match,
+    get_database_stats,  # noqa: F401
+    get_elo_trend,  # noqa: F401
+    get_elo_trend_for_config,  # noqa: F401
+    get_head_to_head,  # noqa: F401
+    get_leaderboard,  # noqa: F401
+    get_match_history,  # noqa: F401
+    get_rating_history,  # noqa: F401
+    register_models,  # noqa: F401
+    update_elo_after_match,  # noqa: F401
 )
 from app.training.elo_backend import (
     EloBackendType,
     check_raft_elo_store_available,
     get_raft_elo_store,
-    reset_raft_elo_store_cache,
+    reset_raft_elo_store_cache,  # noqa: F401
 )
 from app.training.elo_reporting_mixin import EloReportingMixin
 from app.training.elo_types import (
     EloRating,
-    LeaderboardEntry,
+    LeaderboardEntry,  # noqa: F401
     MatchResult,
     TrainingFeedback,
 )
@@ -169,7 +171,7 @@ class EloService(EloReportingMixin):
         if conn is not None:
             try:
                 conn.execute("SELECT 1")
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # Connection is stale/closed — recreate
                 conn = None
                 self._local.connection = None
@@ -204,7 +206,7 @@ class EloService(EloReportingMixin):
         try:
             yield conn
             conn.commit()
-        except sqlite3.Error:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -422,24 +424,13 @@ class EloService(EloReportingMixin):
                 )
             """)
 
-            # Migration: add metadata column if not exists (for existing DBs)
-            try:
+            # Migration: add metadata/winner_id/harness_type columns if not exists
+            with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE match_history ADD COLUMN metadata TEXT")
-            except sqlite3.OperationalError:
-                pass  # Column already exists
-
-            # Migration: add winner_id column if not exists (for existing DBs)
-            try:
+            with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE match_history ADD COLUMN winner_id TEXT")
-            except sqlite3.OperationalError:
-                pass  # Column already exists
-
-            # Migration: add harness_type column for multi-harness tracking (Jan 12, 2026)
-            # This enables tracking which AI harness (gumbel_mcts, minimax, etc.) was used
-            try:
+            with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE match_history ADD COLUMN harness_type TEXT")
-            except sqlite3.OperationalError:
-                pass  # Column already exists
 
             # Elo history for trend analysis
             conn.execute("""
@@ -681,7 +672,7 @@ class EloService(EloReportingMixin):
                 for chunk in iter(lambda: f.read(65536), b''):
                     sha256.update(chunk)
             return sha256.hexdigest()
-        except (OSError, IOError) as e:
+        except OSError as e:
             logger.warning(f"Could not compute hash for {model_path}: {e}")
             return None
 
@@ -743,6 +734,8 @@ class EloService(EloReportingMixin):
             alias_id: The alias participant ID pointing to same model
             content_sha256: SHA256 hash of the shared model content
         """
+        if primary_id == alias_id:
+            return
         with self._transaction() as conn:
             conn.execute("""
                 INSERT OR IGNORE INTO participant_aliases
@@ -754,21 +747,23 @@ class EloService(EloReportingMixin):
     def _resolve_participant_alias(self, participant_id: str) -> str:
         """Resolve a participant ID to its primary ID if it's an alias.
 
-        Args:
-            participant_id: The participant ID to resolve
-
-        Returns:
-            The primary participant ID (or the original if not an alias)
+        Follows multi-hop alias chains safely with cycle detection.
         """
         conn = self._get_connection()
-        cursor = conn.execute("""
-            SELECT primary_participant_id
-            FROM participant_aliases
-            WHERE alias_participant_id = ?
-            LIMIT 1
-        """, (participant_id,))
-        row = cursor.fetchone()
-        return row[0] if row else participant_id
+        current = participant_id
+        visited = {current}
+        while True:
+            cursor = conn.execute("""
+                SELECT primary_participant_id
+                FROM participant_aliases
+                WHERE alias_participant_id = ?
+                LIMIT 1
+            """, (current,))
+            row = cursor.fetchone()
+            if not row or row[0] in visited:
+                return current
+            current = row[0]
+            visited.add(current)
 
     def get_model_identity(self, model_path: str) -> dict[str, Any] | None:
         """Get stored identity information for a model file.
@@ -822,7 +817,7 @@ class EloService(EloReportingMixin):
         model_path: str,
         board_type: str,
         num_players: int,
-    ) -> "EloRating | None":
+    ) -> EloRating | None:
         """Get Elo rating for a model file by computing its hash.
 
         January 2026: Public API for looking up Elo ratings by model file.
@@ -980,7 +975,7 @@ class EloService(EloReportingMixin):
                     f"[EloService] Source model {source_participant_id} has Elo "
                     f"{source_rating.rating:.0f} ({source_rating.games_played} games)"
                 )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Could not get source rating: {e}")
 
         # Create alias from target to source if source has games
@@ -1035,7 +1030,6 @@ class EloService(EloReportingMixin):
             if it couldn't be determined from the checkpoint.
         """
         try:
-            import torch
             path = Path(model_path)
             if not path.exists():
                 # Check common directories
@@ -1072,7 +1066,7 @@ class EloService(EloReportingMixin):
 
             return actual_num_players == expected_num_players, actual_num_players
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Could not validate player count for {model_path}: {e}")
             return True, None  # On error, don't block registration
 
@@ -1365,6 +1359,13 @@ class EloService(EloReportingMixin):
             is_multi_harness: True if this match is part of a multi-harness evaluation.
                 When True, the harness_type is included in emitted events.
         """
+        if winner is not None and winner not in (participant_a, participant_b):
+            raise ValueError(
+                f"Invalid winner {winner!r}: must be None, {participant_a!r}, or {participant_b!r}"
+            )
+        if num_players < 2:
+            raise ValueError(f"num_players must be >= 2, got {num_players}")
+
         match_id = str(uuid.uuid4())
         timestamp = datetime.now(timezone.utc).isoformat()
 
@@ -1442,7 +1443,7 @@ class EloService(EloReportingMixin):
                     timestamp=timestamp,
                     elo_changes=elo_changes,
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Raft record_match failed, falling back to SQLite: {e}")
                 # Fall through to SQLite path
 
@@ -1649,7 +1650,11 @@ class EloService(EloReportingMixin):
             )
 
             # Extract rating data
-            elo = result_data.get("elo", self.INITIAL_ELO)
+            elo = float(result_data.get("elo", self.INITIAL_ELO))
+            if not math.isfinite(elo):
+                raise ValueError(
+                    f"Non-finite Elo rating {elo!r} for harness {harness_name!r}"
+                )
             pinned_rating = get_pinned_baseline_rating(participant_id)
             if pinned_rating is not None:
                 elo = float(pinned_rating)
@@ -1668,13 +1673,22 @@ class EloService(EloReportingMixin):
                 nn_model_path=model_path,
             )
 
-            # Update the rating directly with provided values
+            # Update rating while preserving historical peak_rating and harness metadata
             with self._transaction() as conn:
                 conn.execute("""
-                    INSERT OR REPLACE INTO elo_ratings
+                    INSERT INTO elo_ratings
                     (participant_id, board_type, num_players, rating, games_played,
-                     wins, losses, draws, peak_rating, last_update)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     wins, losses, draws, peak_rating, last_update, harness_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET
+                        rating = excluded.rating,
+                        games_played = excluded.games_played,
+                        wins = excluded.wins,
+                        losses = excluded.losses,
+                        draws = excluded.draws,
+                        peak_rating = MAX(peak_rating, excluded.peak_rating),
+                        last_update = excluded.last_update,
+                        harness_type = COALESCE(excluded.harness_type, harness_type)
                 """, (
                     participant_id,
                     board_type,
@@ -1684,8 +1698,9 @@ class EloService(EloReportingMixin):
                     wins,
                     losses,
                     draws,
-                    elo,  # peak_rating = current elo for new entry
+                    elo,
                     time.time(),
+                    harness_name,
                 ))
 
             participant_ids[harness_name] = participant_id
@@ -1724,7 +1739,6 @@ class EloService(EloReportingMixin):
             Composite participant ID
         """
         from app.training.composite_participant import (
-            encode_config_hash,
             get_standard_config,
             make_composite_participant_id,
         )
@@ -1732,7 +1746,6 @@ class EloService(EloReportingMixin):
         # Create composite ID
         actual_config = config or get_standard_config(ai_type)
         participant_id = make_composite_participant_id(nn_id, ai_type, actual_config)
-        config_hash = encode_config_hash(actual_config, ai_type)
 
         # Register as participant with extended metadata
         with self._transaction() as conn:

@@ -1,6 +1,21 @@
-import React, { useId } from 'react';
+import { useId, type ChangeEvent, type KeyboardEvent } from 'react';
 import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/difficultyUx';
 import { Tooltip } from './ui/Tooltip';
+
+const MIN_DIFFICULTY = 1;
+const MAX_DIFFICULTY = 10;
+const KEY_DIFFICULTY_TIERS = [2, 4, 6, 8] as const;
+
+function clampDifficulty(value: number): number {
+  if (!Number.isFinite(value)) return 5;
+  return Math.min(MAX_DIFFICULTY, Math.max(MIN_DIFFICULTY, Math.round(value)));
+}
+
+function parseDifficultyValue(raw: string): number | null {
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return null;
+  return clampDifficulty(parsed);
+}
 
 export interface AIDifficultySelectorProps {
   /** Current difficulty value (1-10) */
@@ -34,58 +49,42 @@ export function AIDifficultySelector({
 }: AIDifficultySelectorProps) {
   const sliderId = useId();
   const descriptionId = useId();
-  const descriptor = getDifficultyDescriptor(value);
+  const clampedValue = clampDifficulty(value);
+  const descriptor = getDifficultyDescriptor(clampedValue);
 
-  // Key difficulty tiers for visual markers
-  const keyTiers = [2, 4, 6, 8];
-
-  const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    onChange(parseInt(e.target.value, 10));
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    // Allow fine-grained control with arrow keys
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (value > 1) onChange(value - 1);
-    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (value < 10) onChange(value + 1);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      onChange(1);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      onChange(10);
+  const handleSliderChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    const next = parseDifficultyValue(e.target.value);
+    if (next !== null) {
+      onChange(next);
     }
   };
 
-  // Quick select buttons for key tiers
-  const QuickSelectButtons = () => (
-    <div className="flex gap-1" role="group" aria-label="Quick difficulty presets">
-      {keyTiers.map((tier) => {
-        const tierDesc = getDifficultyDescriptor(tier);
-        const isSelected = value === tier;
-        return (
-          <Tooltip key={tier} content={tierDesc?.shortDescription || `Difficulty ${tier}`}>
-            <button
-              type="button"
-              onClick={() => onChange(tier)}
-              disabled={disabled}
-              aria-pressed={isSelected}
-              className={`px-2 py-0.5 text-xs rounded-md border transition-colors ${
-                isSelected
-                  ? 'border-sky-400 bg-sky-900/40 text-sky-200'
-                  : 'border-slate-600 text-slate-400 hover:border-slate-400 hover:text-slate-200'
-              } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-            >
-              D{tier}
-            </button>
-          </Tooltip>
-        );
-      })}
-    </div>
-  );
+  const handleSelectChange = (e: ChangeEvent<HTMLSelectElement>) => {
+    if (disabled) return;
+    const next = parseDifficultyValue(e.target.value);
+    if (next !== null) {
+      onChange(next);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    // Allow fine-grained control with arrow keys
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (clampedValue > MIN_DIFFICULTY) onChange(clampedValue - 1);
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (clampedValue < MAX_DIFFICULTY) onChange(clampedValue + 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      onChange(MIN_DIFFICULTY);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      onChange(MAX_DIFFICULTY);
+    }
+  };
 
   if (compact) {
     return (
@@ -95,8 +94,8 @@ export function AIDifficultySelector({
         </label>
         <select
           id={sliderId}
-          value={value}
-          onChange={(e) => onChange(parseInt(e.target.value, 10))}
+          value={clampedValue}
+          onChange={handleSelectChange}
           disabled={disabled}
           className={`px-2 py-1 text-xs rounded-md border bg-slate-900 text-slate-100
             ${disabled ? 'opacity-50 cursor-not-allowed border-slate-700' : 'border-slate-600 focus:border-sky-400 focus:ring-1 focus:ring-sky-400'}`}
@@ -122,7 +121,31 @@ export function AIDifficultySelector({
         <label htmlFor={sliderId} className="text-xs font-medium text-slate-300">
           AI Strength
         </label>
-        <QuickSelectButtons />
+        <div className="flex gap-1" role="group" aria-label="Quick difficulty presets">
+          {KEY_DIFFICULTY_TIERS.map((tier) => {
+            const tierDesc = getDifficultyDescriptor(tier);
+            const isSelected = clampedValue === tier;
+            return (
+              <Tooltip key={tier} content={tierDesc?.shortDescription || `Difficulty ${tier}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!disabled) onChange(tier);
+                  }}
+                  disabled={disabled}
+                  aria-pressed={isSelected}
+                  className={`px-2 py-0.5 text-xs rounded-md border transition-colors ${
+                    isSelected
+                      ? 'border-sky-400 bg-sky-900/40 text-sky-200'
+                      : 'border-slate-600 text-slate-400 hover:border-slate-400 hover:text-slate-200'
+                  } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                >
+                  D{tier}
+                </button>
+              </Tooltip>
+            );
+          })}
+        </div>
       </div>
 
       {/* Slider */}
@@ -130,17 +153,17 @@ export function AIDifficultySelector({
         <input
           type="range"
           id={sliderId}
-          min={1}
-          max={10}
+          min={MIN_DIFFICULTY}
+          max={MAX_DIFFICULTY}
           step={1}
-          value={value}
+          value={clampedValue}
           onChange={handleSliderChange}
           onKeyDown={handleKeyDown}
           disabled={disabled}
-          aria-valuemin={1}
-          aria-valuemax={10}
-          aria-valuenow={value}
-          aria-valuetext={`Difficulty ${value}: ${descriptor?.name || ''}`}
+          aria-valuemin={MIN_DIFFICULTY}
+          aria-valuemax={MAX_DIFFICULTY}
+          aria-valuenow={clampedValue}
+          aria-valuetext={`Difficulty ${clampedValue}: ${descriptor?.name || ''}`}
           aria-describedby={descriptionId}
           className={`w-full h-2 rounded-full appearance-none cursor-pointer
             bg-gradient-to-r from-emerald-900 via-amber-900 to-red-900
@@ -175,7 +198,9 @@ export function AIDifficultySelector({
             <div
               key={tick}
               className={`w-0.5 h-1.5 rounded-full ${
-                keyTiers.includes(tick) ? 'bg-slate-400' : 'bg-slate-600'
+                (KEY_DIFFICULTY_TIERS as readonly number[]).includes(tick)
+                  ? 'bg-slate-400'
+                  : 'bg-slate-600'
               }`}
             />
           ))}
@@ -191,10 +216,10 @@ export function AIDifficultySelector({
       >
         <div className="flex items-center gap-2">
           <span className="px-1.5 py-0.5 text-xs font-bold rounded bg-sky-900/60 text-sky-300 border border-sky-700">
-            D{value}
+            D{clampedValue}
           </span>
           <span className="text-sm font-medium text-slate-100">
-            {descriptor?.name || `Difficulty ${value}`}
+            {descriptor?.name || `Difficulty ${clampedValue}`}
           </span>
         </div>
         <p className="mt-1 text-xs text-slate-400 leading-relaxed">
@@ -218,25 +243,32 @@ export function AIDifficultyBadge({
   onChange: (difficulty: number) => void;
   disabled?: boolean;
 }) {
-  const descriptor = getDifficultyDescriptor(value);
+  const clampedValue = clampDifficulty(value);
+  const descriptor = getDifficultyDescriptor(clampedValue);
   const badgeId = useId();
 
   return (
-    <Tooltip content={descriptor?.shortDescription || `Difficulty ${value}`}>
+    <Tooltip content={descriptor?.shortDescription || `Difficulty ${clampedValue}`}>
       <div className="relative inline-flex items-center">
         <label htmlFor={badgeId} className="sr-only">
           AI Difficulty Level
         </label>
         <select
           id={badgeId}
-          value={value}
-          onChange={(e) => onChange(parseInt(e.target.value, 10))}
+          value={clampedValue}
+          onChange={(e) => {
+            if (disabled) return;
+            const next = parseDifficultyValue(e.target.value);
+            if (next !== null) {
+              onChange(next);
+            }
+          }}
           disabled={disabled}
           className={`appearance-none pl-2 pr-6 py-0.5 text-xs font-medium rounded-md border
             bg-sky-900/40 text-sky-200 border-sky-600
             focus:outline-none focus:ring-1 focus:ring-sky-400
             ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-sky-900/60'}`}
-          aria-label={`Difficulty: ${descriptor?.name || value}`}
+          aria-label={`Difficulty: ${descriptor?.name || clampedValue}`}
         >
           {DIFFICULTY_DESCRIPTORS.map((d) => (
             <option key={d.id} value={d.id}>
