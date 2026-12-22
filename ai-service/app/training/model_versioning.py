@@ -267,6 +267,10 @@ class ArchitectureMismatchError(ModelVersioningError):
 # =============================================================================
 
 
+# ModelMetadata.training_info key: were the value columns trained one per seat?
+PER_SEAT_VALUES_KEY = "per_player_value_heads"
+
+
 @dataclass
 class ModelMetadata:
     """
@@ -808,12 +812,18 @@ class ModelVersionManager:
             ModelMetadata instance with all fields populated.
         """
         state_dict = model.state_dict()
+        training_info = dict(training_info or {})
+        trained_per_seat = getattr(
+            getattr(model, "module", model), "per_player_value_heads_trained", None
+        )
+        if isinstance(trained_per_seat, bool):
+            training_info[PER_SEAT_VALUES_KEY] = trained_per_seat
 
         return ModelMetadata(
             architecture_version=get_model_version(model),
             model_class=model.__class__.__name__,
             config=get_model_config(model),
-            training_info=training_info or {},
+            training_info=training_info,
             created_at=datetime.now(timezone.utc).isoformat(),
             checksum=compute_state_dict_checksum(state_dict),
             parent_checkpoint=parent_checkpoint,
@@ -1394,6 +1404,22 @@ def load_model_with_validation(
     model.load_state_dict(state_dict)
 
     return model, metadata
+
+
+def restore_value_head_marker(model: nn.Module, metadata: Any) -> None:
+    """Tell search how a loaded network's value columns were trained.
+
+    ``per_player_value_heads_trained`` is True for one value per seat, and False
+    for "column 0 = side to move". Checkpoints without the record count as the
+    latter, which is how all networks were read before it existed.
+    """
+    if isinstance(metadata, dict):
+        training_info = metadata.get("training_info")
+    else:
+        training_info = getattr(metadata, "training_info", None)
+    model.per_player_value_heads_trained = (
+        isinstance(training_info, dict) and training_info.get(PER_SEAT_VALUES_KEY) is True
+    )
 
 
 def save_model_checkpoint(

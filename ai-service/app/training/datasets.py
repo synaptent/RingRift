@@ -628,7 +628,8 @@ class RingRiftDataset(Dataset):
                     f"invalid indices = {invalid_indices[:5].tolist()}"
                 )
 
-            policy_vector[indices_arr] = torch.from_numpy(values_arr)
+            # Moves can share a slot, so add instead of assign
+            policy_vector.index_add_(0, torch.from_numpy(indices_arr), torch.from_numpy(values_arr))
 
             # Phase 4 Validation: Check policy vector normalization
             policy_sum = policy_vector.sum().item()
@@ -1426,7 +1427,8 @@ class StreamingRingRiftDataset(Dataset):
         if len(policy_indices) > 0:
             indices_arr = np.asarray(policy_indices, dtype=np.int64)
             values_arr = np.asarray(policy_values, dtype=np.float32)
-            policy_vector[indices_arr] = torch.from_numpy(values_arr)
+            # Moves can share a slot, so add instead of assign
+            policy_vector.index_add_(0, torch.from_numpy(indices_arr), torch.from_numpy(values_arr))
 
         # Value tensor
         if self.use_multi_player_values and self.has_multi_player_values:

@@ -418,6 +418,7 @@ from app.training.export_cache import get_export_cache
 from app.training.export_core import (
     compute_multi_player_values,
     encode_state_with_history,
+    merge_policy_targets,
     value_from_final_ranking,
     value_from_final_winner,
 )
@@ -1610,8 +1611,9 @@ def export_replay_dataset_multi(
                         total = sum(soft_values)
                         if total > 0:
                             soft_values = [v / total for v in soft_values]
-                        policy_indices_list.append(np.array(soft_indices, dtype=np.int32))
-                        policy_values_list.append(np.array(soft_values, dtype=np.float32))
+                        slot_indices, slot_values = merge_policy_targets(soft_indices, soft_values)
+                        policy_indices_list.append(slot_indices)
+                        policy_values_list.append(slot_values)
                         soft_target_hits += 1
                     else:
                         # Fallback to 1-hot if no keys matched
