@@ -240,6 +240,8 @@ class ActionEncoderHex:
 
         # --- Placements ---
         if move.type == MoveType.PLACE_RING:
+            if move.to is None:
+                return INVALID_MOVE_INDEX
             canon = self._encode_canonical_xy(board, move.to)
             if canon is None:
                 return INVALID_MOVE_INDEX
@@ -250,7 +252,7 @@ class ActionEncoderHex:
                 return INVALID_MOVE_INDEX
 
             pos_idx = cy * self.board_size + cx
-            count = move.placement_count or 1
+            count = 1 if move.placement_count is None else move.placement_count
             if count < 1 or count > 3:
                 return INVALID_MOVE_INDEX
 
@@ -263,7 +265,7 @@ class ActionEncoderHex:
             MoveType.CONTINUE_CAPTURE_SEGMENT,
             MoveType.RECOVERY_SLIDE,  # RR-CANON-R110–R115: marker slide
         ):
-            if move.from_pos is None:
+            if move.from_pos is None or move.to is None:
                 return INVALID_MOVE_INDEX
 
             from_canon = self._encode_canonical_xy(board, move.from_pos)
@@ -287,6 +289,9 @@ class ActionEncoderHex:
             if dist == 0 or dist > self.max_dist:
                 return INVALID_MOVE_INDEX
 
+            # Reject non-collinear displacements instead of truncating via floor division
+            if dx % dist != 0 or dy % dist != 0:
+                return INVALID_MOVE_INDEX
             dir_x = dx // dist
             dir_y = dy // dist
             try:

@@ -144,11 +144,16 @@ class ActionEncoderSquare:
 
         # Placement
         if move_type == "place_ring":
+            if move.to is None:
+                return INVALID_MOVE_INDEX
             cx, cy = move.to.x, move.to.y
             if not (0 <= cx < N and 0 <= cy < N):
                 return INVALID_MOVE_INDEX
+            count = 1 if move.placement_count is None else move.placement_count
+            if count < 1 or count > 3:
+                return INVALID_MOVE_INDEX
             pos_idx = cy * N + cx
-            count_idx = (move.placement_count or 1) - 1
+            count_idx = count - 1
             return pos_idx * 3 + count_idx
 
         # Movement / capture
@@ -158,7 +163,7 @@ class ActionEncoderSquare:
             "continue_capture_segment",
             "recovery_slide",
         ]:
-            if not move.from_pos:
+            if move.from_pos is None or move.to is None:
                 return INVALID_MOVE_INDEX
             cfx, cfy = move.from_pos.x, move.from_pos.y
             ctx, cty = move.to.x, move.to.y
@@ -172,8 +177,11 @@ class ActionEncoderSquare:
             if dist == 0 or dist > self.max_dist:
                 return INVALID_MOVE_INDEX
 
-            dir_x = dx // dist if dist > 0 else 0
-            dir_y = dy // dist if dist > 0 else 0
+            # Reject non-collinear displacements instead of truncating via floor division
+            if dx % dist != 0 or dy % dist != 0:
+                return INVALID_MOVE_INDEX
+            dir_x = dx // dist
+            dir_y = dy // dist
 
             try:
                 dir_idx = SQUARE_DIRS.index((dir_x, dir_y))
