@@ -13,6 +13,8 @@ from app.models import GameState, Move
 def closed_snapshot_path(path: Path) -> Path:
     """Reject uncheckpointed writes. The caller must supply a quiescent copy."""
     path = path.resolve(strict=True)
+    if not path.is_file():
+        raise ValueError("Replay inspection requires a regular SQLite database file")
     for suffix in ("-wal", "-journal"):
         journal = Path(str(path) + suffix)
         if journal.exists() and journal.stat().st_size:
@@ -27,10 +29,21 @@ class ReplayIntegrityError(ValueError):
 def apply_recorded_action(state: GameState, move: Move, number: int) -> GameState:
     """Validate the live actor and phase before legacy trace coercion runs."""
     from app.game_engine import GameEngine
+    from app.rules import recorded_departure
     from app.rules.history_contract import validate_canonical_move
 
+    if move.move_number != number:
+        raise ReplayIntegrityError(f"Wrong action number or player at move {number}")
+    if recorded_departure.enabled(state) and move.type in recorded_departure.TYPES:
+        if not recorded_departure.valid(state, move):
+            raise ReplayIntegrityError(f"Illegal departure action at move {number}")
+        try:
+            return GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        except (ValueError, RuntimeError, KeyError, IndexError, TypeError, AssertionError) as exc:
+            raise ReplayIntegrityError(f"Illegal action at move {number}") from exc
+
     phase = state.current_phase.value
-    if move.move_number != number or move.player != state.current_player:
+    if move.player != state.current_player:
         raise ReplayIntegrityError(f"Wrong action number or player at move {number}")
     if (move.phase is not None and move.phase != phase) or not validate_canonical_move(
         phase, move.type.value
