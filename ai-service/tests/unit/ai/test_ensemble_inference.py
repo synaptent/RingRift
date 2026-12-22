@@ -683,3 +683,93 @@ class TestIntegration:
 
         # Good model should have higher weight
         assert ensemble.configs[0].weight > ensemble.configs[1].weight
+
+    def test_empty_ensemble_predict_does_not_crash(self):
+        """Empty EnsemblePredictor.predict() must return uniform fallback without crashing."""
+        ensemble = EnsemblePredictor()
+        pred = ensemble.predict()
+        assert len(pred.policy) == 100
+        assert np.isclose(pred.policy.sum(), 1.0)
+        assert pred.value == pytest.approx(0.5)
+
+    def test_zero_weights_and_extreme_bayesian_elo_do_not_produce_nan(self):
+        """All-zero weights and extreme Elo gaps must produce finite normalized weights."""
+        e_zero = EnsemblePredictor(
+            model_configs=[
+                ModelConfig(path=Path("/nope1.pt"), weight=0.0),
+                ModelConfig(path=Path("/nope2.pt"), weight=0.0),
+            ],
+            strategy="weighted",
+        )
+        w_zero = e_zero._get_model_weights()
+        assert np.all(np.isfinite(w_zero))
+        np.testing.assert_allclose(w_zero, [0.5, 0.5])
+
+        e_bayes = EnsemblePredictor(
+            model_configs=[
+                ModelConfig(path=Path("/nope1.pt"), elo=100.0),
+                ModelConfig(path=Path("/nope2.pt"), elo=500000.0),
+            ],
+            strategy="bayesian",
+        )
+        w_bayes = e_bayes._get_model_weights()
+        assert np.all(np.isfinite(w_bayes))
+        assert np.isclose(w_bayes.sum(), 1.0)
+        assert w_bayes[1] > w_bayes[0]
+
+    def test_zero_temperature_uses_greedy_onehot_without_nan(self):
+        """temperature <= 0 must produce greedy one-hot policy without NaN or div0."""
+        m = MagicMock(return_value=(torch.tensor([[1.0, 3.0, 2.0]]), torch.tensor([[0.4]])))
+        ensemble = EnsemblePredictor(temperature=0.0)
+        ensemble.models = [m]
+        ensemble.configs = [ModelConfig(path=Path("/m.pt"), weight=1.0)]
+
+        policies, values = ensemble._forward_models(None, np.zeros((1, 2, 2), dtype=np.float32))
+        np.testing.assert_allclose(policies[0], [0.0, 1.0, 0.0])
+        assert values[0] == pytest.approx(0.4)
+
+    def test_partial_model_load_aligns_weights_with_loaded_models(self, tmp_path):
+        """When first config fails to load, loaded models must use their own weights."""
+        m1 = MagicMock(return_value=(torch.tensor([[10.0, 0.0]]), torch.tensor([[0.9]])))
+        m2 = MagicMock(return_value=(torch.tensor([[0.0, 10.0]]), torch.tensor([[0.1]])))
+        p1 = tmp_path / "m1.pt"
+        p2 = tmp_path / "m2.pt"
+        p1.write_bytes(b"ok1")
+        p2.write_bytes(b"ok2")
+
+        loaded_map = {p1: m1, p2: m2}
+        with patch(
+            "app.ai.ensemble_inference.safe_load_checkpoint",
+            side_effect=lambda p, **kw: loaded_map[Path(p)],
+        ):
+            ensemble = EnsemblePredictor(
+                model_configs=[
+                    ModelConfig(path=tmp_path / "missing.pt", weight=100.0),
+                    ModelConfig(path=p1, weight=1.0),
+                    ModelConfig(path=p2, weight=3.0),
+                ],
+                strategy="weighted",
+            )
+        pred = ensemble.predict(features=np.zeros((1, 2, 2), dtype=np.float32))
+        # m1 has weight 1/4 (val 0.9), m2 has weight 3/4 (val 0.1) -> 0.25*0.9 + 0.75*0.1 = 0.3
+        assert pred.value == pytest.approx(0.3, abs=1e-4)
+
+    def test_compute_uncertainty_handles_heterogeneous_policy_sizes(self):
+        """_compute_uncertainty must pad different policy sizes instead of raising ValueError."""
+        ensemble = EnsemblePredictor()
+        u = ensemble._compute_uncertainty(
+            [np.array([0.5, 0.5]), np.array([0.3, 0.3, 0.4])],
+            [0.1, 0.2],
+        )
+        assert np.isfinite(u) and 0.0 <= u <= 1.0
+
+    def test_dynamic_ensemble_add_model_and_negative_index_safe(self):
+        """DynamicEnsemble.update_weights must work after add_model and ignore negative indices."""
+        de = DynamicEnsemble(learning_rate=0.1)
+        de.add_model(Path("/nonexistent.pt"), weight=1.0)
+        de.update_weights(0, 1.0)
+        assert de.configs[0].weight > 1.0
+        # Negative index must be safely ignored
+        before = de.configs[0].weight
+        de.update_weights(-1, 0.0)
+        assert de.configs[0].weight == before
