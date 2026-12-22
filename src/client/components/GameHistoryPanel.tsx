@@ -85,6 +85,9 @@ const displayHistory = z.object({
  */
 function formatTimestamp(timestamp: string): string {
   const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) {
+    return '—';
+  }
   return date.toLocaleTimeString(undefined, {
     hour: '2-digit',
     minute: '2-digit',
@@ -163,13 +166,13 @@ function MoveItem({ move }: MoveItemProps) {
     <div className="border-b border-slate-700/50 last:border-b-0">
       <div
         className={`px-3 py-2 flex items-center gap-2 ${hasDetails ? 'cursor-pointer hover:bg-slate-800/50' : ''}`}
-        onClick={() => hasDetails && setExpanded(!expanded)}
+        onClick={() => hasDetails && setExpanded((prev) => !prev)}
         role={hasDetails ? 'button' : undefined}
         tabIndex={hasDetails ? 0 : undefined}
         onKeyDown={(e) => {
           if (hasDetails && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
-            setExpanded(!expanded);
+            setExpanded((prev) => !prev);
           }
         }}
       >
@@ -431,8 +434,8 @@ export function GameHistoryPanel({
   };
 
   const handleMoveIndexChange = (index: number) => {
-    if (!replayRecord) return;
-    const clamped = Math.max(0, Math.min(index, replayRecord.moves.length));
+    if (!replayRecord || !Number.isFinite(index)) return;
+    const clamped = Math.max(0, Math.min(Math.round(index), replayRecord.moves.length));
     setCurrentMoveIndex(clamped);
   };
 
@@ -448,9 +451,9 @@ export function GameHistoryPanel({
   };
 
   const handleMoveClick = (index: number) => {
-    if (!replayRecord) return;
+    if (!replayRecord || !Number.isFinite(index)) return;
     setIsViewingHistory(true);
-    setCurrentMoveIndex(index + 1);
+    setCurrentMoveIndex(Math.max(0, Math.min(Math.round(index) + 1, replayRecord.moves.length)));
   };
 
   const hasReplaySnapshots = !!replayRecord && !!replayGameState;
