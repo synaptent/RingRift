@@ -68,6 +68,10 @@ class ModelConfig:
     elo: float = 1500.0
     name: str = ""
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, Path):
+            self.path = Path(self.path)
+
 
 @dataclass
 class EnsemblePrediction:
@@ -148,7 +152,7 @@ class EnsemblePredictor:
             except Exception as e:
                 logger.error(f"Error loading model {config.path}: {e}")
 
-    def add_model(self, path: Path, weight: float = 1.0, elo: float = 1500.0):
+    def add_model(self, path: str | Path, weight: float = 1.0, elo: float = 1500.0):
         """Add a model to the ensemble.
 
         Args:
@@ -156,6 +160,7 @@ class EnsemblePredictor:
             weight: Model weight for weighted averaging
             elo: Model Elo for Elo-based weighting
         """
+        path = Path(path)
         config = ModelConfig(path=path, weight=weight, elo=elo, name=path.stem)
         self.configs.append(config)
 
@@ -223,12 +228,14 @@ class EnsemblePredictor:
         self,
         state: Any,
         features: np.ndarray | None = None,
+        globals_features: np.ndarray | None = None,
     ) -> tuple[list[np.ndarray], list[float]]:
         """Run forward pass on all models.
 
         Args:
             state: Game state (for models that take state directly)
             features: Pre-computed features tensor
+            globals_features: Optional global feature vector for 2-input RingRift models
 
         Returns:
             Tuple of (policies, values) from each model
@@ -250,10 +257,25 @@ class EnsemblePredictor:
                                 input_tensor = input_tensor.unsqueeze(0)
                             input_tensor = input_tensor.to(self.device)
 
-                            output = model(input_tensor)
+                            if globals_features is not None:
+                                globals_tensor = torch.tensor(globals_features, dtype=torch.float32)
+                                if globals_tensor.dim() == 1:
+                                    globals_tensor = globals_tensor.unsqueeze(0)
+                                globals_tensor = globals_tensor.to(self.device)
+                                output = model(input_tensor, globals_tensor)
+                            else:
+                                output = model(input_tensor)
 
-                            if isinstance(output, tuple):
-                                policy_logits, value = output
+                            if isinstance(output, tuple) and len(output) >= 2:
+                                first, second = output[0], output[1]
+                                # RingRift CNN models return (value[B, P<=4], policy[B, A]);
+                                # HybridPolicyNet & generic mocks return (policy, value).
+                                first_last = first.shape[-1] if first.ndim >= 1 else 1
+                                second_last = second.shape[-1] if second.ndim >= 1 else 1
+                                if first_last <= 4 < second_last:
+                                    value, policy_logits = first, second
+                                else:
+                                    policy_logits, value = first, second
                             else:
                                 policy_logits = output
                                 value = torch.tensor([0.5])
@@ -289,17 +311,19 @@ class EnsemblePredictor:
         self,
         state: Any = None,
         features: np.ndarray | None = None,
+        globals_features: np.ndarray | None = None,
     ) -> EnsemblePrediction:
         """Get ensemble prediction.
 
         Args:
             state: Game state
             features: Pre-computed features
+            globals_features: Optional global features for RingRift CNN/GNN models
 
         Returns:
             EnsemblePrediction with combined policy, value, and uncertainty
         """
-        policies, values = self._forward_models(state, features)
+        policies, values = self._forward_models(state, features, globals_features)
 
         if not policies:
             return EnsemblePrediction(
