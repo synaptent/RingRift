@@ -352,7 +352,9 @@ export function isServiceReady(response: HealthCheckResponse): boolean {
  * Register health check callbacks with the ServiceStatusManager.
  * This enables the status manager to poll health checks independently.
  */
-export function registerHealthChecksWithStatusManager(timeoutMs: number = DEFAULT_CHECK_TIMEOUT_MS): void {
+export function registerHealthChecksWithStatusManager(
+  timeoutMs: number = DEFAULT_CHECK_TIMEOUT_MS
+): void {
   try {
     const statusManager = getServiceStatusManager();
 
