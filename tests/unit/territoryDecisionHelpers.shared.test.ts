@@ -656,4 +656,134 @@ describe('territoryDecisionHelpers – shared territory decision enumeration and
       expect(territoryKeys).toEqual([aKey, bKey, cKey].sort());
     });
   });
+
+  describe('legacy process_territory_region move alias support', () => {
+    it('applyProcessTerritoryRegionDecision accepts legacy process_territory_region identically to choose_territory_option', () => {
+      const makeFixture = (id: string) => {
+        const state = createEmptyState(id);
+        const inside: Position = { x: 0, y: 0 };
+        const outside: Position = { x: 3, y: 3 };
+
+        state.board.stacks.set(positionToString(inside), {
+          position: inside,
+          rings: [2, 2],
+          stackHeight: 2,
+          capHeight: 2,
+          controllingPlayer: 2,
+        } as any);
+        state.board.stacks.set(positionToString(outside), {
+          position: outside,
+          rings: [1, 1],
+          stackHeight: 2,
+          capHeight: 2,
+          controllingPlayer: 1,
+        } as any);
+
+        const region: Territory = {
+          spaces: [inside],
+          controllingPlayer: 1,
+          isDisconnected: true,
+        };
+        return { state, inside, outside, region };
+      };
+
+      const canonical = makeFixture('territory-canonical-alias');
+      const legacy = makeFixture('territory-legacy-alias');
+
+      const canonicalMove = {
+        id: 'process-region-0-0,0',
+        type: 'choose_territory_option' as const,
+        player: 1,
+        to: canonical.inside,
+        disconnectedRegions: [canonical.region],
+        timestamp: new Date(0),
+        thinkTime: 0,
+        moveNumber: 1,
+      };
+      const legacyMove = {
+        ...canonicalMove,
+        type: 'process_territory_region' as const,
+        disconnectedRegions: [legacy.region],
+      };
+
+      const canonicalOutcome = applyProcessTerritoryRegionDecision(canonical.state, canonicalMove);
+      const legacyOutcome = applyProcessTerritoryRegionDecision(legacy.state, legacyMove);
+
+      expect(legacyOutcome.pendingSelfElimination).toBe(canonicalOutcome.pendingSelfElimination);
+      expect(legacyOutcome.pendingSelfElimination).toBe(true);
+      expect(legacyOutcome.eliminatedRingsDelta).toBe(canonicalOutcome.eliminatedRingsDelta);
+      expect(legacyOutcome.territoryGainedByPlayer).toEqual(
+        canonicalOutcome.territoryGainedByPlayer
+      );
+      expect(
+        legacyOutcome.nextState.board.collapsedSpaces.has(positionToString(legacy.inside))
+      ).toBe(true);
+      expect(legacyOutcome.nextState.board.stacks.has(positionToString(legacy.inside))).toBe(false);
+    });
+
+    it('enumerateTerritoryEliminationMoves recognizes legacy process_territory_region debt in territory_processing phase and excludes inside stacks', () => {
+      const state = createEmptyState('territory-legacy-pending-region');
+      state.currentPhase = 'territory_processing';
+      const inside: Position = { x: 0, y: 0 };
+      const outside: Position = { x: 3, y: 3 };
+      const insideKey = positionToString(inside);
+      const outsideKey = positionToString(outside);
+
+      // In territory_processing phase immediately after a legacy
+      // 'process_territory_region' move, getPendingTerritorySelfEliminationRegion
+      // must recognize the pending debt so mandatory self-elimination moves are
+      // enumerated (excluding any stack inside the processed region) rather than
+      // returning [] and deadlocking the phase.
+      state.board.stacks.set(insideKey, {
+        position: inside,
+        rings: [1, 1],
+        stackHeight: 2,
+        capHeight: 2,
+        controllingPlayer: 1,
+      } as any);
+      state.board.stacks.set(outsideKey, {
+        position: outside,
+        rings: [1, 1],
+        stackHeight: 2,
+        capHeight: 2,
+        controllingPlayer: 1,
+      } as any);
+
+      state.moveHistory = [
+        {
+          id: 'legacy-region-1',
+          type: 'process_territory_region',
+          player: 1,
+          to: inside,
+          disconnectedRegions: [
+            {
+              spaces: [inside],
+              controllingPlayer: 1,
+              isDisconnected: true,
+            },
+          ],
+          timestamp: new Date(0),
+          thinkTime: 0,
+          moveNumber: 1,
+        },
+      ];
+
+      const elimMoves = enumerateTerritoryEliminationMoves(state, 1);
+      const keys = elimMoves.map((m) => positionToString(m.to!));
+      expect(keys).toEqual([outsideKey]);
+
+      // While self-elimination debt from legacy process_territory_region is pending,
+      // further region-processing moves must be suppressed.
+      const furtherRegionMoves = enumerateProcessTerritoryRegionMoves(state, 1, {
+        testOverrideRegions: [
+          {
+            spaces: [outside],
+            controllingPlayer: 1,
+            isDisconnected: true,
+          },
+        ],
+      });
+      expect(furtherRegionMoves).toEqual([]);
+    });
+  });
 });
