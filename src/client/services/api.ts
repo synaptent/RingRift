@@ -474,6 +474,7 @@ export const gameApi = {
       limit?: number;
       offset?: number;
       status?: string;
+      signal?: AbortSignal;
     }
   ): Promise<UserGamesResponse> {
     const params = new URLSearchParams();
@@ -482,7 +483,9 @@ export const gameApi = {
     if (options?.status) params.set('status', options.status);
 
     const url = `/games/user/${userId}${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = await api.get(url);
+    const response = options?.signal
+      ? await api.get(url, { signal: options.signal })
+      : await api.get(url);
     return response.data.data as UserGamesResponse;
   },
 };
