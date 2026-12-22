@@ -12,6 +12,7 @@ Key functions:
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -99,11 +100,25 @@ def _sample_from_segment_probs(
     )
     valid_selection = has_moves & active_mask & (first_exceed < large_val)
 
-    original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
-    local_idx = original_indices - moves.move_offsets
+    if is_sorted:
+        local_idx = first_exceed - moves.move_offsets
+    else:
+        local_idx = first_exceed - game_starts
 
     selected[valid_selection] = local_idx[valid_selection]
     return selected
+
+
+def _validate_temperature(temperature: float) -> float:
+    """Validate that softmax temperature is a finite positive number."""
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
+        raise ValueError(
+            f"temperature must be a finite positive number, got {temperature!r}"
+        )
+    temp = float(temperature)
+    if not math.isfinite(temp) or temp <= 0.0:
+        raise ValueError(f"temperature must be > 0 and finite, got {temperature!r}")
+    return temp
 
 
 def select_moves_vectorized(
@@ -130,6 +145,7 @@ def select_moves_vectorized(
     Returns:
         (batch_size,) tensor of selected local move indices per game
     """
+    temp = _validate_temperature(temperature)
     device = moves.device
     batch_size = active_mask.shape[0]
 
@@ -150,9 +166,12 @@ def select_moves_vectorized(
         (moves.to_x.float() - center).abs()
     )
 
-    # Score: higher for closer to center + random noise for stochasticity
+    # Score: higher for closer to center + random noise for stochasticity.
+    # Subtract per-game max BEFORE dividing by temperature so tiny positive
+    # temperatures cannot overflow (score / T) to inf - inf = NaN.
     noise = torch.rand(moves.total_moves, device=device) * 2.0
-    scores = (max_dist - dist_to_center) / temperature + noise
+    raw_scores = (max_dist - dist_to_center) + noise * temp
+    raw_scores = torch.nan_to_num(raw_scores, nan=0.0, posinf=1e6, neginf=-1e6)
 
     # Create game assignment for each move
     game_idx = moves.game_idx.long()
@@ -160,10 +179,10 @@ def select_moves_vectorized(
     # Segment-wise softmax: compute max per game for numerical stability
     # Use scatter_reduce to get max score per game
     neg_inf = torch.full((batch_size,), float('-inf'), device=device)
-    max_per_game = neg_inf.scatter_reduce(0, game_idx, scores, reduce='amax')
+    max_per_game = neg_inf.scatter_reduce(0, game_idx, raw_scores, reduce='amax')
 
-    # Subtract max for numerical stability (only for games with moves)
-    scores_stable = scores - max_per_game[game_idx]
+    # Subtract max before dividing by temperature for numerical stability
+    scores_stable = (raw_scores - max_per_game[game_idx]) / temp
 
     # Compute exp(scores)
     exp_scores = torch.exp(scores_stable)
@@ -192,23 +211,151 @@ _FULL_PROFILE_KEY_MAP = {
 }
 
 
-def _get_weight(weights: dict, key: str, default: float) -> float:
-    """Get weight from dict supporting both simplified and full profile formats."""
+def _get_weight(weights: dict[str, float] | None, key: str, default: float) -> float:
+    """Get finite weight from dict supporting both simplified and full profile formats."""
+    if not weights:
+        return default
+    val: object | None = None
     # Try simplified key first
     if key in weights:
-        return weights[key]
-    # Map to full profile key
-    full_key = _FULL_PROFILE_KEY_MAP.get(key)
-    if full_key and full_key in weights:
-        return weights[full_key]
-    return default
+        val = weights[key]
+    else:
+        # Map to full profile key
+        full_key = _FULL_PROFILE_KEY_MAP.get(key)
+        if full_key and full_key in weights:
+            val = weights[full_key]
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return default
+    fval = float(val)
+    return fval if math.isfinite(fval) else default
+
+
+def _compute_heuristic_base_scores(
+    moves: BatchMoves,
+    state: BatchGameState,
+    game_idx: torch.Tensor,
+    batch_size: int,
+    weights_list: list[dict[str, float] | None] | None,
+) -> tuple[torch.Tensor, float | torch.Tensor]:
+    """Compute vectorized heuristic base scores and per-move noise weights."""
+    device = moves.device
+    board_size = state.board_size
+
+    default_weights = {
+        "center": 3.0,
+        "capture_value": 5.0,
+        "adjacency": 2.0,
+        "line_potential": 1.5,
+        "noise": 1.0,
+    }
+
+    if weights_list is not None:
+        center_weights = torch.tensor(
+            [_get_weight(weights_list[g], "center", 3.0) for g in range(batch_size)],
+            dtype=torch.float32,
+            device=device,
+        )
+        capture_weights = torch.tensor(
+            [_get_weight(weights_list[g], "capture_value", 5.0) for g in range(batch_size)],
+            dtype=torch.float32,
+            device=device,
+        )
+        adjacency_weights = torch.tensor(
+            [_get_weight(weights_list[g], "adjacency", 2.0) for g in range(batch_size)],
+            dtype=torch.float32,
+            device=device,
+        )
+        line_weights = torch.tensor(
+            [_get_weight(weights_list[g], "line_potential", 1.5) for g in range(batch_size)],
+            dtype=torch.float32,
+            device=device,
+        )
+        noise_weights = torch.tensor(
+            [_get_weight(weights_list[g], "noise", 1.0) for g in range(batch_size)],
+            dtype=torch.float32,
+            device=device,
+        )
+        center_weight_per_move: float | torch.Tensor = center_weights[game_idx]
+        capture_weight_per_move: float | torch.Tensor = capture_weights[game_idx]
+        adjacency_weight_per_move: float | torch.Tensor = adjacency_weights[game_idx]
+        line_weight_per_move: float | torch.Tensor = line_weights[game_idx]
+        noise_weight_per_move: float | torch.Tensor = noise_weights[game_idx]
+    else:
+        center_weight_per_move = default_weights["center"]
+        capture_weight_per_move = default_weights["capture_value"]
+        adjacency_weight_per_move = default_weights["adjacency"]
+        line_weight_per_move = default_weights["line_potential"]
+        noise_weight_per_move = default_weights["noise"]
+
+    center = board_size // 2
+    max_dist = center * 2.0
+
+    to_y = moves.to_y.long()
+    to_x = moves.to_x.long()
+    in_bounds = (to_y >= 0) & (to_y < board_size) & (to_x >= 0) & (to_x < board_size)
+    safe_y = to_y.clamp(0, board_size - 1)
+    safe_x = to_x.clamp(0, board_size - 1)
+    in_bounds_f = in_bounds.float()
+
+    # === Feature 1: Center distance ===
+    dist_to_center = (
+        (moves.to_y.float() - center).abs()
+        + (moves.to_x.float() - center).abs()
+    )
+    center_score = (max_dist - dist_to_center) * center_weight_per_move * in_bounds_f
+
+    # === Feature 2: Capture value (for capture moves) ===
+    target_heights = state.stack_height[game_idx, safe_y, safe_x].float()
+    is_capture = (moves.move_type == MoveType.CAPTURE) & in_bounds
+    capture_score = torch.where(
+        is_capture,
+        target_heights * capture_weight_per_move,
+        torch.zeros_like(target_heights),
+    )
+
+    # === Feature 3: Adjacency to own stacks ===
+    current_players = state.current_player[game_idx]
+    so_padded = torch.nn.functional.pad(
+        state.stack_owner.float(), (1, 1, 1, 1), value=0
+    )
+
+    cp_f = current_players.float()
+    adj_up = so_padded[game_idx, safe_y, safe_x + 1] == cp_f
+    adj_down = so_padded[game_idx, safe_y + 2, safe_x + 1] == cp_f
+    adj_left = so_padded[game_idx, safe_y + 1, safe_x] == cp_f
+    adj_right = so_padded[game_idx, safe_y + 1, safe_x + 2] == cp_f
+
+    adjacent_count = (
+        adj_up.float() + adj_down.float() + adj_left.float() + adj_right.float()
+    ) * in_bounds_f
+    adjacency_score = adjacent_count * adjacency_weight_per_move
+
+    # === Feature 4: Line potential (simplified) ===
+    # Compute own_stacks at batch granularity (batch_size, H+2, W+2) instead of
+    # materializing a (total_moves, H+2, W+2) board per move.
+    own_stacks = state.stack_owner == state.current_player.view(-1, 1, 1)
+    own_stacks_padded = torch.nn.functional.pad(own_stacks.float(), (1, 1, 1, 1), value=0)
+
+    h_left = own_stacks_padded[game_idx, safe_y + 1, safe_x]
+    h_right = own_stacks_padded[game_idx, safe_y + 1, safe_x + 2]
+    h_line = h_left + h_right
+
+    v_up = own_stacks_padded[game_idx, safe_y, safe_x + 1]
+    v_down = own_stacks_padded[game_idx, safe_y + 2, safe_x + 1]
+    v_line = v_up + v_down
+
+    line_score = (h_line + v_line) * in_bounds_f * line_weight_per_move
+
+    base_scores = center_score + capture_score + adjacency_score + line_score
+    base_scores = torch.nan_to_num(base_scores, nan=0.0, posinf=1e6, neginf=-1e6)
+    return base_scores, noise_weight_per_move
 
 
 def select_moves_heuristic(
     moves: BatchMoves,
     state: BatchGameState,
     active_mask: torch.Tensor,
-    weights_list: list[dict[str, float]] | None = None,
+    weights_list: list[dict[str, float] | None] | None = None,
     temperature: float = 1.0,
 ) -> torch.Tensor:
     """Select one move per game using heuristic scoring.
@@ -236,9 +383,13 @@ def select_moves_heuristic(
     Returns:
         (batch_size,) tensor of selected local move indices per game
     """
+    temp = _validate_temperature(temperature)
     device = moves.device
     batch_size = active_mask.shape[0]
-    board_size = state.board_size
+    if weights_list is not None and len(weights_list) != batch_size:
+        raise ValueError(
+            f"weights_list length ({len(weights_list)}) must match batch_size ({batch_size})"
+        )
 
     # Initialize output: -1 for games with no moves
     selected = torch.full((batch_size,), -1, dtype=torch.int64, device=device)
@@ -246,127 +397,21 @@ def select_moves_heuristic(
     if moves.total_moves == 0:
         return selected
 
-    # Default weights for heuristic features
-    default_weights = {
-        "center": 3.0,
-        "capture_value": 5.0,
-        "adjacency": 2.0,
-        "line_potential": 1.5,
-        "noise": 1.0,
-    }
-
-    # Build per-game weight tensors for vectorized scoring
     game_idx = moves.game_idx.long()
-
-    if weights_list is not None:
-        # Per-game weights: create tensors indexed by game using _get_weight helper
-        # to support both simplified keys and full profile WEIGHT_* keys
-        center_weights = torch.tensor(
-            [_get_weight(weights_list[g], "center", 3.0) for g in range(batch_size)],
-            device=device
-        )
-        capture_weights = torch.tensor(
-            [_get_weight(weights_list[g], "capture_value", 5.0) for g in range(batch_size)],
-            device=device
-        )
-        adjacency_weights = torch.tensor(
-            [_get_weight(weights_list[g], "adjacency", 2.0) for g in range(batch_size)],
-            device=device
-        )
-        line_weights = torch.tensor(
-            [_get_weight(weights_list[g], "line_potential", 1.5) for g in range(batch_size)],
-            device=device
-        )
-        noise_weights = torch.tensor(
-            [_get_weight(weights_list[g], "noise", 1.0) for g in range(batch_size)],
-            device=device
-        )
-        # Index by game to get per-move weights
-        center_weight_per_move = center_weights[game_idx]
-        capture_weight_per_move = capture_weights[game_idx]
-        adjacency_weight_per_move = adjacency_weights[game_idx]
-        line_weight_per_move = line_weights[game_idx]
-        noise_weight_per_move = noise_weights[game_idx]
-    else:
-        # Uniform weights across all moves
-        center_weight_per_move = default_weights["center"]
-        capture_weight_per_move = default_weights["capture_value"]
-        adjacency_weight_per_move = default_weights["adjacency"]
-        line_weight_per_move = default_weights["line_potential"]
-        noise_weight_per_move = default_weights["noise"]
-
-    center = board_size // 2
-    max_dist = center * 2.0
-
-    # === Feature 1: Center distance ===
-    dist_to_center = (
-        (moves.to_y.float() - center).abs() +
-        (moves.to_x.float() - center).abs()
+    base_scores, noise_weight_per_move = _compute_heuristic_base_scores(
+        moves, state, game_idx, batch_size, weights_list
     )
-    center_score = (max_dist - dist_to_center) * center_weight_per_move
-
-    # === Feature 2: Capture value (for capture moves) ===
-    # Look up target stack height at destination
-    to_y = moves.to_y.long()
-    to_x = moves.to_x.long()
-
-    target_heights = state.stack_height[game_idx, to_y, to_x].float()
-    # Only count for captures (move_type == MoveType.CAPTURE)
-    is_capture = moves.move_type == MoveType.CAPTURE
-    capture_score = torch.where(
-        is_capture,
-        target_heights * capture_weight_per_move,
-        torch.zeros_like(target_heights)
-    )
-
-    # === Feature 3: Adjacency to own stacks ===
-    # Count adjacent friendly stacks at destination
-    current_players = state.current_player[game_idx]
-
-    # Pad stack_owner for boundary-safe adjacency check
-    so_padded = torch.nn.functional.pad(
-        state.stack_owner.float(), (1, 1, 1, 1), value=0
-    )
-
-    # Check 4 neighbors (up, down, left, right) for same owner
-    # Offset by 1 due to padding
-    adj_up = so_padded[game_idx, to_y, to_x + 1] == current_players.float()
-    adj_down = so_padded[game_idx, to_y + 2, to_x + 1] == current_players.float()
-    adj_left = so_padded[game_idx, to_y + 1, to_x] == current_players.float()
-    adj_right = so_padded[game_idx, to_y + 1, to_x + 2] == current_players.float()
-
-    adjacent_count = adj_up.float() + adj_down.float() + adj_left.float() + adj_right.float()
-    adjacency_score = adjacent_count * adjacency_weight_per_move
-
-    # === Feature 4: Line potential (simplified) ===
-    # Compute own_stacks at batch granularity (batch_size, H+2, W+2) instead of
-    # materializing a (total_moves, H+2, W+2) board per move — bit-identical and
-    # ~100x smaller on large batches/boards.
-    own_stacks = state.stack_owner == state.current_player.view(-1, 1, 1)
-    own_stacks_padded = torch.nn.functional.pad(own_stacks.float(), (1, 1, 1, 1), value=0)
-
-    # Horizontal line: check left and right neighbors
-    h_left = own_stacks_padded[game_idx, to_y + 1, to_x]
-    h_right = own_stacks_padded[game_idx, to_y + 1, to_x + 2]
-    h_line = h_left + h_right
-
-    # Vertical line: check up and down neighbors
-    v_up = own_stacks_padded[game_idx, to_y, to_x + 1]
-    v_down = own_stacks_padded[game_idx, to_y + 2, to_x + 1]
-    v_line = v_up + v_down
-
-    line_score = (h_line + v_line) * line_weight_per_move
 
     # === Combine all scores ===
     noise = torch.rand(moves.total_moves, device=device) * noise_weight_per_move
-    scores = center_score + capture_score + adjacency_score + line_score + noise
+    scores = torch.nan_to_num(base_scores + noise, nan=0.0, posinf=1e6, neginf=-1e6)
 
     # Use the same segment-wise softmax sampling as select_moves_vectorized
     neg_inf = torch.full((batch_size,), float('-inf'), device=device)
     max_per_game = neg_inf.scatter_reduce(0, game_idx, scores, reduce='amax')
 
     scores_stable = scores - max_per_game[game_idx]
-    exp_scores = torch.exp(scores_stable / temperature)
+    exp_scores = torch.exp(scores_stable / temp)
 
     sum_per_game = torch.zeros(batch_size, device=device)
     sum_per_game.scatter_add_(0, game_idx, exp_scores)
@@ -383,9 +428,19 @@ class PolicyData:
     Used to capture policy targets during GPU selfplay for training.
     """
 
-    __slots__ = ('game_idx', 'move_type', 'from_y', 'from_x', 'to_y', 'to_x',
-                 'scores', 'probabilities', 'moves_per_game', 'move_offsets',
-                 'selected_local_idx')
+    __slots__ = (
+        'from_x',
+        'from_y',
+        'game_idx',
+        'move_offsets',
+        'move_type',
+        'moves_per_game',
+        'probabilities',
+        'scores',
+        'selected_local_idx',
+        'to_x',
+        'to_y',
+    )
 
     def __init__(
         self,
@@ -420,6 +475,9 @@ class PolicyData:
         - candidates: list of {move_type, from, to, score, probability}
         - selected_idx: index of selected move in candidates list
         """
+        if game_idx < 0 or game_idx >= self.selected_local_idx.shape[0]:
+            return {"candidates": [], "selected_idx": -1}
+
         # Find moves belonging to this game
         indices = (self.game_idx == game_idx).nonzero(as_tuple=True)[0]
         if indices.numel() == 0:
@@ -501,6 +559,8 @@ class PolicyData:
             [] if active_list[g] else None for g in range(batch_size)
         ]
         for g, row_i, row_f in zip(game_idx_list, int_cols, float_cols, strict=True):
+            if g < 0 or g >= batch_size:
+                continue
             bucket = per_game_candidates[g]
             if bucket is not None:
                 bucket.append({
@@ -523,16 +583,16 @@ class PolicyData:
             else:
                 result.append({
                     "candidates": bucket,
-                    "selected_idx": int(selected_list[g]),
+                    "selected_idx": int(selected_list[g]) if g < len(selected_list) else -1,
                 })
         return result
 
 
 def select_moves_heuristic_with_policy(
-    moves: "BatchMoves",
-    state: "BatchGameState",
+    moves: BatchMoves,
+    state: BatchGameState,
     active_mask: torch.Tensor,
-    weights_list: list[dict[str, float]] | None = None,
+    weights_list: list[dict[str, float] | None] | None = None,
     temperature: float = 1.0,
 ) -> tuple[torch.Tensor, PolicyData]:
     """Select moves using heuristic scoring and return full policy distribution.
@@ -554,9 +614,13 @@ def select_moves_heuristic_with_policy(
         - (batch_size,) tensor of selected local move indices per game
         - PolicyData containing scores and probabilities for all moves
     """
+    temp = _validate_temperature(temperature)
     device = moves.device
     batch_size = active_mask.shape[0]
-    board_size = state.board_size
+    if weights_list is not None and len(weights_list) != batch_size:
+        raise ValueError(
+            f"weights_list length ({len(weights_list)}) must match batch_size ({batch_size})"
+        )
 
     # Initialize output: -1 for games with no moves
     selected = torch.full((batch_size,), -1, dtype=torch.int64, device=device)
@@ -578,120 +642,21 @@ def select_moves_heuristic_with_policy(
         )
         return selected, empty_policy
 
-    # Default weights for heuristic features
-    default_weights = {
-        "center": 3.0,
-        "capture_value": 5.0,
-        "adjacency": 2.0,
-        "line_potential": 1.5,
-        "noise": 1.0,
-    }
-
-    # Build per-game weight tensors for vectorized scoring
     game_idx = moves.game_idx.long()
-
-    if weights_list is not None:
-        # Per-game weights: create tensors indexed by game using _get_weight helper
-        # to support both simplified keys and full profile WEIGHT_* keys
-        center_weights = torch.tensor(
-            [_get_weight(weights_list[g], "center", 3.0) for g in range(batch_size)],
-            device=device
-        )
-        capture_weights = torch.tensor(
-            [_get_weight(weights_list[g], "capture_value", 5.0) for g in range(batch_size)],
-            device=device
-        )
-        adjacency_weights = torch.tensor(
-            [_get_weight(weights_list[g], "adjacency", 2.0) for g in range(batch_size)],
-            device=device
-        )
-        line_weights = torch.tensor(
-            [_get_weight(weights_list[g], "line_potential", 1.5) for g in range(batch_size)],
-            device=device
-        )
-        noise_weights = torch.tensor(
-            [_get_weight(weights_list[g], "noise", 1.0) for g in range(batch_size)],
-            device=device
-        )
-        # Index by game to get per-move weights
-        center_weight_per_move = center_weights[game_idx]
-        capture_weight_per_move = capture_weights[game_idx]
-        adjacency_weight_per_move = adjacency_weights[game_idx]
-        line_weight_per_move = line_weights[game_idx]
-        noise_weight_per_move = noise_weights[game_idx]
-    else:
-        # Uniform weights across all moves
-        center_weight_per_move = default_weights["center"]
-        capture_weight_per_move = default_weights["capture_value"]
-        adjacency_weight_per_move = default_weights["adjacency"]
-        line_weight_per_move = default_weights["line_potential"]
-        noise_weight_per_move = default_weights["noise"]
-
-    center = board_size // 2
-    max_dist = center * 2.0
-
-    # === Feature 1: Center distance ===
-    dist_to_center = (
-        (moves.to_y.float() - center).abs() +
-        (moves.to_x.float() - center).abs()
+    base_scores, noise_weight_per_move = _compute_heuristic_base_scores(
+        moves, state, game_idx, batch_size, weights_list
     )
-    center_score = (max_dist - dist_to_center) * center_weight_per_move
-
-    # === Feature 2: Capture value (for capture moves) ===
-    to_y = moves.to_y.long()
-    to_x = moves.to_x.long()
-
-    target_heights = state.stack_height[game_idx, to_y, to_x].float()
-    is_capture = moves.move_type == MoveType.CAPTURE
-    capture_score = torch.where(
-        is_capture,
-        target_heights * capture_weight_per_move,
-        torch.zeros_like(target_heights)
-    )
-
-    # === Feature 3: Adjacency to own stacks ===
-    current_players = state.current_player[game_idx]
-    so_padded = torch.nn.functional.pad(
-        state.stack_owner.float(), (1, 1, 1, 1), value=0
-    )
-
-    adj_up = so_padded[game_idx, to_y, to_x + 1] == current_players.float()
-    adj_down = so_padded[game_idx, to_y + 2, to_x + 1] == current_players.float()
-    adj_left = so_padded[game_idx, to_y + 1, to_x] == current_players.float()
-    adj_right = so_padded[game_idx, to_y + 1, to_x + 2] == current_players.float()
-
-    adjacent_count = adj_up.float() + adj_down.float() + adj_left.float() + adj_right.float()
-    adjacency_score = adjacent_count * adjacency_weight_per_move
-
-    # === Feature 4: Line potential ===
-    # Compute own_stacks at batch granularity (batch_size, H+2, W+2) instead of
-    # materializing a (total_moves, H+2, W+2) tensor per move.
-    own_stacks = state.stack_owner == state.current_player.view(-1, 1, 1)
-    own_stacks_padded = torch.nn.functional.pad(own_stacks.float(), (1, 1, 1, 1), value=0)
-
-    h_left = own_stacks_padded[game_idx, to_y + 1, to_x]
-    h_right = own_stacks_padded[game_idx, to_y + 1, to_x + 2]
-    h_line = h_left + h_right
-
-    v_up = own_stacks_padded[game_idx, to_y, to_x + 1]
-    v_down = own_stacks_padded[game_idx, to_y + 2, to_x + 1]
-    v_line = v_up + v_down
-
-    line_score = (h_line + v_line) * line_weight_per_move
-
-    # === Combine all scores (without noise for policy - noise added separately) ===
-    base_scores = center_score + capture_score + adjacency_score + line_score
 
     # Add noise for selection but keep base_scores for policy
     noise = torch.rand(moves.total_moves, device=device) * noise_weight_per_move
-    scores = base_scores + noise
+    scores = torch.nan_to_num(base_scores + noise, nan=0.0, posinf=1e6, neginf=-1e6)
 
     # Segment-wise softmax
     neg_inf = torch.full((batch_size,), float('-inf'), device=device)
     max_per_game = neg_inf.scatter_reduce(0, game_idx, scores, reduce='amax')
 
     scores_stable = scores - max_per_game[game_idx]
-    exp_scores = torch.exp(scores_stable / temperature)
+    exp_scores = torch.exp(scores_stable / temp)
 
     sum_per_game = torch.zeros(batch_size, device=device)
     sum_per_game.scatter_add_(0, game_idx, exp_scores)
@@ -719,8 +684,8 @@ def select_moves_heuristic_with_policy(
 
 
 __all__ = [
+    'PolicyData',
     'select_moves_heuristic',
     'select_moves_heuristic_with_policy',
     'select_moves_vectorized',
-    'PolicyData',
 ]
