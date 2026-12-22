@@ -1,0 +1,553 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { SelfPlayBrowser } from '../../../src/client/components/SelfPlayBrowser';
+
+function game(gameId: string) {
+  return {
+    gameId,
+    boardType: 'square8',
+    numPlayers: 2,
+    winner: null,
+    totalMoves: 0,
+    totalTurns: 0,
+    createdAt: '2025-12-01T10:56:51Z',
+    completedAt: null,
+    source: gameId,
+    terminationReason: null,
+    durationMs: null,
+    initialState: {},
+    moves: [],
+    players: [],
+  };
+}
+
+function pending() {
+  let finish!: (response: Response) => void;
+  // Resolve even after cancellation to exercise clients that ignore the signal.
+  const response = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  return {
+    response,
+    async reply(payload: unknown, status = 200) {
+      await act(async () =>
+        finish({ ok: status === 200, status, json: async () => payload } as Response)
+      );
+    },
+  };
+}
+
+function browser() {
+  const requests: Array<ReturnType<typeof pending> & { signal?: AbortSignal | null; url: string }> =
+    [];
+  global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const request = { ...pending(), signal: init?.signal ?? null, url: String(input) };
+    requests.push(request);
+    return request.response;
+  });
+  const select = jest.fn();
+  const close = jest.fn();
+  const dialog = (open: boolean) => (
+    <SelfPlayBrowser isOpen={open} onClose={close} onSelectGame={select} />
+  );
+  const view = render(dialog(true));
+  const latest = () => requests[requests.length - 1];
+  return {
+    select,
+    close,
+    requests,
+    latest,
+    toggle: (open: boolean) => view.rerender(dialog(open)),
+    unmount: view.unmount,
+  };
+}
+
+const archives = {
+  success: true,
+  databases: ['one', 'two'].map((name) => ({ path: name, name, gameCount: 2 })),
+};
+const games = { success: true, games: [game('first'), game('second')] };
+async function withList() {
+  const current = browser();
+  await current.latest().reply(archives);
+  expect(current.latest().url).toContain('/selfplay/games?');
+  return current;
+}
+
+function choose(index: number) {
+  fireEvent.click(screen.getAllByRole('button', { name: /^Load(ing\.\.\.)?$/ })[index]);
+}
+
+describe('SelfPlayBrowser request ownership', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const finished = '2025-12-01T11:00:00Z';
+  const outcomes = [
+    { record: game('partial'), label: 'Unfinished' },
+    {
+      record: { ...game('no-winner'), completedAt: finished },
+      label: 'Completed without a winner',
+    },
+    {
+      record: { ...game('limited'), completedAt: finished, terminationReason: 'turn_limit' },
+      label: 'Completed without a winner (turn limit)',
+    },
+  ];
+
+  it('distinguishes unfinished recordings from completed results in the archive', async () => {
+    const { latest } = await withList();
+    await latest().reply({
+      success: true,
+      games: [
+        ...outcomes.map(({ record }) => record),
+        { ...game('won'), completedAt: finished, winner: 2 },
+      ],
+    });
+    for (const { label } of outcomes) {
+      expect(screen.getByRole('cell', { name: label })).toBeInTheDocument();
+    }
+    expect(screen.getByRole('cell', { name: 'P2' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'No recorded winner' })).toHaveValue('false');
+  });
+
+  it.each(outcomes)('describes a loaded recording as $label', async ({ record, label }) => {
+    const { latest, select } = await withList();
+    await latest().reply({ success: true, games: [record] });
+    choose(0);
+    await latest().reply({ success: true, game: record });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select.mock.calls[0][0].description).toContain(label);
+    expect(select.mock.calls[0][0].description).not.toMatch(/draw/i);
+    expect(select.mock.calls[0][0].selfPlayMeta).toMatchObject({
+      completed: Boolean(record.completedAt),
+      winner: null,
+    });
+  });
+
+  it.each([
+    { completed: false, completedAt: finished, label: 'Unfinished' },
+    { completed: true, completedAt: null, label: 'Completed without a winner' },
+  ])(
+    'honors explicit completion over timestamps for $label',
+    async ({ completed, completedAt, label }) => {
+      const { latest, select } = await withList();
+      const record = { ...game('status'), completed, completedAt };
+      await latest().reply({ success: true, games: [record] });
+      expect(screen.getByRole('cell', { name: label })).toBeInTheDocument();
+      choose(0);
+      await latest().reply({ success: true, game: record });
+      expect(select.mock.calls[0][0].description).toContain(label);
+      expect(select.mock.calls[0][0].selfPlayMeta.completed).toBe(completed);
+    }
+  );
+
+  it('does not invent an outcome when the archive has no completion fields', async () => {
+    const { latest, select } = await withList();
+    const record = { ...game('legacy'), completed: null };
+    await latest().reply({ success: true, games: [record] });
+    expect(screen.getByRole('cell', { name: 'Completion unknown' })).toBeInTheDocument();
+    choose(0);
+    await latest().reply({ success: true, game: record });
+    expect(select.mock.calls[0][0].description).toContain('Completion unknown');
+    // Missing status must not bypass the strict final-state check.
+    expect(select.mock.calls[0][0].selfPlayMeta.completed).toBe(true);
+  });
+
+  it('ignores a closed session when the browser reopens', async () => {
+    const { latest, toggle } = browser();
+    const first = latest();
+    toggle(false);
+    toggle(true);
+    const second = latest();
+    await first.reply({ error: 'expired' }, 503);
+    expect(screen.queryByText('expired')).not.toBeInTheDocument();
+    expect(first.signal?.aborted).toBe(true);
+    expect(second.signal?.aborted).toBe(false);
+    await second.reply(archives);
+    await latest().reply(games);
+    expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+  });
+
+  it('keeps the current archive rows when the previous list arrives last', async () => {
+    const { latest, requests } = await withList();
+    const earlier = latest();
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'two' } });
+    expect(latest().url).toContain('db=two');
+    await latest().reply({ success: true, games: [game('current')] });
+    await earlier.reply(games);
+    expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(1);
+    expect(earlier.signal?.aborted).toBe(true);
+    expect(requests.filter((r) => r.url.endsWith('/databases'))).toHaveLength(1);
+  });
+
+  it('does not stop loading a new filter or show a superseded error', async () => {
+    const { latest } = await withList();
+    const earlier = latest();
+    fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '3' } });
+    await earlier.reply({ error: 'old filter' }, 400);
+    expect(screen.getByText('Loading games...')).toBeInTheDocument();
+    expect(screen.queryByText('old filter')).not.toBeInTheDocument();
+    await latest().reply({ error: 'current filter' }, 400);
+    expect(screen.getByText('current filter')).toBeInTheDocument();
+  });
+
+  it('opens only the most recently selected recording', async () => {
+    const { latest, select, close } = await withList();
+    await latest().reply(games);
+    choose(0);
+    const first = latest();
+    choose(1);
+    await latest().reply({ success: true, game: game('second') });
+    await first.reply({ success: true, game: game('first') });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-second' }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(first.signal?.aborted).toBe(true);
+  });
+
+  it('keeps the new recording busy when a previous load fails', async () => {
+    const { latest } = await withList();
+    await latest().reply(games);
+    choose(0);
+    const first = latest();
+    choose(1);
+    await first.reply({ error: 'expired' }, 503);
+    expect(screen.getByRole('button', { name: 'Loading...' })).toBeDisabled();
+    expect(screen.queryByText('expired')).not.toBeInTheDocument();
+    await latest().reply({ error: 'unavailable' }, 404);
+    expect(screen.getByText('unavailable')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+  });
+
+  it.each(['close', 'unmount', 'filter', 'archive'])(
+    'retires a pending recording on %s',
+    async (action) => {
+      const { latest, toggle, unmount, select, close } = await withList();
+      await latest().reply(games);
+      choose(0);
+      const first = latest();
+      if (action === 'close') toggle(false);
+      else if (action === 'unmount') unmount();
+      else if (action === 'filter')
+        fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '3' } });
+      else fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'two' } });
+      await first.reply({ success: true, game: game('first') });
+      expect(select).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(first.signal?.aborted).toBe(true);
+    }
+  );
+
+  describe('archive pagination', () => {
+    const page = Array.from({ length: 101 }, (_, index) => ({
+      ...game('game-' + index),
+      source: 'selfplay',
+      totalMoves: index + 1,
+    }));
+    const query = (req: { url: string }) =>
+      new URL(req.url, 'https://example.invalid').searchParams;
+    const next = () => fireEvent.click(screen.getByText('Next'));
+    const filter = (i: number, value: string) =>
+      fireEvent.change(screen.getAllByRole('combobox')[i], { target: { value } });
+
+    it('pages past the first 100 rows with all filters and loads a later recording', async () => {
+      const { latest, select } = await withList();
+      await latest().reply({ success: true, games: [page[0]] });
+      filter(3, 'selfplay');
+      filter(1, 'square8');
+      filter(2, '2');
+      filter(4, 'false');
+      await latest().reply({ success: true, games: page });
+      expect(screen.getByText('Previous')).toBeDisabled();
+      expect(screen.getByText('Showing 1–100')).toBeInTheDocument();
+      expect(screen.queryByText('101')).not.toBeInTheDocument();
+      next();
+      expect(Object.fromEntries(query(latest()))).toEqual({
+        db: 'one',
+        limit: '101',
+        offset: '100',
+        boardType: 'square8',
+        numPlayers: '2',
+        source: 'selfplay',
+        hasWinner: 'false',
+      });
+      await latest().reply({ success: true, games: [page[100]] });
+      expect(screen.getByText('Showing game 101')).toBeInTheDocument();
+      expect(screen.getByText('Next')).toBeDisabled();
+      choose(0);
+      expect(latest().url).toContain('/selfplay/games/game-100?db=one');
+      await latest().reply({ success: true, game: page[100] });
+      expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'selfplay-game-100' }));
+    });
+
+    it('retries the failed page and returns from an empty page after archive changes', async () => {
+      const { latest } = await withList();
+      await latest().reply({ success: true, games: page });
+      next();
+      const failed = latest();
+      await failed.reply({ error: 'temporarily unavailable' }, 503);
+      fireEvent.click(screen.getByText('Retry'));
+      expect(latest().url).toBe(failed.url);
+      expect(query(latest()).get('offset')).toBe('100');
+      await latest().reply({ success: true, games: [] });
+      expect(screen.getByText('Next')).toBeDisabled();
+      fireEvent.click(screen.getByText('Previous'));
+      expect(query(latest()).get('offset')).toBe('0');
+      await latest().reply({ success: true, games: page.slice(0, 100) });
+      expect(screen.getByText('Next')).toBeDisabled();
+      expect(screen.getByText('Previous')).toBeDisabled();
+    });
+
+    it.each([
+      [0, 'two'],
+      [1, 'hex8'],
+      [2, '3'],
+      [3, 'selfplay'],
+      [4, 'true'],
+    ] as const)(
+      'resets to the first page on change to selector %i and ignores the abandoned page',
+      async (index, value) => {
+        const { latest } = await withList();
+        await latest().reply({ success: true, games: page });
+        next();
+        const old = latest();
+        // Only current-page sources are offered. Supply the new page before choosing one.
+        if (index === 3) await old.reply({ success: true, games: [page[100]] });
+        filter(index, value);
+        expect(query(latest()).get('offset')).toBe('0');
+        await latest().reply(games);
+        if (index !== 3) await old.reply({ success: true, games: [page[100]] });
+        expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+        expect(screen.queryByText('101')).not.toBeInTheDocument();
+      }
+    );
+
+    it('retires a pending recording on page change and resets on reopen', async () => {
+      const { latest, select, toggle } = await withList();
+      await latest().reply({ success: true, games: page });
+      fireEvent.click(screen.getAllByText('Load')[0]);
+      const detail = latest();
+      next();
+      await detail.reply({ success: true, game: page[0] });
+      expect(select).not.toHaveBeenCalled();
+      toggle(false);
+      toggle(true);
+      await latest().reply(archives);
+      expect(query(latest()).get('offset')).toBe('0');
+    });
+  });
+
+  describe('recording integrity', () => {
+    it.each([
+      ['missing state', { initialState: null }, /starting position/i],
+      ['text state', { initialState: 'invalid' }, /starting position/i],
+      ['array state', { initialState: [] }, /starting position/i],
+      ['different game', { gameId: 'second' }, /selected game/i],
+      ['different board', { boardType: 'hex8' }, /selected game/i],
+      ['different seats', { numPlayers: 3 }, /selected game/i],
+    ] as const)(
+      'keeps the browser open on %s and lets the player retry',
+      async (_, fields, message) => {
+        const { latest, select, close } = await withList();
+        await latest().reply(games);
+        choose(0);
+        const requested = latest();
+        await requested.reply({ success: true, game: { ...game('first'), ...fields } });
+        expect(select).not.toHaveBeenCalled();
+        expect(close).not.toHaveBeenCalled();
+        expect(screen.getByText(message)).toBeInTheDocument();
+        expect(screen.getAllByRole('button', { name: 'Load' })[0]).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(latest().url).toBe(requested.url);
+        await latest().reply({ success: true, game: game('first') });
+        expect(select).toHaveBeenCalledTimes(1);
+        expect(close).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('preserves the mid-game position and its recorded suffix without duplicating prior actions', async () => {
+      const { latest, select, close } = await withList();
+      const summary = { ...game('first'), totalMoves: 1 };
+      const before = {
+        boardType: 'square8',
+        currentPlayer: 2,
+        moveHistory: [{ moveNumber: 17 }],
+        history: [{ player: 1 }],
+      };
+      const move = {
+        moveNumber: 1,
+        player: 2,
+        type: 'place_ring',
+        to: { x: 2, y: 4 },
+        timestamp: summary.createdAt,
+      };
+      await latest().reply({ success: true, games: [summary] });
+      choose(0);
+      await latest().reply({
+        success: true,
+        game: {
+          ...summary,
+          initialState: before,
+          moves: [{ moveNumber: 1, player: 2, phase: 'ring_placement', moveType: move.type, move }],
+        },
+      });
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(select.mock.calls[0][0]).toMatchObject({
+        state: { ...before, moveHistory: [], history: [] },
+        selfPlayMeta: {
+          gameId: 'first',
+          moves: [{ ...move, timestamp: new Date(move.timestamp) }],
+        },
+      });
+      expect(before.moveHistory).toHaveLength(1);
+      expect(before.history).toHaveLength(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('board filter', () => {
+    it('offers every supported board and never the ambiguous hex value', async () => {
+      await withList();
+      const filter = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
+      expect(Array.from(filter.options, (option) => option.value)).toEqual([
+        'all',
+        'square8',
+        'square19',
+        'hex8',
+        'hexagonal',
+      ]);
+    });
+
+    it.each(['hex8', 'hexagonal', 'square8', 'square19'])(
+      'requests exactly %s and removes the filter on All',
+      async (board) => {
+        const { latest, requests } = await withList();
+        const filter = screen.getAllByRole('combobox')[1];
+        const query = () => new URL(latest().url, 'https://example.invalid').searchParams;
+        fireEvent.change(filter, { target: { value: board } });
+        expect(query().get('boardType')).toBe(board);
+        expect(query().get('db')).toBe('one');
+        await latest().reply({ success: true, games: [{ ...game('sample'), boardType: board }] });
+        expect(screen.getByRole('cell', { name: board })).toBeInTheDocument();
+        fireEvent.change(filter, { target: { value: 'all' } });
+        expect(query().has('boardType')).toBe(false);
+        expect(requests.some((r) => /[?&]boardType=hex(&|$)/.test(r.url))).toBe(false);
+      }
+    );
+  });
+
+  describe('archive deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    async function advance(ms = 30_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+    }
+
+    function retry() {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    }
+
+    it('expires stalled discovery once and retries manually', async () => {
+      const { requests, latest } = browser();
+      const first = latest();
+      await advance(29_999);
+      expect(screen.getByText('Loading games...')).toBeInTheDocument();
+      await advance(1);
+      expect(screen.queryByText('Loading games...')).not.toBeInTheDocument();
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+      expect(first.signal?.aborted).toBe(true);
+      expect(requests).toHaveLength(1);
+      retry();
+      expect(latest().url).toBe(first.url);
+      await latest().reply(archives);
+      await latest().reply(games);
+      await first.reply({ error: 'expired' }, 503);
+      expect(screen.queryByText('expired')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+    });
+
+    it('bounds the full body read and retries only the filtered list', async () => {
+      const { latest, requests } = await withList();
+      fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '3' } });
+      const stalled = latest();
+      await advance(20_000);
+      let finish!: (value: unknown) => void;
+      const body = new Promise((resolve) => {
+        finish = resolve;
+      });
+      await stalled.reply(body);
+      await advance(10_000);
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+      expect(stalled.signal?.aborted).toBe(true);
+      const count = requests.length;
+      retry();
+      expect(requests).toHaveLength(count + 1);
+      expect(latest().url).toBe(stalled.url);
+      expect(latest().url).toContain('numPlayers=3');
+      await latest().reply(games);
+      await act(async () => finish({ success: true, games: [] }));
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+    });
+
+    it('reenables Load and retries only the selected recording', async () => {
+      const { latest, select, close } = await withList();
+      await latest().reply(games);
+      choose(1);
+      const old = latest();
+      await advance();
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+      expect(screen.getByText(/timed out/i)).toBeInTheDocument();
+      expect(old.signal?.aborted).toBe(true);
+      retry();
+      expect(latest().url).toBe(old.url);
+      await old.reply({ success: true, game: game('second') });
+      expect(select).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Loading...' })).toBeDisabled();
+      await latest().reply({ success: true, game: game('second') });
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers retry after a list error and clears it on success', async () => {
+      const { latest } = await withList();
+      await latest().reply({ error: 'archive busy' }, 503);
+      expect(screen.getByText('archive busy')).toBeInTheDocument();
+      retry();
+      await latest().reply(games);
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(2);
+    });
+
+    it('clears the deadline on replacement, close, success and unmount', async () => {
+      const { latest, select, toggle, unmount } = await withList();
+      await latest().reply(games);
+      await advance(100);
+      const timers = jest.getTimerCount();
+      choose(0);
+      choose(1);
+      expect(jest.getTimerCount()).toBe(timers + 1);
+      toggle(false);
+      expect(jest.getTimerCount()).toBeLessThanOrEqual(timers);
+      await advance();
+      toggle(true);
+      await latest().reply(archives);
+      await latest().reply(games);
+      await advance();
+      expect(screen.queryByText(/timed out/i)).not.toBeInTheDocument();
+      expect(select).not.toHaveBeenCalled();
+      choose(1);
+      unmount();
+      expect(jest.getTimerCount()).toBeLessThanOrEqual(timers);
+    });
+  });
+});
