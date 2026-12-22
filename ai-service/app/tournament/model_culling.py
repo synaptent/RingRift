@@ -22,16 +22,60 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
+import sys
+import tempfile
 import time
+import urllib.error
 import urllib.request
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_CONFIG_KEY_RE = re.compile(r"^([A-Za-z0-9]+)_([1-9]\d*)p$")
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _parse_config_key(config_key: str) -> tuple[str, int]:
+    """Parse and validate a config key like 'square8_2p' into (board_type, num_players)."""
+    if not isinstance(config_key, str):
+        raise ValueError(f"Invalid config_key {config_key!r}: must be a string")
+    match = _CONFIG_KEY_RE.match(config_key)
+    if match is None:
+        raise ValueError(
+            f"Invalid config_key {config_key!r}: expected '<board_type>_<num_players>p'"
+        )
+    board_type, players_str = match.group(1), match.group(2)
+    return board_type, int(players_str)
+
+
+def _coerce_elo(value: Any, default: float = 0.0) -> float:
+    """Coerce a raw DB rating to a finite float."""
+    if _is_finite_number(value):
+        return float(value)
+    return default
+
+
+def _coerce_games_played(value: Any) -> int:
+    """Coerce a raw DB games_played value to a non-negative int."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 # All 12 config keys
 CONFIG_KEYS = [
@@ -99,11 +143,21 @@ class ModelCullingController:
             cull_threshold: Number of models before culling triggers
             keep_fraction: Fraction of models to keep (0.25 = top 25%)
         """
+        # Validate parameters
+        if isinstance(cull_threshold, bool) or not isinstance(cull_threshold, int) or cull_threshold < 0:
+            raise ValueError(
+                f"cull_threshold must be an integer >= 0, got {cull_threshold!r}"
+            )
+        if not _is_finite_number(keep_fraction) or not (0.0 < keep_fraction <= 1.0):
+            raise ValueError(
+                f"keep_fraction must be a finite number in (0.0, 1.0], got {keep_fraction!r}"
+            )
+
         # Convert to Path objects if strings were passed
         self.elo_db_path = Path(elo_db_path) if isinstance(elo_db_path, str) else elo_db_path
         self.model_dir = Path(model_dir) if isinstance(model_dir, str) else model_dir
         self.CULL_THRESHOLD = cull_threshold
-        self.KEEP_FRACTION = keep_fraction
+        self.KEEP_FRACTION = float(keep_fraction)
 
         # Track last cull time per config
         self._last_cull: dict[str, float] = {}
@@ -152,15 +206,15 @@ class ModelCullingController:
         Returns:
             List of ModelInfo, highest Elo first
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
 
         conn = self._get_db_connection()
         try:
             # Determine column name
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
+            if not columns:
+                return []
             id_col = "model_id" if "model_id" in columns else "participant_id"
 
             # Get non-archived models
@@ -180,16 +234,19 @@ class ModelCullingController:
             for row in cursor.fetchall():
                 # Construct filename from model_id
                 model_id = row["model_id"]
+                if not model_id:
+                    continue
                 filename = f"{model_id}.pth" if not model_id.endswith(".pth") else model_id
 
                 models.append(ModelInfo(
                     model_id=model_id,
                     filename=filename,
-                    elo=row["rating"],
-                    games_played=row["games_played"],
+                    elo=_coerce_elo(row["rating"]),
+                    games_played=_coerce_games_played(row["games_played"]),
                     config_key=config_key,
                 ))
 
+            models.sort(key=lambda m: m.elo, reverse=True)
             return models
         finally:
             conn.close()
@@ -271,10 +328,13 @@ class ModelCullingController:
 
         # Archive culled models
         archived = []
+        failed_to_archive = []
         for model in to_cull:
             success = self._archive_model(model, config_key)
             if success:
                 archived.append(model.model_id)
+            else:
+                failed_to_archive.append(model)
 
         # Update last cull time
         self._last_cull[config_key] = time.time()
@@ -285,8 +345,8 @@ class ModelCullingController:
             # Trigger cluster sync to propagate archive markers
             self._trigger_cluster_sync(config_key, len(archived))
 
-        # Count all kept models: top quartile + uncertainty-protected
-        all_kept = to_keep + protected_by_uncertainty
+        # Count all kept models: top quartile + uncertainty-protected + failed archives
+        all_kept = to_keep + protected_by_uncertainty + failed_to_archive
 
         return CullResult(
             config_key=config_key,
@@ -313,7 +373,7 @@ class ModelCullingController:
         if sync_script.exists():
             try:
                 result = subprocess.run(
-                    ["python", str(sync_script), "--mode", "cluster-sync"],
+                    [sys.executable, str(sync_script), "--mode", "cluster-sync"],
                     capture_output=True,
                     text=True,
                     timeout=120,
@@ -326,7 +386,7 @@ class ModelCullingController:
                     logger.warning(f"[Culling] Cluster sync failed: {result.stderr.strip()[-200:]}")
             except subprocess.TimeoutExpired:
                 logger.warning("[Culling] Cluster sync timed out after 120s")
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError) as e:
                 logger.warning(f"[Culling] Cluster sync error: {e}")
         else:
             # Fallback: push directly to coordinator
@@ -339,8 +399,25 @@ class ModelCullingController:
                 with urllib.request.urlopen(url, timeout=10) as resp:
                     status = json.loads(resp.read().decode())
                     logger.info(f"[Culling] Coordinator status: {status.get('matches', 0)} matches")
-            except Exception as e:
+            except (
+                ImportError,
+                OSError,
+                urllib.error.URLError,
+                json.JSONDecodeError,
+                ValueError,
+                TypeError,
+            ) as e:
                 logger.debug(f"[Culling] Could not reach coordinator: {e}")
+
+    def _safe_model_path(self, relative_name: str) -> Path | None:
+        """Resolve a candidate model file path only if it stays strictly inside model_dir."""
+        if not relative_name or Path(relative_name).is_absolute():
+            return None
+        model_dir_resolved = self.model_dir.resolve()
+        candidate = (self.model_dir / relative_name).resolve()
+        if not candidate.is_relative_to(model_dir_resolved) or candidate == model_dir_resolved:
+            return None
+        return candidate
 
     def _archive_model(self, model: ModelInfo, config_key: str) -> bool:
         """Archive a single model.
@@ -354,45 +431,61 @@ class ModelCullingController:
         Returns:
             True if archive succeeded
         """
+        _parse_config_key(config_key)
         self._ensure_archive_columns()
 
         # Create archive directory
         archive_dir = self.model_dir / "archived" / config_key
         archive_dir.mkdir(parents=True, exist_ok=True)
+        archive_dir_resolved = archive_dir.resolve()
 
-        # Find and move model file
-        src = self.model_dir / model.filename
-        alt_src = self.model_dir / f"{model.model_id}.pth"
+        # Find and move model file safely within self.model_dir
+        src = self._safe_model_path(model.filename)
+        alt_src = self._safe_model_path(f"{model.model_id}.pth")
 
-        if src.exists():
-            dst = archive_dir / model.filename
-            try:
-                shutil.move(str(src), str(dst))
-                logger.debug(f"[Culling] Archived {src} -> {dst}")
-            except Exception as e:
-                logger.warning(f"[Culling] Failed to move {src}: {e}")
-        elif alt_src.exists():
-            dst = archive_dir / f"{model.model_id}.pth"
-            try:
-                shutil.move(str(alt_src), str(dst))
-                logger.debug(f"[Culling] Archived {alt_src} -> {dst}")
-            except Exception as e:
-                logger.warning(f"[Culling] Failed to move {alt_src}: {e}")
+        moved_from: Path | None = None
+        moved_to: Path | None = None
+
+        source_path: Path | None = None
+        if src is not None and src.exists():
+            source_path = src
+        elif alt_src is not None and alt_src.exists():
+            source_path = alt_src
+
+        if source_path is not None:
+            dst = (archive_dir_resolved / source_path.name).resolve()
+            if dst.is_relative_to(archive_dir_resolved):
+                try:
+                    shutil.move(str(source_path), str(dst))
+                    moved_from = source_path
+                    moved_to = dst
+                    logger.debug(f"[Culling] Archived {source_path} -> {dst}")
+                except (OSError, shutil.Error) as e:
+                    logger.warning(f"[Culling] Failed to move {source_path}: {e}")
         else:
-            # File not found - might already be archived or path different
-            logger.debug(f"[Culling] Model file not found: {model.filename}")
+            # File not found or rejected by path safety check
+            logger.debug(f"[Culling] Model file not found or unsafe path: {model.filename}")
 
-        # Update database regardless of file move
-        # (mark as archived even if file was already gone)
-        self._mark_archived(model, config_key)
+        # Update database; roll back file move if DB update fails
+        try:
+            self._mark_archived(model, config_key)
+        except sqlite3.Error as e:
+            logger.warning(f"[Culling] Failed to mark {model.model_id} archived in DB: {e}")
+            if moved_from is not None and moved_to is not None and moved_to.exists():
+                try:
+                    shutil.move(str(moved_to), str(moved_from))
+                except (OSError, shutil.Error) as rollback_err:
+                    logger.warning(
+                        f"[Culling] Failed to roll back archive move {moved_to} -> {moved_from}: "
+                        f"{rollback_err}"
+                    )
+            return False
 
-        return True  # Always return True since we updated DB
+        return True
 
     def _mark_archived(self, model: ModelInfo, config_key: str) -> None:
         """Mark model as archived in database."""
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
 
         conn = self._get_db_connection()
         try:
@@ -434,7 +527,6 @@ class ModelCullingController:
             return set()
 
         # Group by base nn_id (strip harness/config_hash suffix)
-        from collections import defaultdict
         base_models: dict[str, list[ModelInfo]] = defaultdict(list)
         for m in models:
             # Extract nn_id from composite ID: "nn_id:harness:config" -> "nn_id"
@@ -444,10 +536,13 @@ class ModelCullingController:
                 nn_id = m.model_id
             base_models[nn_id].append(m)
 
-        # For each base model, take its MAX rating across all harnesses
+        # For each base model, take its MAX finite rating across all harnesses
         base_best: list[tuple[str, float, list[str]]] = []
         for nn_id, entries in base_models.items():
-            best_elo = max(e.elo for e in entries)
+            best_elo = max(
+                (_coerce_elo(e.elo, default=float("-inf")) for e in entries),
+                default=float("-inf"),
+            )
             all_ids = [e.model_id for e in entries]
             base_best.append((nn_id, best_elo, all_ids))
 
@@ -539,7 +634,12 @@ class ModelCullingController:
 
             if "archived_at" not in columns:
                 # No archived models
-                manifest = {"archived_models": [], "updated_at": time.time()}
+                manifest: dict[str, Any] = {
+                    "archived_models": [],
+                    "archived_ids": [],
+                    "updated_at": time.time(),
+                    "total_count": 0,
+                }
             else:
                 id_col = "model_id" if "model_id" in columns else "participant_id"
                 cursor = conn.execute(f"""
@@ -565,10 +665,21 @@ class ModelCullingController:
                     "total_count": len(archived),
                 }
 
-            # Write manifest
-            import json
-            with open(manifest_path, "w") as f:
-                json.dump(manifest, f, indent=2)
+            # Write manifest atomically
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(manifest_path.parent),
+                prefix=f".{manifest_path.name}.",
+                suffix=".tmp",
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(manifest, f, indent=2)
+                os.replace(tmp_path, manifest_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
 
             logger.info(f"[Culling] Exported cull manifest with {len(manifest.get('archived_ids', []))} models")
             return manifest_path
@@ -587,11 +698,15 @@ class ModelCullingController:
             return set()
 
         try:
-            import json
-            with open(manifest_path) as f:
+            with open(manifest_path, encoding="utf-8") as f:
                 manifest = json.load(f)
-            return set(manifest.get("archived_ids", []))
-        except Exception as e:
+            if not isinstance(manifest, dict):
+                return set()
+            archived_ids = manifest.get("archived_ids", [])
+            if not isinstance(archived_ids, list):
+                return set()
+            return {mid for mid in archived_ids if isinstance(mid, str)}
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
             logger.warning(f"[Culling] Failed to load cull manifest: {e}")
             return set()
 
