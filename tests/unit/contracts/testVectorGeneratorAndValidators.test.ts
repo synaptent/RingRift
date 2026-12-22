@@ -56,18 +56,33 @@ describe('testVectorGenerator & contract validators regressions', () => {
     const vector = createContractTestVector(before, move, after, {
       tags,
       includeHash: true,
+      includeAllPlayers: true,
     });
     tags.push('mutated');
 
     expect(vector.tags).toEqual(['4p', 'swap']);
     expect(vector.expectedOutput.assertions.player1RingsInHand).toBe(18);
+    expect(vector.expectedOutput.assertions.player1EliminatedRings).toBe(0);
     expect(vector.expectedOutput.assertions.player1TerritorySpaces).toBe(0);
     expect(vector.expectedOutput.assertions.player3RingsInHand).toBe(16);
     expect(vector.expectedOutput.assertions.player3EliminatedRings).toBe(2);
     expect(vector.expectedOutput.assertions.player3TerritorySpaces).toBe(4);
     expect(vector.expectedOutput.assertions.player4RingsInHand).toBe(15);
+    expect(vector.expectedOutput.assertions.player4EliminatedRings).toBe(3);
     expect(vector.expectedOutput.assertions.player4TerritorySpaces).toBe(6);
     expect(vector.expectedOutput.assertions.stateHash).toBe(hashGameStateSHA256(after));
+    // Default mode still resolves seats 1 & 2 by playerNumber even on reversed arrays
+    const defaultVec = createContractTestVector(before, move, after);
+    expect(defaultVec.expectedOutput.assertions.player1RingsInHand).toBe(18);
+    expect(defaultVec.expectedOutput.assertions.player2RingsInHand).toBe(17);
+    expect(defaultVec.expectedOutput.assertions.player3RingsInHand).toBeUndefined();
+    expect(
+      validateAgainstAssertions(after, {
+        player3TerritorySpaces: 4,
+        player4TerritorySpaces: 6,
+      }).valid
+    ).toBe(true);
+    expect(validateAgainstAssertions(after, { player4TerritorySpaces: 99 }).valid).toBe(false);
   });
 
   it('validateAgainstAssertions enforces stateHash when specified', () => {

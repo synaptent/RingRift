@@ -147,6 +147,7 @@ export function createContractTestVector(
     tags?: string[] | undefined;
     source?: ContractTestVector['source'] | undefined;
     includeHash?: boolean | undefined;
+    includeAllPlayers?: boolean | undefined;
   } = {}
 ): ContractTestVector {
   const category = inferCategory(move.type);
@@ -162,14 +163,17 @@ export function createContractTestVector(
     sInvariantDelta: diff.sInvariantDelta as number,
   };
 
-  // Add player state by seat number (1..4) so swapped/reordered arrays and
-  // 3p/4p games are represented accurately, including territorySpaces.
-  for (const seat of [1, 2, 3, 4] as const) {
+  // Look up players by seat number rather than fragile array index.
+  // Preserve default 2-seat checked-in vector output unless includeAllPlayers is set.
+  const seats = options.includeAllPlayers ? ([1, 2, 3, 4] as const) : ([1, 2] as const);
+  for (const seat of seats) {
     const player = afterState.players.find((p) => p.playerNumber === seat);
     if (!player) continue;
     assertions[`player${seat}RingsInHand`] = player.ringsInHand;
     assertions[`player${seat}EliminatedRings`] = player.eliminatedRings;
-    assertions[`player${seat}TerritorySpaces`] = player.territorySpaces;
+    if (options.includeAllPlayers) {
+      assertions[`player${seat}TerritorySpaces`] = player.territorySpaces;
+    }
   }
 
   // Add victory info if game is over
