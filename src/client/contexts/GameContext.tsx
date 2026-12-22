@@ -177,8 +177,17 @@ function mergeEvaluation(
   return next;
 }
 
-function chatEntry(timestamp: string, sender: string, text: string) {
-  const time = Date.parse(timestamp);
+// Validate socket rows before reserving an ID. A later history or live event may repair it.
+function hasChatId(id: unknown): id is string {
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+function isReadableChat(row: ChatMessagePersisted) {
+  return hasChatId(row.id) && typeof row.username === 'string' && typeof row.message === 'string';
+}
+
+function chatEntry(timestamp: unknown, sender: string, text: string) {
+  const time = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
   return { time: Number.isFinite(time) ? time : Infinity, message: { sender, text } };
 }
 
@@ -427,9 +436,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (liveChoice.current?.choice.id === choiceId) updateChoice(null);
       },
       onChatMessage: (payload: ChatMessageServerPayload) => {
+        if (typeof payload?.sender !== 'string' || typeof payload.text !== 'string') return;
         const mirror = legacyMirror.current;
         legacyMirror.current = null;
-        if (payload.id) {
+        if (hasChatId(payload.id)) {
           if (receivedChat.current.has(payload.id)) return;
           receivedChat.current.add(payload.id);
         } else if (
@@ -535,6 +545,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       },
       onChatMessagePersisted: (payload: ChatMessagePersisted) => {
         if (!isCurrentGame(payload?.gameId)) return;
+        if (!isReadableChat(payload)) {
+          legacyMirror.current = null;
+          return;
+        }
         legacyMirror.current = payload;
         if (receivedChat.current.has(payload.id)) return;
         receivedChat.current.add(payload.id);
@@ -542,10 +556,15 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setChatEntries((prev) => [...prev, entry]);
       },
       onChatHistory: (payload: ChatHistoryPayload) => {
-        if (!isCurrentGame(payload?.gameId)) return;
+        if (!isCurrentGame(payload?.gameId) || !Array.isArray(payload.messages)) return;
         const fresh = payload.messages
           .filter((m) => {
-            if (m?.gameId !== payload.gameId || receivedChat.current.has(m.id)) return false;
+            if (
+              m?.gameId !== payload.gameId ||
+              !isReadableChat(m) ||
+              receivedChat.current.has(m.id)
+            )
+              return false;
             receivedChat.current.add(m.id);
             return true;
           })

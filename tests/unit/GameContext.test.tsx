@@ -977,6 +977,105 @@ describe('GameContext', () => {
       const display = (...messages: (typeof line)[]) =>
         messages.map(({ username, message }) => ({ sender: username, text: message }));
 
+      const fromWire = (row: unknown) => row as typeof line;
+      const legacy = (payload: unknown) =>
+        capturedHandlers?.onChatMessage(
+          payload as Parameters<GameEventHandlers['onChatMessage']>[0]
+        );
+      const copy = { sender: a.username, text: a.message, timestamp: a.createdAt };
+
+      it('survives a malformed history envelope and a null legacy event', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onChatHistory?.({ gameId: 'b', messages: {} as (typeof line)[] });
+          legacy(null);
+          live(a);
+        });
+        expect(result.current.chatMessages).toEqual(display(a));
+      });
+
+      it('renders valid neighbours and accepts a repaired history row exactly once', async () => {
+        const result = await changeRoom();
+        act(() => {
+          history(
+            a,
+            ...[
+              null,
+              7,
+              { ...b, id: undefined },
+              { ...b, id: 21 },
+              { ...b, id: ' ' },
+              { ...b, username: {} },
+              { ...c, message: {} },
+            ].map(fromWire),
+            c
+          );
+          live(b);
+          history(a, b, c);
+        });
+        const view = render(
+          <ol>
+            {result.current.chatMessages.map(({ sender, text }, i) => (
+              <li key={i}>
+                {sender}: {text}
+              </li>
+            ))}
+          </ol>
+        );
+        expect(view.getAllByRole('listitem').map((el) => el.textContent)).toEqual([
+          'P1: first',
+          'P1: second',
+          'P1: third',
+        ]);
+      });
+
+      it.each([true, false])(
+        'allows a legacy repair after a damaged live row (has ID %s)',
+        async (hasId) => {
+          const result = await changeRoom();
+          act(() => {
+            live(fromWire({ ...a, message: {} }));
+            legacy(hasId ? { ...copy, id: a.id } : copy);
+            if (hasId) history(a);
+          });
+          expect(result.current.chatMessages).toEqual(display(a));
+        }
+      );
+
+      it('does not use an older mirror for a persisted row without an ID', async () => {
+        const result = await changeRoom();
+        act(() => {
+          live(a);
+          live(fromWire({ ...a, id: undefined }));
+          legacy(copy);
+          legacy({ ...copy, text: b.message, id: 8 });
+          legacy({ ...copy, text: c.message, id: 8 });
+        });
+        expect(result.current.chatMessages).toEqual(display(a, a, b, c));
+      });
+
+      it('allows a persisted repair after a malformed legacy event', async () => {
+        const result = await changeRoom();
+        act(() => {
+          legacy(null);
+          legacy({ ...copy, id: a.id, sender: {} });
+          legacy({ ...copy, id: b.id, text: {} });
+          history(a);
+          live(b);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b));
+      });
+
+      it('puts missing and non-string dates last without coercion and preserves arrival order', async () => {
+        const result = await changeRoom();
+        act(() => {
+          live(fromWire({ ...b, createdAt: undefined }));
+          legacy({ ...copy, text: c.message, timestamp: 0 });
+          history(fromWire({ ...d, createdAt: { toString: 'not a function' } }), a);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b, c, d));
+      });
+
       it.each([
         { seen: 'some', initial: [a, b] },
         { seen: 'latest', initial: [d] },
