@@ -395,6 +395,107 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockEvaluationHistory = [];
   });
 
+  describe('display preferences', () => {
+    const advanced = 'ringrift_backend_sidebar_show_advanced';
+    const targets = 'ringrift_backend_show_valid_targets';
+    const buttons = [
+      ['Movement grid', 'ringrift_backend_show_movement_grid'],
+      ['Coordinates', 'ringrift_backend_show_coord_labels'],
+      ['Line overlays', 'ringrift_backend_show_line_overlays'],
+      ['Territory overlays', 'ringrift_backend_show_territory_overlays'],
+    ] as const;
+    const keys = [advanced, targets, ...buttons.map(([, key]) => key)];
+    const panel = () => screen.getByTestId('backend-advanced-sidebar-panels') as HTMLDetailsElement;
+    const setting = (name: string) => {
+      const button = screen.getByText(name).parentElement?.querySelector('button');
+      if (!button) throw new Error('Missing control for ' + name);
+      return button;
+    };
+    const mount = () => render(<BackendGameHost gameId="game-123" />);
+    beforeEach(() => {
+      mockGameState = createGameState('movement');
+      mockPlayers = mockGameState.players;
+      mockCurrentPlayer = mockPlayers[0];
+    });
+
+    it('leaves absent settings unset on first visit', () => {
+      mount();
+      expect(keys.map((key) => localStorage.getItem(key))).toEqual(keys.map(() => null));
+    });
+
+    it('does not save fallback values over preferences after transient read failures', () => {
+      const saved = keys.map((key) => String(key === advanced));
+      keys.forEach((key, i) => localStorage.setItem(key, saved[i]));
+      const remaining = new Set(keys);
+      const original = Storage.prototype.getItem;
+      const get = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
+        this: Storage,
+        key
+      ) {
+        if (remaining.delete(key)) throw new Error('storage temporarily unavailable');
+        return original.call(this, key);
+      });
+      try {
+        mount();
+        expect(remaining.size).toBe(0);
+        expect(panel().open).toBe(false);
+        expect(keys.map((key) => localStorage.getItem(key))).toEqual(saved);
+      } finally {
+        get.mockRestore();
+      }
+    });
+
+    it('persists just the setting changed and restores each control on return', () => {
+      const set = jest.spyOn(Storage.prototype, 'setItem');
+      const writes = () => set.mock.calls.filter(([key]) => keys.includes(key));
+      try {
+        const view = mount();
+        panel().open = true;
+        fireEvent(panel(), new Event('toggle'));
+        expect(writes()).toEqual([[advanced, 'true']]);
+        set.mockClear();
+        const checkbox = screen.getByLabelText('Show valid targets');
+        expect(checkbox).toBeChecked();
+        fireEvent.click(checkbox);
+        expect(checkbox).not.toBeChecked();
+        expect(writes()).toEqual([[targets, 'false']]);
+        for (const [name, key] of buttons) {
+          set.mockClear();
+          const button = setting(name);
+          expect(button).toHaveTextContent('On');
+          fireEvent.click(button);
+          expect(button).toHaveTextContent('Off');
+          expect(writes()).toEqual([[key, 'false']]);
+        }
+        view.unmount();
+        set.mockClear();
+        mount();
+        expect(panel().open).toBe(true);
+        fireEvent(panel(), new Event('toggle'));
+        expect(screen.getByLabelText('Show valid targets')).not.toBeChecked();
+        for (const [name] of buttons) expect(setting(name)).toHaveTextContent('Off');
+        expect(writes()).toEqual([]);
+      } finally {
+        set.mockRestore();
+      }
+    });
+
+    it('still changes the board display when saving fails', () => {
+      mount();
+      const set = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('full');
+      });
+      try {
+        const button = setting('Coordinates');
+        fireEvent.click(button);
+        expect(button).toHaveTextContent('Off');
+        expect(set).toHaveBeenCalledWith('ringrift_backend_show_coord_labels', 'false');
+      } finally {
+        set.mockRestore();
+      }
+    });
+  });
+
   // ───────────────────────────────────────────────────────────────────────────
   // 1. Happy-path move flow
   // ───────────────────────────────────────────────────────────────────────────

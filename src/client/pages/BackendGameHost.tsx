@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import { VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
+import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
@@ -256,162 +257,24 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     ].join('|')
   );
 
-  // Sidebar density: keep advanced diagnostics available without overwhelming
-  // new players. Persist preference locally per browser.
-  const backendAdvancedSidebarStorageKey = 'ringrift_backend_sidebar_show_advanced';
-  const [showAdvancedSidebarPanels, setShowAdvancedSidebarPanels] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return localStorage.getItem(backendAdvancedSidebarStorageKey) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        backendAdvancedSidebarStorageKey,
-        showAdvancedSidebarPanels ? 'true' : 'false'
-      );
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [backendAdvancedSidebarStorageKey, showAdvancedSidebarPanels]);
-
-  // Movement grid overlay: visual aid showing movement paths from selected position
-  const backendMovementGridStorageKey = 'ringrift_backend_show_movement_grid';
-  const [showMovementGrid, setShowMovementGrid] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendMovementGridStorageKey);
-      // Default to true if not set
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendMovementGridStorageKey, showMovementGrid ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [backendMovementGridStorageKey, showMovementGrid]);
-
-  const handleToggleMovementGrid = useCallback(() => {
-    setShowMovementGrid((prev) => !prev);
-  }, []);
-
-  // Valid targets overlay: highlights valid move destinations
-  const backendValidTargetsStorageKey = 'ringrift_backend_show_valid_targets';
-  const [showValidTargets, setShowValidTargets] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendValidTargetsStorageKey);
-      // Default to true if not set (essential for gameplay)
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendValidTargetsStorageKey, showValidTargets ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [backendValidTargetsStorageKey, showValidTargets]);
-
-  const handleToggleValidTargets = useCallback((next: boolean) => {
-    setShowValidTargets(next);
-  }, []);
-
-  // Coordinate labels: toggleable with localStorage persistence
-  const backendCoordLabelsStorageKey = 'ringrift_backend_show_coord_labels';
-  const [showCoordinateLabels, setShowCoordinateLabels] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendCoordLabelsStorageKey);
-      // Default to true if not set (better UX for new players)
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendCoordLabelsStorageKey, showCoordinateLabels ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [showCoordinateLabels]);
-
-  const handleToggleCoordinateLabels = useCallback(() => {
-    setShowCoordinateLabels((prev) => !prev);
-  }, []);
-
-  // Line overlays: toggleable with localStorage persistence
-  const backendLineOverlaysStorageKey = 'ringrift_backend_show_line_overlays';
-  const [showLineOverlays, setShowLineOverlays] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendLineOverlaysStorageKey);
-      // Default to true if not set
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendLineOverlaysStorageKey, showLineOverlays ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [showLineOverlays]);
-
-  const handleToggleLineOverlays = useCallback(() => {
-    setShowLineOverlays((prev) => !prev);
-  }, []);
-
-  // Territory region overlays: toggleable with localStorage persistence
-  const backendTerritoryOverlaysStorageKey = 'ringrift_backend_show_territory_overlays';
-  const [showTerritoryRegionOverlays, setShowTerritoryRegionOverlays] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendTerritoryOverlaysStorageKey);
-      // Default to true if not set
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        backendTerritoryOverlaysStorageKey,
-        showTerritoryRegionOverlays ? 'true' : 'false'
-      );
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [showTerritoryRegionOverlays]);
-
-  const handleToggleTerritoryOverlays = useCallback(() => {
-    setShowTerritoryRegionOverlays((prev) => !prev);
-  }, []);
+  const { value: showAdvancedSidebarPanels, change: setShowAdvancedSidebarPanels } =
+    useDisplayPreference('ringrift_backend_sidebar_show_advanced', false);
+  const { value: showMovementGrid, toggle: handleToggleMovementGrid } = useDisplayPreference(
+    'ringrift_backend_show_movement_grid',
+    true
+  );
+  const { value: showValidTargets, change: handleToggleValidTargets } = useDisplayPreference(
+    'ringrift_backend_show_valid_targets',
+    true
+  );
+  const { value: showCoordinateLabels, toggle: handleToggleCoordinateLabels } =
+    useDisplayPreference('ringrift_backend_show_coord_labels', true);
+  const { value: showLineOverlays, toggle: handleToggleLineOverlays } = useDisplayPreference(
+    'ringrift_backend_show_line_overlays',
+    true
+  );
+  const { value: showTerritoryRegionOverlays, toggle: handleToggleTerritoryOverlays } =
+    useDisplayPreference('ringrift_backend_show_territory_overlays', true);
 
   // Square rank from bottom: always true for square boards (not user-configurable)
   const squareRankFromBottom = true;
@@ -1504,7 +1367,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               } as PartialMove);
             }}
             onToggleSystemEventsInLog={() => setShowSystemEventsInLog((prev) => !prev)}
-            onAdvancedPanelsToggle={(open) => setShowAdvancedSidebarPanels(open)}
+            onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
             onHistoryError={(err) => {
               console.warn('Failed to load game history:', err.message);
             }}
