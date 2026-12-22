@@ -317,3 +317,118 @@ class TestFactoryIntegration:
         ]:
             ai_class = AIFactory._get_ai_class(ai_type)
             assert ai_class is not None
+
+
+class TestRealNNUEAdapterIntegration:
+    """Unmocked integration tests verifying real NNUEMCTSAdapter & NNUEWithPolicyAdapter paths."""
+
+    def test_nnue_mcts_adapter_real_square8_and_hex8_evaluate_batch_and_logits(self):
+        """NNUEMCTSAdapter must use GameEngine.get_valid_moves and resolve hex encoders."""
+        from app.ai.nnue import RingRiftNNUE
+        from app.ai.nnue_adapter import NNUEMCTSAdapter
+        from app.training.initial_state import create_initial_state
+
+        for board_type in (BoardType.SQUARE8, BoardType.HEX8):
+            state = create_initial_state(board_type=board_type, num_players=2)
+            model = RingRiftNNUE(board_type=board_type, hidden_dim=32, num_hidden_layers=1)
+            model.eval()
+
+            adapter = NNUEMCTSAdapter(model, board_type=board_type, num_players=2)
+            values, policies = adapter.evaluate_batch([state])
+            assert len(values) == 1
+            assert isinstance(values[0], float)
+            assert policies.shape[0] == 1
+            assert np.any(policies[0] > adapter.config.min_logit)
+
+            move_logits = adapter.get_policy_logits(state)
+            assert len(move_logits) > 0
+
+    def test_nnue_mcts_adapter_evaluates_children_from_parent_mover_perspective(self):
+        """Child evaluations in _derive_policies must use parent state.current_player, not child_state.current_player."""
+        from app.ai.nnue import RingRiftNNUE
+        from app.ai.nnue_adapter import NNUEMCTSAdapter
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+        model = RingRiftNNUE(board_type=BoardType.SQUARE8, hidden_dim=32, num_hidden_layers=1)
+        adapter = NNUEMCTSAdapter(model, board_type=BoardType.SQUARE8, num_players=2)
+
+        seen_value_heads: list[int | None] = []
+        orig_eval = adapter._evaluate_values
+
+        def spy_eval(states, value_head=None):
+            seen_value_heads.append(value_head)
+            return orig_eval(states, value_head)
+
+        adapter._evaluate_values = spy_eval  # type: ignore[method-assign]
+        adapter.evaluate_batch([state])
+        # First call is parent state (value_head=None); second call is children (must be state.current_player == 1!)
+        assert len(seen_value_heads) >= 2
+        assert seen_value_heads[1] == state.current_player
+
+    def test_nnue_with_policy_adapter_real_square8_and_hex8_uses_policy_heads(self):
+        """NNUEWithPolicyAdapter must use get_valid_moves, hex encoder, and real Position x/y/z coordinates."""
+        from app.ai.nnue_adapter import NNUEWithPolicyAdapter
+        from app.ai.nnue_policy import RingRiftNNUEWithPolicy, pos_to_flat_index
+        from app.game_engine import GameEngine
+        from app.training.initial_state import create_initial_state
+
+        for board_type in (BoardType.SQUARE8, BoardType.HEX8):
+            state = create_initial_state(board_type=board_type, num_players=2)
+            legal_moves = GameEngine.get_valid_moves(state, state.current_player)
+            target_move = next(
+                m for m in legal_moves if m.to is not None and (m.to.x != 0 or m.to.y != 0)
+            )
+            assert target_move.to is not None
+
+            model = RingRiftNNUEWithPolicy(
+                board_type=board_type, hidden_dim=32, num_hidden_layers=1
+            )
+            target_flat = pos_to_flat_index(target_move.to, state.board.size, board_type)
+            with torch.no_grad():
+                model.from_head.weight.zero_()
+                model.from_head.bias.zero_()
+                model.to_head.weight.zero_()
+                model.to_head.bias.zero_()
+                model.to_head.bias[target_flat] = 7.5
+            model.eval()
+
+            adapter = NNUEWithPolicyAdapter(model, board_type=board_type, num_players=2)
+            values, policies = adapter.evaluate_batch([state])
+            assert len(values) == 1
+            assert isinstance(values[0], float)
+
+            target_idx = adapter.encode_move(target_move, state.board)
+            assert target_idx >= 0
+            # Target move must receive the biased +7.5 logit (previously _position_to_index returned -1 -> 0.0!)
+            assert policies[0, target_idx] == pytest.approx(7.5, abs=1e-4)
+
+            move_logits = adapter.get_policy_logits(state)
+            assert move_logits[target_move] == pytest.approx(7.5, abs=1e-4)
+
+    def test_single_item_1d_value_tensor_returns_list_of_float(self):
+        """Model returning 1D (1,) value tensor must still return list[float], not bare float."""
+        from app.ai.nnue_adapter import NNUEMCTSAdapter, NNUEWithPolicyAdapter
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+
+        val_model = Mock()
+        val_model.parameters.return_value = iter([torch.zeros(1)])
+        val_model.eval.return_value = None
+        val_model.forward = lambda x: torch.tensor([0.42])  # 1D (1,) tensor!
+
+        val_adapter = NNUEMCTSAdapter(val_model, board_type=BoardType.SQUARE8)
+        assert val_adapter.get_value(state) == pytest.approx(0.42, abs=1e-5)
+
+        pol_model = Mock()
+        pol_model.parameters.return_value = iter([torch.zeros(1)])
+        pol_model.eval.return_value = None
+        pol_model.board_size = 8
+        pol_model.forward = lambda x, return_policy=False: (
+            torch.tensor([0.33]),
+            torch.zeros(1, 64),
+            torch.zeros(1, 64),
+        )
+        pol_adapter = NNUEWithPolicyAdapter(pol_model, board_type=BoardType.SQUARE8)
+        assert pol_adapter.get_value(state) == pytest.approx(0.33, abs=1e-5)
