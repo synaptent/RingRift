@@ -29,9 +29,12 @@ from __future__ import annotations
 
 import glob
 import logging
+import math
+import pickle
 import random
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import torch
@@ -40,6 +43,15 @@ from torch.utils.data import DataLoader, Dataset, IterableDataset
 from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 # =============================================================================
@@ -73,6 +85,39 @@ class EBMODatasetConfig:
     def __post_init__(self):
         if self.data_paths is None:
             self.data_paths = [f"{self.data_dir}/*.npz"]
+        if isinstance(self.num_negatives, bool) or self.num_negatives <= 0:
+            raise ValueError(f"num_negatives must be > 0, got {self.num_negatives!r}")
+        if (
+            not _is_finite_number(self.hard_negative_ratio)
+            or not 0.0 <= self.hard_negative_ratio <= 1.0
+        ):
+            raise ValueError(
+                f"hard_negative_ratio must be in [0.0, 1.0], got {self.hard_negative_ratio!r}"
+            )
+        if isinstance(self.board_size, bool) or self.board_size < 2:
+            raise ValueError(f"board_size must be >= 2, got {self.board_size!r}")
+        if isinstance(self.num_input_channels, bool) or self.num_input_channels <= 0:
+            raise ValueError(
+                f"num_input_channels must be > 0, got {self.num_input_channels!r}"
+            )
+        if isinstance(self.num_global_features, bool) or self.num_global_features <= 0:
+            raise ValueError(
+                f"num_global_features must be > 0, got {self.num_global_features!r}"
+            )
+        if isinstance(self.action_feature_dim, bool) or self.action_feature_dim < 14:
+            raise ValueError(
+                f"action_feature_dim must be >= 14, got {self.action_feature_dim!r}"
+            )
+        if self.max_samples_per_game is not None and (
+            isinstance(self.max_samples_per_game, bool) or self.max_samples_per_game <= 0
+        ):
+            raise ValueError(
+                f"max_samples_per_game must be > 0 or None, got {self.max_samples_per_game!r}"
+            )
+        if isinstance(self.shuffle_buffer_size, bool) or self.shuffle_buffer_size <= 0:
+            raise ValueError(
+                f"shuffle_buffer_size must be > 0, got {self.shuffle_buffer_size!r}"
+            )
 
 
 # =============================================================================
@@ -113,6 +158,10 @@ class ActionFeatureGenerator:
     NUM_MOVE_TYPES = 8
 
     def __init__(self, board_size: int = 8, action_dim: int = 14):
+        if isinstance(board_size, bool) or board_size < 2:
+            raise ValueError(f"board_size must be >= 2, got {board_size!r}")
+        if isinstance(action_dim, bool) or action_dim < 14:
+            raise ValueError(f"action_dim must be >= 14, got {action_dim!r}")
         self.board_size = board_size
         self.action_dim = action_dim
 
@@ -137,13 +186,14 @@ class ActionFeatureGenerator:
         features = np.zeros(self.action_dim, dtype=np.float32)
 
         # Normalized positions [0, 1]
-        features[0] = from_x / (self.board_size - 1)
-        features[1] = from_y / (self.board_size - 1)
-        features[2] = to_x / (self.board_size - 1)
-        features[3] = to_y / (self.board_size - 1)
+        denom = float(self.board_size - 1)
+        features[0] = from_x / denom
+        features[1] = from_y / denom
+        features[2] = to_x / denom
+        features[3] = to_y / denom
 
-        # Move type one-hot (indices 4-11)
-        type_idx = min(move_type, self.NUM_MOVE_TYPES - 1)
+        # Move type one-hot (indices 4-11), clamped safely to [0, NUM_MOVE_TYPES - 1]
+        type_idx = max(0, min(int(move_type), self.NUM_MOVE_TYPES - 1))
         features[4 + type_idx] = 1.0
 
         # Direction vector
@@ -242,19 +292,18 @@ class GameDataParser:
             Dict with arrays or None if invalid
         """
         try:
-            # safe_load_npz tries without pickle first for security
-            data = safe_load_npz(path)
+            # safe_load_npz tries without pickle first for security; always close handle
+            with safe_load_npz(path) as data:
+                # Validate required keys
+                required = ["features", "values"]
+                for key in required:
+                    if key not in data:
+                        logger.warning(f"Missing key '{key}' in {path}")
+                        return None
 
-            # Validate required keys
-            required = ["features", "values"]
-            for key in required:
-                if key not in data:
-                    logger.warning(f"Missing key '{key}' in {path}")
-                    return None
+                return {key: data[key] for key in data}
 
-            return dict(data)
-
-        except Exception as e:
+        except (OSError, ValueError, KeyError, TypeError, pickle.PickleError, EOFError) as e:
             logger.warning(f"Failed to load {path}: {e}")
             return None
 
@@ -278,35 +327,59 @@ class GameDataParser:
         Returns:
             List of EBMOSample objects
         """
-        samples = []
+        if isinstance(num_negatives, bool) or num_negatives <= 0:
+            raise ValueError(f"num_negatives must be > 0, got {num_negatives!r}")
+        if (
+            not _is_finite_number(hard_negative_ratio)
+            or not 0.0 <= hard_negative_ratio <= 1.0
+        ):
+            raise ValueError(
+                f"hard_negative_ratio must be in [0.0, 1.0], got {hard_negative_ratio!r}"
+            )
+        if max_samples is not None and (isinstance(max_samples, bool) or max_samples < 0):
+            raise ValueError(f"max_samples must be >= 0 or None, got {max_samples!r}")
+
+        samples: list[EBMOSample] = []
 
         features = data["features"]
         values = data["values"]
-        globals_array = data.get("globals", np.zeros((len(features), self.num_globals)))
+        num_available = min(len(features), len(values))
+        if num_available == 0 or max_samples == 0:
+            return samples
+
+        globals_array = data.get("globals", np.zeros((num_available, self.num_globals)))
 
         # Policy data for positive actions (if available)
         policy_indices = data.get("policy_indices")
-        data.get("policy_values")
+        policy_values = data.get("policy_values")
 
         # Handle None = load all samples
         if max_samples is None:
-            indices = np.arange(len(features))
+            indices = np.arange(num_available)
         else:
-            num_positions = min(len(features), max_samples)
-            indices = np.random.choice(len(features), num_positions, replace=False)
+            num_positions = min(num_available, max_samples)
+            indices = np.random.choice(num_available, num_positions, replace=False)
 
         for idx in indices:
+            outcome = float(values[idx])
+            if not math.isfinite(outcome):
+                continue
+
             board_feat = features[idx]
             global_feat = globals_array[idx] if idx < len(globals_array) else np.zeros(self.num_globals)
-            outcome = values[idx]
 
             # Generate positive action
             # If we have policy data, use it; otherwise generate random
             if policy_indices is not None and idx < len(policy_indices):
-                # Use policy to infer action
+                p_vals = (
+                    policy_values[idx]
+                    if policy_values is not None and idx < len(policy_values)
+                    else None
+                )
                 pos_action = self._action_from_policy(
                     policy_indices[idx],
                     action_generator,
+                    policy_values=p_vals,
                 )
             else:
                 # Generate plausible positive action
@@ -335,7 +408,7 @@ class GameDataParser:
                 global_features=global_feat.astype(np.float32),
                 positive_action=pos_action,
                 negative_actions=neg_array,
-                outcome=float(outcome),
+                outcome=outcome,
             ))
 
         return samples
@@ -344,17 +417,39 @@ class GameDataParser:
         self,
         policy_indices: np.ndarray,
         action_generator: ActionFeatureGenerator,
+        policy_values: np.ndarray | None = None,
     ) -> np.ndarray:
         """Convert sparse policy index to action features.
 
         This is a simplified conversion - the actual mapping depends
         on the policy encoding scheme used during data generation.
         """
-        if len(policy_indices) == 0:
+        idx_arr = np.asarray(policy_indices).ravel()
+        if idx_arr.size == 0:
             return action_generator.generate_random_action()
 
-        # For now, just use the first (best) action
-        idx = policy_indices[0] if isinstance(policy_indices, np.ndarray) else policy_indices
+        # Select highest-probability valid (>= 0) move when policy_values are available
+        selected_idx: int | None = None
+        if policy_values is not None:
+            val_arr = np.asarray(policy_values, dtype=np.float64).ravel()
+            n = min(idx_arr.size, val_arr.size)
+            best_prob = float("-inf")
+            for i in range(n):
+                cand_idx = int(idx_arr[i])
+                cand_prob = float(val_arr[i])
+                if cand_idx >= 0 and math.isfinite(cand_prob) and cand_prob > best_prob:
+                    best_prob = cand_prob
+                    selected_idx = cand_idx
+
+        if selected_idx is None:
+            for cand in idx_arr:
+                cand_idx = int(cand)
+                if cand_idx >= 0:
+                    selected_idx = cand_idx
+                    break
+
+        if selected_idx is None:
+            return action_generator.generate_random_action()
 
         # Convert policy index to position (simplified)
         # Full implementation would use the exact encoding from neural_net.py
@@ -362,8 +457,8 @@ class GameDataParser:
         total_positions = board_size * board_size
 
         # Approximate decoding (assumes placement-like encoding)
-        from_pos = int(idx) % total_positions
-        to_pos = (int(idx) // total_positions) % total_positions
+        from_pos = selected_idx % total_positions
+        to_pos = (selected_idx // total_positions) % total_positions
 
         from_x = from_pos % board_size
         from_y = from_pos // board_size
@@ -416,9 +511,9 @@ class EBMODataset(Dataset):
         if data_paths is None:
             data_paths = [f"{data_dir}/*.npz"]
 
-        self.file_paths = []
-        for pattern in data_paths:
-            self.file_paths.extend(glob.glob(pattern))
+        self.file_paths = sorted(
+            {p for pattern in data_paths for p in glob.glob(pattern)}
+        )
 
         if not self.file_paths:
             logger.warning(f"No data files found matching {data_paths}")
@@ -467,9 +562,13 @@ class EBMODataset(Dataset):
              negative_actions, outcome) tuple of tensors
         """
         if self.preloaded_samples is not None:
+            if not self.preloaded_samples:
+                raise IndexError("EBMODataset has no preloaded samples")
             sample = self.preloaded_samples[idx % len(self.preloaded_samples)]
         else:
-            # Load from random file
+            if not self.file_paths:
+                raise IndexError("EBMODataset has no data files")
+            # Load from deterministic file
             file_idx = idx % len(self.file_paths)
             path = self.file_paths[file_idx]
             data = self.parser.load_npz(path)
@@ -535,9 +634,9 @@ class EBMOStreamingDataset(IterableDataset):
         if data_paths is None:
             data_paths = [f"{data_dir}/*.npz"]
 
-        self.file_paths = []
-        for pattern in data_paths:
-            self.file_paths.extend(glob.glob(pattern))
+        self.file_paths = sorted(
+            {p for pattern in data_paths for p in glob.glob(pattern)}
+        )
 
         self.num_negatives = num_negatives
         self.hard_negative_ratio = hard_negative_ratio
@@ -548,8 +647,11 @@ class EBMOStreamingDataset(IterableDataset):
         self.parser = GameDataParser(board_size)
 
     def __iter__(self) -> Iterator[tuple[torch.Tensor, ...]]:
-        """Iterate over samples from all files."""
+        """Iterate over samples from all files (sharded across DataLoader workers)."""
         file_list = self.file_paths.copy()
+        worker_info = torch.utils.data.get_worker_info()
+        if worker_info is not None and worker_info.num_workers > 1:
+            file_list = file_list[worker_info.id :: worker_info.num_workers]
         if self.shuffle:
             random.shuffle(file_list)
 
@@ -638,7 +740,7 @@ def create_ebmo_dataloader(
             batch_size=batch_size,
             shuffle=shuffle,
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=torch.cuda.is_available(),
         )
 
 
@@ -665,6 +767,13 @@ def generate_synthetic_ebmo_data(
     Returns:
         List of EBMOSample
     """
+    if isinstance(num_samples, bool) or num_samples < 0:
+        raise ValueError(f"num_samples must be >= 0, got {num_samples!r}")
+    if isinstance(num_negatives, bool) or num_negatives <= 0:
+        raise ValueError(f"num_negatives must be > 0, got {num_negatives!r}")
+    if num_samples == 0:
+        return []
+
     action_gen = ActionFeatureGenerator(board_size)
     samples = []
 
