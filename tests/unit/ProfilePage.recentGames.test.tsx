@@ -820,4 +820,32 @@ describe('ProfilePage rating history from the stats reply', () => {
     expect(screen.queryByText('No rating history yet')).not.toBeInTheDocument();
     expect(screen.queryByText('Failed to load profile data')).not.toBeInTheDocument();
   });
+
+  it('shows Draw once for plain draws while keeping distinct structural stalemate reasons', async () => {
+    (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+      games: [
+        createMockGame({
+          id: 'plain-draw',
+          winnerId: null,
+          winnerSeat: undefined,
+          outcome: 'draw',
+          resultReason: 'draw',
+        }),
+        createMockGame({
+          id: 'tiebreak-win',
+          winnerId: 'user-1',
+          winnerSeat: 1,
+          outcome: 'draw',
+          resultReason: 'game_completed',
+        }),
+      ],
+      pagination: { total: 2, offset: 0, limit: 10, hasMore: false },
+    });
+
+    renderPage();
+
+    expect(await screen.findByText('Structural Stalemate')).toBeInTheDocument();
+    expect(screen.getAllByText('Draw')).toHaveLength(1);
+    expect(screen.getAllByText('Victory')).toHaveLength(1);
+  });
 });

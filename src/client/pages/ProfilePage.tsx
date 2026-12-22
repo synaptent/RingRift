@@ -484,9 +484,12 @@ function AccountProfile({ userId }: { userId: string }) {
         <div className="space-y-3">
           {recentGames.map((game) => {
             const result = resultForPlayer(game, profile.id);
-            const reasonLabel = game.resultReason
-              ? formatVictoryReason(game.resultReason as GameResult['reason'])
-              : null;
+            // Draw already describes the result. A structural tiebreak still
+            // has a separate game_completed reason, even for a draw category.
+            const reasonLabel =
+              game.resultReason && game.resultReason !== 'draw'
+                ? formatVictoryReason(game.resultReason as GameResult['reason'])
+                : null;
 
             return (
               <div
