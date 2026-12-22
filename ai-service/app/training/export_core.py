@@ -78,6 +78,45 @@ def value_from_final_winner(final_state: GameState, perspective: int) -> float:
     return compute_value(winner, perspective)
 
 
+def _rank_values_by_player(final_state: GameState, num_players: int) -> dict[int, float]:
+    """Map every seat to a rank value in [-1, +1] for a decided game.
+
+    The canonical winner is always first; everyone else is ordered by
+    eliminated_rings, then territory_spaces. Players with identical scores share
+    the average of the ranks they span, so seat order never decides a tie (this
+    matches scripts/jsonl_to_npz.py and parallel_encoding.py). Players missing
+    from ``final_state.players`` were eliminated and get last place (-1.0).
+    """
+    winner = final_state.winner
+    ranked = sorted(
+        (
+            (
+                (
+                    player.player_number == winner,
+                    player.eliminated_rings,
+                    player.territory_spaces,
+                ),
+                player.player_number,
+            )
+            for player in final_state.players
+        ),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+
+    values = dict.fromkeys(range(1, num_players + 1), -1.0)
+    start = 0
+    while start < len(ranked):
+        end = start + 1
+        while end < len(ranked) and ranked[end][0] == ranked[start][0]:
+            end += 1
+        average_rank = (start + 1 + end) / 2.0
+        for _, player_num in ranked[start:end]:
+            values[player_num] = 1.0 - 2.0 * (average_rank - 1.0) / (num_players - 1)
+        start = end
+    return values
+
+
 def value_from_final_ranking(
     final_state: GameState,
     perspective: int,
@@ -95,8 +134,8 @@ def value_from_final_ranking(
       - 3-player: 1st=+1, 2nd=0, 3rd=-1
       - 4-player: 1st=+1, 2nd=+0.333, 3rd=-0.333, 4th=-1
 
-    Ranking is determined by eliminated_rings (more = better), with ties broken
-    by territory_spaces.
+    The winner is always ranked first. The rest are ranked by eliminated_rings
+    (more = better), then territory_spaces; exact ties share an averaged rank.
 
     IMPORTANT: Handles eliminated players correctly - if the perspective player
     is not in final_state.players, they were eliminated and get worst rank (-1.0).
@@ -121,42 +160,10 @@ def value_from_final_ranking(
             return 1.0
         return -1.0
 
-    # Build set of active player numbers (those still in final_state.players)
-    active_player_nums = {p.player_number for p in final_state.players}
-
-    # If perspective player was eliminated, they get worst rank
-    if perspective not in active_player_nums:
-        return -1.0
-
-    # For multiplayer, rank canonical winner first, then by eliminated_rings
-    # (primary) and territory_spaces (tiebreaker)
-    player_scores = []
-    for player in final_state.players:
-        # Higher score = better ranking; winner is always guaranteed rank 1.
-        score = (
-            player.player_number == winner,
-            player.eliminated_rings,
-            player.territory_spaces,
-        )
-        player_scores.append((player.player_number, score))
-
-    # Sort by score descending (best first)
-    player_scores.sort(key=lambda x: x[1], reverse=True)
-
-    # Find rank of perspective player (1-indexed)
-    rank = 1
-    for i, (player_num, _) in enumerate(player_scores):
-        if player_num == perspective:
-            rank = i + 1
-            break
-
-    # Linear interpolation: 1st=+1, last=-1, intermediate=interpolated
-    # value = 1 - 2 * (rank - 1) / (num_players - 1)
     if num_players <= 1:
         return 0.0
 
-    value = 1.0 - 2.0 * (rank - 1) / (num_players - 1)
-    return float(value)
+    return float(_rank_values_by_player(final_state, num_players).get(perspective, -1.0))
 
 
 def compute_multi_player_values(
@@ -201,46 +208,13 @@ def compute_multi_player_values(
     if winner is None or winner == 0 or not final_state.players:
         return values
 
-    # Build set of active player numbers (those still in final_state.players)
-    active_player_nums = {p.player_number for p in final_state.players}
+    if num_players <= 1:
+        return values
 
-    # Compute ranking for active players: canonical winner first, then
-    # eliminated_rings and territory_spaces
-    player_scores = []
-    for player in final_state.players:
-        score = (
-            player.player_number == winner,
-            player.eliminated_rings,
-            player.territory_spaces,
-        )
-        player_scores.append((player.player_number, score))
-
-    # Sort by score descending (best = rank 1)
-    player_scores.sort(key=lambda x: x[1], reverse=True)
-
-    # Build rank lookup: player_number -> rank (1-indexed)
-    player_ranks: dict[int, int] = {}
-    for rank, (player_num, _) in enumerate(player_scores, start=1):
-        player_ranks[player_num] = rank
-
-    # Compute value for ALL expected players, not just active ones
-    for player_num in range(1, num_players + 1):
-        player_idx = player_num - 1  # 0-indexed for array
-        if player_idx >= max_players:
-            continue
-
-        if player_num in active_player_nums:
-            # Active player - use computed rank
-            rank = player_ranks.get(player_num, num_players)
-        else:
-            # Eliminated player - worst rank (last place)
-            rank = num_players
-
-        if num_players <= 1:
-            values[player_idx] = 0.0
-        else:
-            # Linear interpolation: 1st=+1, last=-1
-            values[player_idx] = 1.0 - 2.0 * (rank - 1) / (num_players - 1)
+    # Rank ALL expected players, not just active ones
+    for player_num, value in _rank_values_by_player(final_state, num_players).items():
+        if 1 <= player_num <= min(num_players, max_players):
+            values[player_num - 1] = float(value)
 
     return values
 

@@ -54,6 +54,28 @@ def test_ranking_and_multiplayer_values_always_rank_canonical_winner_first() -> 
     )
 
 
+def test_tied_losers_share_an_averaged_value_in_both_exporters() -> None:
+    from app.training.parallel_encoding import (
+        _compute_multi_player_values,
+        _value_from_final_ranking,
+    )
+
+    players = [
+        SimpleNamespace(player_number=1, eliminated_rings=4, territory_spaces=2),
+        SimpleNamespace(player_number=2, eliminated_rings=4, territory_spaces=2),
+        SimpleNamespace(player_number=3, eliminated_rings=1, territory_spaces=9),
+        SimpleNamespace(player_number=4, eliminated_rings=0, territory_spaces=0),
+    ]
+    state = SimpleNamespace(winner=3, players=players)
+    expected = [0.0, 0.0, 1.0, -1.0]
+
+    assert compute_multi_player_values(state, num_players=4) == pytest.approx(expected)
+    assert _compute_multi_player_values(state, num_players=4) == pytest.approx(expected)
+    for seat, value in enumerate(expected, start=1):
+        assert value_from_final_ranking(state, seat, 4) == pytest.approx(value)
+        assert _value_from_final_ranking(state, seat, 4) == pytest.approx(value)
+
+
 def test_encode_state_with_history_rejects_negative_history_length() -> None:
     dummy_encoder = SimpleNamespace(
         _extract_features=lambda _state: (
