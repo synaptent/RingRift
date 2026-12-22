@@ -34,8 +34,10 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import time
 from contextlib import contextmanager
+from typing import Any
 
 from app.metrics.unified_publisher import (
     MetricTimer,
@@ -46,6 +48,25 @@ from app.metrics.unified_publisher import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _is_non_negative_finite(value: Any) -> bool:
+    """Return True if value is a finite non-negative number."""
+    return _is_finite_number(value) and value >= 0
+
+
+def _is_positive_finite(value: Any) -> bool:
+    """Return True if value is a finite strictly positive number."""
+    return _is_finite_number(value) and value > 0
 
 __all__ = [
     "TrainingMetricNames",
@@ -131,18 +152,19 @@ class TrainingMetrics:
             samples_per_second: Training throughput
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
         # Counter: steps completed
         publish_counter(TrainingMetricNames.STEPS_TOTAL, 1, **labels)
 
-        # Gauges: current state
-        publish_gauge(TrainingMetricNames.CURRENT_LOSS, loss, **labels)
-        if learning_rate > 0:
+        # Gauges: current state (skip non-finite values to avoid poisoning series)
+        if _is_finite_number(loss):
+            publish_gauge(TrainingMetricNames.CURRENT_LOSS, loss, **labels)
+        if _is_positive_finite(learning_rate):
             publish_gauge(TrainingMetricNames.CURRENT_LEARNING_RATE, learning_rate, **labels)
 
         # Counter: samples processed
-        if samples_per_second > 0:
+        if _is_positive_finite(samples_per_second):
             publish_counter(TrainingMetricNames.SAMPLES_TOTAL, samples_per_second, **labels)
 
     @staticmethod
@@ -166,22 +188,23 @@ class TrainingMetrics:
             duration_seconds: Epoch duration
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
         # Counter: epochs completed
         publish_counter(TrainingMetricNames.EPOCHS_TOTAL, 1, **labels)
 
-        # Gauge: progress
-        progress = epoch / max(total_epochs, 1)
+        # Gauge: progress clamped to [0.0, 1.0]
+        progress = min(1.0, max(0.0, epoch / max(total_epochs, 1)))
         publish_gauge(TrainingMetricNames.EPOCH_PROGRESS, progress, **labels)
 
         # Gauge: losses
-        publish_gauge(TrainingMetricNames.CURRENT_LOSS, train_loss, **labels)
-        if val_loss is not None:
+        if _is_finite_number(train_loss):
+            publish_gauge(TrainingMetricNames.CURRENT_LOSS, train_loss, **labels)
+        if val_loss is not None and _is_finite_number(val_loss):
             publish_gauge(f"{TrainingMetricNames.CURRENT_LOSS}_val", val_loss, **labels)
 
         # Histogram: duration
-        if duration_seconds > 0:
+        if _is_positive_finite(duration_seconds):
             publish_histogram(TrainingMetricNames.EPOCH_DURATION, duration_seconds, **labels)
 
     @staticmethod
@@ -200,7 +223,7 @@ class TrainingMetrics:
             with TrainingMetrics.epoch_timer("square8_2p", epoch=5):
                 train_epoch()
         """
-        labels = {"config": config_key, "epoch": str(epoch), **extra_labels}
+        labels = {**extra_labels, "config": config_key, "epoch": str(epoch)}
         return time_operation(TrainingMetricNames.EPOCH_DURATION, **labels)
 
     @staticmethod
@@ -214,7 +237,7 @@ class TrainingMetrics:
         Returns:
             MetricTimer context manager
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
         return time_operation(TrainingMetricNames.STEP_DURATION, **labels)
 
     # -------------------------------------------------------------------------
@@ -242,21 +265,23 @@ class TrainingMetrics:
             duration_seconds: Evaluation duration
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
         # Counter: evaluations
         publish_counter(TrainingMetricNames.EVALUATIONS_RUN, 1, **labels)
 
-        # Gauges: Elo and win rate
-        publish_gauge(TrainingMetricNames.CURRENT_ELO, elo, **labels)
-        publish_gauge(TrainingMetricNames.WIN_RATE, win_rate, **labels)
+        # Gauges: Elo and win rate (clamped to [0.0, 1.0])
+        if _is_finite_number(elo):
+            publish_gauge(TrainingMetricNames.CURRENT_ELO, elo, **labels)
+        if _is_finite_number(win_rate):
+            publish_gauge(TrainingMetricNames.WIN_RATE, min(1.0, max(0.0, win_rate)), **labels)
 
         # Histogram: duration
-        if duration_seconds > 0:
+        if _is_positive_finite(duration_seconds):
             publish_histogram(TrainingMetricNames.EVAL_DURATION, duration_seconds, **labels)
 
         # Counter: games played
-        if games_played > 0:
+        if _is_positive_finite(games_played):
             publish_counter("eval_games_total", games_played, **labels)
 
         # Gating status
@@ -277,15 +302,17 @@ class TrainingMetrics:
             best_elo: Best Elo achieved
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
-        publish_gauge(TrainingMetricNames.CURRENT_ELO, current_elo, **labels)
-        publish_gauge(TrainingMetricNames.BEST_ELO, best_elo, **labels)
+        if _is_finite_number(current_elo):
+            publish_gauge(TrainingMetricNames.CURRENT_ELO, current_elo, **labels)
+        if _is_finite_number(best_elo):
+            publish_gauge(TrainingMetricNames.BEST_ELO, best_elo, **labels)
 
     @staticmethod
     def eval_timer(config_key: str, **extra_labels) -> MetricTimer:
         """Get a timer for measuring evaluation duration."""
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
         return time_operation(TrainingMetricNames.EVAL_DURATION, **labels)
 
     # -------------------------------------------------------------------------
@@ -309,7 +336,7 @@ class TrainingMetrics:
             duration_seconds: Save duration
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
         # Counter: checkpoints saved
         publish_counter(TrainingMetricNames.CHECKPOINTS_SAVED, 1, **labels)
@@ -318,13 +345,13 @@ class TrainingMetrics:
             publish_counter("checkpoints_best_total", 1, **labels)
 
         # Histogram: duration
-        if duration_seconds > 0:
+        if _is_positive_finite(duration_seconds):
             publish_histogram(TrainingMetricNames.CHECKPOINT_DURATION, duration_seconds, **labels)
 
     @staticmethod
     def checkpoint_timer(config_key: str, **extra_labels) -> MetricTimer:
         """Get a timer for measuring checkpoint duration."""
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
         return time_operation(TrainingMetricNames.CHECKPOINT_DURATION, **labels)
 
     # -------------------------------------------------------------------------
@@ -348,24 +375,25 @@ class TrainingMetrics:
             duration_seconds: Selfplay duration
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
-        # Counter: games generated
-        publish_counter(TrainingMetricNames.GAMES_GENERATED, games_generated, **labels)
+        # Counter: games generated (skip negative/non-finite counts)
+        if _is_non_negative_finite(games_generated):
+            publish_counter(TrainingMetricNames.GAMES_GENERATED, games_generated, **labels)
 
         # Histogram: duration
-        if duration_seconds > 0:
+        if _is_positive_finite(duration_seconds):
             publish_histogram(TrainingMetricNames.SELFPLAY_DURATION, duration_seconds, **labels)
 
         # Gauge: games per second
-        if duration_seconds > 0:
+        if _is_non_negative_finite(games_generated) and _is_positive_finite(duration_seconds):
             games_per_sec = games_generated / duration_seconds
             publish_gauge("selfplay_games_per_second", games_per_sec, **labels)
 
     @staticmethod
     def selfplay_timer(config_key: str, **extra_labels) -> MetricTimer:
         """Get a timer for measuring selfplay duration."""
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
         return time_operation(TrainingMetricNames.SELFPLAY_DURATION, **labels)
 
     # -------------------------------------------------------------------------
@@ -387,13 +415,14 @@ class TrainingMetrics:
             duration_seconds: Load duration
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
         # Counter: samples loaded
-        publish_counter(TrainingMetricNames.SAMPLES_TOTAL, batch_size, **labels)
+        if _is_non_negative_finite(batch_size):
+            publish_counter(TrainingMetricNames.SAMPLES_TOTAL, batch_size, **labels)
 
         # Histogram: load duration
-        if duration_seconds > 0:
+        if _is_positive_finite(duration_seconds):
             publish_histogram(TrainingMetricNames.DATA_LOAD_LATENCY, duration_seconds, **labels)
 
     @staticmethod
@@ -411,16 +440,17 @@ class TrainingMetrics:
             games_count: Number of games in buffer
             **extra_labels: Additional labels
         """
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
 
-        publish_gauge(TrainingMetricNames.BUFFER_SIZE, buffer_size, **labels)
-        if games_count > 0:
+        if _is_non_negative_finite(buffer_size):
+            publish_gauge(TrainingMetricNames.BUFFER_SIZE, buffer_size, **labels)
+        if _is_non_negative_finite(games_count):
             publish_gauge(TrainingMetricNames.GAMES_IN_BUFFER, games_count, **labels)
 
     @staticmethod
     def data_load_timer(config_key: str, **extra_labels) -> MetricTimer:
         """Get a timer for measuring data load duration."""
-        labels = {"config": config_key, **extra_labels}
+        labels = {**extra_labels, "config": config_key}
         return time_operation(TrainingMetricNames.DATA_LOAD_LATENCY, **labels)
 
     # -------------------------------------------------------------------------
@@ -443,10 +473,10 @@ class TrainingMetrics:
             **extra_labels: Additional labels
         """
         labels = {
+            **extra_labels,
             "config": config_key,
             "from_state": from_state,
             "to_state": to_state,
-            **extra_labels,
         }
 
         publish_counter(TrainingMetricNames.MODEL_PROMOTIONS, 1, **labels)
@@ -463,7 +493,8 @@ class TrainingMetrics:
             count: Number of active jobs
             **extra_labels: Additional labels
         """
-        publish_gauge(TrainingMetricNames.ACTIVE_TRAINING_JOBS, count, **extra_labels)
+        if _is_non_negative_finite(count):
+            publish_gauge(TrainingMetricNames.ACTIVE_TRAINING_JOBS, count, **extra_labels)
 
     @staticmethod
     def inference_latency(latency_seconds: float, model_name: str = "", **extra_labels) -> None:
@@ -474,6 +505,8 @@ class TrainingMetrics:
             model_name: Model name
             **extra_labels: Additional labels
         """
+        if not _is_non_negative_finite(latency_seconds):
+            return
         labels = extra_labels.copy()
         if model_name:
             labels["model"] = model_name
@@ -564,9 +597,10 @@ def time_training_epoch(config_key: str, epoch: int, **extra_labels):
             # Duration automatically published on exit
     """
     start_time = time.time()
+    mono_start = time.monotonic()
     try:
         yield start_time
     finally:
-        duration = time.time() - start_time
-        labels = {"config": config_key, "epoch": str(epoch), **extra_labels}
+        duration = max(0.0, time.monotonic() - mono_start)
+        labels = {**extra_labels, "config": config_key, "epoch": str(epoch)}
         publish_histogram(TrainingMetricNames.EPOCH_DURATION, duration, **labels)
