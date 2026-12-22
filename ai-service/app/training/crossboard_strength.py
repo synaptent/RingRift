@@ -53,11 +53,14 @@ def spearman_rank_correlation(
     Returns:
         Correlation in [-1, 1]. Returns 0.0 when fewer than 2 tiers overlap.
     """
+    norm_a = {normalise_tier_name(k): v for k, v in rank_a.items()}
+    norm_b = {normalise_tier_name(k): v for k, v in rank_b.items()}
+
     if tiers is None:
-        overlap = set(rank_a).intersection(rank_b)
+        overlap = set(norm_a).intersection(norm_b)
     else:
         overlap = {normalise_tier_name(t) for t in tiers}
-        overlap &= set(rank_a).intersection(rank_b)
+        overlap &= set(norm_a).intersection(norm_b)
 
     if len(overlap) < 2:
         return 0.0
@@ -68,9 +71,15 @@ def spearman_rank_correlation(
     if denom == 0:
         return 0.0
 
+    # Re-rank overlapping tiers into dense 1..n ranks so subset correlations stay in [-1, 1]
+    order_a = sorted(ordered, key=lambda t: (norm_a[t], tier_number(t)))
+    order_b = sorted(ordered, key=lambda t: (norm_b[t], tier_number(t)))
+    reranked_a = {t: idx + 1 for idx, t in enumerate(order_a)}
+    reranked_b = {t: idx + 1 for idx, t in enumerate(order_b)}
+
     d_sq_sum = 0
     for tier in ordered:
-        d = rank_a[tier] - rank_b[tier]
+        d = reranked_a[tier] - reranked_b[tier]
         d_sq_sum += d * d
 
     return 1.0 - (6.0 * d_sq_sum) / float(denom)
@@ -82,8 +91,9 @@ def inversion_count(elos: dict[str, float]) -> int:
     An inversion is a pair of tiers (i < j) where Elo(Di) > Elo(Dj), even
     though higher difficulty is expected to be stronger.
     """
-    tiers = sorted((normalise_tier_name(t) for t in elos), key=tier_number)
-    values = [float(elos[t]) for t in tiers]
+    normalised = {normalise_tier_name(t): float(v) for t, v in elos.items()}
+    tiers = sorted(normalised.keys(), key=tier_number)
+    values = [normalised[t] for t in tiers]
     inv = 0
     for i in range(len(values)):
         for j in range(i + 1, len(values)):
@@ -201,7 +211,10 @@ def aggregate_cross_board_elos(
         - "weakest_config": Config key with lowest Elo
         - "strongest_config": Config key with highest Elo
     """
-    if not config_elos:
+    finite_items = [
+        (c, float(e)) for c, e in config_elos.items() if math.isfinite(float(e))
+    ]
+    if not finite_items:
         return {
             "mean_elo": 0.0,
             "min_elo": 0.0,
@@ -212,22 +225,31 @@ def aggregate_cross_board_elos(
             "strongest_config": None,
         }
 
-    configs = list(config_elos.keys())
-    elos = [config_elos[c] for c in configs]
+    configs = [c for c, _ in finite_items]
+    elos = [e for _, e in finite_items]
 
     if weights is None:
         # Equal weighting
         w = [1.0 / len(elos)] * len(elos)
     else:
-        total = sum(weights.get(c, 1.0) for c in configs)
-        w = [weights.get(c, 1.0) / total for c in configs]
+        raw_weights = [
+            float(weights.get(c, 1.0))
+            if math.isfinite(float(weights.get(c, 1.0))) and float(weights.get(c, 1.0)) > 0.0
+            else 0.0
+            for c in configs
+        ]
+        total = sum(raw_weights)
+        if total <= 0.0:
+            w = [1.0 / len(elos)] * len(elos)
+        else:
+            w = [wt / total for wt in raw_weights]
 
-    mean_elo = sum(e * wt for e, wt in zip(elos, w))
+    mean_elo = sum(e * wt for e, wt in zip(elos, w, strict=True))
     min_elo = min(elos)
     max_elo = max(elos)
 
     # Weighted variance
-    var = sum(wt * (e - mean_elo) ** 2 for e, wt in zip(elos, w))
+    var = max(0.0, sum(wt * (e - mean_elo) ** 2 for e, wt in zip(elos, w, strict=True)))
     std_elo = math.sqrt(var)
 
     weakest_idx = elos.index(min_elo)
@@ -278,17 +300,40 @@ def check_promotion_threshold(
             "gap_to_threshold": None,
         }
 
+    if not math.isfinite(target_elo):
+        return {
+            "eligible": False,
+            "reason": f"Invalid non-finite target_elo: {target_elo}",
+            "configs_above_threshold": 0,
+            "configs_below_threshold": list(config_elos.keys()),
+            "gap_to_threshold": None,
+        }
+
     above = []
     below = []
-    min_gap = float("inf")
+    non_finite = []
+    worst_gap = 0.0
 
     for cfg, elo in config_elos.items():
+        if not math.isfinite(elo):
+            below.append(cfg)
+            non_finite.append(cfg)
+            continue
         gap = target_elo - elo
         if gap <= 0:
             above.append(cfg)
         else:
             below.append(cfg)
-            min_gap = min(min_gap, gap)
+            worst_gap = max(worst_gap, gap)
+
+    if non_finite:
+        return {
+            "eligible": False,
+            "reason": f"{len(non_finite)} configs have non-finite Elo",
+            "configs_above_threshold": len(above),
+            "configs_below_threshold": below,
+            "gap_to_threshold": None,
+        }
 
     if not below:
         return {
@@ -299,22 +344,22 @@ def check_promotion_threshold(
             "gap_to_threshold": 0.0,
         }
 
-    # Check partial promotion with configurable gap
-    if allow_partial and min_gap <= max_gap:
+    # Check partial promotion with configurable gap against the WEAKEST config
+    if allow_partial and worst_gap <= max_gap:
         return {
             "eligible": True,
             "reason": f"Partial promotion: {len(above)} configs above, weakest within {max_gap:.0f} Elo",
             "configs_above_threshold": len(above),
             "configs_below_threshold": below,
-            "gap_to_threshold": round(min_gap, 1),
+            "gap_to_threshold": round(worst_gap, 1),
         }
 
     return {
         "eligible": False,
-        "reason": f"{len(below)} configs below threshold (gap: {min_gap:.1f} Elo)",
+        "reason": f"{len(below)} configs below threshold (gap: {worst_gap:.1f} Elo)",
         "configs_above_threshold": len(above),
         "configs_below_threshold": below,
-        "gap_to_threshold": round(min_gap, 1),
+        "gap_to_threshold": round(worst_gap, 1),
     }
 
 
@@ -348,14 +393,40 @@ def check_promotion_threshold_strict(
             "gap_analysis": None,
         }
 
+    if not math.isfinite(target_elo):
+        return {
+            "eligible": False,
+            "reason": f"Invalid non-finite target_elo: {target_elo}",
+            "configs_evaluated": len(config_elos),
+            "configs_required": min_configs,
+            "gap_analysis": None,
+        }
+
     below_threshold = []
+    non_finite = []
     max_gap = 0.0
 
     for cfg, elo in config_elos.items():
+        if not math.isfinite(elo):
+            non_finite.append(cfg)
+            continue
         gap = target_elo - elo
         if gap > 0:
             below_threshold.append((cfg, round(gap, 1)))
             max_gap = max(max_gap, gap)
+
+    if non_finite:
+        return {
+            "eligible": False,
+            "reason": f"{len(non_finite)} configs have non-finite Elo",
+            "configs_evaluated": len(config_elos),
+            "configs_required": min_configs,
+            "gap_analysis": {
+                "max_gap": None,
+                "configs_below": below_threshold,
+                "non_finite_configs": non_finite,
+            },
+        }
 
     # Sort by gap (worst first)
     below_threshold.sort(key=lambda x: x[1], reverse=True)

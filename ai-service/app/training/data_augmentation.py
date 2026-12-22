@@ -47,6 +47,8 @@ class AugmentationConfig:
     num_random_transforms: int = 4
     # Exclude identity transform when sampling
     exclude_identity: bool = False
+    # Restrict transforms to rotations only (no reflections)
+    rotations_only: bool = False
 
 
 class DataAugmentor:
@@ -71,7 +73,7 @@ class DataAugmentor:
             config: Augmentation configuration
         """
         if isinstance(board_type, str):
-            board_type = BoardType(board_type)
+            board_type = BoardType(board_type.strip().lower())
 
         self.board_type = board_type
         self.config = config or AugmentationConfig()
@@ -111,6 +113,8 @@ class DataAugmentor:
 
     def get_all_transforms(self) -> list[int]:
         """Get list of all transform IDs."""
+        if self.config.rotations_only:
+            return list(range(self.num_transforms // 2))
         return list(range(self.num_transforms))
 
     def get_random_transform(self, exclude_identity: bool = False) -> int:
@@ -180,11 +184,14 @@ class DataAugmentor:
                 available = self.get_all_transforms()
                 if self.config.exclude_identity:
                     available = [t for t in available if t != 0]
-                k = min(self.config.num_random_transforms, len(available))
-                transforms = random.sample(available, k)
-                # Always include identity if not excluded
-                if not self.config.exclude_identity and 0 not in transforms:
-                    transforms = [0, *transforms[:k - 1]]
+                k = max(0, min(self.config.num_random_transforms, len(available)))
+                if k == 0:
+                    transforms = []
+                else:
+                    transforms = random.sample(available, k)
+                    # Always include identity if not excluded
+                    if not self.config.exclude_identity and 0 not in transforms:
+                        transforms = [0, *transforms[:k - 1]]
 
         augmented = []
         for t in transforms:
@@ -223,13 +230,14 @@ class DataAugmentor:
         Returns:
             Tuple of (aug_features, aug_policy_idx, aug_policy_val, globals)
         """
+        globals_copy = globals_vec.copy() if globals_vec is not None else None
         if not self.config.enabled:
             return (features.copy(), policy_indices.copy(),
-                    policy_values.copy(), globals_vec)
+                    policy_values.copy(), globals_copy)
 
         if random.random() > self.config.augment_probability:
             return (features.copy(), policy_indices.copy(),
-                    policy_values.copy(), globals_vec)
+                    policy_values.copy(), globals_copy)
 
         t = self.get_random_transform(exclude_identity=self.config.exclude_identity)
 
@@ -238,7 +246,7 @@ class DataAugmentor:
             policy_indices, policy_values, t
         )
 
-        return (aug_features, aug_indices, aug_values, globals_vec)
+        return (aug_features, aug_indices, aug_values, globals_copy)
 
     def augment_batch(
         self,
@@ -261,13 +269,25 @@ class DataAugmentor:
         Returns:
             Tuple of augmented (features, globals, policy_indices, policy_values)
         """
+        if not self.config.enabled:
+            return (
+                features_batch.copy(),
+                globals_batch.copy(),
+                [idx.copy() for idx in policy_indices_batch],
+                [val.copy() for val in policy_values_batch],
+            )
+
         batch_size = features_batch.shape[0]
+        exclude_id = self.config.exclude_identity
 
         if same_transform:
-            t = self.get_random_transform()
+            t = self.get_random_transform(exclude_identity=exclude_id)
             transforms = [t] * batch_size
         else:
-            transforms = [self.get_random_transform() for _ in range(batch_size)]
+            transforms = [
+                self.get_random_transform(exclude_identity=exclude_id)
+                for _ in range(batch_size)
+            ]
 
         aug_features = np.zeros_like(features_batch)
         aug_indices_list = []
@@ -341,6 +361,16 @@ class AugmentedDataLoader:
         """Expand batch with all augmentations."""
         features, globals_vec, policy_idx, policy_val, values = batch
 
+        if not self.augmentor.config.enabled:
+            yield (
+                features.copy(),
+                globals_vec.copy(),
+                [idx.copy() for idx in policy_idx],
+                [val.copy() for val in policy_val],
+                values,
+            )
+            return
+
         for t in self.augmentor.get_all_transforms():
             aug_features = np.zeros_like(features)
             aug_idx_list = []
@@ -359,8 +389,8 @@ class AugmentedDataLoader:
     def __len__(self):
         """Return effective length."""
         base_len = len(self.base_loader)
-        if self.mode == "expand":
-            return base_len * self.augmentor.num_transforms
+        if self.mode == "expand" and self.augmentor.config.enabled:
+            return base_len * len(self.augmentor.get_all_transforms())
         return base_len
 
 
@@ -395,12 +425,13 @@ def create_augmentor(
             num_random_transforms=4,
         )
     elif mode == "light":
-        # Only rotations
+        # Only rotations (no reflections)
         config = AugmentationConfig(
             enabled=enabled,
             all_transforms=False,
             num_random_transforms=4,
             exclude_identity=False,
+            rotations_only=True,
         )
     else:
         config = AugmentationConfig(enabled=enabled)
@@ -419,7 +450,7 @@ def get_augmentation_factor(board_type: str | BoardType) -> int:
         Number of symmetry transforms (8 for square, 12 for hex)
     """
     if isinstance(board_type, str):
-        board_type = BoardType(board_type)
+        board_type = BoardType(board_type.strip().lower())
 
     if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
         return 12
