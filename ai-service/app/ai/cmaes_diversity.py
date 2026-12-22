@@ -136,6 +136,9 @@ class EliteArchive:
         generation: int,
     ) -> bool:
         """Insert solution if it qualifies for the archive."""
+        if self.capacity <= 0:
+            return False
+
         solution = EliteSolution(
             weights=weights.copy(),
             fitness=fitness,
@@ -174,18 +177,21 @@ class EliteArchive:
         Returns:
             List of up to n elite solutions
         """
+        if n <= 0:
+            return []
+
         candidates: list[EliteSolution] = []
-        seen_fitnesses: set[float] = set()
+        seen_signatures: set[tuple[tuple[str, float], ...]] = set()
 
         # Round-robin selection from each archive
         for archive_name in ["overall", "balanced", "aggressive", "territorial", "defensive"]:
             archive = self.archives[archive_name]
             if archive and len(candidates) < n:
                 best = archive[0]
-                # Avoid duplicates (by fitness as proxy)
-                if best.fitness not in seen_fitnesses:
+                sig = tuple(sorted(best.weights.items()))
+                if sig not in seen_signatures:
                     candidates.append(best)
-                    seen_fitnesses.add(best.fitness)
+                    seen_signatures.add(sig)
 
         return candidates[:n]
 
@@ -233,19 +239,21 @@ def compute_diversity_bonus(
     if isinstance(population, list):
         population = np.array(population)
 
-    if len(population) < 2:
+    if len(population) < 2 or scale <= 0.0:
         return 0.0
 
     candidate = population[candidate_idx]
     centroid = np.mean(population, axis=0)
 
     # Normalized L2 distance from centroid
-    distance = np.linalg.norm(candidate - centroid)
+    distance = float(np.linalg.norm(candidate - centroid))
+    if not np.isfinite(distance):
+        return 0.0
     dimension = len(candidate)
 
     # Normalize by expected distance in high dimensions
     # For uniform distribution, expected distance ~ sqrt(dimension/12)
-    expected_distance = np.sqrt(dimension / 12.0)
+    expected_distance = float(np.sqrt(dimension / 12.0))
     normalized_distance = distance / max(expected_distance, 1e-6)
 
     # Sigmoid-like mapping to bound bonus
@@ -350,6 +358,9 @@ class NoveltyArchive:
         behavior_array = behavior.to_array()
         novelty = self._compute_novelty(behavior_array)
 
+        if self.capacity <= 0:
+            return novelty
+
         # Always add to archive (will evict oldest if full)
         if len(self.behaviors) >= self.capacity:
             self.behaviors.pop(0)
@@ -362,10 +373,10 @@ class NoveltyArchive:
 
     def _compute_novelty(self, behavior: np.ndarray) -> float:
         """Compute novelty as average distance to k nearest neighbors."""
-        if not self.behaviors:
-            return 1.0  # Maximum novelty for first solution
+        if not self.behaviors or self.k_nearest <= 0:
+            return 1.0  # Maximum novelty for first solution or non-positive k
 
-        distances = [np.linalg.norm(behavior - b) for b in self.behaviors]
+        distances = [float(np.linalg.norm(behavior - b)) for b in self.behaviors]
         k = min(self.k_nearest, len(distances))
         k_nearest_distances = sorted(distances)[:k]
 
@@ -410,8 +421,12 @@ def inject_elites_into_population(
     Returns:
         Modified population with elites injected
     """
-    n_inject = min(len(elites), int(len(population) * injection_rate))
-    if n_inject == 0:
+    if len(population) == 0 or not elites or injection_rate <= 0.0:
+        return population
+
+    clamped_rate = min(float(injection_rate), 1.0)
+    n_inject = min(len(elites), len(population), int(len(population) * clamped_rate))
+    if n_inject <= 0:
         return population
 
     # Convert elites to arrays
