@@ -15,6 +15,8 @@ class ResidualBlock(nn.Module):
     """Residual block with two 3x3 convolutions and skip connection."""
 
     def __init__(self, channels: int):
+        if channels <= 0:
+            raise ValueError(f"channels must be positive, got {channels}")
         super().__init__()
         self.conv1 = nn.Conv2d(channels, channels, kernel_size=3, padding=1)
         self.bn1 = nn.BatchNorm2d(channels)
@@ -54,6 +56,10 @@ class SEResidualBlock(nn.Module):
             channels: Number of input/output channels
             reduction: Reduction ratio for SE bottleneck (default 16)
         """
+        if channels <= 0:
+            raise ValueError(f"channels must be positive, got {channels}")
+        if reduction <= 0:
+            raise ValueError(f"reduction must be positive, got {reduction}")
         super().__init__()
         self.conv1 = nn.Conv2d(channels, channels, kernel_size=3, padding=1)
         self.bn1 = nn.BatchNorm2d(channels)
@@ -103,6 +109,14 @@ class AttentionResidualBlock(nn.Module):
         dropout: float = 0.08,
         kernel_size: int = 3,
     ):
+        if channels <= 0:
+            raise ValueError(f"channels must be positive, got {channels}")
+        if num_heads <= 0:
+            raise ValueError(f"num_heads must be positive, got {num_heads}")
+        if channels % num_heads != 0:
+            raise ValueError(
+                f"channels ({channels}) must be divisible by num_heads ({num_heads})"
+            )
         super().__init__()
         self.channels = channels
         self.num_heads = num_heads
@@ -117,7 +131,6 @@ class AttentionResidualBlock(nn.Module):
         # Multi-head self-attention
         # We use 1x1 convs for Q, K, V projections to maintain spatial structure
         self.head_dim = channels // num_heads
-        assert channels % num_heads == 0, f"channels ({channels}) must be divisible by num_heads ({num_heads})"
 
         self.query = nn.Conv2d(channels, channels, kernel_size=1)
         self.key = nn.Conv2d(channels, channels, kernel_size=1)
@@ -140,9 +153,9 @@ class AttentionResidualBlock(nn.Module):
 
         # Attention path
         # Reshape for multi-head attention: [B, C, H, W] -> [B, heads, head_dim, H*W]
-        q = self.query(x).view(B, self.num_heads, self.head_dim, H * W)
-        k = self.key(x).view(B, self.num_heads, self.head_dim, H * W)
-        v = self.value(x).view(B, self.num_heads, self.head_dim, H * W)
+        q = self.query(x).reshape(B, self.num_heads, self.head_dim, H * W)
+        k = self.key(x).reshape(B, self.num_heads, self.head_dim, H * W)
+        v = self.value(x).reshape(B, self.num_heads, self.head_dim, H * W)
 
         # Compute attention: [B, heads, H*W, H*W]
         attn_weights = torch.matmul(q.transpose(-2, -1), k) / (self.head_dim ** 0.5)
@@ -151,7 +164,7 @@ class AttentionResidualBlock(nn.Module):
 
         # Apply attention: [B, heads, head_dim, H*W]
         attn_out = torch.matmul(v, attn_weights.transpose(-2, -1))
-        attn_out = attn_out.view(B, C, H, W)
+        attn_out = attn_out.reshape(B, C, H, W)
         attn_out = self.attention_out(attn_out)
 
         # Gated combination of conv and attention paths
@@ -178,18 +191,14 @@ def create_hex_mask(radius: int, bounding_size: int) -> torch.Tensor:
     Returns:
         Tensor of shape [1, 1, bounding_size, bounding_size] with valid hex cells as 1.0
     """
-    mask = torch.zeros(1, 1, bounding_size, bounding_size)
+    if radius < 0:
+        raise ValueError(f"radius must be non-negative, got {radius}")
+    if bounding_size <= 0:
+        raise ValueError(f"bounding_size must be positive, got {bounding_size}")
+
     center = bounding_size // 2
-
-    for row in range(bounding_size):
-        for col in range(bounding_size):
-            # Convert to axial coordinates (q, r) centered at origin
-            q = col - center
-            r = row - center
-
-            # Check if within hex radius using axial distance formula
-            # For axial coords: distance = max(|q|, |r|, |q + r|)
-            if max(abs(q), abs(r), abs(q + r)) <= radius:
-                mask[0, 0, row, col] = 1.0
-
-    return mask
+    coords = torch.arange(bounding_size, dtype=torch.long) - center
+    r = coords.view(bounding_size, 1)
+    q = coords.view(1, bounding_size)
+    valid = (q.abs() <= radius) & (r.abs() <= radius) & ((q + r).abs() <= radius)
+    return valid.to(dtype=torch.float32).unsqueeze(0).unsqueeze(0)
