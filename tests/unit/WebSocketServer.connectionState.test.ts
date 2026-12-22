@@ -8,6 +8,11 @@ type AuthenticatedTestSocket = any;
 
 const mockGameFindUnique = jest.fn();
 
+const mockGetPendingRequest = jest.fn();
+jest.mock('../../src/server/services/RematchService', () => ({
+  getRematchService: () => ({ getPendingRequest: mockGetPendingRequest }),
+}));
+
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: () => ({
     game: {
@@ -209,6 +214,85 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       })
     );
     expect(mockSession.maybePerformAITurn).not.toHaveBeenCalled();
+  });
+
+  describe('rematch recovery', () => {
+    const join = (status = 'completed') => {
+      mockGameFindUnique.mockResolvedValueOnce({
+        id: gameId,
+        status,
+        allowSpectators: true,
+        player1Id: userId,
+        player2Id: 'other',
+      });
+      mockSession.getGameState().gameStatus = status;
+      return wsServer['handleJoinGame'](socket, gameId);
+    };
+    const offer = () => ({
+      id: 'offer',
+      gameId,
+      status: 'pending',
+      requesterId: 'other',
+      requesterUsername: 'Opponent',
+      expiresAt: new Date(Date.now() + 15000),
+    });
+
+    beforeEach(() => {
+      mockGetPendingRequest.mockReset();
+    });
+
+    it.each([
+      ['completed', 'other'],
+      ['finished', userId],
+    ])(
+      'restores the original %s offer from %s only to the returning seat',
+      async (status, requesterId) => {
+        const { status: requestStatus, ...payload } = { ...offer(), requesterId };
+        mockGetPendingRequest.mockResolvedValueOnce({ ...payload, status: requestStatus });
+        const broadcast = jest.fn();
+        socket.to.mockReturnValue({ emit: broadcast });
+        await join(status);
+        expect(mockGetPendingRequest).toHaveBeenCalledWith(gameId);
+        expect(socket.emit).toHaveBeenCalledWith('rematch_requested', {
+          ...payload,
+          expiresAt: payload.expiresAt.toISOString(),
+        });
+        expect(broadcast).not.toHaveBeenCalledWith('rematch_requested', expect.anything());
+        expect(wsServer['io'].to).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['spectator', 'active', 'abandoned'])('skips the lookup for %s', async (mode) => {
+      if (mode === 'spectator') socket.userId = 'guest';
+      await join(mode === 'spectator' ? 'completed' : mode);
+      expect(mockGetPendingRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'expired',
+      'answered',
+      'other game',
+      'gone',
+      'switched rooms',
+      'disconnected',
+      'lookup failed',
+    ])('preserves the join without reviving an unusable offer (%s)', async (mode) => {
+      mockGetPendingRequest.mockImplementationOnce(async () => {
+        const current = offer();
+        if (mode === 'lookup failed') throw new Error('unavailable');
+        if (mode === 'gone') return null;
+        if (mode === 'expired') current.expiresAt = new Date(0);
+        if (mode === 'answered') current.status = 'accepted';
+        if (mode === 'other game') current.gameId = 'different';
+        if (mode === 'switched rooms') socket.gameId = 'different';
+        if (mode === 'disconnected') socket.disconnected = true;
+        return current;
+      });
+      await join();
+      expect(mockGetPendingRequest).toHaveBeenCalledTimes(1);
+      expect(socket.emit).toHaveBeenCalledWith('game_state', expect.anything());
+      expect(socket.emit).not.toHaveBeenCalledWith('rematch_requested', expect.anything());
+    });
   });
 
   it('announces a join before a long AI turn so a subsequent disconnect stays last', async () => {

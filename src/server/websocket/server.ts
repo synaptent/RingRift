@@ -40,7 +40,7 @@ import {
   markDisconnectedPendingReconnect,
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
-import { getRematchService } from '../services/RematchService';
+import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
 import { readGameSnapshot } from '../services/replayMetadata';
 import { CreateGameSchema } from '../../shared/validation/schemas';
 import { generateGameSeed } from '../../shared/utils/rng';
@@ -867,13 +867,7 @@ export class WebSocketServer {
           }
 
           // Broadcast to all players in the game room
-          this.io.to(payload.gameId).emit('rematch_requested', {
-            id: result.request.id,
-            gameId: result.request.gameId,
-            requesterId: result.request.requesterId,
-            requesterUsername: result.request.requesterUsername,
-            expiresAt: result.request.expiresAt.toISOString(),
-          });
+          this.io.to(payload.gameId).emit('rematch_requested', this.rematchPayload(result.request));
 
           logger.info('Rematch request broadcast', {
             requestId: result.request.id,
@@ -1147,10 +1141,20 @@ export class WebSocketServer {
     return handler.resumeChoice(seat.playerNumber, live.choice.id, socket.id);
   }
 
+  private rematchPayload(request: RematchRequestDTO) {
+    return {
+      id: request.id,
+      gameId: request.gameId,
+      requesterId: request.requesterId,
+      requesterUsername: request.requesterUsername,
+      expiresAt: request.expiresAt.toISOString(),
+    };
+  }
+
   private async handleJoinGame(socket: AuthenticatedSocket, gameId: string) {
     if (await this.resumePendingChoice(socket, gameId)) return;
     // Wrap join logic in a lock to ensure consistent state when fetching/creating the engine
-    await this.sessionManager.withGameLock(gameId, async () => {
+    const returningSeat = await this.sessionManager.withGameLock(gameId, async () => {
       const prisma = getDatabaseClient();
       if (!prisma) {
         throw new Error('Database not available');
@@ -1175,7 +1179,8 @@ export class WebSocketServer {
         Boolean
       );
 
-      const isPlayer = socket.userId ? playerIds.includes(socket.userId) : false;
+      const joiningUser = socket.userId;
+      const isPlayer = joiningUser ? playerIds.includes(joiningUser) : false;
       const canSpectate = game.allowSpectators;
 
       if (!isPlayer && !canSpectate) {
@@ -1337,7 +1342,34 @@ export class WebSocketServer {
         gamePhase: gameState.currentPhase,
         currentPlayer: gameState.currentPlayer,
       });
+
+      return isPlayer && (game.status === 'completed' || game.status === 'finished')
+        ? joiningUser
+        : undefined;
     });
+
+    // A seat may have missed the original broadcast. Recover only the still-live
+    // offer, outside the game lock and without restarting its deadline.
+    if (!returningSeat) return;
+    try {
+      const request = await getRematchService().getPendingRequest(gameId);
+      if (
+        request?.gameId === gameId &&
+        request.status === 'pending' &&
+        request.expiresAt.getTime() > Date.now() &&
+        socket.userId === returningSeat &&
+        socket.gameId === gameId &&
+        !socket.disconnected &&
+        this.gameRooms.get(gameId)?.has(socket.id)
+      ) {
+        socket.emit('rematch_requested', this.rematchPayload(request));
+      }
+    } catch (error) {
+      logger.warn('Failed to restore pending rematch on join', {
+        gameId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string) {
