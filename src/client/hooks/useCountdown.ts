@@ -82,7 +82,19 @@ export function useCountdown(options: UseCountdownOptions): CountdownState {
   const [remainingMs, setRemainingMs] = useState(Math.max(initialMs, minMs));
   const [internalPaused, setInternalPaused] = useState(false);
   const expiredRef = useRef(false);
+  const expireTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastServerReconcileRef = useRef<number | null>(null);
+  const safeIntervalMs = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 1000;
+
+  const clearPendingExpire = useCallback(() => {
+    if (expireTimeoutRef.current !== null) {
+      clearTimeout(expireTimeoutRef.current);
+      expireTimeoutRef.current = null;
+    }
+  }, []);
+
+  // Cancel any queued expiration callback on unmount
+  useEffect(() => clearPendingExpire, [clearPendingExpire]);
 
   // Effective active state (external control + internal pause)
   const isActive = externalIsActive && !internalPaused && remainingMs > minMs;
@@ -106,10 +118,11 @@ export function useCountdown(options: UseCountdownOptions): CountdownState {
 
   // Reset when initialMs changes
   useEffect(() => {
+    clearPendingExpire();
     setRemainingMs(Math.max(initialMs, minMs));
     expiredRef.current = false;
     lastServerReconcileRef.current = null;
-  }, [initialMs, minMs]);
+  }, [initialMs, minMs, clearPendingExpire]);
 
   // Main countdown effect
   useEffect(() => {
@@ -119,22 +132,26 @@ export function useCountdown(options: UseCountdownOptions): CountdownState {
 
     const interval = setInterval(() => {
       setRemainingMs((prev) => {
-        const next = Math.max(prev - intervalMs, minMs);
+        const next = Math.max(prev - safeIntervalMs, minMs);
         onTick?.(next);
 
         // Check for expiration
         if (next <= minMs && !expiredRef.current) {
           expiredRef.current = true;
+          clearPendingExpire();
           // Schedule onExpire outside the state update
-          setTimeout(() => onExpire?.(), 0);
+          expireTimeoutRef.current = setTimeout(() => {
+            expireTimeoutRef.current = null;
+            onExpire?.();
+          }, 0);
         }
 
         return next;
       });
-    }, intervalMs);
+    }, safeIntervalMs);
 
     return () => clearInterval(interval);
-  }, [isActive, intervalMs, minMs, onExpire, onTick]);
+  }, [isActive, safeIntervalMs, minMs, onExpire, onTick, clearPendingExpire]);
 
   // Derived values
   const remainingSeconds = Math.floor(remainingMs / 1000);
@@ -148,13 +165,14 @@ export function useCountdown(options: UseCountdownOptions): CountdownState {
   // Control functions
   const reset = useCallback(
     (newInitialMs?: number) => {
+      clearPendingExpire();
       const resetValue = newInitialMs ?? initialMs;
       setRemainingMs(Math.max(resetValue, minMs));
       expiredRef.current = false;
       setInternalPaused(false);
       lastServerReconcileRef.current = null;
     },
-    [initialMs, minMs]
+    [initialMs, minMs, clearPendingExpire]
   );
 
   const pause = useCallback(() => {
@@ -167,9 +185,14 @@ export function useCountdown(options: UseCountdownOptions): CountdownState {
 
   const setRemaining = useCallback(
     (ms: number) => {
-      setRemainingMs(Math.max(ms, minMs));
+      const clamped = Math.max(ms, minMs);
+      if (clamped > minMs) {
+        clearPendingExpire();
+        expiredRef.current = false;
+      }
+      setRemainingMs(clamped);
     },
-    [minMs]
+    [minMs, clearPendingExpire]
   );
 
   return {
@@ -193,7 +216,8 @@ export function useCountdown(options: UseCountdownOptions): CountdownState {
  * Format milliseconds to MM:SS or SS string.
  */
 export function formatTime(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const safeMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  const totalSeconds = Math.floor(safeMs / 1000);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
 
@@ -208,7 +232,7 @@ export function formatTime(ms: number): string {
  * Format milliseconds to MM:SS.mmm string (with milliseconds).
  */
 export function formatTimeWithMs(ms: number): string {
-  const totalMs = Math.max(0, ms);
+  const totalMs = Number.isFinite(ms) ? Math.max(0, Math.floor(ms)) : 0;
   const totalSeconds = Math.floor(totalMs / 1000);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
@@ -229,7 +253,7 @@ export function formatTimeWithMs(ms: number): string {
  * - Over 60 seconds: show MM:SS (2:30)
  */
 export function formatTimeAdaptive(ms: number): string {
-  const totalMs = Math.max(0, ms);
+  const totalMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
   const totalSeconds = totalMs / 1000;
 
   if (totalSeconds < 10) {

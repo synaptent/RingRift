@@ -39,6 +39,9 @@ const INITIAL_STATE: ReplayPlaybackState = {
  * Base delay is 1000ms (1 second per move at 1x speed).
  */
 function getDelayMs(speed: PlaybackSpeed): number {
+  if (!Number.isFinite(speed) || speed <= 0) {
+    return 1000;
+  }
   return 1000 / speed;
 }
 
@@ -261,13 +264,14 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
     async (moveNumber: number) => {
       const { gameId, totalMoves, isPlaying, playbackSpeed } = state;
       // The previous game's controls can remain visible while its replacement loads.
-      if (!gameId || requestRef.current?.kind === 'load') return;
+      if (!gameId || requestRef.current?.kind === 'load' || !Number.isFinite(moveNumber)) return;
       const request = { kind: 'seek' } as const;
       requestRef.current = request;
       const isCurrent = () => mountedRef.current && requestRef.current === request;
 
-      // Clamp to valid range
-      const targetMove = Math.max(0, Math.min(moveNumber, totalMoves));
+      // Clamp to valid integer range
+      const maxMove = Math.max(0, Math.trunc(totalMoves));
+      const targetMove = Math.max(0, Math.min(Math.trunc(moveNumber), maxMove));
 
       // Check if we have a cached state for instant navigation
       const cachedState = getCachedState(gameId, targetMove);
@@ -317,6 +321,8 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
           isPlaying: false,
           error: err instanceof Error ? err.message : 'Failed to load state',
         }));
+      } finally {
+        if (requestRef.current === request) requestRef.current = null;
       }
     },
     [state, fetchState, prefetchAdjacent, getCachedState]
@@ -414,6 +420,9 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    * Set playback speed.
    */
   const setSpeed = useCallback((speed: PlaybackSpeed) => {
+    if (!Number.isFinite(speed) || speed <= 0) {
+      return;
+    }
     setState((s) => ({ ...s, playbackSpeed: speed }));
   }, []);
 
