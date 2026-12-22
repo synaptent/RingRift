@@ -83,8 +83,20 @@ export function isCancelable(state: AIRequestState): boolean {
   return state.kind === 'queued' || state.kind === 'in_flight' || state.kind === 'fallback_local';
 }
 
+function sanitizeTimeoutMs(timeoutMs: number | undefined): number | undefined {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    return undefined;
+  }
+  return timeoutMs;
+}
+
 export function markQueued(now: number = Date.now(), timeoutMs?: number): AIRequestState {
-  return { kind: 'queued', requestedAt: now, ...(timeoutMs !== undefined && { timeoutMs }) };
+  const safeTimeout = sanitizeTimeoutMs(timeoutMs);
+  return {
+    kind: 'queued',
+    requestedAt: now,
+    ...(safeTimeout !== undefined && { timeoutMs: safeTimeout }),
+  };
 }
 
 export function markInFlight(
@@ -97,11 +109,14 @@ export function markInFlight(
   const attempt = previous.kind === 'in_flight' ? previous.attempt + 1 : 1;
 
   // Calculate deadline from timeoutMs if provided, or inherit from queued state
+  const safeExplicitTimeout = sanitizeTimeoutMs(timeoutMs);
+  const safeQueuedTimeout =
+    previous.kind === 'queued' ? sanitizeTimeoutMs(previous.timeoutMs) : undefined;
   let deadlineAt: number | undefined;
-  if (timeoutMs !== undefined) {
-    deadlineAt = now + timeoutMs;
-  } else if (previous.kind === 'queued' && previous.timeoutMs !== undefined) {
-    deadlineAt = now + previous.timeoutMs;
+  if (safeExplicitTimeout !== undefined) {
+    deadlineAt = now + safeExplicitTimeout;
+  } else if (safeQueuedTimeout !== undefined) {
+    deadlineAt = now + safeQueuedTimeout;
   }
 
   return {
@@ -133,7 +148,7 @@ export function markCompleted(
       previous.kind === 'fallback_local')
       ? previous.requestedAt
       : now;
-  const latencyMs = now - requestedAt;
+  const latencyMs = Math.max(0, now - requestedAt);
   return { kind: 'completed', completedAt: now, latencyMs };
 }
 
@@ -144,7 +159,7 @@ export function markCompleted(
 export function markTimedOut(previous: AIRequestState, now: number = Date.now()): AIRequestState {
   const requestedAt =
     previous.kind === 'in_flight' || previous.kind === 'queued' ? previous.requestedAt : now;
-  const durationMs = now - requestedAt;
+  const durationMs = Math.max(0, now - requestedAt);
   const attempt = previous.kind === 'in_flight' ? previous.attempt : 1;
 
   return {
@@ -169,7 +184,7 @@ export function markFailed(
       previous.kind === 'fallback_local')
       ? previous.requestedAt
       : now;
-  const durationMs = now - requestedAt;
+  const durationMs = Math.max(0, now - requestedAt);
 
   return { kind: 'failed', completedAt: now, code, aiErrorType, durationMs };
 }
@@ -194,7 +209,7 @@ export function markCanceled(
       : undefined;
 
   if (requestedAt !== undefined) {
-    const durationMs = now - requestedAt;
+    const durationMs = Math.max(0, now - requestedAt);
     return { kind: 'canceled', completedAt: now, reason, durationMs };
   }
   return { kind: 'canceled', completedAt: now, reason };
