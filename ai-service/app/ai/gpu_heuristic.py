@@ -11,6 +11,7 @@ Implements comprehensive 49-weight heuristic evaluation per RR-CANON rules.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -19,14 +20,20 @@ if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
 
 
-def _precompute_weights(weights: dict[str, float]) -> dict[str, float]:
-    """Precompute all weights upfront to avoid repeated dict lookups."""
+def _precompute_weights(weights: dict[str, float] | None) -> dict[str, float]:
+    """Precompute all finite weights upfront to avoid repeated dict lookups."""
     def get_w(new_key: str, old_key: str | None = None, default: float = 0.0) -> float:
+        if not weights:
+            return default
+        val: object | None = None
         if new_key in weights:
-            return weights[new_key]
-        if old_key and old_key in weights:
-            return weights[old_key]
-        return default
+            val = weights[new_key]
+        elif old_key and old_key in weights:
+            val = weights[old_key]
+        if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+            return default
+        fval = float(val)
+        return fval if math.isfinite(fval) else default
 
     return {
         'stack_control': get_w("WEIGHT_STACK_CONTROL", "material_weight", 9.39),
@@ -73,7 +80,7 @@ def _precompute_weights(weights: dict[str, float]) -> dict[str, float]:
 
 def evaluate_positions_batch(
     state: BatchGameState,
-    weights: dict[str, float],
+    weights: dict[str, float] | None,
 ) -> torch.Tensor:
     """Evaluate all positions using comprehensive heuristic scoring.
 
@@ -146,19 +153,32 @@ def evaluate_positions_batch(
     batch_size = state.batch_size
     board_size = state.board_size
     num_players = state.num_players
-    center = board_size // 2
+
+    if isinstance(board_size, bool) or not isinstance(board_size, int) or board_size <= 0:
+        raise ValueError(f"board_size must be a positive int, got {board_size!r}")
+    if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 2:
+        raise ValueError(f"num_players must be an int >= 2, got {num_players!r}")
 
     scores = torch.zeros(batch_size, num_players + 1, dtype=torch.float32, device=device)
+    if batch_size == 0:
+        return scores
+
+    center = board_size // 2
 
     # Precompute weights once (avoids repeated dict lookups in inner loop)
     w = _precompute_weights(weights)
 
-    # Pre-compute center distance matrix
+    # Pre-compute center distance matrix (guard max_dist == 0 on 1x1 boards)
     y_coords = torch.arange(board_size, device=device).view(-1, 1).expand(board_size, board_size)
     x_coords = torch.arange(board_size, device=device).view(1, -1).expand(board_size, board_size)
     center_dist = ((y_coords - center).abs() + (x_coords - center).abs()).float()
     max_dist = center_dist.max()
-    center_bonus = (max_dist - center_dist) / max_dist  # 1.0 at center, 0.0 at corners
+    safe_max_dist = max_dist.clamp(min=1.0)
+    center_bonus = torch.where(
+        max_dist > 0,
+        (max_dist - center_dist) / safe_max_dist,
+        torch.ones_like(center_dist),
+    )  # 1.0 at center, 0.0 at corners
 
     # Canonical victory thresholds (RR-CANON-R061/R062-v2).
     from app.models import BoardType
@@ -171,7 +191,16 @@ def evaluate_positions_batch(
         13: BoardType.HEXAGONAL,
         25: BoardType.HEXAGONAL,
     }
-    board_type = board_type_map.get(board_size, BoardType.SQUARE8)
+    explicit_bt = getattr(state, "board_type", None)
+    if isinstance(explicit_bt, BoardType):
+        board_type = explicit_bt
+    elif isinstance(explicit_bt, str):
+        try:
+            board_type = BoardType(explicit_bt.lower())
+        except ValueError:
+            board_type = board_type_map.get(board_size, BoardType.SQUARE8)
+    else:
+        board_type = board_type_map.get(board_size, BoardType.SQUARE8)
     territory_victory_minimum = get_territory_victory_minimum(board_type, num_players)
     ring_victory_threshold = get_victory_threshold(board_type, num_players)
 
@@ -188,6 +217,12 @@ def evaluate_positions_batch(
     stack_height_exp = state.stack_height.unsqueeze(1).expand(-1, num_players + 1, -1, -1)
     all_ring_counts = (stack_height_exp * all_player_stacks).sum(dim=(2, 3))
 
+    # Precompute cap heights for all players from state.cap_height (RR-CANON-R101)
+    raw_cap_height = getattr(state, "cap_height", None)
+    cap_height_tensor = raw_cap_height if raw_cap_height is not None else state.stack_height
+    cap_height_exp = cap_height_tensor.unsqueeze(1).expand(-1, num_players + 1, -1, -1)
+    all_cap_heights = (cap_height_exp * all_player_stacks).sum(dim=(2, 3))
+
     # Precompute center control for all players
     center_bonus_exp = center_bonus.unsqueeze(0).unsqueeze(0)  # (1, 1, H, W)
     all_center_control = (center_bonus_exp * all_player_stacks).sum(dim=(2, 3))
@@ -199,22 +234,30 @@ def evaluate_positions_batch(
     )
     per_game_avg_mobility = all_mobility.sum(dim=1) / num_players
 
-    # Precompute empty cell mask once
-    empty_cells = (state.stack_owner == 0).float()
+    # Precompute batch-wide totals once
+    num_opps = max(1, num_players - 1)
+    all_players_stack_count = all_stack_counts[:, 1 : num_players + 1].sum(dim=1)
+    all_players_ring_count = all_ring_counts[:, 1 : num_players + 1].sum(dim=1)
+    all_players_cap_height = all_cap_heights[:, 1 : num_players + 1].sum(dim=1)
+    all_players_center_control = all_center_control[:, 1 : num_players + 1].sum(dim=1)
+    all_players_territory = state.territory_count[:, 1 : num_players + 1].sum(dim=1).float()
+    all_players_eliminated = state.eliminated_rings[:, 1 : num_players + 1].sum(dim=1).float()
+    opponent_rings_all = state.rings_in_hand[:, 1 : num_players + 1].float()
 
-    # Precompute heights and padded tensors once
-    heights = state.stack_height.float()
-    h_pad = torch.nn.functional.pad(heights, (1, 1, 1, 1), value=0)
-    own_pad = torch.nn.functional.pad((state.stack_owner != 0).float(), (1, 1, 1, 1), value=0)
+    # Precompute empty cell mask and padded cap/owner tensors once
+    empty_cells = (state.stack_owner == 0).float()
+    owners = state.stack_owner
+    cap_heights = cap_height_tensor.float()
+    cap_pad = torch.nn.functional.pad(cap_heights, (1, 1, 1, 1), value=0)
+    own_pad = torch.nn.functional.pad((owners != 0).float(), (1, 1, 1, 1), value=0)
+    zeros_batch = torch.zeros(batch_size, dtype=torch.float32, device=device)
 
     for p in range(1, num_players + 1):
         # === CORE POSITION METRICS (using precomputed values) ===
-        # Use precomputed masks and counts instead of recomputing
         player_stacks_float = all_player_stacks[:, p, :, :]  # (batch, H, W)
-        player_stacks = player_stacks_float > 0.5  # Boolean mask
         stack_count = all_stack_counts[:, p]
         player_ring_count = all_ring_counts[:, p]
-        cap_height = player_ring_count.clone()  # Same as ring count for now
+        cap_height = all_cap_heights[:, p]
 
         # Rings in hand
         rings_in_hand = state.rings_in_hand[:, p].float()
@@ -225,21 +268,13 @@ def evaluate_positions_batch(
         # Center control (precomputed)
         center_control = all_center_control[:, p]
 
-        # === STACK HEIGHT METRICS ===
-        # Average stack height
-        player_ring_count / (stack_count + 1e-6)
-
-        # Tall stacks bonus (height 3+)
-        ((state.stack_height >= 3) & player_stacks).sum(dim=(1, 2)).float()
-
         # === ADJACENCY METRICS ===
-        # Count adjacent pairs of controlled stacks (vectorized)
-        # Check horizontal adjacency: player_stacks[:, :, :-1] AND player_stacks[:, :, 1:]
-        # (player_stacks_float already precomputed above)
-        horizontal_adj = (player_stacks_float[:, :, :-1] * player_stacks_float[:, :, 1:]).sum(dim=(1, 2))
-        # Check vertical adjacency: player_stacks[:, :-1, :] AND player_stacks[:, 1:, :]
-        vertical_adj = (player_stacks_float[:, :-1, :] * player_stacks_float[:, 1:, :]).sum(dim=(1, 2))
-        adjacency_score = horizontal_adj + vertical_adj
+        if board_size >= 2:
+            horizontal_adj = (player_stacks_float[:, :, :-1] * player_stacks_float[:, :, 1:]).sum(dim=(1, 2))
+            vertical_adj = (player_stacks_float[:, :-1, :] * player_stacks_float[:, 1:, :]).sum(dim=(1, 2))
+            adjacency_score = horizontal_adj + vertical_adj
+        else:
+            adjacency_score = zeros_batch
 
         # === MARKER METRICS ===
         marker_count = (state.marker_owner == p).sum(dim=(1, 2)).float()
@@ -251,52 +286,45 @@ def evaluate_positions_batch(
         buried_rings = state.buried_rings[:, p].float()
 
         # === MOBILITY METRICS (simplified) ===
-        # Approximate mobility by stack count and territory
         mobility = stack_count * 4.0 + territory * 0.5  # Each stack ~4 moves avg
 
         # === LINE POTENTIAL METRICS (VECTORIZED) ===
-        # Track 2/3/4-in-a-row patterns using tensor operations instead of per-game loops
-        # This provides ~10x speedup over the naive O(batch * board^2 * directions) approach
+        if board_size >= 2:
+            h2 = (player_stacks_float[:, :, :-1] * player_stacks_float[:, :, 1:]).sum(dim=(1, 2))
+            v2 = (player_stacks_float[:, :-1, :] * player_stacks_float[:, 1:, :]).sum(dim=(1, 2))
+            d1_2 = (player_stacks_float[:, :-1, :-1] * player_stacks_float[:, 1:, 1:]).sum(dim=(1, 2))
+            d2_2 = (player_stacks_float[:, :-1, 1:] * player_stacks_float[:, 1:, :-1]).sum(dim=(1, 2))
+            two_in_row = h2 + v2 + d1_2 + d2_2
+        else:
+            two_in_row = zeros_batch
 
-        # HORIZONTAL patterns: check consecutive columns
-        # 2-in-row: stack at (y, x) AND stack at (y, x+1)
-        h2 = (player_stacks_float[:, :, :-1] * player_stacks_float[:, :, 1:]).sum(dim=(1, 2))
-        # 3-in-row: (y, x) AND (y, x+1) AND (y, x+2)
-        h3 = (player_stacks_float[:, :, :-2] * player_stacks_float[:, :, 1:-1] * player_stacks_float[:, :, 2:]).sum(dim=(1, 2))
-        # 4-in-row
-        h4 = (player_stacks_float[:, :, :-3] * player_stacks_float[:, :, 1:-2] * player_stacks_float[:, :, 2:-1] * player_stacks_float[:, :, 3:]).sum(dim=(1, 2))
+        if board_size >= 3:
+            h3 = (player_stacks_float[:, :, :-2] * player_stacks_float[:, :, 1:-1] * player_stacks_float[:, :, 2:]).sum(dim=(1, 2))
+            v3 = (player_stacks_float[:, :-2, :] * player_stacks_float[:, 1:-1, :] * player_stacks_float[:, 2:, :]).sum(dim=(1, 2))
+            d1_3 = (player_stacks_float[:, :-2, :-2] * player_stacks_float[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, 2:]).sum(dim=(1, 2))
+            d2_3 = (player_stacks_float[:, :-2, 2:] * player_stacks_float[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, :-2]).sum(dim=(1, 2))
+            three_in_row = h3 + v3 + d1_3 + d2_3
 
-        # VERTICAL patterns: check consecutive rows
-        v2 = (player_stacks_float[:, :-1, :] * player_stacks_float[:, 1:, :]).sum(dim=(1, 2))
-        v3 = (player_stacks_float[:, :-2, :] * player_stacks_float[:, 1:-1, :] * player_stacks_float[:, 2:, :]).sum(dim=(1, 2))
-        v4 = (player_stacks_float[:, :-3, :] * player_stacks_float[:, 1:-2, :] * player_stacks_float[:, 2:-1, :] * player_stacks_float[:, 3:, :]).sum(dim=(1, 2))
+            h_gap = (player_stacks_float[:, :, :-2] * empty_cells[:, :, 1:-1] * player_stacks_float[:, :, 2:]).sum(dim=(1, 2))
+            v_gap = (player_stacks_float[:, :-2, :] * empty_cells[:, 1:-1, :] * player_stacks_float[:, 2:, :]).sum(dim=(1, 2))
+            d1_gap = (player_stacks_float[:, :-2, :-2] * empty_cells[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, 2:]).sum(dim=(1, 2))
+            d2_gap = (player_stacks_float[:, :-2, 2:] * empty_cells[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, :-2]).sum(dim=(1, 2))
+            gap_potential = (h_gap + v_gap + d1_gap + d2_gap) * 0.5
+        else:
+            three_in_row = zeros_batch
+            gap_potential = zeros_batch
 
-        # DIAGONAL patterns (down-right): check (y,x), (y+1,x+1), etc.
-        d1_2 = (player_stacks_float[:, :-1, :-1] * player_stacks_float[:, 1:, 1:]).sum(dim=(1, 2))
-        d1_3 = (player_stacks_float[:, :-2, :-2] * player_stacks_float[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, 2:]).sum(dim=(1, 2))
-        d1_4 = (player_stacks_float[:, :-3, :-3] * player_stacks_float[:, 1:-2, 1:-2] * player_stacks_float[:, 2:-1, 2:-1] * player_stacks_float[:, 3:, 3:]).sum(dim=(1, 2))
-
-        # ANTI-DIAGONAL patterns (down-left): check (y,x), (y+1,x-1), etc.
-        d2_2 = (player_stacks_float[:, :-1, 1:] * player_stacks_float[:, 1:, :-1]).sum(dim=(1, 2))
-        d2_3 = (player_stacks_float[:, :-2, 2:] * player_stacks_float[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, :-2]).sum(dim=(1, 2))
-        d2_4 = (player_stacks_float[:, :-3, 3:] * player_stacks_float[:, 1:-2, 2:-1] * player_stacks_float[:, 2:-1, 1:-2] * player_stacks_float[:, 3:, :-3]).sum(dim=(1, 2))
-
-        # Sum across all directions
-        two_in_row = h2 + v2 + d1_2 + d2_2
-        three_in_row = h3 + v3 + d1_3 + d2_3
-        four_in_row = h4 + v4 + d1_4 + d2_4
+        if board_size >= 4:
+            h4 = (player_stacks_float[:, :, :-3] * player_stacks_float[:, :, 1:-2] * player_stacks_float[:, :, 2:-1] * player_stacks_float[:, :, 3:]).sum(dim=(1, 2))
+            v4 = (player_stacks_float[:, :-3, :] * player_stacks_float[:, 1:-2, :] * player_stacks_float[:, 2:-1, :] * player_stacks_float[:, 3:, :]).sum(dim=(1, 2))
+            d1_4 = (player_stacks_float[:, :-3, :-3] * player_stacks_float[:, 1:-2, 1:-2] * player_stacks_float[:, 2:-1, 2:-1] * player_stacks_float[:, 3:, 3:]).sum(dim=(1, 2))
+            d2_4 = (player_stacks_float[:, :-3, 3:] * player_stacks_float[:, 1:-2, 2:-1] * player_stacks_float[:, 2:-1, 1:-2] * player_stacks_float[:, 3:, :-3]).sum(dim=(1, 2))
+            four_in_row = h4 + v4 + d1_4 + d2_4
+        else:
+            four_in_row = zeros_batch
 
         # Connected neighbors: count of adjacent pairs (same as two_in_row)
         connected_neighbors = two_in_row
-
-        # Gap potential: simplified - check patterns like [stack, empty, stack]
-        # Horizontal gaps: stack at x, empty at x+1, stack at x+2
-        # (empty_cells already precomputed above)
-        h_gap = (player_stacks_float[:, :, :-2] * empty_cells[:, :, 1:-1] * player_stacks_float[:, :, 2:]).sum(dim=(1, 2))
-        v_gap = (player_stacks_float[:, :-2, :] * empty_cells[:, 1:-1, :] * player_stacks_float[:, 2:, :]).sum(dim=(1, 2))
-        d1_gap = (player_stacks_float[:, :-2, :-2] * empty_cells[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, 2:]).sum(dim=(1, 2))
-        d2_gap = (player_stacks_float[:, :-2, 2:] * empty_cells[:, 1:-1, 1:-1] * player_stacks_float[:, 2:, :-2]).sum(dim=(1, 2))
-        gap_potential = (h_gap + v_gap + d1_gap + d2_gap) * 0.5
 
         # === OPPONENT THREAT METRICS (VECTORIZED) ===
         opponent_threat = torch.zeros(batch_size, device=device)
@@ -318,70 +346,59 @@ def evaluate_positions_batch(
             opponent_victory_threat += torch.max(opp_territory_progress, opp_elim_progress)
 
             # Vectorized line threat detection (same as line potential but for opponent)
-            # HORIZONTAL opponent lines
-            opp_h2 = (opp_stacks[:, :, :-1] * opp_stacks[:, :, 1:]).sum(dim=(1, 2))
-            opp_h3 = (opp_stacks[:, :, :-2] * opp_stacks[:, :, 1:-1] * opp_stacks[:, :, 2:]).sum(dim=(1, 2))
-            opp_h4 = (opp_stacks[:, :, :-3] * opp_stacks[:, :, 1:-2] * opp_stacks[:, :, 2:-1] * opp_stacks[:, :, 3:]).sum(dim=(1, 2))
+            if board_size >= 2:
+                opp_h2 = (opp_stacks[:, :, :-1] * opp_stacks[:, :, 1:]).sum(dim=(1, 2))
+                opp_v2 = (opp_stacks[:, :-1, :] * opp_stacks[:, 1:, :]).sum(dim=(1, 2))
+                opp_d1_2 = (opp_stacks[:, :-1, :-1] * opp_stacks[:, 1:, 1:]).sum(dim=(1, 2))
+                opp_d2_2 = (opp_stacks[:, :-1, 1:] * opp_stacks[:, 1:, :-1]).sum(dim=(1, 2))
+                opp_two = opp_h2 + opp_v2 + opp_d1_2 + opp_d2_2
 
-            # VERTICAL opponent lines
-            opp_v2 = (opp_stacks[:, :-1, :] * opp_stacks[:, 1:, :]).sum(dim=(1, 2))
-            opp_v3 = (opp_stacks[:, :-2, :] * opp_stacks[:, 1:-1, :] * opp_stacks[:, 2:, :]).sum(dim=(1, 2))
-            opp_v4 = (opp_stacks[:, :-3, :] * opp_stacks[:, 1:-2, :] * opp_stacks[:, 2:-1, :] * opp_stacks[:, 3:, :]).sum(dim=(1, 2))
+                block_h = (player_stacks_float[:, :, :-1] * opp_stacks[:, :, 1:]).sum(dim=(1, 2))
+                block_h += (player_stacks_float[:, :, 1:] * opp_stacks[:, :, :-1]).sum(dim=(1, 2))
+                block_v = (player_stacks_float[:, :-1, :] * opp_stacks[:, 1:, :]).sum(dim=(1, 2))
+                block_v += (player_stacks_float[:, 1:, :] * opp_stacks[:, :-1, :]).sum(dim=(1, 2))
+                blocking_score += block_h + block_v
+            else:
+                opp_two = zeros_batch
 
-            # DIAGONAL opponent lines (down-right)
-            opp_d1_2 = (opp_stacks[:, :-1, :-1] * opp_stacks[:, 1:, 1:]).sum(dim=(1, 2))
-            opp_d1_3 = (opp_stacks[:, :-2, :-2] * opp_stacks[:, 1:-1, 1:-1] * opp_stacks[:, 2:, 2:]).sum(dim=(1, 2))
-            opp_d1_4 = (opp_stacks[:, :-3, :-3] * opp_stacks[:, 1:-2, 1:-2] * opp_stacks[:, 2:-1, 2:-1] * opp_stacks[:, 3:, 3:]).sum(dim=(1, 2))
+            if board_size >= 3:
+                opp_h3 = (opp_stacks[:, :, :-2] * opp_stacks[:, :, 1:-1] * opp_stacks[:, :, 2:]).sum(dim=(1, 2))
+                opp_v3 = (opp_stacks[:, :-2, :] * opp_stacks[:, 1:-1, :] * opp_stacks[:, 2:, :]).sum(dim=(1, 2))
+                opp_d1_3 = (opp_stacks[:, :-2, :-2] * opp_stacks[:, 1:-1, 1:-1] * opp_stacks[:, 2:, 2:]).sum(dim=(1, 2))
+                opp_d2_3 = (opp_stacks[:, :-2, 2:] * opp_stacks[:, 1:-1, 1:-1] * opp_stacks[:, 2:, :-2]).sum(dim=(1, 2))
+                opp_three = opp_h3 + opp_v3 + opp_d1_3 + opp_d2_3
+            else:
+                opp_three = zeros_batch
 
-            # ANTI-DIAGONAL opponent lines (down-left)
-            opp_d2_2 = (opp_stacks[:, :-1, 1:] * opp_stacks[:, 1:, :-1]).sum(dim=(1, 2))
-            opp_d2_3 = (opp_stacks[:, :-2, 2:] * opp_stacks[:, 1:-1, 1:-1] * opp_stacks[:, 2:, :-2]).sum(dim=(1, 2))
-            opp_d2_4 = (opp_stacks[:, :-3, 3:] * opp_stacks[:, 1:-2, 2:-1] * opp_stacks[:, 2:-1, 1:-2] * opp_stacks[:, 3:, :-3]).sum(dim=(1, 2))
+            if board_size >= 4:
+                opp_h4 = (opp_stacks[:, :, :-3] * opp_stacks[:, :, 1:-2] * opp_stacks[:, :, 2:-1] * opp_stacks[:, :, 3:]).sum(dim=(1, 2))
+                opp_v4 = (opp_stacks[:, :-3, :] * opp_stacks[:, 1:-2, :] * opp_stacks[:, 2:-1, :] * opp_stacks[:, 3:, :]).sum(dim=(1, 2))
+                opp_d1_4 = (opp_stacks[:, :-3, :-3] * opp_stacks[:, 1:-2, 1:-2] * opp_stacks[:, 2:-1, 2:-1] * opp_stacks[:, 3:, 3:]).sum(dim=(1, 2))
+                opp_d2_4 = (opp_stacks[:, :-3, 3:] * opp_stacks[:, 1:-2, 2:-1] * opp_stacks[:, 2:-1, 1:-2] * opp_stacks[:, 3:, :-3]).sum(dim=(1, 2))
+                opp_four = opp_h4 + opp_v4 + opp_d1_4 + opp_d2_4
+            else:
+                opp_four = zeros_batch
 
-            # Weight threats by line length (longer = more dangerous)
-            opp_two = opp_h2 + opp_v2 + opp_d1_2 + opp_d2_2
-            opp_three = opp_h3 + opp_v3 + opp_d1_3 + opp_d2_3
-            opp_four = opp_h4 + opp_v4 + opp_d1_4 + opp_d2_4
             opponent_threat += opp_two * 1.0 + opp_three * 1.5 + opp_four * 2.0
 
-            # Blocking score: count our stacks adjacent to opponent stacks
-            # Horizontal blocking
-            block_h = (player_stacks_float[:, :, :-1] * opp_stacks[:, :, 1:]).sum(dim=(1, 2))
-            block_h += (player_stacks_float[:, :, 1:] * opp_stacks[:, :, :-1]).sum(dim=(1, 2))
-            # Vertical blocking
-            block_v = (player_stacks_float[:, :-1, :] * opp_stacks[:, 1:, :]).sum(dim=(1, 2))
-            block_v += (player_stacks_float[:, 1:, :] * opp_stacks[:, :-1, :]).sum(dim=(1, 2))
-            blocking_score += block_h + block_v
-
-        # === VULNERABILITY METRICS (VECTORIZED) ===
-        # Check how many of our stacks could be captured by taller adjacent opponent stacks
-        # Create padded versions for neighbor checking (pad with 0s)
-        heights = state.stack_height.float()
-        owners = state.stack_owner
-
+        # === VULNERABILITY & OVERTAKE METRICS (VECTORIZED, RR-CANON-R101 cap_height) ===
         # Opponent mask: owned by non-zero and not by player p
         opponent_mask = (owners != 0) & (owners != p)
-        opponent_heights = heights * opponent_mask.float()
+        opponent_caps = cap_heights * opponent_mask.float()
 
-        # For each of 4 directions, check if opponent neighbor is >= our height
-        # Pad player_stacks and opponent_heights to handle boundary
         ps_pad = torch.nn.functional.pad(player_stacks_float, (1, 1, 1, 1), value=0)
-        oh_pad = torch.nn.functional.pad(opponent_heights, (1, 1, 1, 1), value=0)
-        h_pad = torch.nn.functional.pad(heights, (1, 1, 1, 1), value=0)
+        oc_pad = torch.nn.functional.pad(opponent_caps, (1, 1, 1, 1), value=0)
         om_pad = torch.nn.functional.pad(opponent_mask.float(), (1, 1, 1, 1), value=0)
-        own_pad = torch.nn.functional.pad((owners != 0).float(), (1, 1, 1, 1), value=0)
 
-        # Our stack positions (in padded coords, offset by 1)
-        # Check each direction: up(-1,0), down(+1,0), left(0,-1), right(0,+1)
-        # For vulnerability: opponent neighbor height >= our height at (y,x)
+        # Vulnerability: adjacent opponent with cap_height >= our cap_height
         vuln_up = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, :-2, 1:-1] *
-                   (oh_pad[:, :-2, 1:-1] >= h_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
+                   (oc_pad[:, :-2, 1:-1] >= cap_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
         vuln_down = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, 2:, 1:-1] *
-                     (oh_pad[:, 2:, 1:-1] >= h_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
+                     (oc_pad[:, 2:, 1:-1] >= cap_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
         vuln_left = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, 1:-1, :-2] *
-                     (oh_pad[:, 1:-1, :-2] >= h_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
+                     (oc_pad[:, 1:-1, :-2] >= cap_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
         vuln_right = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, 1:-1, 2:] *
-                      (oh_pad[:, 1:-1, 2:] >= h_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
+                      (oc_pad[:, 1:-1, 2:] >= cap_pad[:, 1:-1, 1:-1]).float()).sum(dim=(1, 2))
         vulnerability = vuln_up + vuln_down + vuln_left + vuln_right
 
         # Blocked stacks: count adjacent occupied cells per stack, blocked if >= 3
@@ -392,54 +409,43 @@ def evaluate_positions_batch(
         adj_count = adj_up + adj_down + adj_left + adj_right
         blocked_stacks = (adj_count >= 3).float().sum(dim=(1, 2))
 
-        # === OVERTAKE POTENTIAL (VECTORIZED) ===
-        # Count opponent stacks we could capture (our taller stacks adjacent to shorter opponent)
-        # Our height > opponent neighbor height
+        # Overtake potential: adjacent opponent we can overtake (our cap_height >= opp cap_height)
         over_up = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, :-2, 1:-1] *
-                   (h_pad[:, 1:-1, 1:-1] > oh_pad[:, :-2, 1:-1]).float()).sum(dim=(1, 2))
+                   (cap_pad[:, 1:-1, 1:-1] >= oc_pad[:, :-2, 1:-1]).float()).sum(dim=(1, 2))
         over_down = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, 2:, 1:-1] *
-                     (h_pad[:, 1:-1, 1:-1] > oh_pad[:, 2:, 1:-1]).float()).sum(dim=(1, 2))
+                     (cap_pad[:, 1:-1, 1:-1] >= oc_pad[:, 2:, 1:-1]).float()).sum(dim=(1, 2))
         over_left = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, 1:-1, :-2] *
-                     (h_pad[:, 1:-1, 1:-1] > oh_pad[:, 1:-1, :-2]).float()).sum(dim=(1, 2))
+                     (cap_pad[:, 1:-1, 1:-1] >= oc_pad[:, 1:-1, :-2]).float()).sum(dim=(1, 2))
         over_right = (ps_pad[:, 1:-1, 1:-1] * om_pad[:, 1:-1, 2:] *
-                      (h_pad[:, 1:-1, 1:-1] > oh_pad[:, 1:-1, 2:]).float()).sum(dim=(1, 2))
+                      (cap_pad[:, 1:-1, 1:-1] >= oc_pad[:, 1:-1, 2:]).float()).sum(dim=(1, 2))
         overtake_potential = over_up + over_down + over_left + over_right
 
         # === TERRITORY METRICS (VECTORIZED) ===
-        # Territory closure: territory cells adjacent to our stacks
         player_territory = (state.territory_owner == p).float()
         pt_pad = torch.nn.functional.pad(player_territory, (1, 1, 1, 1), value=0)
 
-        # For each territory cell, check if any adjacent cell has our stack
-        # Neighbor our-stack adjacency
         terr_adj_up = pt_pad[:, 1:-1, 1:-1] * ps_pad[:, :-2, 1:-1]
         terr_adj_down = pt_pad[:, 1:-1, 1:-1] * ps_pad[:, 2:, 1:-1]
         terr_adj_left = pt_pad[:, 1:-1, 1:-1] * ps_pad[:, 1:-1, :-2]
         terr_adj_right = pt_pad[:, 1:-1, 1:-1] * ps_pad[:, 1:-1, 2:]
         territory_adj = terr_adj_up + terr_adj_down + terr_adj_left + terr_adj_right
         territory_closure = territory_adj.sum(dim=(1, 2)) * 0.5
-        territory_safety = territory_closure  # Same metric for now
+        territory_safety = territory_closure
 
         # === STACK MOBILITY ===
-        # Per-stack movement freedom (simplified)
-        stack_mobility = stack_count * 3.0  # Avg 3 directions per stack
+        stack_mobility = stack_count * 3.0
 
         # === VICTORY PROXIMITY ===
-        # How close to winning - using CPU-compatible formulation
-        # CPU uses inverse of "needed" values: 1/max(1, rings_needed)
         territory_progress = territory / territory_victory_minimum
         elim_progress = eliminated_rings / ring_victory_threshold
         victory_proximity = torch.max(territory_progress, elim_progress)
 
-        # Compute rings_needed and territory_needed for proximity factors (CPU parity)
         rings_needed = ring_victory_threshold - eliminated_rings
         territory_needed = territory_victory_minimum - territory
-        # Inverse proximity scores (1/needed), clamped to avoid division by zero
         rings_proximity_score = 1.0 / torch.clamp(rings_needed, min=1.0)
         territory_proximity_score = 1.0 / torch.clamp(territory_needed, min=1.0)
 
         # === FORCED ELIMINATION RISK ===
-        # Risk of being forced to eliminate (few stacks, surrounded)
         forced_elim_risk = torch.where(
             stack_count <= 2,
             vulnerability * 2.0,
@@ -447,16 +453,12 @@ def evaluate_positions_batch(
         )
 
         # === LPS ACTION ADVANTAGE ===
-        # Bonus for having more moves available than opponents (per-game, batch-independent)
         lps_advantage = mobility / (per_game_avg_mobility + 1e-6)
 
         # === MULTI-LEADER THREAT ===
-        # Multiple opponents ahead
-        multi_leader = opponent_victory_threat / (num_players - 1 + 1e-6)
+        multi_leader = opponent_victory_threat / num_opps
 
         # === RECOVERY METRICS ===
-        # Per RR-CANON-R110: eligible iff controls no stacks, has a marker,
-        # and has at least one buried ring. Rings in hand do not affect eligibility.
         has_buried = buried_rings > 0
         no_controlled = stack_count == 0
         has_markers = marker_count > 0
@@ -464,27 +466,13 @@ def evaluate_positions_batch(
         recovery_potential = buried_rings * recovery_eligible.float()
 
         # === PENALTY/BONUS FLAGS (SYMMETRIC) ===
-        # v2.0: Made symmetric to match CPU heuristic evaluation.
-        # CPU computes (my_diversity - opp_diversity), so GPU must do the same.
-        # This ensures parity and avoids divergence at game start when all players
-        # have 0 stacks (penalties should cancel out to 0, not apply absolutely).
+        opp_stack_count = all_players_stack_count - stack_count
+        opp_stack_count_avg = opp_stack_count / num_opps
 
-        # Compute total opponent stack count
-        opponent_stack_count = torch.zeros(batch_size, device=device)
-        for opp in range(1, num_players + 1):
-            if opp != p:
-                opp_stacks = (state.stack_owner == opp).sum(dim=(1, 2)).float()
-                opponent_stack_count += opp_stacks
-        # Average opponent stack count for fair comparison
-        opponent_stack_count = opponent_stack_count / max(1, num_players - 1)
-
-        # Compute diversity scores (mirroring CPU diversification_score function)
-        # CPU: if stacks == 0: return -penalty; elif stacks == 1: return -single_penalty; else: return stacks * bonus
         no_stacks_penalty = w['no_stacks_penalty']
         single_stack_penalty = w['single_stack_penalty']
         diversity_bonus = w['diversity_bonus']
 
-        # My diversity score
         my_diversity = torch.where(
             stack_count == 0,
             -torch.full((batch_size,), no_stacks_penalty, device=device),
@@ -495,54 +483,34 @@ def evaluate_positions_batch(
             )
         )
 
-        # Opponent diversity score (using average opponent stack count)
         opp_diversity = torch.where(
-            opponent_stack_count < 0.5,  # Effectively 0 stacks
+            opp_stack_count_avg < 0.5,
             -torch.full((batch_size,), no_stacks_penalty, device=device),
             torch.where(
-                opponent_stack_count < 1.5,  # Effectively 1 stack
+                opp_stack_count_avg < 1.5,
                 -torch.full((batch_size,), single_stack_penalty, device=device),
-                opponent_stack_count * diversity_bonus
+                opp_stack_count_avg * diversity_bonus
             )
         )
 
-        # Relative diversity advantage (symmetric like CPU)
         diversity_advantage = my_diversity - opp_diversity
-
         near_victory = (victory_proximity > 0.8).float()
-        # Note: stack_diversity bonus now computed as part of diversity_advantage
 
         # === COMPUTE OPPONENT METRICS FOR SYMMETRIC EVALUATION ===
-        # v2.0: Use precomputed values for opponent metrics (avoids redundant loops)
-        num_opps = max(1, num_players - 1)
-
-        # Sum across all opponent players using precomputed values
-        # Create mask for opponent indices (all players except p)
-        [opp for opp in range(1, num_players + 1) if opp != p]
-
-        # Use precomputed totals and subtract player p's values
-        all_players_stack_count = all_stack_counts[:, 1:num_players+1].sum(dim=1)
-        all_players_ring_count = all_ring_counts[:, 1:num_players+1].sum(dim=1)
-        all_players_center_control = all_center_control[:, 1:num_players+1].sum(dim=1)
-
-        opp_stack_count = all_players_stack_count - stack_count
-        opp_ring_count = all_players_ring_count - player_ring_count  # Subtract current player's rings
-        opp_cap_height = opp_ring_count.clone()
+        opp_ring_count = all_players_ring_count - player_ring_count
+        opp_cap_height = all_players_cap_height - cap_height
         opp_center_control = all_players_center_control - center_control
+        opp_territory = all_players_territory - territory
+        opp_eliminated_rings = all_players_eliminated - eliminated_rings
 
-        # These need to be summed across opponents
-        opp_territory = state.territory_count[:, 1:num_players+1].sum(dim=1).float() - territory
-        opp_eliminated_rings = state.eliminated_rings[:, 1:num_players+1].sum(dim=1).float() - eliminated_rings
-
-        # Max rings in hand among opponents
-        opponent_rings = state.rings_in_hand[:, 1:num_players+1].float()  # (batch, num_players)
-        # Mask out current player's rings
-        mask = torch.ones(num_players, device=device)
-        mask[p-1] = 0  # Player p is at index p-1 in the sliced tensor
-        max_opp_rings_in_hand = (opponent_rings * mask.unsqueeze(0)).max(dim=1).values
+        # Max rings in hand among opponents (mask out current player p)
+        opp_mask = torch.ones(num_players, dtype=torch.bool, device=device)
+        opp_mask[p - 1] = False
+        max_opp_rings_in_hand = opponent_rings_all.masked_fill(
+            ~opp_mask.unsqueeze(0), float("-inf")
+        ).max(dim=1).values
 
         # Average opponent values
-        opp_stack_count_avg = opp_stack_count / num_opps
         opp_ring_count_avg = opp_ring_count / num_opps
         opp_cap_height_avg = opp_cap_height / num_opps
         opp_territory_avg = opp_territory / num_opps
