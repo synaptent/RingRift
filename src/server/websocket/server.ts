@@ -1074,6 +1074,33 @@ export class WebSocketServer {
     this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid payload', eventName);
   }
 
+  /** Reconstruct missed presence events only for the joining socket.
+   * Reading another seat's deadline must never renew its grace period. */
+  private sendPendingAbsences(socket: AuthenticatedSocket, gameId: string, state: GameState): void {
+    if (state.gameStatus !== 'active') return;
+    const now = Date.now();
+    for (const player of state.players) {
+      if (player.type !== 'human' || player.id === socket.userId) continue;
+      const key = `${gameId}:${player.id}`;
+      const presence = this.playerConnectionStates.get(key);
+      if (
+        presence?.kind !== 'disconnected_pending_reconnect' ||
+        presence.deadlineAt <= now ||
+        !this.pendingReconnections.has(key)
+      )
+        continue;
+      socket.emit('player_disconnected', {
+        type: 'player_disconnected',
+        data: {
+          gameId,
+          player: { id: player.id, username: player.username },
+          reconnectionWindowMs: presence.deadlineAt - now,
+        },
+        timestamp: new Date(now).toISOString(),
+      });
+    }
+  }
+
   /**
    * The move being decided already owns the game lock. Only the live human
    * seat that owes this response can resume here. New joins still use the
@@ -1138,6 +1165,7 @@ export class WebSocketServer {
       },
       timestamp: new Date().toISOString(),
     });
+    this.sendPendingAbsences(socket, gameId, state);
     return handler.resumeChoice(seat.playerNumber, live.choice.id, socket.id);
   }
 
@@ -1260,6 +1288,8 @@ export class WebSocketServer {
         },
         timestamp: new Date().toISOString(),
       });
+
+      this.sendPendingAbsences(socket, gameId, gameState);
 
       // A rejoining player may have missed the room's original game_over.
       // Deliver it to this socket only, without re-running completion.
@@ -1604,20 +1634,6 @@ export class WebSocketServer {
 
       if (stillInRoom) return;
 
-      // Notify others in the room
-      socket.to(socket.gameId).emit('player_disconnected', {
-        type: 'player_disconnected',
-        data: {
-          gameId: socket.gameId,
-          player: {
-            id: socket.userId ?? '',
-            username: socket.username ?? '',
-          },
-          reconnectionWindowMs: config.server.wsReconnectionTimeoutMs,
-        },
-        timestamp: new Date().toISOString(),
-      });
-
       if (userId) {
         const session = this.sessionManager.getSession(gameId);
         if (session) {
@@ -1626,6 +1642,12 @@ export class WebSocketServer {
             (p: { id: string; playerNumber: number }) => p.id === userId
           );
           const isSpectator = gameState.spectators.includes(userId);
+
+          // A player leaving the results screen cannot abandon a finished game.
+          if (['completed', 'finished', 'abandoned'].includes(gameState.gameStatus)) {
+            this.playerConnectionStates.delete(`${gameId}:${userId}`);
+            return;
+          }
 
           // Spectators do not participate in the reconnection timeout /
           // abandonment flow. When a spectator disconnects we simply clear
@@ -1679,6 +1701,17 @@ export class WebSocketServer {
               config.server.wsReconnectionTimeoutMs
             );
             this.playerConnectionStates.set(key, nextState);
+
+            // A spectator leaving or a second tab closing creates no window.
+            socket.to(gameId).emit('player_disconnected', {
+              type: 'player_disconnected',
+              data: {
+                gameId,
+                player: { id: userId, username: player.username ?? socket.username ?? '' },
+                reconnectionWindowMs: config.server.wsReconnectionTimeoutMs,
+              },
+              timestamp: new Date().toISOString(),
+            });
 
             logger.info('Reconnection window started', {
               userId,
