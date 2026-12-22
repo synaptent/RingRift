@@ -194,45 +194,18 @@ export function advanceTurnAndPhase(
     }
 
     case 'territory_processing': {
-      // Turn boundary: hand control to the next player in seat order,
-      // then determine whether they must immediately pay a forced
+      // Turn boundary: hand control to the next non-eliminated player in seat
+      // order, then determine whether they must immediately pay a forced
       // elimination cost or can start a normal turn.
       const initialNextPlayer = delegates.getNextPlayerNumber(state, state.currentPlayer);
 
       let workingState: GameState = cloneState({ currentPlayer: initialNextPlayer });
       nextTurn = { hasPlacedThisTurn: false, mustMoveFromStackKey: undefined };
 
-      const stacksForCurrent = delegates.getPlayerStacks(workingState, workingState.currentPlayer);
-      const hasStacksForCurrent = stacksForCurrent.length > 0;
-
-      const hasAnyActionForCurrent =
-        delegates.hasAnyPlacement(workingState, workingState.currentPlayer) ||
-        delegates.hasAnyMovement(workingState, workingState.currentPlayer, nextTurn) ||
-        delegates.hasAnyCapture(workingState, workingState.currentPlayer, nextTurn);
-
-      if (hasStacksForCurrent && !hasAnyActionForCurrent) {
-        // Forced elimination when blocked with material but no legal
-        // actions (compact rules §4.4 / FAQ Q24).
-        workingState = delegates.applyForcedElimination(workingState, workingState.currentPlayer);
-
-        if (workingState.gameStatus !== 'active') {
-          // Host has ended the game; propagate terminal state without
-          // selecting a new interactive phase.
-          nextState = workingState;
-          nextTurn = { hasPlacedThisTurn: false, mustMoveFromStackKey: undefined };
-          break;
-        }
-
-        // Game continues: the same player remains active and now begins
-        // an interactive turn in the movement phase.
-        workingState = { ...workingState, currentPhase: 'movement' };
-        nextState = workingState;
-        nextTurn = { hasPlacedThisTurn: false, mustMoveFromStackKey: undefined };
-        break;
-      }
-
-      // Normal turn progression. Only skip players who are permanently
-      // eliminated (no rings anywhere - not in stacks, not buried, not in hand).
+      // Normal turn progression. Skip players who are permanently eliminated
+      // (no rings anywhere - not in stacks, not buried, not in hand), then
+      // evaluate forced elimination or start ring_placement for the first
+      // non-eliminated player.
       const maxSkips = workingState.players.length;
       let skips = 0;
 
@@ -268,10 +241,10 @@ export function advanceTurnAndPhase(
           'hasAnyRings=',
           hasAnyRings,
           'willSkip=',
-          !hasAnyRings
+          !hasAnyRings && !hasStacks
         );
 
-        if (!hasAnyRings) {
+        if (!hasAnyRings && !hasStacks) {
           // Player is permanently eliminated (no rings anywhere on board
           // or in hand). Skip them in turn rotation. This is different from
           // "no turn-material" - a player with buried rings but no stacks
@@ -295,6 +268,30 @@ export function advanceTurnAndPhase(
           workingState = { ...workingState, currentPlayer: nextPlayerNumber };
           skips += 1;
           continue;
+        }
+
+        if (hasStacks) {
+          const hasAnyAction =
+            delegates.hasAnyPlacement(workingState, currentPlayerNumber) ||
+            delegates.hasAnyMovement(workingState, currentPlayerNumber, nextTurn) ||
+            delegates.hasAnyCapture(workingState, currentPlayerNumber, nextTurn);
+
+          if (!hasAnyAction) {
+            // Forced elimination when blocked with material but no legal
+            // actions (compact rules §4.4 / FAQ Q24).
+            workingState = delegates.applyForcedElimination(workingState, currentPlayerNumber);
+
+            if (workingState.gameStatus !== 'active') {
+              // Host has ended the game; propagate terminal state without
+              // selecting a new interactive phase.
+              break;
+            }
+
+            // Game continues: the same player remains active and now begins
+            // an interactive turn in the movement phase.
+            workingState = { ...workingState, currentPhase: 'movement' };
+            break;
+          }
         }
 
         // All players always start in ring_placement phase. Players with
