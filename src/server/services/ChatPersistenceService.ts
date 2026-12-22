@@ -1,4 +1,5 @@
 import { ChatMessage as PrismaChatMessage } from '@prisma/client';
+import { ChatMessagePayloadSchema } from '../../shared/validation/websocketSchemas';
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
 
@@ -22,11 +23,6 @@ export interface ChatMessageDTO {
   message: string;
   createdAt: Date;
 }
-
-/**
- * Maximum message length (enforced in DB as VARCHAR(500))
- */
-const MAX_MESSAGE_LENGTH = 500;
 
 /**
  * Maximum number of messages to return per fetch (prevents memory issues)
@@ -66,13 +62,18 @@ export class ChatPersistenceService {
       throw new Error('Database not available');
     }
 
-    // Validate message length
-    if (input.message.length > MAX_MESSAGE_LENGTH) {
-      throw new Error(`Message exceeds maximum length of ${MAX_MESSAGE_LENGTH} characters`);
+    // The socket counts Unicode code points. Checking JavaScript string
+    // length here would discard accepted messages containing surrogate pairs.
+    const parsed = ChatMessagePayloadSchema.shape.text.safeParse(input.message);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      if (issue?.code === 'too_big') {
+        throw new Error(`Message exceeds maximum length of ${issue.maximum} characters`);
+      }
+      throw new Error(issue?.message ?? 'Invalid chat message');
     }
 
-    // Validate message is not empty
-    const trimmedMessage = input.message.trim();
+    const trimmedMessage = parsed.data;
     if (trimmedMessage.length === 0) {
       throw new Error('Message cannot be empty');
     }
@@ -111,7 +112,7 @@ export class ChatPersistenceService {
   }
 
   /**
-   * Get all chat messages for a game, ordered by creation time.
+   * Get the most recent messages for a game in chronological order.
    *
    * @param gameId - The game ID to fetch messages for
    * @param limit - Maximum number of messages to return (default: 100)
@@ -127,7 +128,7 @@ export class ChatPersistenceService {
     try {
       const messages = await prisma.chatMessage.findMany({
         where: { gameId },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: effectiveLimit,
         include: {
           user: {
@@ -138,7 +139,7 @@ export class ChatPersistenceService {
         },
       });
 
-      return messages.map((m) => this.toDTO(m));
+      return messages.map((m) => this.toDTO(m)).reverse();
     } catch (error) {
       logger.error('Failed to fetch chat messages', { error, gameId });
       throw error;

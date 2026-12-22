@@ -3,6 +3,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
 import { Socket } from 'socket.io';
 import { ZodError } from 'zod';
+import type { Prisma } from '@prisma/client';
 import { getDatabaseClient } from '../database/connection';
 import {
   checkChatRateLimit,
@@ -39,7 +40,10 @@ import {
   markDisconnectedPendingReconnect,
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
-import { getRematchService } from '../services/RematchService';
+import { getRematchService, type RematchRequestDTO } from '../services/RematchService';
+import { readGameSnapshot } from '../services/replayMetadata';
+import { CreateGameSchema } from '../../shared/validation/schemas';
+import { generateGameSeed } from '../../shared/utils/rng';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { serializeBoardState } from '../../shared/engine/contracts/serialization';
 
@@ -863,13 +867,7 @@ export class WebSocketServer {
           }
 
           // Broadcast to all players in the game room
-          this.io.to(payload.gameId).emit('rematch_requested', {
-            id: result.request.id,
-            gameId: result.request.gameId,
-            requesterId: result.request.requesterId,
-            requesterUsername: result.request.requesterUsername,
-            expiresAt: result.request.expiresAt.toISOString(),
-          });
+          this.io.to(payload.gameId).emit('rematch_requested', this.rematchPayload(result.request));
 
           logger.info('Rematch request broadcast', {
             requestId: result.request.id,
@@ -921,6 +919,7 @@ export class WebSocketServer {
                     boardType: true,
                     maxPlayers: true,
                     timeControl: true,
+                    gameState: true,
                     isRated: true,
                     allowSpectators: true,
                     player1Id: true,
@@ -946,6 +945,8 @@ export class WebSocketServer {
                     isRated: originalGame.isRated,
                     allowSpectators: originalGame.allowSpectators,
                     status: 'waiting',
+                    gameState: rematchSetup(originalGame),
+                    rngSeed: generateGameSeed(),
                     player1Id: originalGame.player2Id, // Swap first two players
                     player2Id: originalGame.player1Id,
                     player3Id: originalGame.player3Id,
@@ -1073,6 +1074,33 @@ export class WebSocketServer {
     this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid payload', eventName);
   }
 
+  /** Reconstruct missed presence events only for the joining socket.
+   * Reading another seat's deadline must never renew its grace period. */
+  private sendPendingAbsences(socket: AuthenticatedSocket, gameId: string, state: GameState): void {
+    if (state.gameStatus !== 'active') return;
+    const now = Date.now();
+    for (const player of state.players) {
+      if (player.type !== 'human' || player.id === socket.userId) continue;
+      const key = `${gameId}:${player.id}`;
+      const presence = this.playerConnectionStates.get(key);
+      if (
+        presence?.kind !== 'disconnected_pending_reconnect' ||
+        presence.deadlineAt <= now ||
+        !this.pendingReconnections.has(key)
+      )
+        continue;
+      socket.emit('player_disconnected', {
+        type: 'player_disconnected',
+        data: {
+          gameId,
+          player: { id: player.id, username: player.username },
+          reconnectionWindowMs: presence.deadlineAt - now,
+        },
+        timestamp: new Date(now).toISOString(),
+      });
+    }
+  }
+
   /**
    * The move being decided already owns the game lock. Only the live human
    * seat that owes this response can resume here. New joins still use the
@@ -1137,13 +1165,24 @@ export class WebSocketServer {
       },
       timestamp: new Date().toISOString(),
     });
+    this.sendPendingAbsences(socket, gameId, state);
     return handler.resumeChoice(seat.playerNumber, live.choice.id, socket.id);
+  }
+
+  private rematchPayload(request: RematchRequestDTO) {
+    return {
+      id: request.id,
+      gameId: request.gameId,
+      requesterId: request.requesterId,
+      requesterUsername: request.requesterUsername,
+      expiresAt: request.expiresAt.toISOString(),
+    };
   }
 
   private async handleJoinGame(socket: AuthenticatedSocket, gameId: string) {
     if (await this.resumePendingChoice(socket, gameId)) return;
     // Wrap join logic in a lock to ensure consistent state when fetching/creating the engine
-    await this.sessionManager.withGameLock(gameId, async () => {
+    const returningSeat = await this.sessionManager.withGameLock(gameId, async () => {
       const prisma = getDatabaseClient();
       if (!prisma) {
         throw new Error('Database not available');
@@ -1168,7 +1207,8 @@ export class WebSocketServer {
         Boolean
       );
 
-      const isPlayer = socket.userId ? playerIds.includes(socket.userId) : false;
+      const joiningUser = socket.userId;
+      const isPlayer = joiningUser ? playerIds.includes(joiningUser) : false;
       const canSpectate = game.allowSpectators;
 
       if (!isPlayer && !canSpectate) {
@@ -1248,6 +1288,8 @@ export class WebSocketServer {
         },
         timestamp: new Date().toISOString(),
       });
+
+      this.sendPendingAbsences(socket, gameId, gameState);
 
       // A rejoining player may have missed the room's original game_over.
       // Deliver it to this socket only, without re-running completion.
@@ -1330,7 +1372,34 @@ export class WebSocketServer {
         gamePhase: gameState.currentPhase,
         currentPlayer: gameState.currentPlayer,
       });
+
+      return isPlayer && (game.status === 'completed' || game.status === 'finished')
+        ? joiningUser
+        : undefined;
     });
+
+    // A seat may have missed the original broadcast. Recover only the still-live
+    // offer, outside the game lock and without restarting its deadline.
+    if (!returningSeat) return;
+    try {
+      const request = await getRematchService().getPendingRequest(gameId);
+      if (
+        request?.gameId === gameId &&
+        request.status === 'pending' &&
+        request.expiresAt.getTime() > Date.now() &&
+        socket.userId === returningSeat &&
+        socket.gameId === gameId &&
+        !socket.disconnected &&
+        this.gameRooms.get(gameId)?.has(socket.id)
+      ) {
+        socket.emit('rematch_requested', this.rematchPayload(request));
+      }
+    } catch (error) {
+      logger.warn('Failed to restore pending rematch on join', {
+        gameId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string) {
@@ -1565,20 +1634,6 @@ export class WebSocketServer {
 
       if (stillInRoom) return;
 
-      // Notify others in the room
-      socket.to(socket.gameId).emit('player_disconnected', {
-        type: 'player_disconnected',
-        data: {
-          gameId: socket.gameId,
-          player: {
-            id: socket.userId ?? '',
-            username: socket.username ?? '',
-          },
-          reconnectionWindowMs: config.server.wsReconnectionTimeoutMs,
-        },
-        timestamp: new Date().toISOString(),
-      });
-
       if (userId) {
         const session = this.sessionManager.getSession(gameId);
         if (session) {
@@ -1587,6 +1642,12 @@ export class WebSocketServer {
             (p: { id: string; playerNumber: number }) => p.id === userId
           );
           const isSpectator = gameState.spectators.includes(userId);
+
+          // A player leaving the results screen cannot abandon a finished game.
+          if (['completed', 'finished', 'abandoned'].includes(gameState.gameStatus)) {
+            this.playerConnectionStates.delete(`${gameId}:${userId}`);
+            return;
+          }
 
           // Spectators do not participate in the reconnection timeout /
           // abandonment flow. When a spectator disconnects we simply clear
@@ -1640,6 +1701,17 @@ export class WebSocketServer {
               config.server.wsReconnectionTimeoutMs
             );
             this.playerConnectionStates.set(key, nextState);
+
+            // A spectator leaving or a second tab closing creates no window.
+            socket.to(gameId).emit('player_disconnected', {
+              type: 'player_disconnected',
+              data: {
+                gameId,
+                player: { id: userId, username: player.username ?? socket.username ?? '' },
+                reconnectionWindowMs: config.server.wsReconnectionTimeoutMs,
+              },
+              timestamp: new Date().toISOString(),
+            });
 
             logger.info('Reconnection window started', {
               userId,
@@ -1844,6 +1916,7 @@ export class WebSocketServer {
     // Best-effort cleanup of any in-memory GameSession instances associated
     // with this user so that session-scoped cancellation (AI turns, decision
     // timers) runs alongside socket teardown.
+    const activeMultiplayerGames = new Set<string>();
     const terminateSessionsForUser = (socket?: AuthenticatedSocket) => {
       const gameIds = new Set<string>();
 
@@ -1865,20 +1938,25 @@ export class WebSocketServer {
 
       for (const gameId of gameIds) {
         const session = this.sessionManager.getSession(gameId);
-        // Check if session has terminate method (not part of public interface)
-        const sessionWithTerminate = session as typeof session & {
-          terminate?: (reason: string) => void;
-        };
-        if (sessionWithTerminate && typeof sessionWithTerminate.terminate === 'function') {
-          try {
-            sessionWithTerminate.terminate('session_cleanup');
-          } catch (err) {
-            logger.warn('Failed to terminate GameSession during WebSocket session termination', {
-              userId,
-              gameId,
-              error: err instanceof Error ? err.message : String(err),
-            });
+        if (!session) continue;
+        try {
+          // A room or diagnostic entry can also belong to a spectator or former
+          // player. Cancelling a session stops decisions and AI for every seat.
+          const { players, gameStatus } = session.getGameState();
+          if (!players.some((player) => player.id === userId && player.type === 'human')) continue;
+          if (
+            gameStatus === 'active' &&
+            players.some((player) => player.type === 'human' && player.id !== userId)
+          ) {
+            activeMultiplayerGames.add(gameId);
           }
+          session.terminate('session_cleanup');
+        } catch (err) {
+          logger.warn('Failed to terminate GameSession during WebSocket session termination', {
+            userId,
+            gameId,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     };
@@ -1921,9 +1999,11 @@ export class WebSocketServer {
     // Clean up tracking maps
     this.userSockets.delete(userId);
 
-    // Clean up any pending reconnection timeouts for this user
+    // disconnect() can synchronously start a window. Keep that deadline (or
+    // one already running in another game) while a human opponent is waiting.
+    // The normal timeout rechecks the seat and result policy under the game lock.
     for (const [key, pending] of this.pendingReconnections.entries()) {
-      if (pending.userId === userId) {
+      if (pending.userId === userId && !activeMultiplayerGames.has(pending.gameId)) {
         clearTimeout(pending.timeout);
         this.pendingReconnections.delete(key);
         logger.info('Cleared pending reconnection for terminated user', {
@@ -2058,4 +2138,34 @@ export class WebSocketServer {
       activeGames: this.gameRooms.size,
     };
   }
+}
+
+// A completed snapshot also contains the old board, runtime protocols,
+// calibration and fallback consent. Only validated creation settings belong here.
+function rematchSetup(original: { gameState: unknown; maxPlayers: number; isRated: boolean }) {
+  const saved = readGameSnapshot(original.gameState);
+  const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
+  if (
+    ai?.count &&
+    (original.isRated || ai.count > original.maxPlayers - 1 || ai.difficulty.length < ai.count)
+  ) {
+    throw new Error('Invalid saved AI configuration for rematch');
+  }
+
+  const { swapRuleEnabled, ringsPerPlayer, lpsRoundsRequired } =
+    CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
+  if (config.isProduction && (ringsPerPlayer !== undefined || lpsRoundsRequired !== undefined)) {
+    throw new Error('Experimental rules options are not permitted in production');
+  }
+  const rulesOptions = {
+    ...(original.maxPlayers === 2 && swapRuleEnabled !== undefined && { swapRuleEnabled }),
+    ...(ringsPerPlayer !== undefined && { ringsPerPlayer }),
+    ...(lpsRoundsRequired !== undefined && { lpsRoundsRequired }),
+  };
+  return {
+    // As in createGameRoute, the schema allows optional persona slots.
+    // Persisted JSON cannot contain undefined array entries.
+    ...(ai?.count && { aiOpponents: ai as Prisma.InputJsonValue }),
+    ...(Object.keys(rulesOptions).length > 0 && { rulesOptions }),
+  };
 }
