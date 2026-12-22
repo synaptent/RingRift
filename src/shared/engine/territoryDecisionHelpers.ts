@@ -47,6 +47,10 @@ function didCurrentTurnIncludeRecoverySlide(state: GameState, player: number): b
   return false;
 }
 
+function isTerritoryRegionMoveType(type: Move['type']): boolean {
+  return type === 'choose_territory_option' || type === 'process_territory_region';
+}
+
 function getPendingTerritorySelfEliminationRegion(
   state: GameState,
   player: number
@@ -57,7 +61,7 @@ function getPendingTerritorySelfEliminationRegion(
     return null;
   }
 
-  const isTerritoryRegionMove = lastMove.type === 'choose_territory_option';
+  const isTerritoryRegionMove = isTerritoryRegionMoveType(lastMove.type);
   if (!isTerritoryRegionMove) {
     return null;
   }
@@ -303,9 +307,9 @@ export function applyProcessTerritoryRegionDecision(
   state: GameState,
   move: Move
 ): TerritoryProcessApplicationOutcome {
-  if (move.type !== 'choose_territory_option') {
+  if (!isTerritoryRegionMoveType(move.type)) {
     throw new Error(
-      `applyProcessTerritoryRegionDecision expected move.type === 'choose_territory_option', got '${move.type}'`
+      `applyProcessTerritoryRegionDecision expected move.type === 'choose_territory_option' (or legacy 'process_territory_region'), got '${move.type}'`
     );
   }
 
