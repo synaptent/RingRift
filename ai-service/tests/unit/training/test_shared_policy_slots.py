@@ -6,6 +6,7 @@ the dataset refused the sample and stopped training.
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 import numpy as np
@@ -86,6 +87,21 @@ def test_streaming_loader_adds_shared_slots(npz_path: Path) -> None:
     _assert_target(loader._sparse_to_dense_policy(slots, probs))
     for row in loader._batch_sparse_to_dense_policies([slots, slots], [probs, probs], 2):
         _assert_target(row)
+
+
+@pytest.mark.parametrize(
+    ("module", "dataset"),
+    [
+        ("train_cnn_policy", "PolicyDataset"),
+        ("train_gnn_policy", "GraphPolicyDataset"),
+        ("train_hybrid", "HybridPolicyDataset"),
+    ],
+)
+def test_standalone_trainers_add_shared_slots(npz_path: Path, module: str, dataset: str) -> None:
+    if module != "train_cnn_policy":
+        pytest.importorskip("torch_geometric")
+    trainer = importlib.import_module(f"app.training.{module}")
+    _assert_target(getattr(trainer, dataset)(str(npz_path)).policy_targets[0])
 
 
 def test_exporter_writes_each_slot_once() -> None:
