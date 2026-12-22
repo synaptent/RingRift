@@ -290,6 +290,8 @@ class ModelInitializer:
 
             if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
                 model.load_state_dict(checkpoint["model_state_dict"])
+            elif isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+                model.load_state_dict(checkpoint["state_dict"])
             else:
                 model.load_state_dict(checkpoint)
 
@@ -569,8 +571,18 @@ class ModelInitializer:
 
         # Calculate input channels
         if is_hex_model:
-            # Hex models use 16 channels per frame
-            encoding_channels = 16 * (history_length + 1)
+            # Canonical hex v2 uses 10 base channels (40 for history=3);
+            # v3/v4/v5/v6 hex architectures use 16 base channels (64 for history=3).
+            hex_base_channels = (
+                16
+                if version in (
+                    "v3", "v3-flat", "v3-spatial", "v4",
+                    "v5", "v5-heavy", "v5-gnn",
+                    "v5-heavy-large", "v5-heavy-xl", "v6", "v6-xl",
+                )
+                else 10
+            )
+            encoding_channels = hex_base_channels * (history_length + 1)
             # Hex multiplayer checkpoints are fixed-seat artifacts; construct
             # heads for the requested player count so strict checkpoints load.
             hex_num_players = num_players
@@ -623,7 +635,7 @@ class ModelInitializer:
                 "Install with: pip install torch-geometric torch-scatter torch-sparse"
             )
 
-        gnn_num_players = MAX_PLAYERS if self.config.multi_player else num_players
+        gnn_num_players = num_players
         model = create_model_for_board(
             board_type=self.config.board_type,
             memory_tier=self.config.model_type,
@@ -653,6 +665,30 @@ class ModelInitializer:
         detected_num_heuristics: int | None,
     ) -> nn.Module:
         """Create hexagonal board model."""
+        if version in ("v5-heavy-large", "v5-heavy-xl", "v6", "v6-xl"):
+            from app.ai.neural_net.v5_heavy_large import create_v5_heavy_large
+
+            variant_map = {"v5-heavy-xl": "xl", "v6-xl": "xl"}
+            large_variant = variant_map.get(version, "large")
+            num_heuristics = detected_num_heuristics or 49
+
+            model = create_v5_heavy_large(
+                board_type=self.config.board_type.name.lower(),
+                num_players=hex_num_players,
+                variant=large_variant,
+                num_heuristics=num_heuristics,
+                dropout=dropout,
+            )
+
+            if self.is_main_process:
+                param_count = sum(p.numel() for p in model.parameters())
+                display_name = f"Hex-V5-Heavy-{large_variant.upper()}"
+                logger.info(
+                    f"Initializing {display_name} model: {param_count:,} parameters"
+                )
+
+            return model
+
         if version in ("v5", "v5-heavy", "v5-gnn"):
             from app.ai.neural_net.v5_heavy import (
                 HexNeuralNet_v5_Heavy,
@@ -702,7 +738,7 @@ class ModelInitializer:
 
         elif version in ("v3", "v3-flat"):
             if version == "v3-flat":
-                from app.ai.neural_net.hex_v3 import HexNeuralNet_v3_Flat
+                from app.ai.neural_net.hex_architectures import HexNeuralNet_v3_Flat
 
                 return HexNeuralNet_v3_Flat(
                     in_channels=encoding_channels,
@@ -715,7 +751,7 @@ class ModelInitializer:
                     num_players=hex_num_players,
                 )
             else:
-                from app.ai.neural_net.hex_v3 import HexNeuralNet_v3
+                from app.ai.neural_net.hex_architectures import HexNeuralNet_v3
 
                 return HexNeuralNet_v3(
                     in_channels=encoding_channels,
@@ -729,7 +765,7 @@ class ModelInitializer:
                 )
 
         else:  # v2 default
-            from app.ai.neural_net.hex_v2 import HexNeuralNet_v2
+            from app.ai.neural_net.hex_architectures import HexNeuralNet_v2
 
             return HexNeuralNet_v2(
                 in_channels=encoding_channels,
@@ -755,7 +791,9 @@ class ModelInitializer:
         detected_num_heuristics: int | None,
     ) -> nn.Module:
         """Create square board model."""
-        model_num_players = MAX_PLAYERS if self.config.multi_player else num_players
+        # Construct heads for the requested player count so _validate_value_head
+        # and fixed-seat multiplayer checkpoints stay consistent.
+        model_num_players = num_players
 
         if version in ("v5-heavy-large", "v5-heavy-xl", "v6", "v6-xl"):
             # V5 Heavy Large: scaled-up v5-heavy for 2000+ Elo
@@ -784,7 +822,7 @@ class ModelInitializer:
 
             return model
 
-        elif version in ("v5", "v5-heavy"):
+        elif version in ("v5", "v5-heavy", "v5-gnn"):
             from app.ai.neural_net.v5_heavy import (
                 RingRiftCNN_v5_Heavy,
                 NUM_HEURISTIC_FEATURES_FAST,
@@ -818,7 +856,7 @@ class ModelInitializer:
 
         elif version in ("v3", "v3-flat"):
             if version == "v3-flat":
-                from app.ai.neural_net.cnn_v3 import RingRiftCNN_v3_Flat
+                from app.ai.neural_net.square_architectures import RingRiftCNN_v3_Flat
 
                 return RingRiftCNN_v3_Flat(
                     board_size=board_size,
@@ -831,7 +869,7 @@ class ModelInitializer:
                     num_filters=effective_filters,
                 )
             else:
-                from app.ai.neural_net.cnn_v3 import RingRiftCNN_v3
+                from app.ai.neural_net.square_architectures import RingRiftCNN_v3
 
                 model = RingRiftCNN_v3(
                     board_size=board_size,
@@ -853,7 +891,7 @@ class ModelInitializer:
                 return model
 
         else:  # v2 default
-            from app.ai.neural_net.cnn_v2 import RingRiftCNN_v2
+            from app.ai.neural_net.square_architectures import RingRiftCNN_v2
 
             return RingRiftCNN_v2(
                 board_size=board_size,
@@ -962,11 +1000,16 @@ def create_model_initializer(
     Returns:
         Configured ModelInitializer
     """
+    valid_extra_fields = set(ModelConfig.__dataclass_fields__) - {
+        "board_type",
+        "num_players",
+        "model_version",
+    }
     config = ModelConfig(
         board_type=board_type,
         num_players=num_players,
         model_version=model_version,
-        **{k: v for k, v in kwargs.items() if hasattr(ModelConfig, k)},
+        **{k: v for k, v in kwargs.items() if k in valid_extra_fields},
     )
     return ModelInitializer(config, device, **{
         k: v for k, v in kwargs.items()
