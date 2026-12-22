@@ -348,15 +348,25 @@ def select_top_k_gumbel(
     """
     import numpy as np
 
+    if k <= 0 or not policy_logits:
+        return []
+
     if len(policy_logits) <= k:
+        if temperature <= 0:
+            return np.argsort(policy_logits)[::-1].tolist()
         return list(range(len(policy_logits)))
 
+    if temperature <= 0:
+        # Deterministic greedy top-k without noise or division by zero
+        indices = np.argsort(policy_logits)[-k:][::-1]
+        return indices.tolist()
+
     # Apply temperature
-    scaled_logits = [l / temperature for l in policy_logits]
+    scaled_logits = [logit / temperature for logit in policy_logits]
 
     # Add Gumbel noise
     gumbel_noise = -np.log(-np.log(np.random.uniform(size=len(scaled_logits)) + 1e-10) + 1e-10)
-    perturbed = [l + g for l, g in zip(scaled_logits, gumbel_noise)]
+    perturbed = [logit + g for logit, g in zip(scaled_logits, gumbel_noise, strict=True)]
 
     # Return top-k indices
     indices = np.argsort(perturbed)[-k:][::-1]
@@ -752,15 +762,20 @@ class SequentialHalvingExecutor:
         )
         self._current_phase = 0
         self._remaining_actions = list(actions)
+        self._phases: list[SequentialHalvingPhase] = []
 
     def phases(self) -> list[SequentialHalvingPhase]:
         """Get all phases for iteration.
 
+        Phase 0 starts with all candidate actions; calling ``halve_actions(phase)``
+        after each phase updates the next phase's ``actions`` list in-place with
+        the surviving top-half actions.
+
         Returns:
             List of SequentialHalvingPhase objects.
         """
-        phases = []
-        remaining = list(self.actions)
+        phases: list[SequentialHalvingPhase] = []
+        remaining = list(self._remaining_actions)
 
         for phase_idx, (num_actions, sims_per_action) in enumerate(self._schedule):
             if len(remaining) <= 1:
@@ -773,9 +788,10 @@ class SequentialHalvingExecutor:
                 actions=list(remaining),
             ))
 
-            # Pre-compute halving for next phase
+            # Placeholder slice for inspection; overwritten by halve_actions() during execution
             remaining = remaining[:max(1, len(remaining) // 2)]
 
+        self._phases = phases
         return phases
 
     def halve_actions(self, phase: SequentialHalvingPhase) -> list[GumbelAction]:
@@ -790,8 +806,8 @@ class SequentialHalvingExecutor:
             Remaining actions after halving.
         """
         if len(phase.actions) <= 1:
-            self._remaining_actions = phase.actions
-            return phase.actions
+            self._remaining_actions = list(phase.actions)
+            return self._remaining_actions
 
         # Sort by completed Q-value
         max_visits = max(a.visit_count for a in phase.actions)
@@ -804,10 +820,12 @@ class SequentialHalvingExecutor:
         # Keep top half
         self._remaining_actions = sorted_actions[:max(1, len(sorted_actions) // 2)]
 
-        # Update actions in the next phase
-        if phase.phase_idx + 1 < len(self._schedule):
-            # This allows the caller to see updated actions in next iteration
-            pass
+        # Propagate surviving actions into the next phase so subsequent iterations
+        # evaluate the winners rather than the pre-sliced initial input order.
+        next_idx = phase.phase_idx + 1
+        if next_idx < len(self._phases):
+            self._phases[next_idx].actions = list(self._remaining_actions)
+            self._phases[next_idx].num_actions = len(self._remaining_actions)
 
         return self._remaining_actions
 
