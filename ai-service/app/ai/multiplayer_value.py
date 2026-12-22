@@ -63,6 +63,7 @@ def root_value_from_mover_value(
     [-1, 1], the scale of a finished game's +1 / -1.
     """
     if not math.isfinite(value):
+        record_fallback()
         return 0.0
     if num_players <= 2:
         return value if mover_is_root else -value

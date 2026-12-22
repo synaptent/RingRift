@@ -701,25 +701,30 @@ class TestIntegrityHardeningRegressions:
         assert len(close_threads) == 1
         assert close_threads[0] == create_threads[0]
 
+    @pytest.mark.parametrize("dump_works", [True, False])
     @patch("subprocess.run")
-    def test_recover_corrupted_cleans_dump_on_failure_and_removes_stale_wal_shm(self, mock_run, tmp_path):
+    def test_recover_corrupted_archives_wal_shm_and_keeps_other_sql_files(self, mock_run, tmp_path, dump_works):
         db_path = tmp_path / "wal_corrupt.db"
         db_path.write_bytes(b"corrupt")
         wal_path = Path(f"{db_path}-wal")
         shm_path = Path(f"{db_path}-shm")
         wal_path.write_bytes(b"stale wal")
         shm_path.write_bytes(b"stale shm")
+        unrelated = db_path.with_suffix(".sql")
+        unrelated.write_text("my own notes")
 
         mock_run.side_effect = [
-            MagicMock(returncode=0, stdout=b"CREATE TABLE t (id INTEGER);\n"),
+            MagicMock(returncode=0 if dump_works else 1, stdout=b"CREATE TABLE t (id INTEGER);\n"),
             MagicMock(returncode=1, stderr=b"reimport error"),
         ]
 
         ok = recover_corrupted_database(db_path, log_prefix="[TEST]")
         assert ok is False
-        assert not db_path.with_suffix(".sql").exists()
+        assert unrelated.read_text() == "my own notes"
         assert not wal_path.exists()
         assert not shm_path.exists()
+        archived = {p.name.split(".corrupted")[1]: p.read_bytes() for p in (tmp_path / "corrupted").iterdir()}
+        assert archived == {"": b"corrupt", "-wal": b"stale wal", "-shm": b"stale shm"}
 
     def test_check_and_repair_does_not_skip_when_parent_dir_contains_corrupted(self, tmp_path):
         parent = tmp_path / "corrupted_test_run"

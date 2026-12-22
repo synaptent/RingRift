@@ -25,27 +25,13 @@ _CENTER_POSITIONS_SQUARE19 = frozenset([
     f"{x},{y}" for x in range(7, 12) for y in range(7, 12)  # 5x5 center
 ])
 
-# For hex board (axial/cube coordinates), center is around (0,0) / (0,0,0).
-# Include both 2D "q,r" and canonical 3D "q,r,-q-r" cube keys so hex8 and
-# hexagonal states match regardless of key representation.
-_CENTER_HEX_COORDS = (
-    (0, 0),
-    (1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1),  # Ring 1
-    (2, 0), (1, 1), (0, 2), (-1, 2), (-2, 2), (-2, 1),   # Ring 2
-    (-2, 0), (-1, -1), (0, -2), (1, -2), (2, -2), (2, -1),
-)
-_CENTER_POSITIONS_HEX = frozenset(
-    key
-    for q, r in _CENTER_HEX_COORDS
-    for key in (f"{q},{r}", f"{q},{r},{-q - r}")
-)
-
-_HEX_DIRECTIONS = ((1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1))
-_SQUARE_DIRECTIONS = (
-    (-1, -1), (-1, 0), (-1, 1),
-    (0, -1),           (0, 1),
-    (1, -1),  (1, 0),  (1, 1),
-)
+# For hex board (axial coordinates), center is around (0,0)
+_CENTER_POSITIONS_HEX = frozenset([
+    "0,0",
+    "1,0", "0,1", "-1,1", "-1,0", "0,-1", "1,-1",  # Ring 1
+    "2,0", "1,1", "0,2", "-1,2", "-2,2", "-2,1",   # Ring 2
+    "-2,0", "-1,-1", "0,-2", "1,-2", "2,-2", "2,-1",
+])
 
 
 def evaluate_stack_control_light(
@@ -100,14 +86,11 @@ def evaluate_stack_control_light(
         # Simple diversity metric: count unique row/column pairs
         unique_positions = set()
         for stack in my_stacks:
-            # Extract row/col from key "x,y" (or "x,y,z" for hex)
+            # Extract row/col from key "x,y"
             parts = stack.position_key.split(",")
             if len(parts) >= 2:
-                try:
-                    row = int(parts[1]) // 2  # Group into regions
-                    col = int(parts[0]) // 2
-                except ValueError:
-                    continue
+                row = int(parts[1]) // 2  # Group into regions
+                col = int(parts[0]) // 2
                 unique_positions.add((row, col))
         my_diversity = (len(unique_positions) / my_count) * weight_stack_diversity_bonus
 
@@ -117,11 +100,8 @@ def evaluate_stack_control_light(
         for stack in opponent_stacks:
             parts = stack.position_key.split(",")
             if len(parts) >= 2:
-                try:
-                    row = int(parts[1]) // 2
-                    col = int(parts[0]) // 2
-                except ValueError:
-                    continue
+                row = int(parts[1]) // 2
+                col = int(parts[0]) // 2
                 unique_positions.add((row, col))
         opp_diversity = (len(unique_positions) / len(opponent_stacks)) * weight_stack_diversity_bonus
 
@@ -295,17 +275,8 @@ def evaluate_mobility_light(
     my_stacks = [s for s in state.stacks.values() if s.controlling_player == player_number]
     opp_stacks = [s for s in state.stacks.values() if s.controlling_player != player_number]
 
-    # Approximate mobility: count empty adjacent cells around stacks.
-    # Collapsed spaces and claimed territories also block movement.
-    occupied = (
-        set(state.stacks.keys())
-        | set(state.markers.keys())
-        | set(state.collapsed_spaces.keys())
-        | set(state.territories.keys())
-    )
-    board_type_val = getattr(state.board_type, "value", str(state.board_type))
-    is_hex = board_type_val in ("hex8", "hexagonal")
-    hex_radius = (board_size - 1) // 2 if is_hex else 0
+    # Approximate mobility: count empty adjacent cells around stacks
+    occupied = set(state.stacks.keys()) | set(state.markers.keys())
 
     def compute_stack_mobility(stacks):
         if not stacks:
@@ -315,31 +286,15 @@ def evaluate_mobility_light(
             parts = stack.position_key.split(",")
             if len(parts) < 2:
                 continue
-            try:
-                x, y = int(parts[0]), int(parts[1])
-            except ValueError:
-                continue
+            x, y = int(parts[0]), int(parts[1])
 
-            if is_hex:
-                for dq, dr in _HEX_DIRECTIONS:
-                    nq, nr = x + dq, y + dr
-                    nz = -nq - nr
-                    if (
-                        abs(nq) <= hex_radius
-                        and abs(nr) <= hex_radius
-                        and abs(nz) <= hex_radius
-                        and f"{nq},{nr},{nz}" not in occupied
-                        and f"{nq},{nr}" not in occupied
-                    ):
+            # Check 8 directions for square boards
+            for dx, dy in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]:
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < board_size and 0 <= ny < board_size:
+                    neighbor_key = f"{nx},{ny}"
+                    if neighbor_key not in occupied:
                         total += 1
-            else:
-                # Check 8 directions for square boards
-                for dx, dy in _SQUARE_DIRECTIONS:
-                    nx, ny = x + dx, y + dy
-                    if 0 <= nx < board_size and 0 <= ny < board_size:
-                        neighbor_key = f"{nx},{ny}"
-                        if neighbor_key not in occupied:
-                            total += 1
         return total / max(1, len(stacks))
 
     my_mobility = compute_stack_mobility(my_stacks)

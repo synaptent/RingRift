@@ -134,6 +134,16 @@ class TestHarnessConfig:
         # Different simulations = different hash
         assert config1.get_config_hash() != config2.get_config_hash()
 
+    def test_config_hash_does_not_pool_results_from_before_the_harness_fixes(self):
+        """The MaxN hash differs from the one used when MaxN ignored the model."""
+        import hashlib
+
+        from app.ai.harness.base_harness import HarnessConfig, HarnessType
+
+        config = HarnessConfig(harness_type=HarnessType.MAXN, difficulty=5, depth=3)
+        old = {"harness": "maxn", "model_type": config.model_type.value, "difficulty": 5, "depth": 3}
+        assert config.get_config_hash() != hashlib.md5(str(sorted(old.items())).encode()).hexdigest()[:8]
+
     def test_config_hash_minimax(self):
         """Test config hash for Minimax harness (includes depth)."""
         from app.ai.harness.base_harness import HarnessConfig, HarnessType

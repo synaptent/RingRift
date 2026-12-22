@@ -152,6 +152,10 @@ class HarnessConfig:
                 HarnessType.MINIMAX, HarnessType.MAXN, HarnessType.BRS
             ) else None,
         }
+        if self.harness_type in (HarnessType.GUMBEL_MCTS, HarnessType.MAXN, HarnessType.BRS):
+            # 2: MaxN and BRS receive the candidate model, and Gumbel honours
+            # simulations. Older results must not share a rating with these.
+            key_params["harness_version"] = 2
         # Remove None values
         key_params = {k: v for k, v in key_params.items() if v is not None}
         param_str = str(sorted(key_params.items()))

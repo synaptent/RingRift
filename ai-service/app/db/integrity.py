@@ -216,6 +216,15 @@ def _check_integrity_with_interrupt(
         return False, result[0] if result else "unknown error"
 
 
+def _archive_with_sidecars(db_path: Path, backup_path: Path) -> None:
+    """Move a database and its -wal/-shm files, which may hold recent commits."""
+    db_path.rename(backup_path)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db_path}{suffix}")
+        if sidecar.exists():
+            sidecar.rename(f"{backup_path}{suffix}")
+
+
 def recover_corrupted_database(
     db_path: Path,
     log_prefix: str = "[DBIntegrity]"
@@ -240,7 +249,6 @@ def recover_corrupted_database(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = corrupted_dir / f"{db_path.stem}_{timestamp}.db.corrupted"
 
-    dump_path = db_path.with_suffix(".sql")
     try:
         # Try to dump the database
         result = subprocess.run(
@@ -251,23 +259,11 @@ def recover_corrupted_database(
         if result.returncode != 0 or not result.stdout:
             # Dump failed - just archive the corrupted file
             print(f"{log_prefix} Cannot dump {db_path.name}, archiving corrupted file")
-            db_path.rename(backup_path)
-            for suffix in ("-wal", "-shm"):
-                sidecar = Path(f"{db_path}{suffix}")
-                if sidecar.exists():
-                    sidecar.unlink(missing_ok=True)
+            _archive_with_sidecars(db_path, backup_path)
             return False
 
-        # Write dump to file
-        with open(dump_path, "wb") as f:
-            f.write(result.stdout)
-
-        # Archive the corrupted original and remove stale WAL/SHM sidecars
-        db_path.rename(backup_path)
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(f"{db_path}{suffix}")
-            if sidecar.exists():
-                sidecar.unlink(missing_ok=True)
+        # Archive the corrupted original
+        _archive_with_sidecars(db_path, backup_path)
 
         # Reimport from dump
         new_db_path = db_path
@@ -296,9 +292,6 @@ def recover_corrupted_database(
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"{log_prefix} Recovery error for {db_path.name}: {e}")
         return False
-    finally:
-        if dump_path.exists():
-            dump_path.unlink(missing_ok=True)
 
 
 def check_and_repair_databases(
