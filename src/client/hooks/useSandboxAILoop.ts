@@ -60,8 +60,8 @@ export function useSandboxAILoop({
   // replacement game has already started, including during inter-move delays.
   type Loop = {
     engine: ClientSandboxEngine;
-    continuation?: number;
-    pendingCancel?: () => void;
+    continuation?: number | undefined;
+    pendingCancel?: (() => void) | undefined;
   };
   const active = useRef<Loop | null>(null);
   const stop = useCallback((engine: ClientSandboxEngine) => {
