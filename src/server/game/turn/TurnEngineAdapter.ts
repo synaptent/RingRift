@@ -235,6 +235,7 @@ export class TurnEngineAdapter {
         ? {
             breakOnDecisionRequired: true,
             replayCompatibility: !this.deps.strictReplay,
+            recordedReplay: true,
             skipSingleTerritoryAutoProcess: true,
             skipAutoLineProcessing: true,
           }

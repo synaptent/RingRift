@@ -463,6 +463,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
       state.players[0].ringsInHand = 0;
       state.players[1].ringsInHand = 0;
 
+      state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
+
       const result = toVictoryState(state);
 
       // Bare board stalemate
@@ -533,6 +535,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
       state.board.stacks.clear();
       state.players[0].ringsInHand = 0;
       state.players[1].ringsInHand = 0;
+
+      state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
 
       const result = toVictoryState(state);
 
@@ -745,6 +749,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
       state.players[0].ringsInHand = 0;
       state.players[1].ringsInHand = 0;
 
+      state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
+
       const result = toVictoryState(state);
 
       // Game should be over with winner determined by tiebreak
@@ -818,6 +824,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
       state.territoryVictoryThreshold = 10; // Neither reached
       state.victoryThreshold = 18;
 
+      state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
+
       const result = toVictoryState(state);
 
       expect(result.isGameOver).toBe(true);
@@ -848,6 +856,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
           moveNumber: 40,
         },
       ];
+
+      state.moveHistory = [{ type: 'forced_elimination', player: 2 } as Move];
 
       const result = toVictoryState(state);
 
@@ -982,6 +992,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
       state.victoryThreshold = 18;
       state.territoryVictoryThreshold = 10;
 
+      state.moveHistory = [{ type: 'place_ring', player: 2 } as Move];
+
       const result = toVictoryState(state);
 
       expect(result.isGameOver).toBe(true);
@@ -1011,6 +1023,8 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
           moveNumber: 30,
         },
       ];
+
+      state.moveHistory = [{ type: 'forced_elimination', player: 1 } as Move];
 
       const result = toVictoryState(state);
 

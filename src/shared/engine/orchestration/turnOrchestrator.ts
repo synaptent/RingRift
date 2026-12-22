@@ -50,6 +50,7 @@ import {
   enumerateForcedEliminationOptions,
   playerHasAnyRings,
   hasAnyGlobalMovementOrCapture,
+  enumerateCapturePhaseCaptures,
 } from '../globalActions';
 
 import type {
@@ -335,11 +336,16 @@ function computeSInvariant(state: GameState): number {
  * INV-ACTIVE-NO-MOVES / INV-ANM-TURN-MATERIAL-SKIP: no externally visible
  * ACTIVE state may satisfy isANMState(state).
  */
-function resolveANMForCurrentPlayer(state: GameState): {
+function resolveANMForCurrentPlayer(
+  state: GameState,
+  move: Move
+): {
   nextState: GameState;
   victoryResult?: VictoryState;
 } {
   let workingState = state;
+  // Actions not yet in moveHistory, counted when judging victory.
+  const unrecorded: Move[] = [move];
 
   // Conservative safety bound: one step per ring currently recorded in play
   // plus a small constant. Forced elimination is monotone in E (and S), so
@@ -368,7 +374,7 @@ function resolveANMForCurrentPlayer(state: GameState): {
     if (!forced) {
       // No forced-elimination action available; fall back to a victory /
       // stalemate evaluation (R170–R173, R203).
-      const victory = toVictoryState(workingState);
+      const victory = toVictoryState(workingState, ...unrecorded);
       if (victory.isGameOver) {
         const terminalState: GameState = {
           ...workingState,
@@ -385,8 +391,10 @@ function resolveANMForCurrentPlayer(state: GameState): {
     }
 
     workingState = forced.nextState;
+    // The elimination just applied is a turn action by this player (R074).
+    unrecorded.push({ type: 'forced_elimination', player } as Move);
 
-    const victoryAfter = toVictoryState(workingState);
+    const victoryAfter = toVictoryState(workingState, ...unrecorded);
     if (victoryAfter.isGameOver) {
       const terminalState: GameState = {
         ...workingState,
@@ -412,9 +420,16 @@ function resolveANMForCurrentPlayer(state: GameState): {
  *
  * Note: Exported primarily for internal/testing use; hosts should continue to
  * prefer processTurn / processTurnAsync as the main entrypoints.
+ *
+ * Hosts append a move to moveHistory only after processTurn returns, so callers
+ * inside it pass the move being processed as `unrecorded`: the RR-CANON-R173
+ * tie-break must count it. Only the evaluation sees it.
  */
-export function toVictoryState(state: GameState): VictoryState {
-  return describeVictory(state, evaluateVictory(state));
+export function toVictoryState(state: GameState, ...unrecorded: Move[]): VictoryState {
+  const judged = unrecorded.length
+    ? { ...state, moveHistory: [...state.moveHistory, ...unrecorded] }
+    : state;
+  return describeVictory(state, evaluateVictory(judged));
 }
 
 function describeVictory(state: GameState, result: AggregateVictoryResult): VictoryState {
@@ -1511,6 +1526,12 @@ export interface ProcessTurnOptions {
    * @see RULES_CANONICAL_SPEC.md RR-CANON-R075 (Every phase transition recorded)
    */
   replayCompatibility?: boolean;
+  /**
+   * The move comes from a recorded game (strict or compat replay). Lets an old
+   * blocked-spot skip_placement replay as no_placement_action (RR-CANON-R075).
+   * Leave unset for live play.
+   */
+  recordedReplay?: boolean;
 }
 
 /**
@@ -1616,7 +1637,12 @@ export function processTurn(
   }
 
   // FSM Validation: FSM is now the canonical validator - always enforce validation.
-  const fsmValidationResult = performFSMValidation(state, move, replayCompatibility);
+  const fsmValidationResult = performFSMValidation(
+    state,
+    move,
+    replayCompatibility,
+    options?.recordedReplay ?? false
+  );
   if (!fsmValidationResult.valid) {
     const reason = fsmValidationResult.reason || `FSM validation rejected ${move.type} move`;
     throw new Error(
@@ -1882,7 +1908,7 @@ export function processTurn(
   // decision, resolve it immediately via forced elimination and/or victory
   // evaluation (RR-CANON R200–R205).
   if (finalStatus === 'complete' && finalState.gameStatus === 'active' && isANMState(finalState)) {
-    const resolved = resolveANMForCurrentPlayer(finalState);
+    const resolved = resolveANMForCurrentPlayer(finalState, move);
     finalState = resolved.nextState;
     if (resolved.victoryResult) {
       finalVictory = resolved.victoryResult;
@@ -2589,7 +2615,7 @@ function applyMoveWithChainInfo(
       // RR-PARITY-FIX-2025-12-21: Check victory BEFORE rotating to next player.
       // Since processPostMovePhases is not called for turn-ending territory moves,
       // we must check victory inline to ensure territory victories are detected.
-      const victoryResult = toVictoryState(state);
+      const victoryResult = toVictoryState(state, move);
       if (victoryResult.isGameOver) {
         return {
           nextState: {
@@ -2668,7 +2694,7 @@ function applyMoveWithChainInfo(
       }
 
       // No forced elimination needed (or already was in FE) - check victory then rotate.
-      const skipTerritoryVictory = toVictoryState(state);
+      const skipTerritoryVictory = toVictoryState(state, move);
       if (skipTerritoryVictory.isGameOver) {
         return {
           nextState: {
@@ -2813,14 +2839,18 @@ function emitFSMValidationEvent(event: FSMValidationEvent): void {
 function performFSMValidation(
   state: GameState,
   move: Move,
-  replayCompatibility = false
+  replayCompatibility = false,
+  recordedReplay = false
 ): FSMValidationInternalResult {
   const startTime = Date.now();
   const moveNumber = state.moveHistory.length + 1;
 
   try {
     // Run FSM validation
-    const fsmResult = validateMoveWithFSM(state, move, false, { replayCompatibility });
+    const fsmResult = validateMoveWithFSM(state, move, false, {
+      replayCompatibility,
+      recordedReplay,
+    });
 
     // Emit structured event for monitoring
     emitFSMValidationEvent({
@@ -2906,7 +2936,8 @@ function processPostMovePhases(
   victoryResult?: VictoryState;
 } {
   const state = stateMachine.gameState;
-  const originalMoveType = stateMachine.processingState.originalMove.type as string;
+  const { originalMove } = stateMachine.processingState;
+  const originalMoveType = originalMove.type as string;
   // Handle forced_elimination phase completion - skip straight to victory check
   // and turn rotation since the elimination is the final action in the player's turn.
   // Per RR-CANON-R070, forced_elimination is the 7th and final phase.
@@ -2916,7 +2947,7 @@ function processPostMovePhases(
   // depending on hadAnyActionThisTurn and the player's remaining material.
   if (originalMoveType === 'forced_elimination') {
     // Check victory first
-    const victoryResult = toVictoryState(stateMachine.gameState);
+    const victoryResult = toVictoryState(stateMachine.gameState, originalMove);
     if (victoryResult.isGameOver) {
       stateMachine.updateGameState({
         ...stateMachine.gameState,
@@ -3447,7 +3478,7 @@ function processPostMovePhases(
     // Before rotating to the next player, check for victory conditions.
     // This is critical for LPS (last_player_standing) detection after
     // eliminate_rings_from_stack removes the last stack for a player.
-    const territoryVictoryResult = toVictoryState(stateMachine.gameState);
+    const territoryVictoryResult = toVictoryState(stateMachine.gameState, originalMove);
     if (territoryVictoryResult.isGameOver) {
       stateMachine.updateGameState({
         ...stateMachine.gameState,
@@ -3486,7 +3517,7 @@ function processPostMovePhases(
   }
 
   // Check victory
-  const victoryResult = toVictoryState(stateMachine.gameState);
+  const victoryResult = toVictoryState(stateMachine.gameState, originalMove);
   if (victoryResult.isGameOver) {
     stateMachine.updateGameState({
       ...stateMachine.gameState,
@@ -3811,12 +3842,11 @@ export function getValidMoves(state: GameState): Move[] {
         });
       }
 
-      // RR-FIX-2026-01-12: When a player has rings in hand but cannot place them
-      // anywhere (all positions blocked or violate no-dead-placement) AND cannot
-      // skip to movement (no stacks to move), return no_placement_action to allow
-      // the turn to advance. Without this, the game stalls with an empty valid
-      // moves array. This can happen when the board is heavily collapsed and the
-      // player has no stacks while another player still does.
+      // R075: when a player has rings in hand but cannot place them anywhere
+      // (all positions blocked or violate no-dead-placement), skip_placement is
+      // not eligible (it needs a legal placement to decline), so the only offer
+      // is no_placement_action, whether or not the player can move afterwards.
+      // Without it the game would stall with an empty valid moves array.
       if (moves.length === 0) {
         return [
           {
@@ -3906,19 +3936,12 @@ export function getValidMoves(state: GameState): Move[] {
       // Only captures from the last moved stack are valid (not all stacks).
       const lastMove =
         state.moveHistory.length > 0 ? state.moveHistory[state.moveHistory.length - 1] : null;
-      const attackerPos = lastMove?.to;
-
-      if (!attackerPos) {
+      if (!lastMove?.to) {
         // No last move position, can't determine attacker - return empty
         return [];
       }
 
-      // Get all captures and filter to only those from the attacker position
-      const allCaptures = enumerateAllCaptureMoves(state, player);
-      const attackerKey = positionToString(attackerPos);
-      const captures = allCaptures.filter(
-        (m) => m.from && positionToString(m.from) === attackerKey
-      );
+      const captures = enumerateCapturePhaseCaptures(state, player);
 
       const moves: Move[] = [...captures];
 

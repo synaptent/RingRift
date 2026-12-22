@@ -286,6 +286,8 @@ export function rebuildSnapshotsFromMoveHistory(
         const { nextState } = processTurn(currentState, move, {
           skipAutoLineProcessing: true,
           skipSingleTerritoryAutoProcess: true,
+          // Recorded history: an old blocked skip_placement still rebuilds (R075).
+          recordedReplay: true,
         });
         currentState =
           nextState.moveHistory.length > before

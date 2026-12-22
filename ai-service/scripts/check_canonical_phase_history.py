@@ -47,7 +47,7 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
         moves = db.get_moves(game_id)
         for idx, move in enumerate(moves):
             try:
-                state = GameEngine.apply_move(state, move, trace_mode=True)
+                state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
             except Exception as e:
                 print(
                     f"[CANONICAL-PHASE] game {game_id}: "

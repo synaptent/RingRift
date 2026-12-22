@@ -12,7 +12,7 @@
 The RingRift rule set provides **strong mathematical guarantees** for both game termination and unique winner determination.
 
 - **Termination** is guaranteed by a strictly increasing "Progress Metric" ($S$) bounded by finite board resources, coupled with a "No-Dead-Placement" rule that prevents infinite loops of non-progressive actions.
-- **Tie-Breaking** is guaranteed to resolve to a unique winner through a hierarchical set of criteria, culminating in a temporal check ("Last Player to Move") that cannot be tied in a sequential turn-based game.
+- **Tie-Breaking** is guaranteed to resolve to a unique winner through a hierarchical set of criteria, culminating in a temporal check ("the tied player who most recently completed a turn action") that cannot be tied in a sequential turn-based game.
 
 ---
 
@@ -117,7 +117,7 @@ In the event of a Global Stalemate (no legal moves for any player), the winner i
 2.  **Most Eliminated Rings** ($E_p$) \*
     - _Note: Includes rings remaining in hand converted to eliminated._
 3.  **Most Markers** ($M_p$)
-4.  **Last Player to Complete a Valid Turn Action**
+4.  **The Tied Player Who Most Recently Completed a Turn Action** (no-action bookkeeping moves and skips do not count)
 
 ### 3.1 Uniqueness Proof
 
@@ -126,16 +126,15 @@ Criteria 1, 2, and 3 are state-based and can theoretically be tied (e.g., Player
 **Criterion 4 is the "Sovereign Breaker":**
 
 - The game is **sequential** and **turn-based**.
-- Actions are discrete.
-- For the game to reach a state where "No player can move", there must have been a transition from "Someone could move" to "No one can move".
-- That transition was caused by exactly **one** player performing the final legal action (Movement, Capture, or Forced Elimination) that exhausted the last possibility for play (e.g., eliminating the last stack).
-- Therefore, the "Last Player" is always unique.
+- Actions are discrete, so no two turn actions happen at the same time.
+- Each tied player therefore has a single most recent turn action, and exactly one of these is the latest.
+- The player who made the final action of the game may not be among the tied players. The comparison covers the tied players only, so it still picks exactly one of them.
 
-**Edge Case: Game Starts in Stalemate?**
+**Edge Case: A Tied Player With No Turn Action?**
 
-- If the board is empty and players have rings, Placement is legal.
-- Therefore, at least one action must occur for the game to start.
-- "Last Player" is always defined.
+- From a standard start the board is empty and every player has rings, so each player's first turn includes a placement.
+- Therefore, every player has at least one turn action before a stalemate can occur, and Criterion 4 is always defined.
+- Only truncated or hand-built positions can lack one. The engines report an error there and never pick a seat.
 
 ### 3.2 Strategic Implications
 
@@ -144,7 +143,7 @@ The tie-breaking order reinforces the game's identity:
 1.  **Territory First:** Controlling the board is the primary goal.
 2.  **Attrition Second:** Eliminating enemies (and emptying your hand) is secondary.
 3.  **Presence Third:** Having markers (potential territory) is tertiary.
-4.  **Tempo Last:** Being the one to "close" the game is the final resort.
+4.  **Tempo Last:** Having acted more recently than the other tied players is the final resort.
 
 ## 4. Verification of Edge Cases
 

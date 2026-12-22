@@ -867,7 +867,7 @@ def validate_game_parity(
                 break
 
             try:
-                state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True)
+                state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True, recorded_replay=True)
             except Exception as exc:
                 py_summary = StateSummary(
                     move_index=py_move_index,
@@ -1140,7 +1140,7 @@ def validate_game_python_only(
                     )
 
             # Apply move
-            state = GameEngine.apply_move(state, move, trace_mode=False)
+            state = GameEngine.apply_move(state, move, trace_mode=False, recorded_replay=True)
 
             if verbose and (i + 1) % 10 == 0:
                 logger.debug(f"[PythonParity] Game {game_id}: replayed {i + 1}/{total_moves} moves")
@@ -1603,7 +1603,7 @@ def validate_game_against_ts_hashes(
         k = i + 1  # TS uses k=1 for state after first move
 
         try:
-            state = GameEngine.apply_move(state, move, trace_mode=False)
+            state = GameEngine.apply_move(state, move, trace_mode=False, recorded_replay=True)
         except Exception as e:
             return TSHashParityResult(
                 game_id=game_id,

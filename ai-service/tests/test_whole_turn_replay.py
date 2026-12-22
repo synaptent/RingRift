@@ -36,7 +36,9 @@ def test_whole_turn(game: dict, trace: bool) -> None:
                 "thinkTime": 0,
             }
         )
-        state = GameEngine.apply_move(state, move, trace_mode=trace)
+        state = GameEngine.apply_move(
+            state, move, trace_mode=trace, recorded_replay=True
+        )
         if index == game["cut"]:
             assert state.game_status == GameStatus.ACTIVE, index
             assert state.winner is None

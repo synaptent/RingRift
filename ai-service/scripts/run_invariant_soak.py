@@ -64,7 +64,7 @@ def _python_soak_for_db(db_path: Path, max_games: int) -> bool:
         moves = db.get_moves(gid)
         try:
             for mv in moves:
-                state = GameEngine.apply_move(state, mv, trace_mode=True)
+                state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
         except Exception as exc:
             _log(f"    ERROR: invariant violation while replaying {gid}: {exc}")
             return False

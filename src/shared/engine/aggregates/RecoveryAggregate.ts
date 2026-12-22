@@ -1365,22 +1365,18 @@ function cloneGameState(state: GameState): GameState {
   };
 }
 
-/** All explicit R110–115 choices, including the right to skip recovery. */
+/**
+ * All explicit R110–115 choices, including the right to skip recovery.
+ *
+ * RR-CANON-R075 (user decision 21 Dec 2026, Mission 1222 brief 051):
+ * skip_recovery records a declined choice, so it is offered only when at least
+ * one legal recovery slide exists. An eligible player with no slide is offered
+ * nothing here and records no_movement_action instead.
+ */
 export function enumerateRecoveryMoves(state: GameState, player: number): Move[] {
   const moveNumber = state.moveHistory.length + 1;
   const recoveryMoves: Move[] = [];
   if (isEligibleForRecovery(state, player)) {
-    // RR-CANON-R115: recovery-eligible players may explicitly skip recovery.
-    recoveryMoves.push({
-      id: `skip-recovery-${moveNumber}`,
-      type: 'skip_recovery',
-      player,
-      to: { x: 0, y: 0 }, // Sentinel
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber,
-    });
-
     const recoveryTargets = enumerateExpandedRecoverySlideTargets(state, player);
     const lineLength = getEffectiveLineLengthThreshold(state.board.type, state.players.length);
     const payments = enumerateEligibleExtractionStacks(state.board, player);
@@ -1427,7 +1423,38 @@ export function enumerateRecoveryMoves(state: GameState, player: number): Move[]
     }
   }
 
+  if (recoveryMoves.length > 0) {
+    // RR-CANON-R115: with at least one slide available, the player may
+    // explicitly skip recovery.
+    recoveryMoves.unshift({
+      id: `skip-recovery-${moveNumber}`,
+      type: 'skip_recovery',
+      player,
+      to: { x: 0, y: 0 }, // Sentinel
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber,
+    });
+  }
+
   return state.mustMoveFromStackKey
     ? recoveryMoves.filter((m) => m.from && positionToString(m.from) === state.mustMoveFromStackKey)
     : recoveryMoves;
+}
+
+/**
+ * Replay-only compatibility (RR-CANON-R075, user decision 21 Dec 2026).
+ *
+ * Records made before R075 was tightened wrote `skip_recovery` where the
+ * recovery-eligible player had no legal slide; the canonical record is now
+ * `no_movement_action`. Both are board-neutral and advance to line_processing
+ * for the same player, so recorded-replay paths accept the old record and
+ * apply it exactly like `no_movement_action`. Live play must not use this:
+ * there the skip is refused (TurnStateMachine SKIP_RECOVERY guard).
+ */
+export function isLegacyNoSlideSkipRecovery(state: GameState, move: Move): boolean {
+  if (move.type !== 'skip_recovery' || state.currentPhase !== 'movement') return false;
+  if (move.player !== state.currentPlayer) return false;
+  if (!isEligibleForRecovery(state, move.player)) return false;
+  return !enumerateRecoveryMoves(state, move.player).some((m) => m.type === 'recovery_slide');
 }

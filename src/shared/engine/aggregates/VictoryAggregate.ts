@@ -356,6 +356,21 @@ function eligiblePlayers(state: GameState): Player[] {
 }
 
 /**
+ * Territory minimum for an existing state (RR-CANON-R062-v2), matching Python's
+ * get_state_territory_victory_minimum. Old states without the field must not
+ * fall back to the legacy 2-player threshold, which in 3-4 player games is far
+ * above floor(totalSpaces / numPlayers) + 1. Taking the smaller of the two
+ * keeps deliberately lowered thresholds.
+ */
+function getTerritoryVictoryMinimum(state: GameState): number {
+  const totalSpaces = BOARD_CONFIGS[state.boardType]?.totalSpaces ?? 64;
+  const derived = computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
+  return (
+    state.territoryVictoryMinimum ?? Math.min(derived, state.territoryVictoryThreshold ?? derived)
+  );
+}
+
+/**
  * Canonical, side-effect-free victory evaluator for RingRift.
  *
  * Responsibilities:
@@ -408,12 +423,7 @@ export function evaluateVictory(state: GameState): VictoryResult {
   // matches the Python engine's victory check.
   const territoryCounts = countTerritoryByPlayer(state);
 
-  // Get minimum threshold (use new field, fall back to computation for old states)
-  const totalSpaces = BOARD_CONFIGS[state.boardType]?.totalSpaces ?? 64;
-  const territoryMinimum =
-    state.territoryVictoryMinimum ??
-    state.territoryVictoryThreshold ??
-    computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
+  const territoryMinimum = getTerritoryVictoryMinimum(state);
 
   // Check each player for territory victory
   for (const player of players) {
@@ -585,29 +595,57 @@ export function evaluateVictory(state: GameState): VictoryResult {
     };
   }
 
-  // Final tie-breaker: last player to complete a valid turn action, if that
-  // player is still among the tied players.
-  const lastActor = getLastActor(state);
-  if (lastActor !== undefined && markerLeaders.some((p) => p.playerNumber === lastActor)) {
-    return {
-      isGameOver: true,
-      winner: lastActor,
-      reason: 'last_player_standing',
-      handCountsAsEliminated,
-    };
+  // Final tie-breaker (RR-CANON-R173): the tied player who most recently
+  // completed a turn action. There is no seat-number fallback.
+  const tiedPlayers = markerLeaders.map((p) => p.playerNumber);
+  const lastTurnActor = getLastTurnActor(state, tiedPlayers);
+  if (lastTurnActor === undefined) {
+    // Unreachable from a standard start (every seat places a ring on its first
+    // turn); only truncated or hand-built states get here. Never pick a seat.
+    throw new Error(
+      `Unresolved stalemate tie between players ${tiedPlayers.join(', ')}: ` +
+        'no turn action by any tied player (RR-CANON-R173)'
+    );
   }
-
-  // Deterministic final tiebreaker: lowest player number among the tied players.
-  // This ensures games ALWAYS have a winner - draws are not allowed.
-  // Per RR-CANON: The game must always produce a winner.
-  const lowestPlayer = Math.min(...markerLeaders.map((p) => p.playerNumber));
 
   return {
     isGameOver: true,
-    winner: lowestPlayer,
-    reason: 'tiebreaker_by_player_number',
+    winner: lastTurnActor,
+    reason: 'last_player_standing',
     handCountsAsEliminated,
   };
+}
+
+/**
+ * Move types that are turn actions for the RR-CANON-R173 final tie-break: the
+ * RR-CANON-R074 turn actions plus recovery_slide. Bookkeeping no_*_action
+ * moves, skips, swap_sides, departures, resignations and timeouts are not.
+ * Mirrored by STALEMATE_TURN_ACTIONS in ai-service/app/utils/victory_type.py.
+ */
+const STALEMATE_TURN_ACTIONS: ReadonlySet<string> = new Set([
+  'place_ring',
+  'move_stack',
+  'overtaking_capture',
+  'continue_capture_segment',
+  'recovery_slide',
+  'process_line',
+  'choose_line_option',
+  'choose_territory_option',
+  'process_territory_region', // legacy alias of choose_territory_option
+  'eliminate_rings_from_stack',
+  'forced_elimination',
+]);
+
+/** The player among `candidates` whose turn action is latest in moveHistory. */
+function getLastTurnActor(state: GameState, candidates: number[]): number | undefined {
+  const moves = state.moveHistory ?? [];
+  for (let i = moves.length - 1; i >= 0; i--) {
+    const { type, player } = moves[i];
+    if (STALEMATE_TURN_ACTIONS.has(type) && candidates.includes(player)) {
+      return player;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -672,11 +710,7 @@ export function checkScoreThreshold(state: GameState): VictoryResult | null {
   // Check territory control threshold per RR-CANON-R062-v2.
   // Victory requires BOTH: territory >= minimum AND territory > opponents combined.
   const territoryCounts = countTerritoryByPlayer(state);
-  const totalSpaces = BOARD_CONFIGS[state.boardType]?.totalSpaces ?? 64;
-  const territoryMinimum =
-    state.territoryVictoryMinimum ??
-    state.territoryVictoryThreshold ??
-    computeTerritoryVictoryMinimum(totalSpaces, state.players.length);
+  const territoryMinimum = getTerritoryVictoryMinimum(state);
 
   for (const player of players) {
     const playerTerritory = territoryCounts.get(player.playerNumber) ?? 0;
@@ -762,8 +796,8 @@ export function isPlayerEliminated(state: GameState, playerNumber: number): bool
 }
 
 /**
- * Determine the last player to complete a valid turn action, used as the
- * final rung of the stalemate tie-break ladder. Preference order:
+ * Determine the actor of the latest record of any kind. The stalemate ladder
+ * does not use this (see getLastTurnActor). Preference order:
  *
  * 1. The actor of the last structured history entry, when available.
  * 2. The player of the last legacy moveHistory entry.

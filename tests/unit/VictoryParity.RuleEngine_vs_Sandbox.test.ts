@@ -139,9 +139,9 @@ describe('Victory parity: RuleEngine vs sandbox stalemate ladder (square8 / 2p)'
     });
     state.board.markers.clear();
 
-    // With players [1,2] and currentPlayer = 1, both backends treat
-    // Player 2 as the last actor when no history is recorded.
+    // Both backends give the win to the latest turn action, here Player 2's.
     state.currentPlayer = 1;
+    state.moveHistory = [{ type: 'place_ring', player: 2 } as any];
 
     const backend = getBackendResult(state);
     const sandbox = checkSandboxVictory(state);

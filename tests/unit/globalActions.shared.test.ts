@@ -11,6 +11,7 @@ import {
   isANMState,
   computeSMetric,
   computeTMetric,
+  evaluateVictory,
 } from '../../src/shared/engine';
 import {
   createTestBoard,
@@ -18,7 +19,13 @@ import {
   createTestPlayer,
   addStack,
   pos,
+  addMarker,
+  addCollapsedSpace,
 } from '../utils/fixtures';
+import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { validateMoveWithFSM } from '../../src/shared/engine/fsm/FSMAdapter';
+import { BOARD_CONFIGS } from '../../src/shared/types/game';
+import type { GameState, GamePhase } from '../../src/shared/types/game';
 
 describe('globalActions – R200/R2xx global legal actions and ANM semantics', () => {
   describe('hasTurnMaterial', () => {
@@ -565,6 +572,279 @@ describe('globalActions – R200/R2xx global legal actions and ANM semantics', (
       // INV-ACTIVE-NO-MOVES: ANM(state) holds for this synthetic candidate.
       expect(isANMState(state)).toBe(true);
     });
+  });
+
+  describe('isANMState – recovery-only player (R200, ANM-SCEN-09)', () => {
+    // Player 1 controls no stacks, has one ring in hand, one marker and one ring
+    // buried under player 2's stack at (0,0). Every other cell is collapsed, so
+    // there is no empty cell. With the marker at (1,1) the only recovery slide
+    // is a stack-strike onto (0,0); with the marker at (3,3) there is no slide;
+    // with no marker player 1 is not recovery-eligible at all.
+    // Counts obey R020: 1 buried + 1 in hand + 16 eliminated = 18 (square8).
+    // The only slide is a stack-strike, so pin the (default-on) v1 flag.
+    const STACK_STRIKE_FLAG = 'RINGRIFT_RECOVERY_STACK_STRIKE_V1';
+    const prevStackStrike = process.env[STACK_STRIKE_FLAG];
+    beforeAll(() => {
+      process.env[STACK_STRIKE_FLAG] = '1';
+    });
+    afterAll(() => {
+      if (prevStackStrike === undefined) {
+        delete process.env[STACK_STRIKE_FLAG];
+      } else {
+        process.env[STACK_STRIKE_FLAG] = prevStackStrike;
+      }
+    });
+
+    function buildRecoveryOnlyState(opts: {
+      phase: GamePhase;
+      markerAt: [number, number] | null;
+    }): GameState {
+      const board = createTestBoard('square8');
+      board.stacks.set('0,0', {
+        position: pos(0, 0),
+        rings: [2, 1],
+        stackHeight: 2,
+        capHeight: 1,
+        controllingPlayer: 2,
+      });
+      const markerKey = opts.markerAt ? `${opts.markerAt[0]},${opts.markerAt[1]}` : null;
+      if (opts.markerAt) addMarker(board, pos(opts.markerAt[0], opts.markerAt[1]), 1);
+      // Collapsed cells alternate owners (31 or 32 each), so neither player
+      // has reached the 33-cell territory threshold and the game is still live.
+      let collapsed = 0;
+      const owned: Record<number, number> = { 1: 0, 2: 0 };
+      for (let x = 0; x < 8; x++) {
+        for (let y = 0; y < 8; y++) {
+          const key = `${x},${y}`;
+          if (key === '0,0' || key === markerKey) continue;
+          const owner = collapsed % 2 === 0 ? 1 : 2;
+          addCollapsedSpace(board, pos(x, y), owner);
+          owned[owner]++;
+          collapsed++;
+        }
+      }
+      board.eliminatedRings = { 1: 16, 2: 17 };
+      const state = createTestGameState({
+        board,
+        currentPlayer: 1,
+        currentPhase: opts.phase,
+        gameStatus: 'active',
+        // Real 2-player square8 thresholds (the fixture defaults would make
+        // player 1's 16 eliminated rings an elimination win).
+        victoryThreshold: 18,
+        territoryVictoryThreshold: 33,
+        totalRingsEliminated: 33,
+        players: [
+          createTestPlayer(1, { ringsInHand: 1, eliminatedRings: 16, territorySpaces: owned[1] }),
+          createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 17, territorySpaces: owned[2] }),
+        ],
+      });
+
+      // Guard: an illegal fixture must not pass silently (R020 ring totals).
+      const cap = BOARD_CONFIGS.square8.ringsPerPlayer;
+      for (const p of state.players) {
+        let onBoard = 0;
+        for (const st of board.stacks.values()) {
+          onBoard += st.rings.filter((r) => r === p.playerNumber).length;
+        }
+        expect(p.ringsInHand + p.eliminatedRings + onBoard).toBe(cap);
+      }
+      // Guard: the position must be a live game, not an already-decided one.
+      expect(evaluateVictory(state).isGameOver).toBe(false);
+      return state;
+    }
+
+    it('movement: a legal recovery slide means not ANM (fails on HEAD)', () => {
+      const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: [1, 1] });
+
+      expect(getValidMoves(state).some((m) => m.type === 'recovery_slide')).toBe(true);
+
+      expect(hasGlobalPlacementAction(state, 1)).toBe(false);
+      expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(true);
+      expect(isANMState(state)).toBe(false);
+    });
+
+    it('capture: recovery does not count', () => {
+      const state = buildRecoveryOnlyState({ phase: 'capture', markerAt: [1, 1] });
+
+      expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(false);
+      expect(isANMState(state)).toBe(true);
+    });
+
+    it('movement with an isolated marker offers no recovery slide', () => {
+      const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: [3, 3] });
+
+      // R075 (21 Dec 2026): skip_recovery needs a slide, so with none the player
+      // records no_movement_action and counts as having no action (ANM).
+      expect(getValidMoves(state).some((m) => m.type === 'recovery_slide')).toBe(false);
+      expect(getValidMoves(state).map((m) => m.type)).toEqual(['no_movement_action']);
+      expect(isANMState(state)).toBe(true);
+    });
+
+    it('movement for a player who is not recovery-eligible is ANM (positive control)', () => {
+      const state = buildRecoveryOnlyState({ phase: 'movement', markerAt: null });
+
+      expect(getValidMoves(state).some((m) => m.type.includes('recovery'))).toBe(false);
+      expect(hasGlobalPlacementAction(state, 1)).toBe(false);
+      expect(hasPhaseLocalInteractiveMove(state, 1)).toBe(false);
+      expect(isANMState(state)).toBe(true);
+    });
+  });
+});
+
+describe('isANMState – chain_capture continuations and the legacy territory alias', () => {
+  // Square8, two players, 18 rings each (R020). Each player has one ring on the
+  // board, none in hand and 17 eliminated, so the game is live (threshold 18).
+  function buildLiveState(opts: {
+    phase: GamePhase;
+    p1Stack: [number, number];
+    p2Stack: [number, number];
+    collapsedForP1?: [number, number];
+    chainAt?: [number, number];
+    moveHistory?: GameState['moveHistory'];
+  }): GameState {
+    const board = createTestBoard('square8');
+    addStack(board, pos(opts.p1Stack[0], opts.p1Stack[1]), 1, 1);
+    addStack(board, pos(opts.p2Stack[0], opts.p2Stack[1]), 2, 1);
+    if (opts.collapsedForP1) {
+      addCollapsedSpace(board, pos(opts.collapsedForP1[0], opts.collapsedForP1[1]), 1);
+    }
+    board.eliminatedRings = { 1: 17, 2: 17 };
+    const state = createTestGameState({
+      board,
+      currentPlayer: 1,
+      currentPhase: opts.phase,
+      gameStatus: 'active',
+      victoryThreshold: 18,
+      territoryVictoryThreshold: 33,
+      totalRingsEliminated: 34,
+      moveHistory: opts.moveHistory ?? [],
+      chainCapturePosition: opts.chainAt ? pos(opts.chainAt[0], opts.chainAt[1]) : undefined,
+      players: [
+        createTestPlayer(1, {
+          ringsInHand: 0,
+          eliminatedRings: 17,
+          territorySpaces: opts.collapsedForP1 ? 1 : 0,
+        }),
+        createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 17, territorySpaces: 0 }),
+      ],
+    });
+    const cap = BOARD_CONFIGS.square8.ringsPerPlayer;
+    for (const p of state.players) {
+      let onBoard = 0;
+      for (const st of board.stacks.values()) {
+        onBoard += st.rings.filter((r) => r === p.playerNumber).length;
+      }
+      expect(p.ringsInHand + p.eliminatedRings + onBoard).toBe(cap);
+    }
+    expect(evaluateVictory(state).isGameOver).toBe(false);
+    return state;
+  }
+
+  function territoryMove(type: 'process_territory_region' | 'choose_territory_option') {
+    return {
+      id: 'm-terr',
+      type,
+      player: 1,
+      to: pos(0, 0),
+      disconnectedRegions: [{ spaces: [pos(0, 0)], controllingPlayer: 1, isDisconnected: true }],
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as unknown as GameState['moveHistory'][number];
+  }
+
+  it('chain_capture with no continuation is ANM even though the stack can move (fails on HEAD)', () => {
+    const state = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [0, 7],
+      chainAt: [3, 3],
+    });
+    expect(getValidMoves(state)).toHaveLength(0);
+    expect(isANMState(state)).toBe(true);
+  });
+
+  it('chain_capture with a legal continuation is not ANM', () => {
+    const state = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [3, 5],
+      chainAt: [3, 3],
+    });
+    expect(getValidMoves(state).length).toBeGreaterThan(0);
+    expect(isANMState(state)).toBe(false);
+  });
+
+  it('territory: a pending payment after the legacy process_territory_region alias is not ANM (fails on HEAD)', () => {
+    const state = buildLiveState({
+      phase: 'territory_processing',
+      p1Stack: [5, 5],
+      p2Stack: [0, 7],
+      collapsedForP1: [0, 0],
+      moveHistory: [territoryMove('process_territory_region')],
+    });
+    expect(isANMState(state)).toBe(false);
+  });
+
+  it('territory: the same position with choose_territory_option is not ANM (control)', () => {
+    const state = buildLiveState({
+      phase: 'territory_processing',
+      p1Stack: [5, 5],
+      p2Stack: [0, 7],
+      collapsedForP1: [0, 0],
+      moveHistory: [territoryMove('choose_territory_option')],
+    });
+    expect(isANMState(state)).toBe(false);
+  });
+
+  it('territory: strict validation accepts the offered payment and refuses no_territory_action', () => {
+    const state = buildLiveState({
+      phase: 'territory_processing',
+      p1Stack: [5, 5],
+      p2Stack: [0, 7],
+      collapsedForP1: [0, 0],
+      moveHistory: [territoryMove('process_territory_region')],
+    });
+    const offered = getValidMoves(state);
+    const payment = offered.find((m) => m.type === 'eliminate_rings_from_stack');
+    if (!payment) throw new Error('expected an offered eliminate_rings_from_stack payment');
+    expect(validateMoveWithFSM(state, payment).valid).toBe(true);
+    const skip = { ...payment, type: 'no_territory_action' } as GameState['moveHistory'][number];
+    expect(validateMoveWithFSM(state, skip).valid).toBe(false);
+  });
+
+  it('chain_capture with chainCapturePosition unset falls back to the last landing', () => {
+    const landing = {
+      id: 'm-cap',
+      type: 'continue_capture_segment',
+      player: 1,
+      from: pos(3, 1),
+      captureTarget: pos(3, 2),
+      to: pos(3, 3),
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as unknown as GameState['moveHistory'][number];
+    const withContinuation = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [3, 5],
+      moveHistory: [landing],
+    });
+    expect(withContinuation.chainCapturePosition).toBeUndefined();
+    expect(getValidMoves(withContinuation).length).toBeGreaterThan(0);
+    expect(isANMState(withContinuation)).toBe(false);
+
+    const without = buildLiveState({
+      phase: 'chain_capture',
+      p1Stack: [3, 3],
+      p2Stack: [0, 7],
+      moveHistory: [landing],
+    });
+    expect(without.chainCapturePosition).toBeUndefined();
+    expect(getValidMoves(without)).toHaveLength(0);
+    expect(isANMState(without)).toBe(true);
   });
 });
 

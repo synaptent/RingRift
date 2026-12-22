@@ -166,10 +166,9 @@ describe('shared victory helper – evaluateVictory', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // With players [1,2] and currentPlayer = 1, the previous player in
-    // turn order (Player 2) is treated as the last actor when no history
-    // is recorded.
+    // Player 2 made the latest turn action (RR-CANON-R173).
     state.currentPlayer = 1;
+    state.moveHistory = [{ type: 'place_ring', player: 2 } as any];
 
     const result = evaluateVictory(state);
 
