@@ -38,11 +38,82 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+
+from app.utils.resource_guard import check_gpu_memory, check_memory, clear_gpu_memory
+
+from .gpu_batch import get_device
+from .gpu_batch_state import BatchGameState
+from .gpu_board_encoding import GPUBoardEncodingMixin
+from .gpu_game_types import MAX_STACK_HEIGHT, GamePhase, GameStatus
+from .gpu_line_detection import (
+    apply_line_elimination_batch,
+    detect_lines_vectorized,
+    process_lines_batch,
+)
+from .gpu_move_application import (
+    apply_capture_moves_batch,
+    apply_movement_moves_batch,
+    apply_no_action_moves_batch,
+    apply_placement_moves_batch,
+    apply_recovery_moves_vectorized,
+    check_and_apply_forced_elimination_batch,
+    mark_real_action_batch,
+    reset_capture_chain_batch,
+    reset_turn_tracking_batch,
+)
+from .gpu_move_generation import (
+    BatchMoves,
+    apply_single_chain_capture,
+    apply_single_initial_capture,
+    generate_capture_moves_batch,
+    generate_chain_capture_moves_from_position,
+    generate_movement_moves_batch,
+    generate_placement_moves_batch,
+    generate_recovery_moves_batch,
+)
+from .gpu_persona_mixin import GPUPersonaMixin
+from .gpu_runner_reporting import GPURunnerReportingMixin
+from .gpu_selection import (
+    select_moves_heuristic,
+    select_moves_heuristic_with_policy,
+    select_moves_vectorized,
+)
+from .gpu_territory import compute_territory_batch
+from .gpu_validation_mixin import GPUValidationMixin
+from .shadow_validation import (
+    AsyncShadowValidator,
+    ShadowValidator,
+    StateValidator,
+    create_async_shadow_validator,
+    create_shadow_validator,
+    create_state_validator,
+)
+
+if TYPE_CHECKING:
+    from app.ai.nnue_policy import RingRiftNNUEWithPolicy
+    from app.models import BoardType, GameState
+
+logger = logging.getLogger(__name__)
+
+# Canonical grid dimensions and cell counts by board type
+BOARD_SIZES: dict[str, int] = {
+    "hex8": 9,
+    "square8": 8,
+    "square19": 19,
+    "hexagonal": 25,
+}
+
+BOARD_CELLS: dict[str, int] = {
+    "hex8": 61,
+    "square8": 64,
+    "square19": 361,
+    "hexagonal": 469,
+}
 
 
 # =============================================================================
@@ -56,28 +127,11 @@ class GameRunnerConfig:
 
     Groups the 25+ parameters into logical categories for cleaner initialization.
     All parameters have sensible defaults matching the original constructor.
-
-    Categories:
-        - Board: batch_size, board_size, num_players, board_type, device
-        - Validation: shadow_*, state_* parameters for GPU/CPU parity checking
-        - Rules: swap_enabled, lps_victory_rounds, rings_per_player
-        - Selection: use_heuristic_selection, weight_noise, temperature, noise_scale
-        - Training: random_opening_moves, record_policy
-        - Personas: persona_pool, per_player_personas
-
-    Example:
-        >>> config = GameRunnerConfig(
-        ...     batch_size=128,
-        ...     board_type="hex8",
-        ...     num_players=2,
-        ...     record_policy=True,
-        ... )
-        >>> runner = ParallelGameRunner(config=config)
     """
 
     # Board configuration
     batch_size: int = 64
-    board_size: int = 8
+    board_size: int | None = None
     num_players: int = 2
     board_type: str | None = None
     device: torch.device | None = None
@@ -113,13 +167,17 @@ class GameRunnerConfig:
     per_player_personas: list[str] | None = None
 
     def __post_init__(self) -> None:
-        """Validate configuration after initialization."""
-        if self.per_player_personas is not None:
-            if len(self.per_player_personas) != self.num_players:
-                raise ValueError(
-                    f"per_player_personas length ({len(self.per_player_personas)}) "
-                    f"must match num_players ({self.num_players})"
-                )
+        """Validate configuration and resolve canonical board_size after initialization."""
+        if self.board_size is None:
+            self.board_size = BOARD_SIZES.get((self.board_type or "").lower(), 8)
+        if (
+            self.per_player_personas is not None
+            and len(self.per_player_personas) != self.num_players
+        ):
+            raise ValueError(
+                f"per_player_personas length ({len(self.per_player_personas)}) "
+                f"must match num_players ({self.num_players})"
+            )
 
     @classmethod
     def for_selfplay(
@@ -129,19 +187,8 @@ class GameRunnerConfig:
         batch_size: int = 64,
         record_policy: bool = True,
         **kwargs: Any,
-    ) -> "GameRunnerConfig":
-        """Create config optimized for selfplay data generation.
-
-        Args:
-            board_type: Board type ("hex8", "square8", etc.)
-            num_players: Number of players
-            batch_size: Games to run in parallel
-            record_policy: Whether to record policy distributions
-            **kwargs: Additional config overrides
-
-        Returns:
-            Config with selfplay-appropriate defaults
-        """
+    ) -> GameRunnerConfig:
+        """Create config optimized for selfplay data generation."""
         return cls(
             board_type=board_type,
             num_players=num_players,
@@ -159,18 +206,8 @@ class GameRunnerConfig:
         num_players: int,
         batch_size: int = 32,
         **kwargs: Any,
-    ) -> "GameRunnerConfig":
-        """Create config optimized for model evaluation/gauntlet.
-
-        Args:
-            board_type: Board type
-            num_players: Number of players
-            batch_size: Games to run in parallel
-            **kwargs: Additional config overrides
-
-        Returns:
-            Config with evaluation-appropriate defaults (no noise, deterministic)
-        """
+    ) -> GameRunnerConfig:
+        """Create config optimized for model evaluation/gauntlet."""
         return cls(
             board_type=board_type,
             num_players=num_players,
@@ -188,18 +225,8 @@ class GameRunnerConfig:
         num_players: int,
         batch_size: int = 100,
         **kwargs: Any,
-    ) -> "GameRunnerConfig":
-        """Create config optimized for CMA-ES fitness evaluation.
-
-        Args:
-            board_type: Board type
-            num_players: Number of players
-            batch_size: Games per fitness evaluation
-            **kwargs: Additional config overrides
-
-        Returns:
-            Config with CMA-ES-appropriate defaults
-        """
+    ) -> GameRunnerConfig:
+        """Create config optimized for CMA-ES fitness evaluation."""
         return cls(
             board_type=board_type,
             num_players=num_players,
@@ -208,73 +235,6 @@ class GameRunnerConfig:
             record_policy=False,
             **kwargs,
         )
-
-# Resource checking before GPU operations (December 2025)
-from app.utils.resource_guard import check_gpu_memory, check_memory, clear_gpu_memory
-
-from .gpu_batch import get_device
-from .gpu_batch_state import BatchGameState
-from .gpu_board_encoding import GPUBoardEncodingMixin
-from .gpu_game_types import GamePhase, GameStatus, MAX_STACK_HEIGHT
-from .gpu_line_detection import (
-    apply_line_elimination_batch,
-    detect_lines_vectorized,
-    process_lines_batch,
-)
-from .gpu_move_application import (
-    apply_capture_moves_batch,
-    apply_movement_moves_batch,
-    apply_no_action_moves_batch,
-    apply_placement_moves_batch,
-    apply_recovery_moves_vectorized,
-    # Canonical phase tracking (December 2025)
-    check_and_apply_forced_elimination_batch,
-    mark_real_action_batch,
-    reset_capture_chain_batch,
-    reset_turn_tracking_batch,
-)
-from .gpu_move_generation import (
-    BatchMoves,
-    apply_single_chain_capture,
-    apply_single_initial_capture,
-    generate_capture_moves_batch,
-    generate_chain_capture_moves_from_position,
-    generate_movement_moves_batch,
-    generate_placement_moves_batch,
-    generate_recovery_moves_batch,
-)
-from .gpu_persona_mixin import GPUPersonaMixin
-from .gpu_runner_reporting import GPURunnerReportingMixin
-from .gpu_selection import (
-    PolicyData,
-    select_moves_heuristic,
-    select_moves_heuristic_with_policy,
-    select_moves_vectorized,
-)
-from .gpu_territory import compute_territory_batch
-from .gpu_validation_mixin import GPUValidationMixin
-from .shadow_validation import (
-    AsyncShadowValidator,
-    ShadowValidator,
-    StateValidator,
-    create_async_shadow_validator,
-    create_shadow_validator,
-    create_state_validator,
-)
-
-if TYPE_CHECKING:
-    from app.ai.nnue_policy import RingRiftNNUEWithPolicy
-    from app.models import BoardType
-
-logger = logging.getLogger(__name__)
-
-# Board cell counts for batch size calculation
-BOARD_CELLS: dict[str, int] = {
-    "hex8": 61,
-    "square8": 64,
-    "square19": 361,
-    "hexagonal": 469,
-}
 
 
 def get_optimal_batch_size(
@@ -403,7 +363,7 @@ class ParallelGameRunner(
         config: GameRunnerConfig | None = None,
         # Legacy individual parameters (for backward compatibility)
         batch_size: int = 64,
-        board_size: int = 8,
+        board_size: int | None = None,
         num_players: int = 2,
         device: torch.device | None = None,
         shadow_validation: bool = False,
@@ -542,8 +502,14 @@ class ParallelGameRunner(
 
         # Store commonly accessed attributes directly for performance
         self.batch_size = batch_size
-        # Handle board_size if passed as tuple (e.g., (8, 8) instead of 8)
-        self.board_size = board_size[0] if isinstance(board_size, tuple) else board_size
+        # Handle board_size if passed as tuple (e.g., (8, 8) instead of 8) or None
+        if board_size is None:
+            resolved_board_size = self.config.board_size or BOARD_SIZES.get((board_type or "").lower(), 8)
+        elif isinstance(board_size, tuple):
+            resolved_board_size = int(board_size[0])
+        else:
+            resolved_board_size = int(board_size)
+        self.board_size = resolved_board_size
         self.num_players = num_players
         self.swap_enabled = swap_enabled
         self.board_type = board_type
@@ -655,6 +621,7 @@ class ParallelGameRunner(
             device=self.device,
             rings_per_player=self.rings_per_player,
             board_type=self.board_type,
+            lps_rounds_required=self.lps_victory_rounds,
         )
         # Clear policy recording buffer
         self._pending_policy.clear()
@@ -763,7 +730,7 @@ class ParallelGameRunner(
                         logger.warning(f"ParallelGameRunner: FP16 conversion failed ({e}), using FP32")
                     else:
                         raise
-                except Exception as e:
+                except (TypeError, ValueError, AttributeError) as e:
                     logger.debug(f"FP16 inference not available: {e}")
 
             self.use_policy_selection = True
@@ -771,7 +738,7 @@ class ParallelGameRunner(
             logger.info(f"ParallelGameRunner: Loaded policy model from {model_path}")
             return True
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError) as e:
             logger.warning(f"Failed to load policy model: {e}")
             return False
 
@@ -793,8 +760,9 @@ class ParallelGameRunner(
 
         try:
             from app.utils.torch_utils import safe_load_checkpoint
-            from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
+
             from ..models import BoardType
+            from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
 
             if model_path is None:
                 board_type_str = self.board_type or "square8"
@@ -842,7 +810,7 @@ class ParallelGameRunner(
             logger.info(f"ParallelGameRunner: Hot-reloaded policy model from {model_path}")
             return True
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError) as e:
             logger.warning(f"Failed to hot-reload policy model: {e}")
             return False
 
@@ -1073,23 +1041,17 @@ class ParallelGameRunner(
             )
 
             # === Segment-wise Softmax Sampling (no .item() calls) ===
-            # Apply temperature
-            scores = scores / temperature
+            safe_temp = max(float(temperature), 1e-6)
+            scores = scores / safe_temp
 
-            # Segment-wise softmax: compute max per game for numerical stability
             neg_inf = torch.full((batch_size,), float('-inf'), device=device)
             max_per_game = neg_inf.scatter_reduce(0, move_game_idx, scores, reduce='amax')
             scores_stable = scores - max_per_game[move_game_idx]
-
-            # Compute exp(scores) - invalid moves stay at 0 due to -inf
             exp_scores = torch.exp(scores_stable)
 
-            # Sum exp per game
             sum_per_game = torch.zeros(batch_size, device=device)
             sum_per_game.scatter_add_(0, move_game_idx, exp_scores)
-
-            # Compute probabilities
-            probs = exp_scores / (sum_per_game[move_game_idx] + 1e-10)
+            probs = exp_scores / sum_per_game[move_game_idx].clamp(min=1e-10)
 
             # Segment-wise multinomial sampling using cumsum trick
             game_idx = move_game_idx
@@ -1114,11 +1076,9 @@ class ParallelGameRunner(
 
             per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
 
-            # Generate one random value per game
             rand_vals = torch.rand(batch_size, device=device)
             exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
 
-            # Find first exceeding index per game
             large_val = moves.total_moves + 1
             indices_or_large = torch.where(
                 exceeds_rand,
@@ -1130,16 +1090,21 @@ class ParallelGameRunner(
             first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
             first_exceed = first_exceed_f.long()
 
-            # Map back to local indices
+            # Map back to local indices; fall back to last legal move on cumsum rounding boundary
             has_moves = moves.moves_per_game > 0
-            valid_selection = has_moves & active_mask & (first_exceed < large_val)
+            active_with_moves = has_moves & active_mask
+            valid_selection = active_with_moves & (first_exceed < large_val)
 
             original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
             local_idx = original_indices - moves.move_offsets
+            fallback_idx = (moves.moves_per_game - 1).clamp(min=0).long()
 
             selected[valid_selection] = local_idx[valid_selection]
+            boundary_fallback = active_with_moves & ~valid_selection
+            if boundary_fallback.any():
+                selected[boundary_fallback] = fallback_idx[boundary_fallback]
 
-        except Exception as e:
+        except (RuntimeError, ValueError, KeyError, IndexError, TypeError, ImportError) as e:
             logger.debug(f"Policy selection failed, falling back to center-bias: {e}")
             return select_moves_vectorized(
                 moves, active_mask, self.board_size, temperature=temperature
@@ -1154,7 +1119,7 @@ class ParallelGameRunner(
         max_moves: int = 10000,
         callback: Callable[[int, BatchGameState], None] | None = None,
         snapshot_interval: int = 0,
-        snapshot_callback: Callable[[int, int, "GameState"], None] | None = None,
+        snapshot_callback: Callable[[int, int, GameState], None] | None = None,
         emit_events: bool = True,
         task_id: str | None = None,
         iteration: int = 0,
@@ -1254,7 +1219,7 @@ class ParallelGameRunner(
                             snapshot_callback(g, move_num, game_state)
                             last_snapshot_move[g] = move_num
                             snapshots_captured += 1
-                        except Exception as e:
+                        except (RuntimeError, ValueError, KeyError, IndexError, OSError) as e:
                             logger.debug(f"Snapshot capture failed for game {g}: {e}")
 
             # Check for game completion.
@@ -1284,7 +1249,7 @@ class ParallelGameRunner(
             "victory_types": victory_types,
             "stalemate_tiebreakers": stalemate_tiebreakers,
             "elapsed_seconds": elapsed,
-            "games_per_second": self.batch_size / elapsed,
+            "games_per_second": self.batch_size / max(elapsed, 1e-9),
             "snapshots_captured": snapshots_captured,
         }
 
@@ -1723,26 +1688,7 @@ class ParallelGameRunner(
             index=current_players.unsqueeze(1).long()
         ).squeeze(1)
 
-        # If the player is recovery-eligible, allow movement so they can take
-        # a recovery action (RR-CANON-R110): skipping placement is permitted
-        # even when rings remain in hand.
-        player_expanded = current_players.view(self.batch_size, 1, 1).expand_as(self.state.stack_owner)
-        controls_stack = (self.state.stack_owner == player_expanded).flatten(1).any(dim=1)
-        has_marker = (self.state.marker_owner == player_expanded).flatten(1).any(dim=1)
-        buried_for_current = torch.gather(
-            self.state.buried_rings,
-            dim=1,
-            index=current_players.unsqueeze(1).long(),
-        ).squeeze(1)
-        recovery_eligible = mask & (~controls_stack) & has_marker & (buried_for_current > 0)
-
-        # December 2025: BUG FIX - Per RR-CANON-R086, recovery-eligible players with rings
-        # MAY choose to place or skip. Previously, we forced skip_placement for all recovery-
-        # eligible players, which violated canonical rules and caused GPU-CPU parity failures.
-        # Now recovery-eligible players are included in games_with_rings and will place normally.
-        # Skip_placement for recovery is handled when no valid placements exist.
         games_with_rings = mask & (rings_for_current_player > 0)
-        # Games with no rings: no_placement_action
         games_no_placement = mask & (rings_for_current_player == 0)
 
         # Games WITH rings: generate and apply placement moves
@@ -1753,17 +1699,18 @@ class ParallelGameRunner(
             self._validate_placement_moves_sample(moves, games_with_rings)
 
             if moves.total_moves > 0:
-                # Use configured move selection strategy with per-game weights
                 per_game_weights = self.get_weights_for_current_players(weights_list)
                 selected = self._select_moves(moves, games_with_rings, per_game_weights)
                 apply_placement_moves_batch(self.state, selected, moves)
 
-                # December 2025: Track real action for forced elimination detection
-                # Placement is a real action (not bookkeeping)
                 games_placed = games_with_rings & (moves.moves_per_game > 0)
                 mark_real_action_batch(self.state, games_placed)
 
-        # Games with no rings: no_placement_action
+            # RR-CANON-R075: games with rings in hand but 0 legal placements must
+            # still emit an explicit NO_PLACEMENT_ACTION bookkeeping move.
+            games_no_placement = games_no_placement | (games_with_rings & (moves.moves_per_game == 0))
+
+        # Games with no legal placements: no_placement_action
         if games_no_placement.any():
             apply_no_action_moves_batch(self.state, games_no_placement)
 
@@ -1979,7 +1926,7 @@ class ParallelGameRunner(
                 (~has_must_move_constraint | games_with_constrained_captures)
             )
             games_movement_only = games_with_stacks & ~games_with_captures & (movement_moves.moves_per_game > 0)
-            games_no_action = games_with_stacks & (capture_moves.moves_per_game == 0) & (movement_moves.moves_per_game == 0)
+            games_no_action = games_with_stacks & ~games_with_captures & ~games_movement_only
 
             # Apply capture moves with chain capture support (RR-CANON-R103)
             # Split handling: unconstrained games use batch logic, constrained games use per-game logic
@@ -2413,122 +2360,80 @@ class ParallelGameRunner(
         # If any player has been eliminated (no rings anywhere), end the game
         self._check_player_elimination(mask)
 
+    def _resolve_board_type(self) -> BoardType:
+        """Resolve canonical BoardType from explicit board_type or board_size."""
+        from app.models import BoardType
+
+        if self.board_type:
+            try:
+                return BoardType(self.board_type.lower())
+            except ValueError:
+                pass
+        board_type_map = {
+            8: BoardType.SQUARE8,
+            9: BoardType.HEX8,
+            19: BoardType.SQUARE19,
+            25: BoardType.HEXAGONAL,
+        }
+        return board_type_map.get(self.board_size, BoardType.SQUARE8)
+
     def _check_opponent_eliminated(
         self, mask: torch.Tensor, games_with_territory: torch.Tensor
     ) -> torch.Tensor:
-        """Check if opponent was eliminated by territory processing.
-
-        Returns a boolean mask of games where opponent has no rings left.
-        Used to skip self-elimination recording when game ends during territory.
-
-        Optimized 2025-12-24: Fully vectorized for 2-player games.
-        """
+        """Check if all opponents were eliminated by territory processing."""
         result = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
-
         active_mask = mask & games_with_territory & self.state.get_active_mask()
         if not active_mask.any():
             return result
 
-        # Compute player ring status
         player_has_rings = self._compute_player_ring_status_batch()
-
-        # In 2-player games, check if the opponent has no rings (vectorized)
-        if self.num_players == 2:
-            # Compute opponent player index: if current==1 then opponent==2, else opponent==1
-            current_players = self.state.current_player  # (batch_size,)
-            opponent_players = torch.where(
-                current_players == 1,
-                torch.tensor(2, device=self.device),
-                torch.tensor(1, device=self.device)
-            )
-            # Gather opponent's ring status
-            opponent_indices = opponent_players.unsqueeze(1).long()  # (batch_size, 1) - int64 for gather
-            opponent_has_rings = player_has_rings.gather(1, opponent_indices).squeeze(1)  # (batch_size,)
-            # Result: opponent eliminated (no rings) in active games
-            result = active_mask & ~opponent_has_rings
-
-        return result
+        current_players = self.state.current_player.unsqueeze(1).long()
+        current_has_rings = player_has_rings.gather(1, current_players).squeeze(1)
+        total_survivors = player_has_rings[:, 1 : self.num_players + 1].sum(dim=1)
+        # All opponents eliminated iff total_survivors minus current_player's survival == 0
+        opponents_alive = total_survivors - current_has_rings.long()
+        return active_mask & (opponents_alive == 0)
 
     def _check_player_elimination(self, mask: torch.Tensor) -> None:
-        """Check if any player has been eliminated (no rings anywhere).
-
-        A player is eliminated when they have:
-        - No controlled stacks
-        - No rings in hand
-        - No buried rings (cannot recover)
-
-        When a player is eliminated, the remaining player wins.
-        This matches CPU's game-over detection after territory processing.
-        """
+        """End games where <= 1 player has any remaining rings (works for 2p, 3p, and 4p)."""
         active_mask = mask & self.state.get_active_mask()
         if not active_mask.any():
             return
 
-        # Compute player ring status for all players
         player_has_rings = self._compute_player_ring_status_batch()
+        alive_slice = player_has_rings[:, 1 : self.num_players + 1]
+        survivor_counts = alive_slice.sum(dim=1)
 
-        # For each player, check if they have no rings at all
-        for p in range(1, self.num_players + 1):
-            # Games where player p has no rings
-            player_eliminated = active_mask & ~player_has_rings[:, p]
+        # Sole survivor wins (works identically for 2p, 3p, and 4p)
+        sole_survivor = active_mask & (survivor_counts == 1)
+        if sole_survivor.any():
+            player_ids = torch.arange(1, self.num_players + 1, device=self.device, dtype=torch.int8)
+            surviving_pid = (alive_slice.to(torch.int8) * player_ids.unsqueeze(0)).max(dim=1).values
+            self.state.winner[sole_survivor] = surviving_pid[sole_survivor]
+            self.state.game_status[sole_survivor] = GameStatus.COMPLETED
 
-            if player_eliminated.any():
-                # Player p is eliminated, determine winner
-                # In 2-player game, the other player wins
-                if self.num_players == 2:
-                    winner = 2 if p == 1 else 1
-                    self.state.winner[player_eliminated] = winner
-                    self.state.game_status[player_eliminated] = GameStatus.COMPLETED
+        # Simultaneous total elimination -> draw (no winner)
+        zero_survivors = active_mask & (survivor_counts == 0)
+        if zero_survivors.any():
+            self.state.winner[zero_survivors] = 0
+            self.state.game_status[zero_survivors] = GameStatus.DRAW
 
     def _check_territory_victory(self, mask: torch.Tensor) -> torch.Tensor:
-        """Check for territory victory per RR-CANON-R171/R062.
-
-        A player wins by territory when BOTH:
-        1. territorySpaces[P] >= territoryVictoryMinimum (floor(totalSpaces / numPlayers) + 1)
-        2. territorySpaces[P] > sum(territorySpaces[Q]) for all opponents Q
-
-        Args:
-            mask: Games to check
-
-        Returns:
-            Boolean mask of games where current player achieved territory victory.
-
-        Optimized 2025-12-24: Fully vectorized to avoid per-game loops and .item() calls.
-        """
-        result = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
-
+        """Check for territory victory per RR-CANON-R171/R062."""
         if not mask.any():
-            return result
+            return torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
 
-        # Territory victory minimum: floor(totalSpaces / numPlayers) + 1
-        total_spaces = self.board_size * self.board_size
-        min_threshold = total_spaces // self.num_players + 1
+        from app.rules.core import get_territory_victory_minimum
 
-        # Vectorized: Get current player's territory for all games
-        # territory_count is (batch_size, num_players + 1) where index 0 is unused
-        current_players = self.state.current_player  # (batch_size,)
+        min_threshold = get_territory_victory_minimum(self._resolve_board_type(), self.num_players)
+        player_indices = self.state.current_player.unsqueeze(1).to(torch.int64)
+        player_territory = self.state.territory_count.gather(1, player_indices).squeeze(1)
 
-        # Use gather to get each game's current player's territory count
-        # Expand current_players to match territory_count shape for gather
-        # Note: gather() requires int64 indices
-        player_indices = current_players.unsqueeze(1).to(torch.int64)  # (batch_size, 1)
-        player_territory = self.state.territory_count.gather(1, player_indices).squeeze(1)  # (batch_size,)
-
-        # Condition 1: player has minimum threshold (vectorized)
         has_minimum = player_territory >= min_threshold
-
-        # Condition 2: player dominates opponents (vectorized)
-        # Sum all territory, then subtract player's own to get opponent total
-        total_territory = self.state.territory_count.sum(dim=1)  # (batch_size,)
+        total_territory = self.state.territory_count[:, 1 : self.num_players + 1].sum(dim=1)
         opponent_total = total_territory - player_territory
-
-        # Player dominates if their territory > opponent total
         dominates = player_territory > opponent_total
-
-        # Victory requires both conditions AND game is in mask
-        result = mask & has_minimum & dominates
-
-        return result
+        return mask & has_minimum & dominates
 
     def _check_for_more_territory(self, mask: torch.Tensor) -> torch.Tensor:
         """Check if games have more territory regions to process.
@@ -2554,46 +2459,31 @@ class ParallelGameRunner(
         if not mask.any():
             return result
 
-        import numpy as np
-
         # Optimized 2025-12-24: Pre-extract to avoid per-iteration .item() calls
         game_status_np = self.state.game_status.cpu().numpy()
         current_player_np = self.state.current_player.cpu().numpy()
 
         for g in torch.where(mask)[0].tolist():
-            # Check if game is still active
             if game_status_np[g] != GameStatus.ACTIVE:
                 continue
 
             player = int(current_player_np[g])
-
-            # Get board state as numpy for efficiency
-            stack_owner_np = self.state.stack_owner[g].cpu().numpy()
             stack_height_np = self.state.stack_height[g].cpu().numpy()
             marker_owner_np = self.state.marker_owner[g].cpu().numpy()
 
-            # RR-CANON-R142 fix: Don't early-exit based on controlling player count
-            # ActiveColors includes ALL rings (buried too), not just controlling players.
-            # Empty regions can be color-disconnected even with 1 controlling player
-            # if another player has buried rings. Let _is_color_disconnected handle filtering.
-            # Only skip if no stacks exist at all.
-            has_any_stacks = (stack_height_np > 0).any()
-            if not has_any_stacks:
-                continue  # No stacks on board, no territory processing possible
+            if not (stack_height_np > 0).any():
+                continue
 
             marker_colors = {int(c) for c in np.unique(marker_owner_np) if c > 0}
-
             if not marker_colors:
                 continue
 
-            # Find all candidate regions with marker barriers
             candidate_regions = []
             for border_color in marker_colors:
                 regions = _find_regions_with_border_color(self.state, g, border_color)
                 candidate_regions.extend(regions)
 
-            # Check for color-disconnected regions the player can claim
-            for region, border_player, _start_pos in candidate_regions:
+            for region, _border_player, _start_pos in candidate_regions:
                 if not _is_color_disconnected(self.state, g, region):
                     continue
 
@@ -3064,20 +2954,28 @@ class ParallelGameRunner(
             # Landing on any marker costs 1 ring (cap elimination)
             landing_ring_cost = 1
             state.marker_owner[g, to_y, to_x] = 0  # Marker removed
+            state.eliminated_rings[g, player] += 1
+            state.rings_caused_eliminated[g, player] += 1
 
-        # Clear origin
+        # Clear origin and leave departure marker (RR-CANON-R092)
         state.stack_owner[g, from_y, from_x] = 0
         state.stack_height[g, from_y, from_x] = 0
+        state.marker_owner[g, from_y, from_x] = player
 
         if dest_owner == 0:
-            # Landing on empty
-            new_height = moving_height - landing_ring_cost
-            state.stack_owner[g, to_y, to_x] = player
-            state.stack_height[g, to_y, to_x] = max(1, new_height)
+            # Landing on empty; allow height 0 (complete stack elimination)
+            new_height = max(0, moving_height - landing_ring_cost)
+            if new_height == 0:
+                state.stack_owner[g, to_y, to_x] = 0
+                state.stack_height[g, to_y, to_x] = 0
+                state.cap_height[g, to_y, to_x] = 0
+            else:
+                state.stack_owner[g, to_y, to_x] = player
+                state.stack_height[g, to_y, to_x] = new_height
         elif dest_owner == player:
             # Merging with own stack
-            new_height = dest_height + moving_height - landing_ring_cost
-            state.stack_height[g, to_y, to_x] = min(MAX_STACK_HEIGHT, new_height)  # Cap at MAX_STACK_HEIGHT
+            new_height = max(0, dest_height + moving_height - landing_ring_cost)
+            state.stack_height[g, to_y, to_x] = min(MAX_STACK_HEIGHT, new_height)
 
     def _apply_single_recovery(self, g: int, move_idx: int, moves: BatchMoves) -> None:
         """Apply a single recovery slide move for game g at global index move_idx.
@@ -3221,48 +3119,27 @@ class ParallelGameRunner(
         - victoryThreshold = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
         - territoryVictoryMinimum = floor(totalSpaces / numPlayers) + 1 [plus dominance check]
         """
-        active_mask = self.state.get_active_mask()
-
-        # Canonical thresholds depend on board type and player count (RR-CANON-R061/R062).
-        from app.models import BoardType
         from app.rules.core import get_territory_victory_minimum, get_victory_threshold
 
-        board_type_map = {
-            8: BoardType.SQUARE8,
-            9: BoardType.HEX8,
-            19: BoardType.SQUARE19,
-            25: BoardType.HEXAGONAL,  # Fix: size=25 (bounding box), not 13
-        }
-        board_type = board_type_map.get(self.board_size, BoardType.SQUARE8)
+        board_type = self._resolve_board_type()
         ring_elimination_threshold = get_victory_threshold(board_type, self.num_players)
-        # Per RR-CANON-R062-v2: Use player-count-aware minimum threshold
         territory_victory_minimum = get_territory_victory_minimum(board_type, self.num_players)
 
+        total_territory = self.state.territory_count[:, 1 : self.num_players + 1].sum(dim=1)
         for p in range(1, self.num_players + 1):
-            # Check ring-elimination victory (RR-CANON-R170)
-            # Per RR-CANON-R060/R170: Player wins when they have CAUSED >= victoryThreshold
-            # rings to be eliminated (includes self-elimination via lines, territory, etc.)
-            # rings_caused_eliminated[:, p] tracks rings that player p CAUSED to be eliminated
+            still_active = self.state.get_active_mask()
+            if not still_active.any():
+                break
             ring_elimination_victory = self.state.rings_caused_eliminated[:, p] >= ring_elimination_threshold
-
-            # Check territory victory per RR-CANON-R062-v2 (dual condition)
-            # Condition 1: Territory >= floor(totalSpaces / numPlayers) + 1
             player_territory = self.state.territory_count[:, p]
             meets_threshold = player_territory >= territory_victory_minimum
-
-            # Condition 2: Territory > sum of all opponents' territory
-            total_territory = self.state.territory_count[:, 1:self.num_players + 1].sum(dim=1)
-            opponents_territory = total_territory - player_territory
-            dominates_opponents = player_territory > opponents_territory
-
-            # Victory requires BOTH conditions
+            dominates_opponents = player_territory > (total_territory - player_territory)
             territory_victory = meets_threshold & dominates_opponents
 
-            # RR-CANON-R172 (LPS) is applied at turn start via the LPS round
-            # tracker (see _update_lps_round_tracking_for_current_player).
-            victory_mask = active_mask & (ring_elimination_victory | territory_victory)
-            self.state.winner[victory_mask] = p
-            self.state.game_status[victory_mask] = GameStatus.COMPLETED
+            victory_mask = still_active & (ring_elimination_victory | territory_victory)
+            if victory_mask.any():
+                self.state.winner[victory_mask] = p
+                self.state.game_status[victory_mask] = GameStatus.COMPLETED
 
     def _check_stalemate(self, mask: torch.Tensor) -> None:
         """Check for stalemate condition (no valid moves for current player).
@@ -3395,20 +3272,26 @@ def evaluate_candidate_fitness_gpu(
     Returns:
         Win rate (0.0 to 1.0) for candidate
     """
+    if num_games <= 0:
+        raise ValueError(f"num_games must be > 0, got {num_games}")
+
     runner = ParallelGameRunner(
         batch_size=num_games,
         board_size=board_size,
         num_players=num_players,
         device=device,
+        use_heuristic_selection=True,
     )
 
-    # Alternate who plays first
-    weights_list = []
+    # Alternate candidate between seat 1 and seat 2 against opponent_weights
+    weights_list: list[list[dict[str, float]]] = []
     for i in range(num_games):
         if i % 2 == 0:
-            weights_list.append(candidate_weights)  # Candidate is P1
+            weights_list.append([candidate_weights] + [opponent_weights] * (num_players - 1))
         else:
-            weights_list.append(opponent_weights)   # Opponent is P1
+            row = [opponent_weights] * num_players
+            row[1 if num_players >= 2 else 0] = candidate_weights
+            weights_list.append(row)
 
     results = runner.run_games(weights_list=weights_list, max_moves=max_moves)
 
