@@ -71,7 +71,12 @@ export function applyRecordedDeparture(state: GameState, move: Move): GameState 
         controllingPlayer: rings[0],
       });
   }
-  next.board = { ...state.board, stacks };
+  next.board = {
+    ...state.board,
+    stacks,
+    formedLines: [],
+    territories: new Map(),
+  };
   next.players = state.players.map((p) => (p.playerNumber === who ? { ...p, ringsInHand: 0 } : p));
   const remaining = seats.filter((p) => countRingsInPlayForPlayer(next, p) > 0);
   if (remaining.length <= 1) {
