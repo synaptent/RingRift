@@ -49,13 +49,17 @@ See docs/COMPREHENSIVE_ACTION_PLAN_2025_12_17.md Section 4.4 for context.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import pickle
+import zipfile
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from numpy.lib import format as np_format
 
 from app.utils.checksum_utils import compute_string_checksum
 from app.utils.numpy_utils import safe_load_npz
@@ -154,6 +158,7 @@ class DataValidator:
 
     def __init__(self, config: DataValidatorConfig | None = None):
         self.config = config or DataValidatorConfig()
+        self._policy_sum_stats: dict[str, float] | None = None
 
     def validate_npz(self, path: Path) -> ValidationResult:
         """Validate an NPZ training data file.
@@ -166,32 +171,37 @@ class DataValidator:
         """
         path = Path(path)
 
+        # Only load arrays needed for validation (skip object arrays like game_ids, phases)
+        # This avoids triggering pickle errors on metadata arrays
+        validation_keys = {
+            'features', 'globals', 'values', 'values_mp',
+            'policy_indices', 'policy_values', 'move_numbers',
+            'total_game_moves', 'num_players', 'player_numbers',
+        }
         try:
             # safe_load_npz tries without pickle first for security
-            data = safe_load_npz(path, mmap_mode='r')
-        except Exception as e:
+            with safe_load_npz(path, mmap_mode='r') as data:
+                arrays_dict = {}
+                for key in data:
+                    if key in validation_keys:
+                        with contextlib.suppress(ValueError):
+                            arrays_dict[key] = data[key]
+
+                return self.validate_arrays(arrays_dict)
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            EOFError,
+            zipfile.BadZipFile,
+            pickle.PickleError,
+        ) as e:
             result = ValidationResult(valid=False, total_samples=0)
             result.add_issue(ValidationIssue(
                 issue_type=ValidationIssueType.CORRUPT_FILE,
                 message=f"Failed to load file: {e}",
             ))
             return result
-
-        # Only load arrays needed for validation (skip object arrays like game_ids, phases)
-        # This avoids triggering pickle errors on metadata arrays
-        validation_keys = {'features', 'globals', 'values', 'values_mp',
-                          'policy_indices', 'policy_values', 'move_numbers',
-                          'total_game_moves', 'num_players', 'player_numbers'}
-        arrays_dict = {}
-        for key in data.keys():
-            if key in validation_keys:
-                try:
-                    arrays_dict[key] = data[key]
-                except ValueError:
-                    # Skip object arrays that require pickle
-                    pass
-
-        return self.validate_arrays(arrays_dict)
 
     def validate_arrays(self, data: dict[str, np.ndarray]) -> ValidationResult:
         """Validate training data arrays.
@@ -202,6 +212,8 @@ class DataValidator:
         Returns:
             ValidationResult with any issues found
         """
+        self._policy_sum_stats = None
+
         # Check required arrays exist
         required = ['values']
         for key in required:
@@ -217,11 +229,39 @@ class DataValidator:
         total_samples = len(values)
         result = ValidationResult(valid=True, total_samples=total_samples)
 
-        # Track samples with issues
+        # Track samples with issues and whether any issue occurred (even if max_issues_to_report == 0)
         samples_with_issues: set[int] = set()
+        has_any_issue = False
+
+        # Check sample-count consistency across primary per-sample arrays
+        policy_indices = data.get('policy_indices')
+        for array_name in ('features', 'values_mp', 'policy_values'):
+            if array_name not in data:
+                continue
+            if array_name == 'policy_values' and policy_indices is not None:
+                # Sparse flattened policy_values length need not equal total_samples
+                continue
+            arr = data[array_name]
+            if getattr(arr, 'ndim', 0) >= 1 and len(arr) != total_samples:
+                has_any_issue = True
+                if len(result.issues) < self.config.max_issues_to_report:
+                    result.add_issue(ValidationIssue(
+                        issue_type=ValidationIssueType.DIMENSION_MISMATCH,
+                        message=(
+                            f"Array '{array_name}' length {len(arr)} != "
+                            f"values length {total_samples}"
+                        ),
+                        details={
+                            "array": array_name,
+                            "expected_samples": total_samples,
+                            "actual_samples": len(arr),
+                        },
+                    ))
 
         # Validate values
         value_issues = self._validate_values(values)
+        if value_issues:
+            has_any_issue = True
         for issue in value_issues:
             if len(result.issues) < self.config.max_issues_to_report:
                 result.add_issue(issue)
@@ -239,9 +279,11 @@ class DataValidator:
         # Validate policies if present
         if 'policy_values' in data:
             policy_values = data['policy_values']
-            policy_indices = data.get('policy_indices')
 
             policy_issues = self._validate_policies(policy_values, policy_indices)
+            result.policy_sum_stats = self._policy_sum_stats
+            if policy_issues:
+                has_any_issue = True
             for issue in policy_issues:
                 if len(result.issues) < self.config.max_issues_to_report:
                     result.add_issue(issue)
@@ -252,6 +294,8 @@ class DataValidator:
         if 'features' in data:
             features = data['features']
             feature_issues = self._validate_features(features)
+            if feature_issues:
+                has_any_issue = True
             for issue in feature_issues:
                 if len(result.issues) < self.config.max_issues_to_report:
                     result.add_issue(issue)
@@ -259,30 +303,44 @@ class DataValidator:
                     samples_with_issues.add(issue.sample_index)
 
         result.samples_with_issues = len(samples_with_issues)
-        result.valid = len(result.issues) == 0
+        result.valid = (not has_any_issue) and (len(result.issues) == 0)
 
         return result
 
     def _validate_values(self, values: np.ndarray) -> list[ValidationIssue]:
         """Validate value targets."""
-        issues = []
+        issues: list[ValidationIssue] = []
+        limit = self.config.max_issues_to_report
 
         # Check for out-of-range values
-        out_of_range = np.where(
-            (values < self.config.min_value) | (values > self.config.max_value)
-        )[0]
+        oor_mask = (values < self.config.min_value) | (values > self.config.max_value)
+        if values.ndim > 1:
+            out_of_range = np.where(np.any(oor_mask, axis=tuple(range(1, values.ndim))))[0]
+        else:
+            out_of_range = np.where(oor_mask)[0]
 
-        for idx in out_of_range[:self.config.max_issues_to_report]:
+        oor_slice = out_of_range[:limit] if limit > 0 else out_of_range
+        for idx in oor_slice:
+            if values.ndim > 1:
+                bad_vals = values[idx][oor_mask[idx]]
+                bad_val = float(bad_vals.flat[0])
+            else:
+                bad_val = float(values[idx])
             issues.append(ValidationIssue(
                 issue_type=ValidationIssueType.VALUE_OUT_OF_RANGE,
-                message=f"Value {values[idx]:.4f} outside [{self.config.min_value}, {self.config.max_value}]",
+                message=f"Value {bad_val:.4f} outside [{self.config.min_value}, {self.config.max_value}]",
                 sample_index=int(idx),
-                details={"value": float(values[idx])},
+                details={"value": bad_val},
             ))
 
         # Check for NaN
-        nan_indices = np.where(np.isnan(values))[0]
-        for idx in nan_indices[:self.config.max_issues_to_report]:
+        nan_mask = np.isnan(values)
+        if values.ndim > 1:
+            nan_indices = np.where(np.any(nan_mask, axis=tuple(range(1, values.ndim))))[0]
+        else:
+            nan_indices = np.where(nan_mask)[0]
+        nan_slice = nan_indices[:limit] if limit > 0 else nan_indices
+        for idx in nan_slice:
             issues.append(ValidationIssue(
                 issue_type=ValidationIssueType.FEATURE_NAN,
                 message="Value is NaN",
@@ -297,60 +355,106 @@ class DataValidator:
         policy_indices: np.ndarray | None = None,
     ) -> list[ValidationIssue]:
         """Validate policy targets."""
-        issues = []
+        issues: list[ValidationIssue] = []
+        self._policy_sum_stats = None
+        limit = self.config.max_issues_to_report
+        tol = self.config.policy_sum_tolerance
+
+        # Skip numeric checks for object arrays (variable-length sparse format)
+        if policy_values.dtype == object:
+            return issues
+
+        # Check for NaN / Inf in numeric policy arrays
+        if self.config.check_nan:
+            nan_mask = np.isnan(policy_values)
+            if np.any(nan_mask):
+                if policy_values.ndim > 1:
+                    nan_samples = np.where(
+                        np.any(nan_mask, axis=tuple(range(1, policy_values.ndim)))
+                    )[0]
+                else:
+                    nan_samples = np.where(nan_mask)[0]
+                nan_slice = nan_samples[:limit] if limit > 0 else nan_samples
+                for idx in nan_slice:
+                    issues.append(ValidationIssue(
+                        issue_type=ValidationIssueType.FEATURE_NAN,
+                        message="Policy contains NaN values",
+                        sample_index=int(idx),
+                    ))
+
+        if self.config.check_inf:
+            inf_mask = np.isinf(policy_values)
+            if np.any(inf_mask):
+                if policy_values.ndim > 1:
+                    inf_samples = np.where(
+                        np.any(inf_mask, axis=tuple(range(1, policy_values.ndim)))
+                    )[0]
+                else:
+                    inf_samples = np.where(inf_mask)[0]
+                inf_slice = inf_samples[:limit] if limit > 0 else inf_samples
+                for idx in inf_slice:
+                    issues.append(ValidationIssue(
+                        issue_type=ValidationIssueType.FEATURE_INF,
+                        message="Policy contains Inf values",
+                        sample_index=int(idx),
+                    ))
 
         # For sparse policies, we need to compute sums per sample
         if policy_indices is not None:
             # Sparse format: policy_indices gives sample boundaries
             # This format varies - handle common cases
             pass
-        else:
+        elif policy_values.ndim == 2:
             # Dense policy format - each row should sum to 1
-            if len(policy_values.shape) == 2:
-                policy_sums = np.sum(policy_values, axis=1)
+            policy_sums = np.sum(policy_values, axis=1)
 
-                # Check sums
-                invalid_sums = np.where(
-                    np.abs(policy_sums - 1.0) > self.config.policy_sum_tolerance
+            # Check sums (including non-finite sums like NaN/Inf)
+            invalid_mask = (~np.isfinite(policy_sums)) | (np.abs(policy_sums - 1.0) > tol)
+            invalid_sums = np.where(invalid_mask)[0]
+
+            # Filter out truly empty (all-zero) policies if allowed
+            if self.config.allow_empty_policies:
+                invalid_sums = [
+                    idx for idx in invalid_sums
+                    if not (
+                        np.isfinite(policy_sums[idx])
+                        and np.abs(policy_sums[idx]) <= tol
+                        and np.all(np.abs(policy_values[idx]) <= tol)
+                    )
+                ]
+
+            invalid_slice = invalid_sums[:limit] if limit > 0 else invalid_sums
+            for idx in invalid_slice:
+                issues.append(ValidationIssue(
+                    issue_type=ValidationIssueType.POLICY_SUM_INVALID,
+                    message=f"Policy sum {policy_sums[idx]:.4f} != 1.0",
+                    sample_index=int(idx),
+                    details={"sum": float(policy_sums[idx])},
+                ))
+
+            # Compute statistics
+            self._policy_sum_stats = {
+                "min": float(np.min(policy_sums)),
+                "max": float(np.max(policy_sums)),
+                "mean": float(np.mean(policy_sums)),
+            }
+
+        # Check for negative probabilities (axis-0 is sample index)
+        neg_mask = policy_values < 0
+        if np.any(neg_mask):
+            if policy_values.ndim > 1:
+                neg_samples = np.where(
+                    np.any(neg_mask, axis=tuple(range(1, policy_values.ndim)))
                 )[0]
-
-                # Filter out empty policies if allowed
-                if self.config.allow_empty_policies:
-                    invalid_sums = [
-                        idx for idx in invalid_sums
-                        if policy_sums[idx] > self.config.policy_sum_tolerance  # Not empty
-                    ]
-
-                for idx in invalid_sums[:self.config.max_issues_to_report]:
-                    issues.append(ValidationIssue(
-                        issue_type=ValidationIssueType.POLICY_SUM_INVALID,
-                        message=f"Policy sum {policy_sums[idx]:.4f} != 1.0",
-                        sample_index=int(idx),
-                        details={"sum": float(policy_sums[idx])},
-                    ))
-
-                # Compute statistics
-                self._policy_sum_stats = {
-                    "min": float(np.min(policy_sums)),
-                    "max": float(np.max(policy_sums)),
-                    "mean": float(np.mean(policy_sums)),
-                }
-
-        # Check for negative probabilities
-        # Skip check for object arrays (variable-length sparse format)
-        if policy_values.dtype == object:
-            return issues
-        negative_indices = np.where(policy_values < 0)[0]
-        reported = set()
-        for idx in negative_indices:
-            sample_idx = idx if len(policy_values.shape) == 1 else idx // policy_values.shape[1]
-            if sample_idx not in reported and len(issues) < self.config.max_issues_to_report:
+            else:
+                neg_samples = np.where(neg_mask)[0]
+            neg_slice = neg_samples[:limit] if limit > 0 else neg_samples
+            for sample_idx in neg_slice:
                 issues.append(ValidationIssue(
                     issue_type=ValidationIssueType.POLICY_NEGATIVE,
                     message="Policy contains negative probability",
                     sample_index=int(sample_idx),
                 ))
-                reported.add(sample_idx)
 
         return issues
 
@@ -634,8 +738,6 @@ def validate_npz_header(
         # Safe to load now
         data = np.load("data/training.npz")
     """
-    import zipfile
-
     path = Path(path)
     result = NPZHeaderValidation(valid=False, file_path=str(path))
 
@@ -673,9 +775,14 @@ def validate_npz_header(
                 result.error = f"ZIP archive is corrupted: {bad_file}"
                 return result
 
+            names = zf.namelist()
+            if not names:
+                result.error = "NPZ archive contains no arrays"
+                return result
+
             # Get info on each array
-            for name in zf.namelist():
-                array_name = name.replace('.npy', '')
+            for name in names:
+                array_name = name.removesuffix('.npy')
                 info = zf.getinfo(name)
 
                 # Check for unreasonably large compressed sizes
@@ -688,39 +795,53 @@ def validate_npz_header(
                     )
                     return result
 
-                # Try to read numpy array header (first few bytes)
+                # Read numpy array header and extract shape metadata
                 try:
                     with zf.open(name) as f:
-                        # Read first 128 bytes to get numpy header
-                        header_bytes = f.read(128)
-                        if len(header_bytes) < 10:
+                        magic_and_ver = f.read(8)
+                        if len(magic_and_ver) < 8:
                             result.error = f"Array '{array_name}' has invalid header"
                             return result
 
                         # Check numpy magic number
-                        if header_bytes[:6] != b'\x93NUMPY':
+                        if magic_and_ver[:6] != b'\x93NUMPY':
                             result.error = f"Array '{array_name}' is not a valid numpy array"
                             return result
 
-                        # Parse header (simplified - just check version is valid)
-                        version = (header_bytes[6], header_bytes[7])
+                        version = (magic_and_ver[6], magic_and_ver[7])
                         if version[0] not in (1, 2, 3):
                             result.error = f"Array '{array_name}' has unknown numpy version {version}"
                             return result
+
+                        # Parse full NPY header for shape metadata
+                        if version == (1, 0):
+                            shape, _, _ = np_format.read_array_header_1_0(f)
+                        elif version == (2, 0):
+                            shape, _, _ = np_format.read_array_header_2_0(f)
+                        else:
+                            shape, _, _ = np_format._read_array_header(f, version)
 
                         result.array_info[array_name] = {
                             "compressed_size": info.compress_size,
                             "uncompressed_size": info.file_size,
                             "numpy_version": f"{version[0]}.{version[1]}",
+                            "shape": shape,
                         }
-                except Exception as e:
+                except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            EOFError,
+            zipfile.BadZipFile,
+            pickle.PickleError,
+        ) as e:
                     result.error = f"Cannot read array '{array_name}': {e}"
                     return result
 
     except zipfile.BadZipFile as e:
         result.error = f"Corrupted ZIP file: {e}"
         return result
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError, EOFError) as e:
         result.error = f"Error reading NPZ: {e}"
         return result
 

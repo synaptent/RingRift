@@ -209,7 +209,15 @@ class UnifiedDataValidator:
             source_path=str(path),
         )
 
-        validator = self._get_training_validator()
+        config = kwargs.get("config")
+        if config is not None:
+            try:
+                from app.training.data_validation import DataValidator
+                validator = DataValidator(config)
+            except ImportError:
+                validator = None
+        else:
+            validator = self._get_training_validator()
         if validator is None:
             result.add_issue(
                 "validator_unavailable",
@@ -217,6 +225,7 @@ class UnifiedDataValidator:
                 severity=ValidationSeverity.WARNING,
             )
             result.duration_seconds = time.time() - start
+            self._record_validation(result)
             return result
 
         try:
@@ -244,7 +253,7 @@ class UnifiedDataValidator:
             if raw_result.value_stats:
                 result.metadata["value_stats"] = raw_result.value_stats
 
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as e:
             result.add_issue(
                 "validation_error",
                 f"Validation failed with error: {e}",
@@ -289,11 +298,22 @@ class UnifiedDataValidator:
             result.metadata = stats
 
             if not is_valid:
-                result.add_issue(
-                    "integrity_check_failed",
-                    stats.get("error", "Database integrity check failed"),
-                    severity=ValidationSeverity.ERROR,
-                )
+                raw_errors = stats.get("errors")
+                if isinstance(raw_errors, list) and raw_errors:
+                    for err_msg in raw_errors:
+                        result.add_issue(
+                            "integrity_check_failed",
+                            str(err_msg),
+                            severity=ValidationSeverity.ERROR,
+                        )
+                    result.items_with_issues = max(len(raw_errors), 1)
+                else:
+                    result.add_issue(
+                        "integrity_check_failed",
+                        stats.get("error", "Database integrity check failed"),
+                        severity=ValidationSeverity.ERROR,
+                    )
+                    result.items_with_issues = max(result.items_with_issues, 1)
 
         except ImportError:
             # Try alternate validation
@@ -320,7 +340,7 @@ class UnifiedDataValidator:
                     severity=ValidationSeverity.WARNING,
                 )
 
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as e:
             result.add_issue(
                 "validation_error",
                 f"Database validation failed: {e}",
@@ -348,42 +368,88 @@ class UnifiedDataValidator:
         """
         start = time.time()
 
+        sample_list = samples if isinstance(samples, (list, tuple)) else list(samples)
         result = UnifiedValidationResult(
             is_valid=True,
             validation_type=ValidationType.NNUE_DATASET,
             source_path="<in-memory>",
-            total_items=len(samples),
+            total_items=len(sample_list),
         )
 
         try:
             from app.training.nnue_dataset import validate_nnue_dataset
 
-            raw_result = validate_nnue_dataset(samples, feature_dim, **kwargs)
+            raw_result = validate_nnue_dataset(sample_list, feature_dim, **kwargs)
 
             result.is_valid = raw_result.is_valid
             result.total_items = raw_result.total_samples
             result.items_with_issues = raw_result.invalid_samples
 
-            if raw_result.feature_dim_errors > 0:
+            raw_errors = getattr(raw_result, "errors", None) or []
+            feature_dim_errors = getattr(raw_result, "feature_dim_errors", None)
+            if feature_dim_errors is None:
+                feature_dim_errors = sum(
+                    1 for err in raw_errors if "feature dim mismatch" in str(err).lower()
+                )
+
+            value_range_errors = getattr(raw_result, "value_range_errors", None)
+            if value_range_errors is None:
+                value_range_errors = int(getattr(raw_result, "value_out_of_range", 0) or 0)
+
+            nan_inf_errors = getattr(raw_result, "nan_inf_errors", None)
+            if nan_inf_errors is None:
+                nan_inf_errors = (
+                    int(getattr(raw_result, "nan_count", 0) or 0)
+                    + int(getattr(raw_result, "inf_count", 0) or 0)
+                )
+
+            zero_feature_count = int(getattr(raw_result, "zero_feature_count", 0) or 0)
+
+            err_severity = (
+                ValidationSeverity.ERROR
+                if not raw_result.is_valid
+                else ValidationSeverity.WARNING
+            )
+            crit_severity = (
+                ValidationSeverity.CRITICAL
+                if not raw_result.is_valid
+                else ValidationSeverity.WARNING
+            )
+
+            if feature_dim_errors > 0:
                 result.add_issue(
                     "feature_dim_mismatch",
-                    f"{raw_result.feature_dim_errors} samples have wrong feature dimensions",
-                    severity=ValidationSeverity.ERROR,
+                    f"{feature_dim_errors} samples have wrong feature dimensions",
+                    severity=err_severity,
                 )
 
-            if raw_result.value_range_errors > 0:
+            if value_range_errors > 0:
                 result.add_issue(
                     "value_out_of_range",
-                    f"{raw_result.value_range_errors} samples have value out of range",
-                    severity=ValidationSeverity.ERROR,
+                    f"{value_range_errors} samples have value out of range",
+                    severity=err_severity,
                 )
 
-            if raw_result.nan_inf_errors > 0:
+            if nan_inf_errors > 0:
                 result.add_issue(
                     "nan_inf_values",
-                    f"{raw_result.nan_inf_errors} samples have NaN/Inf values",
-                    severity=ValidationSeverity.CRITICAL,
+                    f"{nan_inf_errors} samples have NaN/Inf values",
+                    severity=crit_severity,
                 )
+
+            if zero_feature_count > 0:
+                result.add_issue(
+                    "zero_features",
+                    f"{zero_feature_count} samples have all-zero features",
+                    severity=err_severity,
+                )
+
+            feature_stats = getattr(raw_result, "feature_stats", None)
+            if feature_stats:
+                result.metadata["feature_stats"] = feature_stats
+            class_balance = getattr(raw_result, "class_balance", None)
+            if class_balance:
+                result.metadata["class_balance"] = class_balance
 
         except ImportError:
             result.add_issue(
@@ -391,7 +457,7 @@ class UnifiedDataValidator:
                 "NNUE validator not available",
                 severity=ValidationSeverity.WARNING,
             )
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as e:
             result.add_issue(
                 "validation_error",
                 f"NNUE validation failed: {e}",
@@ -431,9 +497,14 @@ class UnifiedDataValidator:
 
             errors = validate_territory_dataset_file(str(path), max_errors=max_errors)
 
+            with open(path, encoding="utf-8") as f:
+                result.total_items = sum(1 for line in f if line.strip())
+
             result.is_valid = len(errors) == 0
 
+            errored_lines: set[int] = set()
             for line_num, error_msg in errors:
+                errored_lines.add(line_num)
                 result.add_issue(
                     "schema_error",
                     error_msg,
@@ -442,7 +513,7 @@ class UnifiedDataValidator:
                     file_path=str(path),
                 )
 
-            result.items_with_issues = len(errors)
+            result.items_with_issues = len(errored_lines)
 
         except ImportError:
             result.add_issue(
@@ -450,7 +521,7 @@ class UnifiedDataValidator:
                 "Territory validator not available",
                 severity=ValidationSeverity.WARNING,
             )
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as e:
             result.add_issue(
                 "validation_error",
                 f"Territory validation failed: {e}",
@@ -492,35 +563,14 @@ class UnifiedDataValidator:
         )
 
         try:
-            from app.db.parity_validator import validate_game_parity as _validate_parity
-
-            divergence = _validate_parity(str(db_path), game_id, mode=mode)
-
-            if divergence is not None:
-                result.is_valid = False
-                result.items_with_issues = 1
-                result.add_issue(
-                    "parity_divergence",
-                    f"Divergence at step {divergence.diverged_at}: {divergence.mismatch_kinds}",
-                    severity=ValidationSeverity.CRITICAL,
-                    details={
-                        "game_id": game_id,
-                        "diverged_at": divergence.diverged_at,
-                        "mismatch_kinds": divergence.mismatch_kinds,
-                        "mismatch_context": divergence.mismatch_context,
-                    },
-                )
-                result.metadata["divergence"] = divergence.to_dict()
-
-        except ImportError:
-            result.add_issue(
-                "validator_unavailable",
-                "Parity validator not available",
-                severity=ValidationSeverity.WARNING,
+            from app.db.parity_validator import (
+                ParityValidationError,
+                validate_game_parity as _validate_parity,
             )
-        except Exception as e:
-            # Check if it's a ParityValidationError
-            if "ParityValidationError" in type(e).__name__:
+
+            try:
+                divergence = _validate_parity(str(db_path), game_id, mode=mode)
+            except ParityValidationError as e:
                 result.is_valid = False
                 result.items_with_issues = 1
                 result.add_issue(
@@ -529,11 +579,34 @@ class UnifiedDataValidator:
                     severity=ValidationSeverity.CRITICAL,
                 )
             else:
-                result.add_issue(
-                    "validation_error",
-                    f"Parity validation failed: {e}",
-                    severity=ValidationSeverity.CRITICAL,
-                )
+                if divergence is not None:
+                    result.is_valid = False
+                    result.items_with_issues = 1
+                    result.add_issue(
+                        "parity_divergence",
+                        f"Divergence at step {divergence.diverged_at}: {divergence.mismatch_kinds}",
+                        severity=ValidationSeverity.CRITICAL,
+                        details={
+                            "game_id": game_id,
+                            "diverged_at": divergence.diverged_at,
+                            "mismatch_kinds": divergence.mismatch_kinds,
+                            "mismatch_context": divergence.mismatch_context,
+                        },
+                    )
+                    result.metadata["divergence"] = divergence.to_dict()
+
+        except ImportError:
+            result.add_issue(
+                "validator_unavailable",
+                "Parity validator not available",
+                severity=ValidationSeverity.WARNING,
+            )
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as e:
+            result.add_issue(
+                "validation_error",
+                f"Parity validation failed: {e}",
+                severity=ValidationSeverity.CRITICAL,
+            )
 
         result.duration_seconds = time.time() - start
         self._record_validation(result)
@@ -554,6 +627,7 @@ class UnifiedDataValidator:
         Returns:
             UnifiedValidationResult with validation results
         """
+        start = time.time()
         path = Path(path)
 
         # Auto-detect type from extension if not specified
@@ -566,7 +640,7 @@ class UnifiedDataValidator:
             elif suffix in (".jsonl", ".json"):
                 validation_type = ValidationType.TERRITORY_DATASET
             else:
-                return UnifiedValidationResult(
+                result = UnifiedValidationResult(
                     is_valid=False,
                     validation_type=ValidationType.TRAINING_DATA,
                     source_path=str(path),
@@ -575,7 +649,10 @@ class UnifiedDataValidator:
                         message=f"Cannot auto-detect validation type for extension: {suffix}",
                         severity=ValidationSeverity.ERROR,
                     )],
+                    duration_seconds=time.time() - start,
                 )
+                self._record_validation(result)
+                return result
 
         # Dispatch to appropriate validator
         if validation_type == ValidationType.TRAINING_DATA:
@@ -584,8 +661,25 @@ class UnifiedDataValidator:
             return self.validate_database(path, **kwargs)
         elif validation_type == ValidationType.TERRITORY_DATASET:
             return self.validate_territory_dataset(path, **kwargs)
+        elif validation_type == ValidationType.GAME_PARITY:
+            game_id = kwargs.pop("game_id", None)
+            if not game_id:
+                result = UnifiedValidationResult(
+                    is_valid=False,
+                    validation_type=ValidationType.GAME_PARITY,
+                    source_path=str(path),
+                    issues=[UnifiedValidationIssue(
+                        issue_type="missing_argument",
+                        message="game_id is required for GAME_PARITY validation",
+                        severity=ValidationSeverity.ERROR,
+                    )],
+                    duration_seconds=time.time() - start,
+                )
+                self._record_validation(result)
+                return result
+            return self.validate_game_parity(path, game_id=game_id, **kwargs)
         else:
-            return UnifiedValidationResult(
+            result = UnifiedValidationResult(
                 is_valid=False,
                 validation_type=validation_type,
                 source_path=str(path),
@@ -594,7 +688,10 @@ class UnifiedDataValidator:
                     message=f"Validation type not supported: {validation_type}",
                     severity=ValidationSeverity.ERROR,
                 )],
+                duration_seconds=time.time() - start,
             )
+            self._record_validation(result)
+            return result
 
     def _record_validation(self, result: UnifiedValidationResult) -> None:
         """Record validation result for statistics and events."""
@@ -616,9 +713,13 @@ class UnifiedDataValidator:
                 get_event_bus,
             )
 
+            event_type = (
+                DataEventType.DATA_QUALITY_ALERT
+                if not result.is_valid
+                else DataEventType.QUALITY_SCORE_UPDATED
+            )
             event = DataEvent(
-                event_type=DataEventType.DATA_QUALITY_ALERT if not result.is_valid
-                else DataEventType.QUALITY_CHECK_FAILED,  # Use existing event type
+                event_type=event_type,
                 payload={
                     "validation_type": result.validation_type.value,
                     "source_path": result.source_path,
@@ -634,7 +735,7 @@ class UnifiedDataValidator:
             bus = get_event_bus()
             bus.publish_sync(event)
 
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.debug(f"Failed to emit validation event: {e}")
 
     def get_stats(self) -> dict[str, Any]:
