@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Any
 
@@ -139,7 +140,7 @@ def engine_mode_requires_gpu(mode: EngineMode | str) -> bool:
         >>> engine_mode_requires_gpu("mixed")
         False  # Mixed can fall back to CPU opponents
     """
-    if isinstance(mode, str):
+    if isinstance(mode, str) and not isinstance(mode, EngineMode):
         # Normalize and convert to enum
         normalized = normalize_engine_mode(mode)
         try:
@@ -162,7 +163,7 @@ def engine_mode_is_cpu_compatible(mode: EngineMode | str) -> bool:
     Returns:
         True if the mode can run on CPU-only nodes
     """
-    if isinstance(mode, str):
+    if isinstance(mode, str) and not isinstance(mode, EngineMode):
         normalized = normalize_engine_mode(mode)
         try:
             mode = EngineMode(normalized)
@@ -336,14 +337,33 @@ class SelfplayConfig:
         # Normalize board type
         self.board_type = self._normalize_board_type(self.board_type)
 
+        # Validate core game & sampling parameters
+        if self.num_players not in (2, 3, 4):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {self.num_players}")
+        if (
+            not isinstance(self.temperature, (int, float))
+            or isinstance(self.temperature, bool)
+            or not math.isfinite(self.temperature)
+            or self.temperature < 0
+        ):
+            raise ValueError(
+                f"temperature must be a finite non-negative number, got {self.temperature!r}"
+            )
+
+        # Restore defaults if callers pass None explicitly (e.g. CLI unset flags)
+        if self.simulation_budget is None:
+            self.simulation_budget = 800
+        if self.difficulty is None:
+            self.difficulty = 8
+
         # Convert string engine mode to enum
-        if isinstance(self.engine_mode, str):
+        if isinstance(self.engine_mode, str) and not isinstance(self.engine_mode, EngineMode):
             engine_mode = normalize_engine_mode(self.engine_mode)
             self.engine_mode = EngineMode(engine_mode)
 
-        # Convert string output format to enum
-        if isinstance(self.output_format, str):
-            self.output_format = OutputFormat(self.output_format)
+        # Convert string output format to enum (case-insensitive & trimmed)
+        if isinstance(self.output_format, str) and not isinstance(self.output_format, OutputFormat):
+            self.output_format = OutputFormat(self.output_format.strip().lower())
 
         # Set default output directory based on board type
         if self.output_dir is None:
@@ -420,9 +440,9 @@ class SelfplayConfig:
             >>> config.get_player_ai_config(2)
             {"engine": "heuristic", "difficulty": 5}
         """
-        # If per-player configs are set, use them
+        # If per-player configs are set, return a shallow copy to prevent aliasing
         if self.player_ai_configs and player in self.player_ai_configs:
-            return self.player_ai_configs[player]
+            return dict(self.player_ai_configs[player])
 
         # Fall back to global engine mode
         return {
@@ -435,14 +455,20 @@ class SelfplayConfig:
         """Check if this config uses different AI types for different players.
 
         Returns:
-            True if player_ai_configs is set with different engines for different players.
+            True if players resolve to more than one canonical engine type.
         """
         if not self.player_ai_configs:
             return False
 
         engines = set()
-        for config in self.player_ai_configs.values():
-            engines.add(config.get("engine", "unknown"))
+        for player in range(1, self.num_players + 1):
+            player_cfg = self.get_player_ai_config(player)
+            raw_engine = player_cfg.get("engine", "unknown")
+            engines.add(
+                normalize_engine_mode(raw_engine)
+                if isinstance(raw_engine, str)
+                else str(raw_engine)
+            )
 
         return len(engines) > 1
 
@@ -464,8 +490,9 @@ class SelfplayConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SelfplayConfig:
-        """Create config from dictionary."""
-        return cls(**{k: v for k, v in data.items() if k != "config_key"})
+        """Create config from dictionary, ignoring computed or unknown fields."""
+        valid_fields = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in valid_fields})
 
 
 def create_argument_parser(
@@ -900,8 +927,16 @@ def parse_selfplay_args(
         search_depth=parsed.search_depth,
         mcts_simulations=parsed.mcts_simulations,
         temperature=parsed.temperature,
-        simulation_budget=getattr(parsed, "simulation_budget", None),
-        difficulty=getattr(parsed, "difficulty", None),
+        simulation_budget=(
+            parsed.simulation_budget
+            if getattr(parsed, "simulation_budget", None) is not None
+            else 800
+        ),
+        difficulty=(
+            parsed.difficulty
+            if getattr(parsed, "difficulty", None) is not None
+            else 8
+        ),
         model_elo=getattr(parsed, "model_elo", None),
         training_epoch=getattr(parsed, "training_epoch", 0),
         # Output settings
@@ -966,12 +1001,22 @@ def parse_selfplay_args(
         if opponent_mix_str:
             try:
                 # Parse format: "random:0.3,heuristic:0.4,mcts:0.3"
-                mix_dict = {}
+                mix_dict: dict[str, float] = {}
                 for pair in opponent_mix_str.split(","):
                     key, value = pair.split(":")
-                    mix_dict[key.strip()] = float(value.strip())
+                    clean_key = key.strip()
+                    weight = float(value.strip())
+                    if not clean_key:
+                        raise ValueError("Empty opponent name in --opponent-mix")
+                    if not math.isfinite(weight) or weight < 0.0:
+                        raise ValueError(
+                            f"Invalid weight {weight!r} for opponent '{clean_key}'"
+                        )
+                    mix_dict[clean_key] = weight
+                if not mix_dict or sum(mix_dict.values()) <= 0.0:
+                    raise ValueError("Opponent mix weights must sum to a positive value")
                 config.opponent_mix = mix_dict
-            except Exception as e:
+            except (ValueError, TypeError) as e:
                 logger = logging.getLogger(__name__)
                 logger.warning(
                     f"Failed to parse --opponent-mix '{opponent_mix_str}': {e}. "
