@@ -45,8 +45,9 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # All 23 AI types (Dec 2025)
 ALL_AI_TYPES = [
@@ -313,15 +314,32 @@ class DiverseAIConfig:
     board_type: str = "square8"
     num_players: int = 2
     use_gpu: bool = True
-    weights: dict[str, float] = field(default_factory=lambda: GPU_OPTIMIZED_WEIGHTS.copy())
+    weights: dict[str, float] | None = None
     include_asymmetric: bool = True  # Include strong vs weak matchups
     include_selfplay: bool = True    # Include same-AI matchups
 
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.num_players, bool)
+            or not isinstance(self.num_players, int)
+            or self.num_players not in (2, 3, 4)
+        ):
+            raise ValueError(
+                f"num_players must be 2, 3, or 4, got {self.num_players!r}"
+            )
+        if self.weights is None:
+            default = GPU_OPTIMIZED_WEIGHTS if self.use_gpu else CPU_OPTIMIZED_WEIGHTS
+            self.weights = default.copy()
+        else:
+            self.weights = dict(self.weights)
+
     def get_weights(self) -> dict[str, float]:
-        """Get appropriate weights based on GPU availability."""
+        """Get configured weights (falling back to GPU/CPU defaults if unset)."""
+        if self.weights is not None:
+            return dict(self.weights)
         if self.use_gpu:
-            return GPU_OPTIMIZED_WEIGHTS
-        return CPU_OPTIMIZED_WEIGHTS
+            return GPU_OPTIMIZED_WEIGHTS.copy()
+        return CPU_OPTIMIZED_WEIGHTS.copy()
 
 
 def get_weighted_ai_type(
@@ -340,15 +358,26 @@ def get_weighted_ai_type(
     if weights is None:
         weights = GPU_OPTIMIZED_WEIGHTS
 
-    if exclude:
-        weights = {k: v for k, v in weights.items() if k not in exclude}
+    exclude_set = set(exclude) if exclude else set()
+    filtered = {
+        k: float(v)
+        for k, v in weights.items()
+        if k not in exclude_set
+        and not isinstance(v, bool)
+        and isinstance(v, (int, float))
+        and math.isfinite(v)
+        and v > 0.0
+    }
 
-    # Normalize weights
-    total = sum(weights.values())
-    if total == 0:
-        return random.choice(ALL_AI_TYPES)
+    # Normalize weights (respecting exclude on zero-total fallback)
+    total = sum(filtered.values())
+    if total <= 0.0 or not math.isfinite(total):
+        fallback_pool = [t for t in ALL_AI_TYPES if t not in exclude_set]
+        if not fallback_pool:
+            fallback_pool = list(ALL_AI_TYPES)
+        return random.choice(fallback_pool)
 
-    normalized = {k: v / total for k, v in weights.items()}
+    normalized = {k: v / total for k, v in filtered.items()}
 
     # Weighted random selection
     r = random.random()
@@ -376,6 +405,17 @@ def get_diverse_matchups(
     Returns:
         List of MatchupConfig objects
     """
+    if (
+        isinstance(num_players, bool)
+        or not isinstance(num_players, int)
+        or num_players not in (2, 3, 4)
+    ):
+        raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+    if isinstance(num_matchups, bool) or not isinstance(num_matchups, int) or num_matchups < 0:
+        raise ValueError(f"num_matchups must be a non-negative integer, got {num_matchups!r}")
+    if num_matchups == 0:
+        return []
+
     if config is None:
         config = DiverseAIConfig(num_players=num_players)
 
@@ -528,23 +568,33 @@ def get_training_ai_distribution(
     Returns:
         Dict mapping AI type to number of games
     """
+    if isinstance(games_total, bool) or not isinstance(games_total, int) or games_total < 0:
+        raise ValueError(f"games_total must be a non-negative integer, got {games_total!r}")
+
     weights = GPU_OPTIMIZED_WEIGHTS if use_gpu else CPU_OPTIMIZED_WEIGHTS
+    positive = sorted(((k, v) for k, v in weights.items() if v > 0), key=lambda x: -x[1])
+    total_weight = sum(v for _, v in positive)
 
-    distribution = {}
-    remaining = games_total
+    distribution: dict[str, int] = {ai_type: 0 for ai_type, _ in positive}
+    if games_total == 0 or total_weight <= 0:
+        return distribution
 
-    for ai_type, weight in sorted(weights.items(), key=lambda x: -x[1]):
-        if weight > 0:
-            count = int(games_total * weight)
-            distribution[ai_type] = count
-            remaining -= count
+    remainders: list[tuple[float, float, str]] = []
+    allocated = 0
+    for ai_type, weight in positive:
+        exact = games_total * (weight / total_weight)
+        count = int(exact)
+        distribution[ai_type] = count
+        allocated += count
+        remainders.append((exact - count, weight, ai_type))
 
-    # Distribute remaining games to top types
+    # Largest-remainder allocation guarantees sum(distribution.values()) == games_total
+    remaining = games_total - allocated
     if remaining > 0:
-        top_types = sorted(weights.items(), key=lambda x: -x[1])[:3]
-        for i, (ai_type, _) in enumerate(top_types):
-            if i < remaining:
-                distribution[ai_type] = distribution.get(ai_type, 0) + 1
+        remainders.sort(key=lambda item: (-item[0], -item[1]))
+        for i in range(remaining):
+            ai_type = remainders[i % len(remainders)][2]
+            distribution[ai_type] += 1
 
     return distribution
 
