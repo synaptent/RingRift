@@ -22,7 +22,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import type {
   Position,
@@ -261,6 +261,9 @@ function computeValidLandingsForExistingStack(
  * Ring placement prompt state for the context-menu dialog.
  */
 export interface RingPlacementPrompt {
+  gameId: string;
+  playerNumber: number;
+  historyLength: number;
   maxCount: number;
   hasStack: boolean;
   placeMovesAtPos: Move[];
@@ -400,8 +403,37 @@ export function useBackendBoardHandlers(
     useState<RingPlacementPrompt | null>(null);
 
   // Territory region prompt state (for disambiguation when multiple regions overlap)
-  const [territoryRegionPrompt, setTerritoryRegionPrompt] =
-    useState<TerritoryRegionPromptState | null>(null);
+  const [territoryRegionPrompt, setTerritoryRegionPrompt] = useState<
+    (TerritoryRegionPromptState & { choice: PlayerChoice }) | null
+  >(null);
+  const openRegionPrompt = useRef(territoryRegionPrompt);
+  useLayoutEffect(() => {
+    // Reissued choices can reuse an ID. Only the exact choice that supplied
+    // these options may receive the answer.
+    if (
+      territoryRegionPrompt &&
+      (territoryRegionPrompt.choice !== pendingChoice ||
+        pendingChoice?.gameId !== gameState?.id ||
+        !isPlayer ||
+        !isConnectionActive ||
+        !onRespondToChoice)
+    ) {
+      setTerritoryRegionPrompt(null);
+      openRegionPrompt.current = null;
+      return;
+    }
+    openRegionPrompt.current = territoryRegionPrompt;
+    return () => {
+      openRegionPrompt.current = null;
+    };
+  }, [
+    territoryRegionPrompt,
+    pendingChoice,
+    gameState?.id,
+    isPlayer,
+    isConnectionActive,
+    onRespondToChoice,
+  ]);
 
   // Pending ring placement for click-to-increment feature
   // Each click on the same cell increments the count before confirming
@@ -412,7 +444,57 @@ export function useBackendBoardHandlers(
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
   // and store the intended movement here. After phase changes to movement, the hook auto-submits.
+  const movementOwner = useMemo(() => {
+    if (
+      !gameState ||
+      !isPlayer ||
+      !isMyTurn ||
+      !isConnectionActive ||
+      gameState.gameStatus !== 'active'
+    )
+      return null;
+    const placing = gameState.currentPhase === 'ring_placement';
+    if (!placing && gameState.currentPhase !== 'movement') return null;
+    return {
+      gameId: gameState.id,
+      playerNumber: gameState.currentPlayer,
+      movementIndex: gameState.moveHistory.length + (placing ? 1 : 0),
+    };
+  }, [gameState, isPlayer, isMyTurn, isConnectionActive]);
+  const openCountPrompt = useRef(ringPlacementCountPrompt);
+  useLayoutEffect(() => {
+    const prompt = ringPlacementCountPrompt;
+    if (!prompt) return;
+    // A refresh can replace move IDs without changing the choices offered.
+    // Keep the dialog only while each displayed placement is still legal.
+    if (
+      !movementOwner ||
+      gameState?.currentPhase !== 'ring_placement' ||
+      gameState.id !== prompt.gameId ||
+      gameState.currentPlayer !== prompt.playerNumber ||
+      gameState.moveHistory.length !== prompt.historyLength ||
+      !prompt.placeMovesAtPos.every((option) =>
+        validMoves?.some(
+          (move) =>
+            move.type === 'place_ring' &&
+            move.player === prompt.playerNumber &&
+            positionsEqual(move.to, option.to) &&
+            (move.placementCount ?? 1) === (option.placementCount ?? 1) &&
+            !!move.placedOnStack === !!option.placedOnStack
+        )
+      )
+    ) {
+      setRingPlacementCountPrompt(null);
+      return;
+    }
+    openCountPrompt.current = prompt;
+    return () => {
+      openCountPrompt.current = null;
+    };
+  }, [ringPlacementCountPrompt, movementOwner, gameState, validMoves]);
+
   const pendingMovementRef = usePendingMovement({
+    owner: movementOwner,
     currentPhase: gameState?.currentPhase,
     validMoves,
     submitMove,
@@ -529,29 +611,29 @@ export function useBackendBoardHandlers(
 
   // Close the ring placement prompt
   const closeRingPlacementPrompt = useCallback(() => {
+    if (!ringPlacementCountPrompt || openCountPrompt.current !== ringPlacementCountPrompt) return;
+    openCountPrompt.current = null;
     setRingPlacementCountPrompt(null);
-  }, []);
+  }, [ringPlacementCountPrompt]);
 
   // Close the territory region prompt
   const closeTerritoryRegionPrompt = useCallback(() => {
+    if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
+    openRegionPrompt.current = null;
     setTerritoryRegionPrompt(null);
-  }, []);
+  }, [territoryRegionPrompt]);
 
   // Handle confirming territory region selection from dialog
   const handleConfirmTerritoryRegion = useCallback(
     (selectedOption: TerritoryRegionOption) => {
-      // Use refs to get current values (avoid stale closure)
-      const choice = pendingChoiceRef.current;
-      const respond = onRespondToChoiceRef.current;
-      if (!choice || choice.type !== 'region_order' || !respond) {
-        setTerritoryRegionPrompt(null);
-        return;
+      if (!territoryRegionPrompt || openRegionPrompt.current !== territoryRegionPrompt) return;
+      const { choice, options } = territoryRegionPrompt;
+      closeTerritoryRegionPrompt();
+      if (choice.type === 'region_order' && options.includes(selectedOption)) {
+        onRespondToChoiceRef.current?.(choice, selectedOption);
       }
-
-      respond(choice, selectedOption);
-      setTerritoryRegionPrompt(null);
     },
-    [] // No deps needed - uses refs
+    [territoryRegionPrompt, closeTerritoryRegionPrompt]
   );
 
   // Handle cell click
@@ -598,6 +680,7 @@ export function useBackendBoardHandlers(
               } else if (matchingBySpaces.length > 1) {
                 // Multiple regions overlap - show disambiguation dialog
                 setTerritoryRegionPrompt({
+                  choice: currentPendingChoice,
                   options: matchingBySpaces,
                   clickedPosition: pos,
                 });
@@ -629,6 +712,7 @@ export function useBackendBoardHandlers(
               } else if (matchingByRegion.length > 1) {
                 // Multiple regions overlap at this cell - show disambiguation dialog
                 setTerritoryRegionPrompt({
+                  choice: currentPendingChoice,
                   options: matchingByRegion,
                   clickedPosition: pos,
                 });
@@ -742,9 +826,14 @@ export function useBackendBoardHandlers(
             );
             const isValidLanding = landings.some((landing) => positionsEqual(landing, pos));
 
-            if (placementSkipMove && isValidLanding) {
+            if (placementSkipMove && isValidLanding && movementOwner) {
               // Store the pending movement and submit the appropriate skip move
-              pendingMovementRef.current = { from: selected, to: pos, timestamp: Date.now() };
+              pendingMovementRef.current = {
+                owner: movementOwner,
+                from: selected,
+                to: pos,
+                timestamp: Date.now(),
+              };
 
               submitMove({
                 type: placementSkipMove.type,
@@ -806,9 +895,10 @@ export function useBackendBoardHandlers(
             );
             const isValidLanding = validLandings.some((landing) => positionsEqual(landing, pos));
 
-            if (isValidLanding) {
+            if (isValidLanding && movementOwner) {
               // Submit placement, store pending movement for after phase transition
               pendingMovementRef.current = {
+                owner: movementOwner,
                 from: pendingRingPlacement.position,
                 to: pos,
                 timestamp: Date.now(),
@@ -1250,6 +1340,7 @@ export function useBackendBoardHandlers(
       isMyTurn,
       triggerInvalidMove,
       requestRecoveryChoice,
+      movementOwner,
       pendingChoice,
       onRespondToChoice,
       pendingRingPlacement,
@@ -1342,7 +1433,7 @@ export function useBackendBoardHandlers(
         });
         return;
       }
-      if (gameState.currentPhase !== 'ring_placement') {
+      if (!movementOwner || gameState.currentPhase !== 'ring_placement') {
         return;
       }
 
@@ -1354,7 +1445,10 @@ export function useBackendBoardHandlers(
       const hasStack = !!board.stacks.get(key);
 
       const placeMovesAtPos = validMoves.filter(
-        (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
+        (m) =>
+          m.type === 'place_ring' &&
+          m.player === gameState.currentPlayer &&
+          positionsEqual(m.to, pos)
       );
       if (placeMovesAtPos.length === 0) {
         return;
@@ -1381,19 +1475,32 @@ export function useBackendBoardHandlers(
       }
 
       setRingPlacementCountPrompt({
+        gameId: gameState.id,
+        playerNumber: gameState.currentPlayer,
+        historyLength: gameState.moveHistory.length,
         maxCount,
         hasStack,
         placeMovesAtPos,
       });
     },
-    [gameState, validMoves, isPlayer, isConnectionActive, submitMove, setSelected, setValidTargets]
+    [
+      gameState,
+      validMoves,
+      movementOwner,
+      isPlayer,
+      isConnectionActive,
+      submitMove,
+      setSelected,
+      setValidTargets,
+    ]
   );
 
   // Handle confirming ring placement count from dialog
   const handleConfirmRingPlacementCount = useCallback(
     (count: number) => {
       const prompt = ringPlacementCountPrompt;
-      if (!prompt) return;
+      if (!prompt || openCountPrompt.current !== prompt) return;
+      openCountPrompt.current = null;
 
       const chosen = prompt.placeMovesAtPos.find((m) => (m.placementCount ?? 1) === count);
       if (!chosen) {

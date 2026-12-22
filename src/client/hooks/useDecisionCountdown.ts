@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PlayerChoice } from '../../shared/types/game';
 import type { DecisionPhaseTimeoutWarningPayload } from '../../shared/types/websocket';
 
@@ -59,8 +59,22 @@ export interface DecisionCountdownState {
  * the client HUD and related UI.
  */
 function normalizeMs(value: number | null | undefined): number | null {
-  if (typeof value !== 'number' || Number.isNaN(value)) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   return value >= 0 ? value : 0;
+}
+
+type DecisionCap = Pick<PlayerChoice, 'gameId' | 'playerNumber' | 'id'> & {
+  remainingMs: number;
+  baseAtWarningMs: number | null;
+};
+
+function belongsTo(cap: DecisionCap, choice: PlayerChoice | null): boolean {
+  return (
+    choice !== null &&
+    cap.gameId === choice.gameId &&
+    cap.playerNumber === choice.playerNumber &&
+    cap.id === choice.id
+  );
 }
 
 export function useDecisionCountdown({
@@ -68,46 +82,52 @@ export function useDecisionCountdown({
   baseTimeRemainingMs,
   timeoutWarning,
 }: UseDecisionCountdownArgs): DecisionCountdownState {
-  const [overrideRemainingMs, setOverrideRemainingMs] = useState<number | null>(null);
+  const [cap, setCap] = useState<DecisionCap | null>(null);
+  const lastAppliedWarning = useRef<DecisionPhaseTimeoutWarningPayload | null>(null);
 
-  // Track server-provided remainingMs overrides when a matching
-  // timeout warning is received for the current pending choice.
+  // A replacement choice renders before effects run. Do not briefly display
+  // the previous choice's cap or emit a warning based on it.
+  const activeCap = cap && belongsTo(cap, pendingChoice) ? cap : null;
+  const base = normalizeMs(baseTimeRemainingMs);
+
   useEffect(() => {
-    // Clear any override when the pending choice is cleared.
-    if (!pendingChoice) {
-      setOverrideRemainingMs(null);
-      return;
+    // The server can omit choiceId. GameContext retains the event object,
+    // so a warning already applied to one prompt must not transfer to another.
+    const data = timeoutWarning?.data;
+    const remainingMs = normalizeMs(data?.remainingMs);
+    if (
+      pendingChoice &&
+      data &&
+      timeoutWarning !== lastAppliedWarning.current &&
+      remainingMs !== null &&
+      data.playerNumber === pendingChoice.playerNumber &&
+      (!data.gameId || !pendingChoice.gameId || data.gameId === pendingChoice.gameId) &&
+      (!data.choiceId || data.choiceId === pendingChoice.id)
+    ) {
+      lastAppliedWarning.current = timeoutWarning;
+      if (activeCap?.remainingMs !== remainingMs) {
+        const { gameId, playerNumber, id } = pendingChoice;
+        setCap({ gameId, playerNumber, id, remainingMs, baseAtWarningMs: base });
+        return;
+      }
     }
 
-    if (!timeoutWarning) {
-      return;
+    if (cap && !activeCap) {
+      setCap(null);
+    } else if (activeCap?.baseAtWarningMs === null && base !== null) {
+      // A prompt can arrive one render before its first deadline sample.
+      setCap({ ...activeCap, baseAtWarningMs: base });
     }
-
-    const { playerNumber, remainingMs, choiceId } = timeoutWarning.data;
-
-    // Only consider warnings for the same player.
-    if (playerNumber !== pendingChoice.playerNumber) {
-      return;
-    }
-
-    // When the warning is tied to a specific choiceId, require it
-    // to match the current pending choice to avoid reusing stale
-    // warnings for new decisions.
-    if (choiceId && choiceId !== pendingChoice.id) {
-      return;
-    }
-
-    const normalized = normalizeMs(remainingMs);
-    if (normalized === null) {
-      return;
-    }
-
-    setOverrideRemainingMs(normalized);
-  }, [pendingChoice, timeoutWarning]);
+  }, [pendingChoice, timeoutWarning, base, cap, activeCap]);
 
   const { effectiveTimeRemainingMs, isServerOverrideActive, isServerCapped } = useMemo(() => {
-    const base = normalizeMs(baseTimeRemainingMs);
-    const override = normalizeMs(overrideRemainingMs);
+    // Use the existing deadline ticks so the server sample counts down too.
+    // A larger baseline must not raise the display above the original cap.
+    const elapsed =
+      base !== null && activeCap?.baseAtWarningMs != null
+        ? Math.max(0, activeCap.baseAtWarningMs - base)
+        : 0;
+    const override = activeCap ? Math.max(0, activeCap.remainingMs - elapsed) : null;
 
     let effective: number | null = null;
     if (base != null && override != null) {
@@ -128,7 +148,7 @@ export function useDecisionCountdown({
       isServerOverrideActive: isOverrideActive,
       isServerCapped: isCapped,
     };
-  }, [baseTimeRemainingMs, overrideRemainingMs]);
+  }, [base, activeCap]);
 
   return { effectiveTimeRemainingMs, isServerOverrideActive, isServerCapped };
 }
