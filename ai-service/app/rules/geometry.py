@@ -4,6 +4,8 @@ Centralizes adjacency, line-of-sight, and board coordinate calculations.
 """
 
 
+from functools import lru_cache
+
 from ..models import BoardType, Position
 
 
@@ -27,6 +29,15 @@ class BoardGeometry:
         Returns:
             List of valid adjacent Position objects
         """
+        return list(BoardGeometry._adjacent(position, board_type, board_size))
+
+    @staticmethod
+    @lru_cache(maxsize=2048)
+    def _adjacent(
+        position: Position,
+        board_type: BoardType,
+        board_size: int,
+    ) -> tuple[Position, ...]:
         neighbors: list[Position] = []
 
         if board_type in (BoardType.SQUARE8, BoardType.SQUARE19):
@@ -61,7 +72,7 @@ class BoardGeometry:
                         abs(nz) <= radius):
                     neighbors.append(Position(x=nx, y=ny, z=nz))
 
-        return neighbors
+        return tuple(neighbors)
 
     @staticmethod
     def get_line_of_sight_directions(
