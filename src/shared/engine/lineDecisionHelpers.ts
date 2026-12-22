@@ -30,22 +30,13 @@ import { computeNextMoveNumber } from './sharedDecisionHelpers';
  */
 function getPositionKeys(pos: Position, boardType: string): string[] {
   const primaryKey = positionToString(pos);
-  const keys = [primaryKey];
-
   const isHex = boardType === 'hexagonal' || boardType === 'hex8';
-  if (isHex) {
-    const parts = primaryKey.split(',');
-    if (parts.length === 3) {
-      // Primary is "x,y,z", also try "x,y"
-      keys.push(`${parts[0]},${parts[1]}`);
-    } else if (parts.length === 2) {
-      // Primary is "x,y", also compute and try "x,y,z"
-      const z = -Number(parts[0]) - Number(parts[1]);
-      keys.push(`${parts[0]},${parts[1]},${z}`);
-    }
+  if (!isHex) {
+    return [primaryKey];
   }
-
-  return keys;
+  const altKey =
+    typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
+  return [primaryKey, altKey];
 }
 
 /**
@@ -131,9 +122,10 @@ function detectPlayerLines(
  * This is used to match a Move's embedded `formedLines[0]` back to the
  * current board geometry even if detection order changes.
  */
-function canonicalLineKey(line: LineInfo): string {
+function canonicalLineKey(line: LineInfo, boardType?: string): string {
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
   return line.positions
-    .map((p) => positionToString(p))
+    .map((p) => (isHex ? `${p.x},${p.y},${p.z ?? (-p.x - p.y || 0)}` : positionToString(p)))
     .sort()
     .join('|');
 }
@@ -157,10 +149,11 @@ function resolveLineForMove(
   }
 
   if (move.formedLines && move.formedLines.length > 0) {
+    const boardType = getEffectiveBoardType(state, options);
     const target = move.formedLines[0];
-    const targetKey = canonicalLineKey(target);
+    const targetKey = canonicalLineKey(target, boardType);
 
-    const matched = playerLines.find((line) => canonicalLineKey(line) === targetKey);
+    const matched = playerLines.find((line) => canonicalLineKey(line, boardType) === targetKey);
     if (matched) {
       return matched;
     }
@@ -206,17 +199,19 @@ function collapseLinePositions(
   const nextPlayers = state.players.map((p) => ({ ...p }));
   const collapsedKeys = new Set<string>();
   const boardType = board.type;
+  let newlyCollapsedCount = 0;
 
   for (const pos of positions) {
     const key = positionToString(pos);
-    if (collapsedKeys.has(key)) {
-      continue;
-    }
-    collapsedKeys.add(key);
-
     // RR-PARITY-FIX-2025-12-21: For hex boards, try alternate key formats
     // because markers/stacks may be stored with "x,y" or "x,y,z" keys.
     const keysToTry = getPositionKeys(pos, boardType);
+    if (keysToTry.some((k) => collapsedKeys.has(k))) {
+      continue;
+    }
+    for (const k of keysToTry) {
+      collapsedKeys.add(k);
+    }
 
     // Return any rings on this space to their owners' hands, then remove the
     // stack entirely. This matches the "returned to supply" semantics from
@@ -251,26 +246,33 @@ function collapseLinePositions(
       }
     }
 
-    // Mark as collapsed territory for the acting player.
+    // Mark as collapsed territory for the acting player without double-counting
+    // already-collapsed cells.
+    const wasCollapsed = keysToTry.some((k) => nextBoard.collapsedSpaces.has(k));
     nextBoard.collapsedSpaces.set(key, player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
-  if (collapsedKeys.size > 0) {
+  if (newlyCollapsedCount > 0) {
     const idx = nextPlayers.findIndex((p) => p.playerNumber === player);
     if (idx >= 0) {
       const current = nextPlayers[idx];
       nextPlayers[idx] = {
         ...current,
-        territorySpaces: current.territorySpaces + collapsedKeys.size,
+        territorySpaces: current.territorySpaces + newlyCollapsedCount,
       };
     }
   }
 
-  // Drop any cached formedLines that intersect collapsed spaces; callers that
-  // care about further lines should re-run detection via findAllLines.
+  // Drop any cached formedLines that intersect collapsed spaces (matching both 2D/3D hex keys);
+  // callers that care about further lines should re-run detection via findAllLines.
   if (nextBoard.formedLines && nextBoard.formedLines.length > 0) {
     nextBoard.formedLines = nextBoard.formedLines.filter((line) => {
-      return !line.positions.some((p) => collapsedKeys.has(positionToString(p)));
+      return !line.positions.some((p) =>
+        getPositionKeys(p, boardType).some((k) => collapsedKeys.has(k))
+      );
     });
   }
 
@@ -280,7 +282,7 @@ function collapseLinePositions(
     players: nextPlayers,
   };
 
-  return { nextState, collapsedCount: collapsedKeys.size };
+  return { nextState, collapsedCount: newlyCollapsedCount };
 }
 
 /**
