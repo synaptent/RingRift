@@ -576,6 +576,7 @@ class UniversalAI(BaseAI):
         config = AIConfig(
             difficulty=5,
             board_type=board_type,
+            num_players=num_players,
         )
 
         return cls(
