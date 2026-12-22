@@ -4,6 +4,8 @@ Centralizes adjacency, line-of-sight, and board coordinate calculations.
 """
 
 
+from functools import lru_cache
+
 from ..models import BoardType, Position
 
 
@@ -27,6 +29,15 @@ class BoardGeometry:
         Returns:
             List of valid adjacent Position objects
         """
+        return list(BoardGeometry._adjacent(position, board_type, board_size))
+
+    @staticmethod
+    @lru_cache(maxsize=2048)
+    def _adjacent(
+        position: Position,
+        board_type: BoardType,
+        board_size: int,
+    ) -> tuple[Position, ...]:
         neighbors: list[Position] = []
 
         if board_type in (BoardType.SQUARE8, BoardType.SQUARE19):
@@ -61,7 +72,7 @@ class BoardGeometry:
                         abs(nz) <= radius):
                     neighbors.append(Position(x=nx, y=ny, z=nz))
 
-        return neighbors
+        return tuple(neighbors)
 
     @staticmethod
     def get_line_of_sight_directions(
@@ -160,8 +171,10 @@ class BoardGeometry:
         if board_type in (BoardType.HEX8, BoardType.HEXAGONAL):
             dx = to_pos.x - from_pos.x
             dy = to_pos.y - from_pos.y
-            dz = (to_pos.z or 0) - (from_pos.z or 0)
-            return int((abs(dx) + abs(dy) + abs(dz)) / 2)
+            from_z = from_pos.z if from_pos.z is not None else -from_pos.x - from_pos.y
+            to_z = to_pos.z if to_pos.z is not None else -to_pos.x - to_pos.y
+            dz = to_z - from_z
+            return (abs(dx) + abs(dy) + abs(dz)) // 2
 
         dx = abs(to_pos.x - from_pos.x)
         dy = abs(to_pos.y - from_pos.y)
@@ -182,9 +195,10 @@ class BoardGeometry:
 
         dx = to_pos.x - from_pos.x
         dy = to_pos.y - from_pos.y
-        dz_from = from_pos.z or 0
-        dz_to = to_pos.z or 0
-        dz = dz_to - dz_from
+        has_z = from_pos.z is not None or to_pos.z is not None
+        dz_from = (from_pos.z if from_pos.z is not None else -from_pos.x - from_pos.y) if has_z else 0
+        dz_to = (to_pos.z if to_pos.z is not None else -to_pos.x - to_pos.y) if has_z else 0
+        dz = dz_to - dz_from if has_z else 0
 
         steps = max(abs(dx), abs(dy), abs(dz))
         if steps == 0:
@@ -198,8 +212,9 @@ class BoardGeometry:
             x = round(from_pos.x + step_x * i)
             y = round(from_pos.y + step_y * i)
             pos_kwargs = {"x": x, "y": y}
-            # Mirror TS: only include z when the destination carries z.
-            if to_pos.z is not None:
+            # Mirror TS: include z whenever either endpoint carries z, inferring
+            # z = -x - y cleanly for mixed 2D/3D hex endpoints.
+            if has_z:
                 z = round(dz_from + step_z * i)
                 pos_kwargs["z"] = z
             path.append(Position(**pos_kwargs))  # type: ignore[arg-type]
