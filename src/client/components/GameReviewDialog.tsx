@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import type { Move, BoardType } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { serializeGameNotation, type NotationMode } from '../../shared/engine/gameNotation';
+import { serializeGameNotation } from '../../shared/engine/gameNotation';
 import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -43,7 +43,6 @@ export function GameReviewDialog({
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
   const [showExport, setShowExport] = useState(false);
-  const [exportMode, setExportMode] = useState<NotationMode>('canonical');
   const [copyFeedback, setCopyFeedback] = useState('');
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -91,19 +90,30 @@ export function GameReviewDialog({
   const issue = error || (review && !board ? 'The board for this step is unavailable.' : '');
   const exportedNotation = useMemo(() => {
     if (!showExport || !review || !board) return '';
+    const finalState = review.stateAt?.(review.moves.length) ?? null;
+    const initialState = review.stateAt?.(0) ?? null;
     const maxPlayer = review.moves.reduce(
       (max, m) => (Number.isInteger(m.player) ? Math.max(max, m.player) : max),
       2
     );
-    return serializeGameNotation(
-      {
-        boardType: board.type,
-        numPlayers: Math.max(2, Math.min(4, maxPlayer)),
-        moves: review.moves,
-      },
-      { mode: exportMode }
-    );
-  }, [showExport, review, board, exportMode]);
+    const numPlayers = finalState?.players.length ?? Math.max(2, Math.min(4, maxPlayer));
+    const playerNames: Record<number, string> | undefined = finalState?.players.length
+      ? Object.fromEntries(
+          finalState.players
+            .filter((p) => p.username?.trim())
+            .map((p) => [p.playerNumber, p.username.trim()])
+        )
+      : undefined;
+    return serializeGameNotation({
+      boardType: board.type,
+      numPlayers,
+      moves: review.moves,
+      rulesOptions: finalState?.rulesOptions ?? initialState?.rulesOptions,
+      winner: finalState?.winner,
+      gameStatus: finalState?.gameStatus,
+      playerNames: playerNames && Object.keys(playerNames).length > 0 ? playerNames : undefined,
+    });
+  }, [showExport, review, board]);
 
   const handleCopyNotation = async () => {
     if (!exportedNotation) return;
@@ -223,38 +233,10 @@ export function GameReviewDialog({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs">
-                    <span className="font-semibold text-slate-200">RGN Notation</span>
-                    <button
-                      type="button"
-                      aria-pressed={exportMode === 'canonical'}
-                      onClick={() => setExportMode('canonical')}
-                      className={`rounded px-2 py-0.5 text-[11px] ${
-                        exportMode === 'canonical'
-                          ? 'bg-emerald-700 text-white'
-                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                      }`}
-                    >
-                      Canonical
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={exportMode === 'display'}
-                      onClick={() => setExportMode('display')}
-                      className={`rounded px-2 py-0.5 text-[11px] ${
-                        exportMode === 'display'
-                          ? 'bg-emerald-700 text-white'
-                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                      }`}
-                    >
-                      Compact
-                    </button>
+                    <span className="font-semibold text-slate-200">RGN Notation (Canonical)</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => void handleCopyNotation()}
-                    >
+                    <Button size="sm" variant="secondary" onClick={() => void handleCopyNotation()}>
                       {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
                     </Button>
                     <Button size="sm" variant="secondary" onClick={handleDownloadNotation}>
@@ -262,6 +244,15 @@ export function GameReviewDialog({
                     </Button>
                   </div>
                 </div>
+                {copyFeedback && copyFeedback !== 'Copied' && (
+                  <p
+                    role="status"
+                    data-testid="review-notation-copy-feedback"
+                    className="text-xs text-amber-300"
+                  >
+                    {copyFeedback}
+                  </p>
+                )}
                 <textarea
                   readOnly
                   aria-label="Exported RingRift Game Notation"

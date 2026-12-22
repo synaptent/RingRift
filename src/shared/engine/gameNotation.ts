@@ -8,6 +8,8 @@
 
 import {
   BOARD_CONFIGS,
+  positionToString,
+  stringToPosition,
   type BoardType,
   type GameState,
   type Move,
@@ -16,8 +18,6 @@ import {
   type Position,
   type RulesOptions,
 } from '../types/game';
-
-type EliminationContext = NonNullable<Move['eliminationContext']>;
 import { createInitialGameState } from './initialState';
 import { createLpsTrackingState } from './lpsTracking';
 import { formatPosition } from './notation';
@@ -25,9 +25,13 @@ import { getValidMoves, processTurn } from './orchestration/turnOrchestrator';
 import { normalizeLegacyMoveType } from './legacy/legacyMoveTypes';
 import { startsNextTurn, trackTurnStartLps } from './turnStartLps';
 
+type EliminationContext = NonNullable<Move['eliminationContext']>;
+type RecoveryMode = NonNullable<Move['recoveryMode']>;
+
 export const RGN_FORMAT_VERSION = 'RGN/1';
 
-export type NotationMode = 'canonical' | 'display';
+/** Maximum accepted RGN import size (1 MiB) to protect browser memory and responsiveness. */
+export const MAX_RGN_IMPORT_BYTES = 1024 * 1024;
 
 export interface NotationHeaders {
   format: string;
@@ -51,6 +55,8 @@ export interface ParsedNotationMove {
   captureTarget?: Position;
   placementCount?: number;
   recoveryOption?: 1 | 2;
+  recoveryMode?: RecoveryMode;
+  extractionStacks?: string[];
   collapsedMarkers?: Position[];
   eliminationCount?: number;
   eliminationContext?: EliminationContext;
@@ -70,14 +76,11 @@ export interface SerializeGameNotationInput {
   moves: readonly Move[];
   rulesOptions?: RulesOptions;
   winner?: number | null;
+  gameStatus?: GameState['gameStatus'];
   result?: string;
   event?: string;
   date?: string;
   playerNames?: Record<number, string>;
-}
-
-export interface SerializeGameNotationOptions {
-  mode?: NotationMode;
 }
 
 export interface ReplayedNotationGame {
@@ -143,6 +146,15 @@ const VALID_ELIM_CONTEXTS = new Set<EliminationContext>([
   'recovery',
 ]);
 
+const VALID_RECOVERY_MODES = new Set<RecoveryMode>(['line', 'fallback', 'stack_strike']);
+
+function byteLengthUtf8(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length;
+  }
+  return Buffer.byteLength(text, 'utf8');
+}
+
 function samePos(a?: Position, b?: Position): boolean {
   if (!a || !b) return false;
   if (a.x !== b.x || a.y !== b.y) return false;
@@ -154,6 +166,20 @@ function samePosList(a?: readonly Position[], b?: readonly Position[]): boolean 
   if (!a || !b) return !a && !b;
   if (a.length !== b.length) return false;
   return a.every((pos, idx) => samePos(pos, b[idx]));
+}
+
+function sameStringSet(a?: readonly string[], b?: readonly string[]): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  const sortedA = [...listA].sort();
+  const sortedB = [...listB].sort();
+  return sortedA.every((v, idx) => v === sortedB[idx]);
+}
+
+function formatRgnPosition(pos: Position, boardType: BoardType): string {
+  // Align square ranks with BoardView & GameReviewDialog (bottom row = rank 1)
+  return formatPosition(pos, { boardType, squareRankFromBottom: true });
 }
 
 /**
@@ -185,7 +211,8 @@ export function isPositionOnBoard(pos: Position, boardType: BoardType): boolean 
 }
 
 /**
- * Exact inverse of `formatPosition(pos, { boardType })` for all RingRift board geometries.
+ * Exact inverse of `formatPosition(pos, { boardType, squareRankFromBottom: true })`
+ * for all RingRift board geometries (hex8, hexagonal, square8, square19).
  */
 export function parsePosition(token: string, boardType: BoardType): Position {
   const trimmed = token.trim();
@@ -216,7 +243,8 @@ export function parsePosition(token: string, boardType: BoardType): Position {
 
   let pos: Position;
   if (cfg.type === 'square') {
-    pos = { x: fileIdx, y: rank - 1 };
+    // Bottom-based rank matching BoardView & GameReviewDialog (a1 = (0, size-1))
+    pos = { x: fileIdx, y: cfg.size - rank };
   } else {
     const radius = (cfg.size - 1) / 2;
     const x = radius - rank + 1;
@@ -240,23 +268,33 @@ function unescapeHeaderValue(value: string): string {
 }
 
 function formatPosList(positions: readonly Position[], boardType: BoardType): string {
-  return `{${positions.map((p) => formatPosition(p, { boardType })).join(',')}}`;
+  return `{${positions.map((p) => formatRgnPosition(p, boardType)).join(',')}}`;
+}
+
+function formatExtractionStacks(keys: readonly string[], boardType: BoardType): string {
+  const formatted = keys.map((key) => {
+    try {
+      return formatRgnPosition(stringToPosition(key), boardType);
+    } catch {
+      return key;
+    }
+  });
+  return `@(${formatted.join(',')})`;
 }
 
 /**
- * Serialize a single canonical Move into its RGN token (without move number).
+ * Serialize a single canonical Move into its lossless RGN token (without move number).
  */
 export function serializeMoveToken(move: Move, boardType: BoardType): string {
   const normalizedType = normalizeLegacyMoveType(move.type);
   const opcode = TYPE_TO_OPCODE[normalizedType] ?? normalizedType.toUpperCase();
   const prefix = `P${move.player}:${opcode}`;
-  const fmt = (p: Position) => formatPosition(p, { boardType });
+  const fmt = (p: Position) => formatRgnPosition(p, boardType);
 
   switch (normalizedType) {
     case 'place_ring': {
       if (!move.to) return prefix;
-      const count =
-        move.placementCount && move.placementCount > 1 ? `x${move.placementCount}` : '';
+      const count = move.placementCount && move.placementCount > 1 ? `x${move.placementCount}` : '';
       return `${prefix} ${fmt(move.to)}${count}`;
     }
     case 'move_stack': {
@@ -274,17 +312,21 @@ export function serializeMoveToken(move: Move, boardType: BoardType): string {
     }
     case 'recovery_slide': {
       const base =
-        move.from && move.to
-          ? `${fmt(move.from)}-${fmt(move.to)}`
-          : move.to
-            ? fmt(move.to)
-            : '';
+        move.from && move.to ? `${fmt(move.from)}-${fmt(move.to)}` : move.to ? fmt(move.to) : '';
       const opt = move.recoveryOption ? `[opt${move.recoveryOption}]` : '';
-      const markers =
-        Array.isArray(move.collapsedMarkers) && move.collapsedMarkers.length > 0
-          ? formatPosList(move.collapsedMarkers, boardType)
+      const modePart = move.recoveryMode ? `[mode=${move.recoveryMode}]` : '';
+      const extPart =
+        Array.isArray(move.extractionStacks) && move.extractionStacks.length > 0
+          ? formatExtractionStacks(move.extractionStacks, boardType)
           : '';
-      const payload = `${base}${opt}${markers}`;
+      const collapsePos =
+        Array.isArray(move.collapsePositions) && move.collapsePositions.length > 0
+          ? move.collapsePositions
+          : Array.isArray(move.collapsedMarkers) && move.collapsedMarkers.length > 0
+            ? move.collapsedMarkers
+            : undefined;
+      const markers = collapsePos ? formatPosList(collapsePos, boardType) : '';
+      const payload = `${base}${opt}${modePart}${extPart}${markers}`;
       return payload ? `${prefix} ${payload}` : prefix;
     }
     case 'process_line':
@@ -329,21 +371,24 @@ export function serializeMoveToken(move: Move, boardType: BoardType): string {
 }
 
 /**
- * Serialize a full game move history into RingRift Game Notation (RGN v1).
+ * Serialize a full canonical game move history into lossless RingRift Game Notation (RGN v1).
  */
-export function serializeGameNotation(
-  input: SerializeGameNotationInput,
-  options: SerializeGameNotationOptions = {}
-): string {
-  const mode: NotationMode = options.mode ?? 'canonical';
+export function serializeGameNotation(input: SerializeGameNotationInput): string {
   const lines: string[] = [
     `[Format "${RGN_FORMAT_VERSION}"]`,
     `[Board "${input.boardType}"]`,
     `[Players "${input.numPlayers}"]`,
   ];
 
-  if (input.rulesOptions?.swapRuleEnabled !== undefined) {
-    lines.push(`[SwapRule "${input.rulesOptions.swapRuleEnabled ? 'true' : 'false'}"]`);
+  const hasSwapMove = input.moves.some((m) => normalizeLegacyMoveType(m.type) === 'swap_sides');
+  const swapEnabled =
+    input.rulesOptions?.swapRuleEnabled !== undefined
+      ? input.rulesOptions.swapRuleEnabled
+      : hasSwapMove
+        ? true
+        : undefined;
+  if (swapEnabled !== undefined) {
+    lines.push(`[SwapRule "${swapEnabled ? 'true' : 'false'}"]`);
   }
   if (input.event) {
     lines.push(`[Event "${escapeHeaderValue(input.event)}"]`);
@@ -368,6 +413,8 @@ export function serializeGameNotation(
       } else {
         resultToken = `P${input.winner}`;
       }
+    } else if (input.gameStatus === 'completed' || input.gameStatus === 'finished') {
+      resultToken = '1/2-1/2';
     } else {
       resultToken = '*';
     }
@@ -379,12 +426,7 @@ export function serializeGameNotation(
 
   lines.push('');
 
-  const filteredMoves =
-    mode === 'display'
-      ? input.moves.filter((m) => !BOOKKEEPING_TYPES.has(normalizeLegacyMoveType(m.type)))
-      : input.moves;
-
-  filteredMoves.forEach((move, idx) => {
+  input.moves.forEach((move, idx) => {
     lines.push(`${idx + 1}. ${serializeMoveToken(move, input.boardType)}`);
   });
 
@@ -392,10 +434,7 @@ export function serializeGameNotation(
   return lines.join('\n');
 }
 
-function parseCoordinateList(raw: string, boardType: BoardType, line: number): Position[] {
-  const inner = raw.slice(1, -1).trim();
-  if (!inner) return [];
-  // Split on commas outside parentheses (in case tuple coordinates are used)
+function splitOuterCommas(inner: string): string[] {
   const parts: string[] = [];
   let depth = 0;
   let current = '';
@@ -410,9 +449,28 @@ function parseCoordinateList(raw: string, boardType: BoardType, line: number): P
     }
   }
   if (current.trim()) parts.push(current.trim());
-  return parts.map((tok) => {
+  return parts;
+}
+
+function parseCoordinateList(raw: string, boardType: BoardType, line: number): Position[] {
+  const inner = raw.slice(1, -1).trim();
+  if (!inner) return [];
+  return splitOuterCommas(inner).map((tok) => {
     try {
       return parsePosition(tok, boardType);
+    } catch (err) {
+      throw new NotationParseError(err instanceof Error ? err.message : String(err), line);
+    }
+  });
+}
+
+function parseExtractionStacksList(raw: string, boardType: BoardType, line: number): string[] {
+  // raw is "@(pos1,pos2)"
+  const inner = raw.slice(2, -1).trim();
+  if (!inner) return [];
+  return splitOuterCommas(inner).map((tok) => {
+    try {
+      return positionToString(parsePosition(tok, boardType));
     } catch (err) {
       throw new NotationParseError(err instanceof Error ? err.message : String(err), line);
     }
@@ -426,7 +484,6 @@ function parseSingleMoveEntry(
   expectedIndex: number,
   line: number
 ): ParsedNotationMove {
-  // Match: [optional "N."] P<player>:<OPCODE> [optional payload]
   const match = /^(?:(\d+)\.\s*)?P(\d+):([A-Za-z_]+)(?:\s+(.+))?$/.exec(rawEntry.trim());
   if (!match) {
     throw new NotationParseError(`Malformed move entry "${rawEntry}"`, line);
@@ -494,12 +551,21 @@ function parseSingleMoveEntry(
     }
     case 'recovery_slide': {
       const m =
-        /^(\([^)]+\)|[a-z]\d+)-(\([^)]+\)|[a-z]\d+)(?:\[opt([12])\])?(\{[^}]+\})?$/.exec(payload);
+        /^(\([^)]+\)|[a-z]\d+)-(\([^)]+\)|[a-z]\d+)(?:\[opt([12])\])?(?:\[mode=([a-z_]+)\])?(@\([^)]*\))?(\{[^}]+\})?$/.exec(
+          payload
+        );
       if (!m) throw new NotationParseError(`Invalid recovery_slide payload "${payload}"`, line);
       parsed.from = coord(m[1]);
       parsed.to = coord(m[2]);
       if (m[3]) parsed.recoveryOption = Number.parseInt(m[3], 10) as 1 | 2;
-      if (m[4]) parsed.collapsedMarkers = parseCoordinateList(m[4], boardType, line);
+      if (m[4]) {
+        if (!VALID_RECOVERY_MODES.has(m[4] as RecoveryMode)) {
+          throw new NotationParseError(`Unknown recovery mode "${m[4]}"`, line);
+        }
+        parsed.recoveryMode = m[4] as RecoveryMode;
+      }
+      if (m[5]) parsed.extractionStacks = parseExtractionStacksList(m[5], boardType, line);
+      if (m[6]) parsed.collapsedMarkers = parseCoordinateList(m[6], boardType, line);
       return parsed;
     }
     case 'process_line':
@@ -541,29 +607,74 @@ function parseSingleMoveEntry(
   }
 }
 
+/**
+ * Strip standalone PGN `{comments}` from movetext while preserving payload-attached
+ * coordinate lists like `e5{c5,d5,e5,f5}` and `[opt1]{d4,e4}` and keeping line numbers intact.
+ */
+function stripMovetextBraceComments(movetext: string, startLine: number): string {
+  let out = '';
+  let inComment = false;
+  let commentStartLine = startLine;
+  let currentLine = startLine;
+
+  for (let i = 0; i < movetext.length; i++) {
+    const ch = movetext[i];
+    if (inComment) {
+      if (ch === '\n') {
+        out += '\n';
+        currentLine++;
+      } else if (ch === '}') {
+        inComment = false;
+        out += ' ';
+      }
+      continue;
+    }
+
+    if (ch === '{') {
+      // A `{` immediately preceded by whitespace or start-of-text starts a PGN comment;
+      // a `{` attached directly to a coordinate/bracket/paren (e.g. `e5{a1,b1}`) is a coord list.
+      const prev = i > 0 ? movetext[i - 1] : '';
+      if (i === 0 || /\s/.test(prev)) {
+        inComment = true;
+        commentStartLine = currentLine;
+        continue;
+      }
+    }
+
+    if (ch === '\n') currentLine++;
+    out += ch;
+  }
+
+  if (inComment) {
+    throw new NotationParseError('Unterminated "{" comment in movetext', commentStartLine);
+  }
+  return out;
+}
+
 const RESULT_TOKEN_RE = /^(?:1-0|0-1|1\/2-1\/2|P[1-4]|\*)$/;
 
 /**
  * Parse RingRift Game Notation (RGN v1) text into structured headers & moves.
+ * Enforces the 1 MB import size cap and supports PGN `{comments}` and `; line comments`.
  */
 export function parseGameNotation(text: string): ParsedGameNotation {
   if (typeof text !== 'string' || !text.trim()) {
     throw new NotationParseError('Notation input is empty', 1);
   }
+  if (byteLengthUtf8(text) > MAX_RGN_IMPORT_BYTES) {
+    throw new NotationParseError('Notation input exceeds the 1 MB import limit', 1);
+  }
 
-  const rawLines = text.replace(/\r\n?/g, '\n').split('\n');
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const rawLines = normalized.split('\n');
   const headerMap = new Map<string, { value: string; line: number }>();
-  const moveEntries: { text: string; line: number }[] = [];
-  let inMoves = false;
-  let resultToken: string | undefined;
+  let movetextStartIdx = rawLines.length;
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNum = i + 1;
-    // Strip semicolon comments (outside header quotes)
     const rawLine = rawLines[i].trim();
     if (!rawLine || rawLine.startsWith(';')) continue;
-
-    if (!inMoves && rawLine.startsWith('[')) {
+    if (rawLine.startsWith('[')) {
       const hm = /^\[([A-Za-z][A-Za-z0-9_]*)\s+"((?:[^"\\]|\\.)*)"\]$/.exec(rawLine);
       if (!hm) {
         throw new NotationParseError(`Malformed header tag "${rawLine}"`, lineNum);
@@ -571,31 +682,8 @@ export function parseGameNotation(text: string): ParsedGameNotation {
       headerMap.set(hm[1], { value: unescapeHeaderValue(hm[2]), line: lineNum });
       continue;
     }
-
-    inMoves = true;
-    const withoutComment = rawLine.replace(/;.*$/, '').trim();
-    if (!withoutComment) continue;
-
-    if (RESULT_TOKEN_RE.test(withoutComment)) {
-      resultToken = withoutComment;
-      continue;
-    }
-
-    // Split a single line that may contain multiple numbered entries like "1. P1:R e5 2. P1:M e5-f5"
-    const segments = withoutComment.split(/(?=\b\d+\.\s+P\d+:)/);
-    for (const seg of segments) {
-      const cleanSeg = seg.trim();
-      if (!cleanSeg) continue;
-      // Handle trailing result token on the same line as the last move
-      const parts = cleanSeg.split(/\s+/);
-      const last = parts[parts.length - 1];
-      if (parts.length >= 2 && RESULT_TOKEN_RE.test(last)) {
-        resultToken = last;
-        moveEntries.push({ text: parts.slice(0, -1).join(' '), line: lineNum });
-      } else {
-        moveEntries.push({ text: cleanSeg, line: lineNum });
-      }
-    }
+    movetextStartIdx = i;
+    break;
   }
 
   const fmtEntry = headerMap.get('Format');
@@ -624,13 +712,49 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     );
   }
 
+  const moveEntries: { text: string; line: number }[] = [];
+  let resultToken: string | undefined;
+
+  if (movetextStartIdx < rawLines.length) {
+    const rawMovetext = rawLines.slice(movetextStartIdx).join('\n');
+    const cleanMovetext = stripMovetextBraceComments(rawMovetext, movetextStartIdx + 1);
+    const moveLines = cleanMovetext.split('\n');
+
+    for (let offset = 0; offset < moveLines.length; offset++) {
+      const lineNum = movetextStartIdx + offset + 1;
+      const withoutComment = moveLines[offset].replace(/;.*$/, '').trim();
+      if (!withoutComment) continue;
+
+      if (RESULT_TOKEN_RE.test(withoutComment)) {
+        resultToken = withoutComment;
+        continue;
+      }
+
+      const segments = withoutComment.split(/(?=\b\d+\.\s+P\d+:)/);
+      for (const seg of segments) {
+        const cleanSeg = seg.trim();
+        if (!cleanSeg) continue;
+        const parts = cleanSeg.split(/\s+/);
+        const last = parts[parts.length - 1];
+        if (parts.length >= 2 && RESULT_TOKEN_RE.test(last)) {
+          resultToken = last;
+          moveEntries.push({ text: parts.slice(0, -1).join(' '), line: lineNum });
+        } else {
+          moveEntries.push({ text: cleanSeg, line: lineNum });
+        }
+      }
+    }
+  }
+
   const playerNames: Record<number, string> = {};
   const extra: Record<string, string> = {};
   for (const [k, { value }] of headerMap.entries()) {
     const pm = /^Player([1-4])$/.exec(k);
     if (pm) {
       playerNames[Number.parseInt(pm[1], 10)] = value;
-    } else if (!['Format', 'Board', 'Players', 'SwapRule', 'Result', 'Winner', 'Event', 'Date'].includes(k)) {
+    } else if (
+      !['Format', 'Board', 'Players', 'SwapRule', 'Result', 'Winner', 'Event', 'Date'].includes(k)
+    ) {
       extra[k] = value;
     }
   }
@@ -645,7 +769,9 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     numPlayers,
     ...(swapRaw !== undefined ? { swapRuleEnabled: swapRaw === 'true' } : {}),
     ...(headerMap.get('Result') ? { result: headerMap.get('Result')!.value } : {}),
-    ...(parsedWinner !== undefined && Number.isInteger(parsedWinner) ? { winner: parsedWinner } : {}),
+    ...(parsedWinner !== undefined && Number.isInteger(parsedWinner)
+      ? { winner: parsedWinner }
+      : {}),
     ...(headerMap.get('Event') ? { event: headerMap.get('Event')!.value } : {}),
     ...(headerMap.get('Date') ? { date: headerMap.get('Date')!.value } : {}),
     ...(Object.keys(playerNames).length > 0 ? { playerNames } : {}),
@@ -656,64 +782,77 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     parseSingleMoveEntry(entry.text, boardType, numPlayers, idx + 1, entry.line)
   );
 
-  return { headers, moves, resultToken };
+  return resultToken !== undefined ? { headers, moves, resultToken } : { headers, moves };
 }
 
+/**
+ * Strictly match a parsed RGN move against the legal move set.
+ * NEVER falls back to an unrelated candidate when coordinates, counts, or options disagree.
+ */
 function matchLegalMove(legalMoves: readonly Move[], parsed: ParsedNotationMove): Move | null {
   const candidates = legalMoves.filter((m) => {
     const norm = normalizeLegacyMoveType(m.type);
     if (norm !== parsed.type || m.player !== parsed.player) return false;
     if (parsed.from && !samePos(m.from, parsed.from)) return false;
+    if (parsed.to && !samePos(m.to, parsed.to)) return false;
     if (parsed.captureTarget && !samePos(m.captureTarget, parsed.captureTarget)) return false;
-    if (parsed.placementCount && (m.placementCount ?? 1) !== parsed.placementCount) return false;
-    if (parsed.recoveryOption && m.recoveryOption !== parsed.recoveryOption) return false;
-    if (parsed.eliminationContext && m.eliminationContext !== parsed.eliminationContext) return false;
+
+    if (parsed.type === 'place_ring') {
+      const expectedCount = parsed.placementCount ?? 1;
+      if ((m.placementCount ?? 1) !== expectedCount) return false;
+    } else if (parsed.placementCount && (m.placementCount ?? 1) !== parsed.placementCount) {
+      return false;
+    }
+
+    if (parsed.recoveryOption !== undefined && m.recoveryOption !== parsed.recoveryOption) {
+      return false;
+    }
+    if (parsed.recoveryMode !== undefined && m.recoveryMode !== parsed.recoveryMode) {
+      return false;
+    }
+    if (
+      parsed.extractionStacks !== undefined &&
+      !sameStringSet(m.extractionStacks, parsed.extractionStacks)
+    ) {
+      return false;
+    }
+    if (parsed.eliminationContext && m.eliminationContext !== parsed.eliminationContext) {
+      return false;
+    }
     if (parsed.eliminationCount && m.eliminatedRings?.[0]?.count !== parsed.eliminationCount) {
       return false;
     }
+
+    if (parsed.collapsedMarkers && parsed.collapsedMarkers.length > 0) {
+      const matchesList =
+        samePosList(m.collapsedMarkers, parsed.collapsedMarkers) ||
+        samePosList(m.collapsePositions, parsed.collapsedMarkers) ||
+        (Array.isArray(m.formedLines) &&
+          !!m.formedLines[0]?.positions &&
+          samePosList(m.formedLines[0].positions, parsed.collapsedMarkers)) ||
+        (Array.isArray(m.disconnectedRegions) &&
+          !!m.disconnectedRegions[0]?.spaces &&
+          samePosList(m.disconnectedRegions[0].spaces, parsed.collapsedMarkers));
+      if (!matchesList) return false;
+    }
+
     return true;
   });
 
   if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
 
-  // Match exact marker/region lists for line/territory/recovery disambiguation
-  if (parsed.collapsedMarkers && parsed.collapsedMarkers.length > 0) {
-    const byList = candidates.find((m) => {
-      if (samePosList(m.collapsedMarkers, parsed.collapsedMarkers)) return true;
-      if (
-        Array.isArray(m.formedLines) &&
-        m.formedLines[0]?.positions &&
-        samePosList(m.formedLines[0].positions, parsed.collapsedMarkers)
-      ) {
-        return true;
-      }
-      if (
-        Array.isArray(m.disconnectedRegions) &&
-        m.disconnectedRegions[0]?.spaces &&
-        samePosList(m.disconnectedRegions[0].spaces, parsed.collapsedMarkers)
-      ) {
-        return true;
-      }
-      return false;
-    });
-    if (byList) return byList;
+  // If multiple candidates match identical coordinates (e.g., recovery_slide where extractionStacks
+  // was not specified in older hand-written notation), prefer empty extractionStacks / option 1
+  if (parsed.type === 'recovery_slide' && parsed.extractionStacks === undefined) {
+    const noExt = candidates.find((m) => !m.extractionStacks || m.extractionStacks.length === 0);
+    if (noExt) return noExt;
   }
 
-  if (parsed.to) {
-    const byTo = candidates.find((m) => samePos(m.to, parsed.to));
-    if (byTo) return byTo;
-  }
-
-  // For placement without explicit placementCount, prefer count === 1
-  if (parsed.type === 'place_ring' && parsed.placementCount === undefined) {
-    const single = candidates.find((m) => (m.placementCount ?? 1) === 1 && samePos(m.to, parsed.to));
-    if (single) return single;
-  }
-
-  return candidates[0] ?? null;
+  return candidates[0];
 }
 
-function buildFallbackBookkeepingMove(
+function buildExplicitMoveFromParsed(
   parsed: ParsedNotationMove,
   moveNumber: number,
   boardType: BoardType
@@ -728,8 +867,13 @@ function buildFallbackBookkeepingMove(
     to: parsed.to ?? zero,
     ...(parsed.captureTarget ? { captureTarget: parsed.captureTarget } : {}),
     ...(parsed.placementCount ? { placementCount: parsed.placementCount } : {}),
-    ...(parsed.recoveryOption ? { recoveryOption: parsed.recoveryOption } : {}),
+    ...(parsed.recoveryOption !== undefined ? { recoveryOption: parsed.recoveryOption } : {}),
+    ...(parsed.recoveryMode !== undefined ? { recoveryMode: parsed.recoveryMode } : {}),
+    ...(parsed.extractionStacks !== undefined ? { extractionStacks: parsed.extractionStacks } : {}),
     ...(parsed.collapsedMarkers ? { collapsedMarkers: parsed.collapsedMarkers } : {}),
+    ...(parsed.collapsedMarkers && parsed.type === 'recovery_slide'
+      ? { collapsePositions: parsed.collapsedMarkers }
+      : {}),
     ...(parsed.eliminationContext ? { eliminationContext: parsed.eliminationContext } : {}),
     timestamp: new Date(0),
     thinkTime: 0,
@@ -799,10 +943,34 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
         pm.type === 'skip_capture' ||
         pm.type === 'skip_recovery' ||
         pm.type === 'skip_territory_processing' ||
+        pm.type === 'swap_sides' ||
         pm.type === 'resign' ||
         pm.type === 'timeout'
       ) {
-        moveToApply = buildFallbackBookkeepingMove(pm, i + 1, headers.boardType);
+        moveToApply = buildExplicitMoveFromParsed(pm, i + 1, headers.boardType);
+      } else if (pm.type === 'recovery_slide' && pm.extractionStacks !== undefined) {
+        // getValidMoves may enumerate recovery_slide with a single default extractionStack while
+        // the player legitimately chose another buried stack; let canonical processTurn validate it.
+        const baseMatch = legal.find(
+          (m) =>
+            normalizeLegacyMoveType(m.type) === 'recovery_slide' &&
+            m.player === pm.player &&
+            samePos(m.from, pm.from) &&
+            samePos(m.to, pm.to) &&
+            (pm.recoveryOption === undefined || m.recoveryOption === pm.recoveryOption) &&
+            (pm.recoveryMode === undefined || m.recoveryMode === pm.recoveryMode)
+        );
+        if (!baseMatch) {
+          throw new NotationParseError(
+            `Illegal move "${pm.rawToken}" in phase "${current.currentPhase}" for Player ${current.currentPlayer}`,
+            pm.line
+          );
+        }
+        moveToApply = {
+          ...baseMatch,
+          extractionStacks: pm.extractionStacks,
+          ...(pm.collapsedMarkers ? { collapsePositions: pm.collapsedMarkers } : {}),
+        };
       } else {
         throw new NotationParseError(
           `Illegal move "${pm.rawToken}" in phase "${current.currentPhase}" for Player ${current.currentPlayer}`,

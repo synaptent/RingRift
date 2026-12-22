@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  MAX_RGN_IMPORT_BYTES,
   NotationParseError,
   replayGameNotation,
   type ReplayedNotationGame,
@@ -70,6 +71,13 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
       if (!file) return;
+      if (file.size > MAX_RGN_IMPORT_BYTES) {
+        setReplayed(null);
+        setError(
+          `File is too large (${Math.ceil(file.size / 1024)} KB). Maximum supported RGN size is 1 MB.`
+        );
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
         const content = typeof reader.result === 'string' ? reader.result : '';
@@ -89,6 +97,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
     return {
       moves: replayed.moves,
       boardAt: (step) => (Number.isInteger(step) ? (replayed.states[step]?.board ?? null) : null),
+      stateAt: (step) => (Number.isInteger(step) ? (replayed.states[step] ?? null) : null),
     };
   }, [replayed]);
 

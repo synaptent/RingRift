@@ -6,10 +6,10 @@ Epic tracking: [#107](https://github.com/synaptent/RingRift/issues/107) (§E8 in
 
 ## 1. File Structure
 
-An `.rgn` document consists of:
+An `.rgn` document (maximum import size: **1 MB**) consists of:
 1. **Header tags** — one `[Key "Value"]` tag per line (standard PGN-style escaping for `"` and `\`).
 2. A blank line separating headers from the movetext.
-3. **Movetext** — numbered canonical move entries (`1. <token> 2. <token> ...`), optional `{comments}` or `; line comments`, and an optional trailing result token (`1-0`, `0-1`, `P1`, `P2`, `P3`, `P4`, `1/2-1/2`, or `*`).
+3. **Movetext** — numbered canonical move entries (`1. <token> 2. <token> ...`), optional `{brace comments}` (single-line or multi-line, whitespace-delimited) or `; line comments`, and an optional trailing result token (`1-0`, `0-1`, `P1`, `P2`, `P3`, `P4`, `1/2-1/2`, or `*`).
 
 ### Required Header Tags
 
@@ -24,7 +24,7 @@ An `.rgn` document consists of:
 | Tag | Example | Description |
 | :--- | :--- | :--- |
 | `SwapRule` | `"true"` \| `"false"` | Whether the 2-player pie/swap rule is enabled |
-| `Result` | `"1-0"`, `"0-1"`, `"P3"`, `"*"` | Final outcome |
+| `Result` | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome |
 | `Winner` | `"1"` | Winning player number (1-indexed) |
 | `Event` | `"Hex8 Invited Test"` | Event or match label |
 | `Date` | `"2026-12-22"` | ISO date |
@@ -32,7 +32,7 @@ An `.rgn` document consists of:
 
 ## 2. Coordinates
 
-Coordinates match `formatPosition()` in `src/shared/engine/notation.ts` and are losslessly invertible by `parsePosition()`:
+Coordinates match RingRift's visual board and Game Review labels (`formatPosition(pos, { boardType, squareRankFromBottom: true })`) and are losslessly invertible by `parsePosition()`:
 
 - **Hex boards (`hex8`, `hexagonal`):** Algebraic `<file><rank>` where `radius = (size - 1) / 2`:
   - `rank = radius - x + 1` (`x = radius + 1 - rank`)
@@ -40,10 +40,11 @@ Coordinates match `formatPosition()` in `src/shared/engine/notation.ts` and are 
   - `z = -x - y`
   - For `hex8` (`size = 9`, `radius = 4`): center `(0, 0, 0)` is `e5`; files span `a..i`, ranks span `1..9`.
   - For `hexagonal` (`size = 25`, `radius = 12`): center `(0, 0, 0)` is `m13`; files span `a..y`, ranks span `1..25`.
-- **Square boards (`square8`, `square19`):** Algebraic `<file><rank>` (canonical top-to-bottom rank `y + 1`):
+- **Square boards (`square8`, `square19`):** Chess-style `<file><rank>` with rank `1` at the bottom row (`y = size - 1`), matching `BoardView` and `GameReviewDialog`:
   - `file = char('a' + x)` (`x = fileIndex`)
-  - `rank = y + 1` (`y = rank - 1`)
-  - For `square8`: `a1..h8`. For `square19`: `a1..s19`.
+  - `rank = size - y` (`y = size - rank`)
+  - For `square8`: `a1` is bottom-left `(0, 7)`, `h8` is top-right `(7, 0)`.
+  - For `square19`: `a1` is bottom-left `(0, 18)`, `s19` is top-right `(18, 0)`.
 - Raw tuple coordinates `(x,y,z)` or `(x,y)` are also accepted by the parser as an unambiguous fallback.
 
 ## 3. Canonical Move Tokens
@@ -64,8 +65,8 @@ Each move entry has the form:
 | `skip_capture` | `SC` | *(none)* — `P1:SC` |
 | `skip_recovery` | `SR` | *(none)* — `P1:SR` |
 | `skip_territory_processing` | `ST` | *(none)* — `P1:ST` |
-| `swap_sides` | `SWAP` | *(none)* — `P2:SWAP` |
-| `recovery_slide` | `RV` | `<from>-<to>[[opt1\|opt2]][{c1,c2,...}]` — `P1:RV d4-e4[opt2]` |
+| `swap_sides` | `SWAP` | *(none)* — `P2:SWAP` (requires `[SwapRule "true"]`) |
+| `recovery_slide` | `RV` | `<from>-<to>[[opt1\|opt2]][[mode=line\|fallback\|stack_strike]][@(s1,...)][{c1,c2,...}]` — `P1:RV d4-e4[opt1][mode=line]@(b3){d4,e4,f4,g4}` |
 | `process_line` | `PL` | `<to>[{c1,c2,...}]` — `P1:PL e5{c5,d5,e5,f5}` |
 | `choose_line_option` | `CL` | `<to>[{c1,c2,...}]` — `P2:CL e9{e6,e7,e8,e9}` |
 | `choose_territory_option` | `CT` | `<to>[{c1,c2,...}]` — `P1:CT b3{a2,a3,b2,b3}` |
@@ -78,22 +79,24 @@ Each move entry has the form:
 | `resign` | `RESIGN` | *(none)* — `P2:RESIGN` |
 | `timeout` | `TIMEOUT` | *(none)* — `P2:TIMEOUT` |
 
-## 4. Canonical vs. Compact Display Form
+## 4. Strict Lossless Round-Trip Contract
 
-- **Canonical form (`mode: 'canonical'`, default):** Emits every explicit move including bookkeeping actions (`NP`, `NM`, `NL`, `NT`). Guarantees **exact lossless round-trip** (`serializeGameNotation` → `parseGameNotation` → `replayGameNotation`) reproducing identical `GameState` sequences.
-- **Display form (`mode: 'display'`):** Omits trivial `NP`, `NM`, `NL`, `NT` bookkeeping tokens for compact human reading and discussion.
+All exported `.rgn` files use the **canonical form**, emitting every explicit move (including bookkeeping actions `NP`/`NM`/`NL`/`NT`, `extractionStacks` on recovery slides, and `[SwapRule "true"]` when pie-rule is active). During import (`parseGameNotation` + `replayGameNotation`), every move must match a legal canonical action exactly — mismatched coordinates or illegal destinations are strictly rejected with a line-numbered `NotationParseError`.
 
 ## 5. Examples
 
-### Two-Player Hex8 Game (Canonical)
+### Two-Player Hex8 Game (Canonical with Comment)
 
 ```text
 [Format "RGN/1"]
 [Board "hex8"]
 [Players "2"]
 [Event "Hex8 Invited Test"]
+[Player1 "Alice"]
+[Player2 "Bob"]
 [Result "*"]
 
+{Center opening on Hex8}
 1. P1:R e5
 2. P1:M e5-f5
 3. P1:NL
@@ -103,22 +106,5 @@ Each move entry has the form:
 7. P2:SC
 8. P2:NL
 9. P2:NT
-*
-```
-
-### Three-Player Square8 Opening (Display Form)
-
-```text
-[Format "RGN/1"]
-[Board "square8"]
-[Players "3"]
-[Result "*"]
-
-1. P1:R d4
-2. P1:M d4-d6
-3. P2:R e5x2
-4. P2:M e5-e3
-5. P3:R c3
-6. P3:M c3-f3
 *
 ```
