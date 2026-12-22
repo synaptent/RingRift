@@ -141,11 +141,16 @@ export class ServiceStatusManager extends EventEmitter {
   private currentDegradationLevel: DegradationLevel = DegradationLevel.FULL;
   private config: HealthCheckConfig;
   private pollingInterval: NodeJS.Timeout | null = null;
+  private pollingInFlight = false;
   private healthCheckCallbacks: Map<ServiceName, () => Promise<HealthCheckResult>> = new Map();
 
   constructor(config: Partial<HealthCheckConfig> = {}) {
     super();
-    this.config = { ...DEFAULT_CONFIG, ...config };
+    const merged = { ...DEFAULT_CONFIG, ...config };
+    if (!Number.isFinite(merged.pollingIntervalMs) || merged.pollingIntervalMs <= 0) {
+      merged.pollingIntervalMs = DEFAULT_CONFIG.pollingIntervalMs;
+    }
+    this.config = merged;
     this.initializeServices();
   }
 
@@ -450,12 +455,30 @@ export class ServiceStatusManager extends EventEmitter {
       return;
     }
 
-    this.pollingInterval = setInterval(async () => {
-      await this.runHealthChecks();
-    }, this.config.pollingIntervalMs);
+    const intervalMs =
+      Number.isFinite(this.config.pollingIntervalMs) && this.config.pollingIntervalMs > 0
+        ? this.config.pollingIntervalMs
+        : DEFAULT_CONFIG.pollingIntervalMs;
+
+    this.pollingInterval = setInterval(() => {
+      if (this.pollingInFlight) {
+        return;
+      }
+      this.pollingInFlight = true;
+      void this.runHealthChecks()
+        .catch((error) => {
+          logger.warn('Scheduled health check poll failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+        .finally(() => {
+          this.pollingInFlight = false;
+        });
+    }, intervalMs);
+    this.pollingInterval.unref?.();
 
     logger.info('Service status polling started', {
-      intervalMs: this.config.pollingIntervalMs,
+      intervalMs,
       services: this.config.servicesToPoll,
     });
   }
@@ -508,6 +531,7 @@ export class ServiceStatusManager extends EventEmitter {
    */
   reset(): void {
     this.retireHealthChecks();
+    this.pollingInFlight = false;
     this.initializeServices();
     this.currentDegradationLevel = DegradationLevel.FULL;
     this.healthCheckCallbacks.clear();
@@ -520,6 +544,7 @@ export class ServiceStatusManager extends EventEmitter {
   destroy(): void {
     this.retireHealthChecks();
     this.stopPolling();
+    this.pollingInFlight = false;
     this.removeAllListeners();
     this.healthCheckCallbacks.clear();
     logger.debug('Service status manager destroyed');

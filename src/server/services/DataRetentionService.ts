@@ -85,13 +85,47 @@ export const DEFAULT_RETENTION: RetentionConfig = {
  * // Runs daily at 3 AM UTC for GDPR compliance
  * ```
  */
+function validateRetentionConfig(config: RetentionConfig): void {
+  const entries: Array<[keyof RetentionConfig, number]> = [
+    ['deletedUserRetentionDays', config.deletedUserRetentionDays],
+    ['inactiveUserThresholdDays', config.inactiveUserThresholdDays],
+    ['unverifiedAccountRetentionDays', config.unverifiedAccountRetentionDays],
+    ['gameDataRetentionMonths', config.gameDataRetentionMonths],
+    ['sessionDataRetentionHours', config.sessionDataRetentionHours],
+    ['expiredTokenRetentionDays', config.expiredTokenRetentionDays],
+  ];
+
+  for (const [key, value] of entries) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      throw new RangeError(`Invalid retention period for ${key}: expected positive finite number`);
+    }
+  }
+}
+
+function parsePositiveIntEnv(raw: string | undefined): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return undefined;
+  }
+  return parsed;
+}
+
 export class DataRetentionService {
   private prisma: PrismaClient;
   private config: RetentionConfig;
 
   constructor(prisma: PrismaClient, config?: Partial<RetentionConfig>) {
     this.prisma = prisma;
-    this.config = { ...DEFAULT_RETENTION, ...config };
+    const merged: RetentionConfig = { ...DEFAULT_RETENTION, ...config };
+    validateRetentionConfig(merged);
+    this.config = merged;
 
     logger.debug('DataRetentionService initialized', {
       config: this.config,
@@ -304,7 +338,9 @@ export class DataRetentionService {
    * @param updates - Partial configuration updates
    */
   updateConfig(updates: Partial<RetentionConfig>): void {
-    this.config = { ...this.config, ...updates };
+    const nextConfig: RetentionConfig = { ...this.config, ...updates };
+    validateRetentionConfig(nextConfig);
+    this.config = nextConfig;
     logger.info('Retention configuration updated', {
       config: this.config,
     });
@@ -333,52 +369,34 @@ export function createDataRetentionService(prisma: PrismaClient): DataRetentionS
   const config: Partial<RetentionConfig> = {};
 
   // Parse environment variables with defaults from DEFAULT_RETENTION
-  const envDeletedUsers = process.env.DATA_RETENTION_DELETED_USERS_DAYS;
-  if (envDeletedUsers) {
-    const parsed = parseInt(envDeletedUsers, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      config.deletedUserRetentionDays = parsed;
-    }
+  const deletedUsers = parsePositiveIntEnv(process.env.DATA_RETENTION_DELETED_USERS_DAYS);
+  if (deletedUsers !== undefined) {
+    config.deletedUserRetentionDays = deletedUsers;
   }
 
-  const envInactiveUsers = process.env.DATA_RETENTION_INACTIVE_USERS_DAYS;
-  if (envInactiveUsers) {
-    const parsed = parseInt(envInactiveUsers, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      config.inactiveUserThresholdDays = parsed;
-    }
+  const inactiveUsers = parsePositiveIntEnv(process.env.DATA_RETENTION_INACTIVE_USERS_DAYS);
+  if (inactiveUsers !== undefined) {
+    config.inactiveUserThresholdDays = inactiveUsers;
   }
 
-  const envUnverified = process.env.DATA_RETENTION_UNVERIFIED_DAYS;
-  if (envUnverified) {
-    const parsed = parseInt(envUnverified, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      config.unverifiedAccountRetentionDays = parsed;
-    }
+  const unverified = parsePositiveIntEnv(process.env.DATA_RETENTION_UNVERIFIED_DAYS);
+  if (unverified !== undefined) {
+    config.unverifiedAccountRetentionDays = unverified;
   }
 
-  const envGameData = process.env.DATA_RETENTION_GAME_DATA_MONTHS;
-  if (envGameData) {
-    const parsed = parseInt(envGameData, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      config.gameDataRetentionMonths = parsed;
-    }
+  const gameData = parsePositiveIntEnv(process.env.DATA_RETENTION_GAME_DATA_MONTHS);
+  if (gameData !== undefined) {
+    config.gameDataRetentionMonths = gameData;
   }
 
-  const envSession = process.env.DATA_RETENTION_SESSION_HOURS;
-  if (envSession) {
-    const parsed = parseInt(envSession, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      config.sessionDataRetentionHours = parsed;
-    }
+  const session = parsePositiveIntEnv(process.env.DATA_RETENTION_SESSION_HOURS);
+  if (session !== undefined) {
+    config.sessionDataRetentionHours = session;
   }
 
-  const envExpiredToken = process.env.DATA_RETENTION_EXPIRED_TOKEN_DAYS;
-  if (envExpiredToken) {
-    const parsed = parseInt(envExpiredToken, 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      config.expiredTokenRetentionDays = parsed;
-    }
+  const expiredToken = parsePositiveIntEnv(process.env.DATA_RETENTION_EXPIRED_TOKEN_DAYS);
+  if (expiredToken !== undefined) {
+    config.expiredTokenRetentionDays = expiredToken;
   }
 
   return new DataRetentionService(prisma, config);
