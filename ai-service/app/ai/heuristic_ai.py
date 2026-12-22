@@ -1149,10 +1149,16 @@ class HeuristicAI(BaseAI):
 
         # === Tier 2 (structural/global) – gated by eval_mode ===
         if self.eval_mode == "full":
-            scores["line_potential"] = self._evaluate_line_potential(game_state)
-            scores["line_connectivity"] = self._evaluate_line_connectivity(
-                game_state
-            )
+            if self._can_fuse_line_features():
+                (
+                    scores["line_potential"],
+                    scores["line_connectivity"],
+                ) = self._evaluate_line_potential_and_connectivity(game_state)
+            else:
+                scores["line_potential"] = self._evaluate_line_potential(game_state)
+                scores["line_connectivity"] = self._evaluate_line_connectivity(
+                    game_state
+                )
             if self._can_fuse_vulnerability_overtake():
                 # One line-of-sight walk for both features; each value is
                 # bit-identical to the separate evaluate_* call.
@@ -1437,6 +1443,108 @@ class HeuristicAI(BaseAI):
         advantage = my_potential - max_opp_potential
         return advantage * self.WEIGHT_LINE_POTENTIAL
 
+    def _can_fuse_line_features(self) -> bool:
+        """True when fused line_potential + line_connectivity is bit-exact
+        with calling the two separate methods (nothing overridden/patched)."""
+        d = self.__dict__
+        return (
+            type(self)._evaluate_line_potential is _ORIG_HEUR_LINE_POT
+            and type(self)._evaluate_line_connectivity is _ORIG_HEUR_LINE_CONN
+            and type(self)._compute_line_potential_for_player is _ORIG_HEUR_COMP_LINE_POT
+            and type(self)._compute_connectivity_for_player is _ORIG_HEUR_COMP_LINE_CONN
+            and "_evaluate_line_potential" not in d
+            and "_evaluate_line_connectivity" not in d
+            and "_compute_line_potential_for_player" not in d
+            and "_compute_connectivity_for_player" not in d
+            and self._fast_geo is FastGeometry.get_instance()
+        )
+
+    def _evaluate_line_potential_and_connectivity(
+        self, game_state: GameState
+    ) -> tuple[float, float]:
+        """Compute (line_potential, line_connectivity) in a single pass over markers.
+
+        Uses pre-computed per-board step tuples so every marker visits only
+        in-bounds rays in exact canonical direction order, performing the exact
+        same float64 additions in the exact same order as the separate methods.
+        """
+        board = game_state.board
+        markers = board.markers
+        if not markers:
+            return 0.0, 0.0
+
+        step_table = _get_line_step_table(board.type)
+        step_table_get = step_table.get
+        markers_get = markers.get
+        collapsed = board.collapsed_spaces
+        stacks = board.stacks
+
+        w2 = self.WEIGHT_TWO_IN_ROW
+        w3 = self.WEIGHT_THREE_IN_ROW
+        w4 = self.WEIGHT_FOUR_IN_ROW
+        w_conn = self.WEIGHT_CONNECTED_NEIGHBOR
+        w_gap = self.WEIGHT_GAP_POTENTIAL
+
+        pot_by_player: dict[int, float] = {}
+        conn_by_player: dict[int, float] = {}
+
+        for start_key, marker in markers.items():
+            rays = step_table_get(start_key)
+            if rays is None:
+                continue
+            p = marker.player
+            pot = pot_by_player.get(p, 0.0)
+            conn = conn_by_player.get(p, 0.0)
+
+            for key1, key2, key3 in rays:
+                m1 = markers_get(key1)
+                if m1 is not None and m1.player == p:
+                    pot += w2
+                    conn += w_conn
+                    if key2 is not None:
+                        m2 = markers_get(key2)
+                        if m2 is not None and m2.player == p:
+                            pot += w3
+                            if key3 is not None:
+                                m3 = markers_get(key3)
+                                if m3 is not None and m3.player == p:
+                                    pot += w4
+                elif key2 is not None and key1 not in collapsed and key1 not in stacks:
+                    m2 = markers_get(key2)
+                    if m2 is not None and m2.player == p:
+                        conn += w_gap
+
+            pot_by_player[p] = pot
+            conn_by_player[p] = conn
+
+        my_num = self.player_number
+        my_pot = pot_by_player.get(my_num, 0.0)
+        my_conn = conn_by_player.get(my_num, 0.0)
+
+        has_opp = False
+        max_opp_pot = 0.0
+        max_opp_conn = 0.0
+        for p_obj in game_state.players:
+            pn = p_obj.player_number
+            if pn == my_num:
+                continue
+            p_pot = pot_by_player.get(pn, 0.0)
+            p_conn = conn_by_player.get(pn, 0.0)
+            if not has_opp:
+                max_opp_pot = p_pot
+                max_opp_conn = p_conn
+                has_opp = True
+            else:
+                if p_pot > max_opp_pot:
+                    max_opp_pot = p_pot
+                if p_conn > max_opp_conn:
+                    max_opp_conn = p_conn
+
+        return (
+            (my_pot - max_opp_pot) * self.WEIGHT_LINE_POTENTIAL,
+            (my_conn - max_opp_conn) * self.WEIGHT_LINE_CONNECTIVITY,
+        )
+
     def _compute_line_potential_for_player(
         self, game_state: GameState, player_num: int
     ) -> float:
@@ -1452,50 +1560,62 @@ class HeuristicAI(BaseAI):
         board = game_state.board
         board_type = board.type
         markers = board.markers
+        if not markers:
+            return 0.0
 
         score = 0.0
+        w2 = self.WEIGHT_TWO_IN_ROW
+        w3 = self.WEIGHT_THREE_IN_ROW
+        w4 = self.WEIGHT_FOUR_IN_ROW
+        markers_get = markers.get
 
-        # Get number of directions for this board type
-        num_directions = 8 if board_type != BoardType.HEXAGONAL else 6
+        if self._fast_geo is FastGeometry.get_instance():
+            step_table_get = _get_line_step_table(board_type).get
+            for start_key, marker in markers.items():
+                if marker.player != player_num:
+                    continue
+                rays = step_table_get(start_key)
+                if rays is None:
+                    continue
+                for key1, key2, key3 in rays:
+                    m1 = markers_get(key1)
+                    if m1 is not None and m1.player == player_num:
+                        score += w2
+                        if key2 is not None:
+                            m2 = markers_get(key2)
+                            if m2 is not None and m2.player == player_num:
+                                score += w3
+                                if key3 is not None:
+                                    m3 = markers_get(key3)
+                                    if m3 is not None and m3.player == player_num:
+                                        score += w4
+            return score
 
-        # Iterate through all markers of the player
-        player_markers = [
-            m for m in markers.values()
-            if m.player == player_num
-        ]
-
-        for marker in player_markers:
-            start_key = marker.position.to_key()
-
+        # Fallback for custom/mocked FastGeometry instances
+        num_directions = 6 if board_type in (BoardType.HEXAGONAL, BoardType.HEX8) else 8
+        offset_key_fast = self._fast_geo.offset_key_fast
+        for start_key, marker in markers.items():
+            if marker.player != player_num:
+                continue
             for dir_idx in range(num_directions):
-                # Check for 2 or 3 markers in a row
-                # We only check forward to avoid double counting (mostly)
-
-                # Check length 2 (use ultra-fast pre-computed lookup)
-                key2 = self._fast_geo.offset_key_fast(start_key, dir_idx, 1, board_type)
+                key2 = offset_key_fast(start_key, dir_idx, 1, board_type)
                 if key2 is None:
                     continue
-
-                if key2 in markers and markers[key2].player == player_num:
-                    score += self.WEIGHT_TWO_IN_ROW  # 2 in a row
-
-                    # Check length 3
-                    key3 = self._fast_geo.offset_key_fast(start_key, dir_idx, 2, board_type)
+                m2 = markers_get(key2)
+                if m2 is not None and m2.player == player_num:
+                    score += w2
+                    key3 = offset_key_fast(start_key, dir_idx, 2, board_type)
                     if key3 is None:
                         continue
-
-                    if key3 in markers and markers[key3].player == player_num:
-                        score += self.WEIGHT_THREE_IN_ROW  # 3 in a row (cumulative)
-
-                        # Check length 4 (almost a line)
-                        key4 = self._fast_geo.offset_key_fast(
-                            start_key, dir_idx, 3, board_type
-                        )
+                    m3 = markers_get(key3)
+                    if m3 is not None and m3.player == player_num:
+                        score += w3
+                        key4 = offset_key_fast(start_key, dir_idx, 3, board_type)
                         if key4 is None:
                             continue
-
-                        if key4 in markers and markers[key4].player == player_num:
-                            score += self.WEIGHT_FOUR_IN_ROW  # 4 in a row
+                        m4 = markers_get(key4)
+                        if m4 is not None and m4.player == player_num:
+                            score += w4
 
         return score
 
@@ -1756,47 +1876,56 @@ class HeuristicAI(BaseAI):
         Returns:
             Raw connectivity score (before applying weight).
         """
-        score = 0.0
         board = game_state.board
         board_type = board.type
         markers = board.markers
+        if not markers:
+            return 0.0
+
+        score = 0.0
         collapsed = board.collapsed_spaces
         stacks = board.stacks
+        markers_get = markers.get
+        w_conn = self.WEIGHT_CONNECTED_NEIGHBOR
+        w_gap = self.WEIGHT_GAP_POTENTIAL
 
-        # Get number of directions for this board type
-        num_directions = 8 if board_type != BoardType.HEXAGONAL else 6
+        if self._fast_geo is FastGeometry.get_instance():
+            step_table_get = _get_line_step_table(board_type).get
+            for start_key, marker in markers.items():
+                if marker.player != player_num:
+                    continue
+                rays = step_table_get(start_key)
+                if rays is None:
+                    continue
+                for key1, key2, _key3 in rays:
+                    m1 = markers_get(key1)
+                    if m1 is not None and m1.player == player_num:
+                        score += w_conn
+                    elif key2 is not None and key1 not in collapsed and key1 not in stacks:
+                        m2 = markers_get(key2)
+                        if m2 is not None and m2.player == player_num:
+                            score += w_gap
+            return score
 
-        player_markers = [
-            m for m in markers.values()
-            if m.player == player_num
-        ]
-
-        for marker in player_markers:
-            start_key = marker.position.to_key()
+        # Fallback for custom/mocked FastGeometry instances
+        num_directions = 6 if board_type in (BoardType.HEXAGONAL, BoardType.HEX8) else 8
+        offset_key_fast = self._fast_geo.offset_key_fast
+        for start_key, marker in markers.items():
+            if marker.player != player_num:
+                continue
             for dir_idx in range(num_directions):
-                # Use ultra-fast pre-computed offset lookup
-                key1 = self._fast_geo.offset_key_fast(start_key, dir_idx, 1, board_type)
+                key1 = offset_key_fast(start_key, dir_idx, 1, board_type)
                 if key1 is None:
                     continue
-
-                key2 = self._fast_geo.offset_key_fast(start_key, dir_idx, 2, board_type)
-
-                has_m1 = (
-                    key1 in markers and
-                    markers[key1].player == player_num
-                )
-                has_m2 = (
-                    key2 is not None and
-                    key2 in markers and
-                    markers[key2].player == player_num
-                )
-
-                if has_m1:
-                    score += self.WEIGHT_CONNECTED_NEIGHBOR  # Connected neighbor
-                # Gap of 1, potential to connect if gap is empty or flippable
-                if (has_m2 and not has_m1
-                        and key1 not in collapsed and key1 not in stacks):
-                    score += self.WEIGHT_GAP_POTENTIAL
+                m1 = markers_get(key1)
+                if m1 is not None and m1.player == player_num:
+                    score += w_conn
+                elif key1 not in collapsed and key1 not in stacks:
+                    key2 = offset_key_fast(start_key, dir_idx, 2, board_type)
+                    if key2 is not None:
+                        m2 = markers_get(key2)
+                        if m2 is not None and m2.player == player_num:
+                            score += w_gap
 
         return score
 
@@ -2009,10 +2138,49 @@ class HeuristicAI(BaseAI):
         )
 
 
-# Originals captured at import time; _can_fuse_vulnerability_overtake falls back
-# to the separate calls if any of these is overridden or monkeypatched.
+# Pre-computed per-board step tuples: key -> tuple of (key1, key2, key3) for
+# each in-bounds direction in canonical order. Bounded to 955 keys total across
+# SQUARE8 (64), HEX8 (61), SQUARE19 (361), and HEXAGONAL (469).
+_LINE_STEP_TABLES: dict[
+    BoardType, dict[str, tuple[tuple[str, str | None, str | None], ...]]
+] = {}
+
+
+def _get_line_step_table(
+    board_type: BoardType,
+) -> dict[str, tuple[tuple[str, str | None, str | None], ...]]:
+    table = _LINE_STEP_TABLES.get(board_type)
+    if table is not None:
+        return table
+    fg = FastGeometry.get_instance()
+    num_dirs = 6 if board_type in (BoardType.HEXAGONAL, BoardType.HEX8) else 8
+    offset_fast = fg.offset_key_fast
+    table = {}
+    for key in fg.get_all_board_keys(board_type):
+        rays: list[tuple[str, str | None, str | None]] = []
+        for d in range(num_dirs):
+            k1 = offset_fast(key, d, 1, board_type)
+            if k1 is not None:
+                rays.append(
+                    (
+                        k1,
+                        offset_fast(key, d, 2, board_type),
+                        offset_fast(key, d, 3, board_type),
+                    )
+                )
+        table[key] = tuple(rays)
+    _LINE_STEP_TABLES[board_type] = table
+    return table
+
+
+# Originals captured at import time; fusion guards fall back to the separate
+# calls if any of these is overridden or monkeypatched.
 _ORIG_HEUR_VULN = HeuristicAI._evaluate_vulnerability
 _ORIG_HEUR_OVER = HeuristicAI._evaluate_overtake_potential
+_ORIG_HEUR_LINE_POT = HeuristicAI._evaluate_line_potential
+_ORIG_HEUR_LINE_CONN = HeuristicAI._evaluate_line_connectivity
+_ORIG_HEUR_COMP_LINE_POT = HeuristicAI._compute_line_potential_for_player
+_ORIG_HEUR_COMP_LINE_CONN = HeuristicAI._compute_connectivity_for_player
 _ORIG_TAC_VULN = TacticalEvaluator.evaluate_vulnerability
 _ORIG_TAC_OVER = TacticalEvaluator.evaluate_overtake_potential
 _ORIG_TAC_VULN_IMPL = TacticalEvaluator._evaluate_vulnerability
