@@ -164,9 +164,13 @@ function buildReplayMoveRecords(
     // MoveRecord has thinkTimeMs directly; fallback to moveData for backend history
     const histMoveData = hist.moveData as Record<string, unknown> | undefined;
     const thinkTimeMs: number | null =
-      typeof rec.thinkTimeMs === 'number'
+      typeof rec.thinkTimeMs === 'number' &&
+      Number.isFinite(rec.thinkTimeMs) &&
+      rec.thinkTimeMs >= 0
         ? rec.thinkTimeMs
-        : typeof histMoveData?.thinkTimeMs === 'number'
+        : typeof histMoveData?.thinkTimeMs === 'number' &&
+            Number.isFinite(histMoveData.thinkTimeMs) &&
+            histMoveData.thinkTimeMs >= 0
           ? histMoveData.thinkTimeMs
           : null;
 
@@ -413,7 +417,8 @@ function AccountReplayPanel({
    */
   const updateStateForIndex = useCallback(
     (nextRecord: GameRecord, targetIndex: number) => {
-      const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
+      const safeTarget = Number.isFinite(targetIndex) ? Math.trunc(targetIndex) : 0;
+      const clamped = Math.max(0, Math.min(safeTarget, nextRecord.moves.length));
       try {
         const nextState = reconstructStateAtMove(nextRecord, clamped);
         setCurrentState(nextState);
@@ -478,7 +483,8 @@ function AccountReplayPanel({
     (target: number) => {
       if (!record) return false;
 
-      const clamped = Math.max(0, Math.min(target, record.moves.length));
+      const safeTarget = Number.isFinite(target) ? Math.trunc(target) : 0;
+      const clamped = Math.max(0, Math.min(safeTarget, record.moves.length));
       if (!updateStateForIndex(record, clamped)) return false;
       setCurrentMoveIndex(clamped);
       triggerAnimationForIndex(movesForDisplay, clamped);
@@ -536,7 +542,8 @@ function AccountReplayPanel({
       return;
     }
 
-    const delay = Math.max(MIN_DELAY_MS, BASE_DELAY_MS / playbackSpeed);
+    const safeSpeed = Number.isFinite(playbackSpeed) && playbackSpeed > 0 ? playbackSpeed : 1;
+    const delay = Math.max(MIN_DELAY_MS, BASE_DELAY_MS / safeSpeed);
 
     const timer = window.setTimeout(() => {
       if (!record) return;
@@ -700,9 +707,10 @@ function AccountReplayPanel({
 
   // Pagination handler for the local filtered list.
   const handlePageChange = useCallback((newOffset: number) => {
+    const safeOffset = Number.isFinite(newOffset) ? Math.max(0, Math.trunc(newOffset)) : 0;
     setFilters((prev) => ({
       ...prev,
-      offset: Math.max(0, newOffset),
+      offset: safeOffset,
     }));
   }, []);
 

@@ -25,7 +25,7 @@ function formatPosition(pos: { x: number; y: number; z?: number } | null | undef
 }
 
 function formatEval(value: number | undefined | null): string {
-  if (value === undefined || value === null) return '—';
+  if (value === undefined || value === null || !Number.isFinite(value)) return '—';
   const sign = value >= 0 ? '+' : '';
   return `${sign}${value.toFixed(2)}`;
 }
@@ -59,9 +59,11 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
             P{move.player}: {action ?? formatMoveType(move.moveType)}
           </span>
         </div>
-        {move.thinkTimeMs !== null && (
-          <span className="text-[10px] text-slate-500">{move.thinkTimeMs}ms</span>
-        )}
+        {typeof move.thinkTimeMs === 'number' &&
+          Number.isFinite(move.thinkTimeMs) &&
+          move.thinkTimeMs >= 0 && (
+            <span className="text-[10px] text-slate-500">{move.thinkTimeMs}ms</span>
+          )}
       </div>
 
       {/* Position info */}
@@ -74,7 +76,7 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
       )}
 
       {/* Engine evaluation (if available) */}
-      {move.engineEval !== undefined && move.engineEval !== null && (
+      {typeof move.engineEval === 'number' && Number.isFinite(move.engineEval) && (
         <div className="flex items-center gap-2 text-[10px]">
           <span className="text-slate-500">Eval:</span>
           <span
@@ -89,9 +91,9 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
             {formatEval(move.engineEval)}
           </span>
           {move.engineEvalType && <span className="text-slate-600">({move.engineEvalType})</span>}
-          {move.engineDepth !== undefined && move.engineDepth !== null && (
-            <span className="text-slate-600">d{move.engineDepth}</span>
-          )}
+          {typeof move.engineDepth === 'number' &&
+            Number.isFinite(move.engineDepth) &&
+            move.engineDepth >= 0 && <span className="text-slate-600">d{move.engineDepth}</span>}
         </div>
       )}
 
@@ -105,9 +107,9 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
       )}
 
       {/* Time remaining (if available) */}
-      {move.timeRemainingMs !== undefined && move.timeRemainingMs !== null && (
+      {typeof move.timeRemainingMs === 'number' && Number.isFinite(move.timeRemainingMs) && (
         <div className="text-[10px] text-slate-500">
-          Clock: {Math.floor(move.timeRemainingMs / 1000)}s remaining
+          Clock: {Math.floor(Math.max(0, move.timeRemainingMs) / 1000)}s remaining
         </div>
       )}
     </div>
