@@ -32,11 +32,14 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import os
+import tempfile
+import warnings
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
-
-import warnings
 
 import torch
 
@@ -48,6 +51,16 @@ with warnings.catch_warnings():
     from app.ai.ebmo_network import ActionFeatureExtractor, EBMONetwork
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_positive_int(value: Any) -> bool:
+    """Return True if value is a positive integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 @dataclass
@@ -96,6 +109,50 @@ class EBMOOnlineConfig:
 
     # Board settings
     board_size: int = 8
+
+    def __post_init__(self) -> None:
+        if not _is_positive_int(self.buffer_size):
+            raise ValueError(f"buffer_size must be > 0, got {self.buffer_size!r}")
+        if not _is_positive_int(self.min_games_before_update):
+            raise ValueError(
+                f"min_games_before_update must be > 0, got {self.min_games_before_update!r}"
+            )
+        if not _is_finite_number(self.learning_rate) or self.learning_rate <= 0:
+            raise ValueError(
+                f"learning_rate must be a finite positive number, got {self.learning_rate!r}"
+            )
+        if not _is_finite_number(self.td_lambda) or not (0.0 <= self.td_lambda <= 1.0):
+            raise ValueError(
+                f"td_lambda must be a finite number in [0.0, 1.0], got {self.td_lambda!r}"
+            )
+        if not _is_finite_number(self.gamma) or not (0.0 <= self.gamma <= 1.0):
+            raise ValueError(
+                f"gamma must be a finite number in [0.0, 1.0], got {self.gamma!r}"
+            )
+        if not _is_finite_number(self.winner_energy_target):
+            raise ValueError(
+                f"winner_energy_target must be finite, got {self.winner_energy_target!r}"
+            )
+        if not _is_finite_number(self.loser_energy_target):
+            raise ValueError(
+                f"loser_energy_target must be finite, got {self.loser_energy_target!r}"
+            )
+        if not _is_positive_int(self.batch_size):
+            raise ValueError(f"batch_size must be > 0, got {self.batch_size!r}")
+        if not _is_finite_number(self.gradient_clip) or self.gradient_clip < 0:
+            raise ValueError(
+                f"gradient_clip must be a finite number >= 0, got {self.gradient_clip!r}"
+            )
+        if not _is_finite_number(self.td_weight) or self.td_weight < 0:
+            raise ValueError(
+                f"td_weight must be a finite number >= 0, got {self.td_weight!r}"
+            )
+        if not _is_finite_number(self.outcome_weight) or self.outcome_weight < 0:
+            raise ValueError(
+                f"outcome_weight must be a finite number >= 0, got {self.outcome_weight!r}"
+            )
+        if not _is_positive_int(self.board_size) or self.board_size < 2:
+            raise ValueError(f"board_size must be an integer >= 2, got {self.board_size!r}")
 
 
 class EBMOOnlineLearner:
@@ -200,10 +257,14 @@ class EBMOOnlineLearner:
         self.game_buffer.append(record)
 
         # Clear current game
+        self.reset_current_game()
+
+    def reset_current_game(self) -> None:
+        """Discard uncommitted transitions and players from the in-progress game."""
         self._current_transitions = []
         self._current_players = set()
 
-    def update_from_game(self, winner: int | None) -> dict[str, float]:
+    def update_from_game(self, winner: int | None) -> dict[str, Any]:
         """Complete game and run update step.
 
         This is the main API for online learning. Call after each game ends.
@@ -228,12 +289,13 @@ class EBMOOnlineLearner:
         # Compute and apply gradients
         metrics = self._update_from_games(sampled_games)
 
-        self.games_trained += 1
-        self.total_updates += 1
+        if "total_loss" in metrics:
+            self.games_trained += 1
+            self.total_updates += 1
 
         return metrics
 
-    def _update_from_games(self, games: list[GameRecord]) -> dict[str, float]:
+    def _update_from_games(self, games: list[GameRecord]) -> dict[str, Any]:
         """Compute update from sampled games.
 
         Args:
@@ -245,59 +307,75 @@ class EBMOOnlineLearner:
         self.network.train()
         self.optimizer.zero_grad()
 
-        total_td_loss = 0.0
-        total_outcome_loss = 0.0
-        total_samples = 0
+        try:
+            total_td_loss: float | torch.Tensor = 0.0
+            total_outcome_loss: float | torch.Tensor = 0.0
+            total_samples = 0
 
-        for game in games:
-            if not game.transitions:
-                continue
+            for game in games:
+                if not game.transitions:
+                    continue
 
-            # Compute losses for this game
-            td_loss, outcome_loss, n_samples = self._compute_game_losses(game)
+                # Compute losses for this game
+                td_loss, outcome_loss, n_samples = self._compute_game_losses(game)
 
-            total_td_loss += td_loss
-            total_outcome_loss += outcome_loss
-            total_samples += n_samples
+                total_td_loss = total_td_loss + td_loss
+                total_outcome_loss = total_outcome_loss + outcome_loss
+                total_samples += n_samples
 
-        if total_samples == 0:
-            self.network.eval()
-            return {"status": "no_samples"}
+            if total_samples == 0:
+                return {"status": "no_samples"}
 
-        # Combine losses
-        avg_td_loss = total_td_loss / total_samples
-        avg_outcome_loss = total_outcome_loss / total_samples
+            # Combine losses
+            avg_td_loss = total_td_loss / total_samples
+            avg_outcome_loss = total_outcome_loss / total_samples
 
-        total_loss = (
-            self.config.td_weight * avg_td_loss +
-            self.config.outcome_weight * avg_outcome_loss
-        )
-
-        # Backward and clip gradients
-        total_loss.backward()
-
-        if self.config.gradient_clip > 0:
-            torch.nn.utils.clip_grad_norm_(
-                self.network.parameters(),
-                self.config.gradient_clip,
+            total_loss = (
+                self.config.td_weight * avg_td_loss +
+                self.config.outcome_weight * avg_outcome_loss
             )
 
-        # Update weights
-        self.optimizer.step()
+            if not isinstance(total_loss, torch.Tensor) or not total_loss.requires_grad:
+                return {"status": "no_samples"}
 
-        self.network.eval()
+            if not torch.isfinite(total_loss).all():
+                logger.warning("Skipping online update due to non-finite total_loss")
+                return {"status": "non_finite_loss"}
 
-        # Track loss
-        loss_value = total_loss.item()
-        self.recent_losses.append(loss_value)
+            # Backward and clip gradients
+            total_loss.backward()
 
-        return {
-            "total_loss": loss_value,
-            "td_loss": avg_td_loss.item() if isinstance(avg_td_loss, torch.Tensor) else avg_td_loss,
-            "outcome_loss": avg_outcome_loss.item() if isinstance(avg_outcome_loss, torch.Tensor) else avg_outcome_loss,
-            "samples": total_samples,
-            "games": len(games),
-        }
+            if self.config.gradient_clip > 0:
+                torch.nn.utils.clip_grad_norm_(
+                    self.network.parameters(),
+                    self.config.gradient_clip,
+                )
+
+            # Update weights
+            self.optimizer.step()
+
+            # Track loss
+            loss_value = float(total_loss.item())
+            if math.isfinite(loss_value):
+                self.recent_losses.append(loss_value)
+
+            return {
+                "total_loss": loss_value,
+                "td_loss": (
+                    float(avg_td_loss.item())
+                    if isinstance(avg_td_loss, torch.Tensor)
+                    else float(avg_td_loss)
+                ),
+                "outcome_loss": (
+                    float(avg_outcome_loss.item())
+                    if isinstance(avg_outcome_loss, torch.Tensor)
+                    else float(avg_outcome_loss)
+                ),
+                "samples": total_samples,
+                "games": len(games),
+            }
+        finally:
+            self.network.eval()
 
     def _compute_game_losses(
         self,
@@ -376,7 +454,7 @@ class EBMOOnlineLearner:
         # Aggregate losses
         total_td = sum(td_losses) if td_losses else torch.tensor(0.0, device=self.device)
         total_outcome = sum(outcome_losses) if outcome_losses else torch.tensor(0.0, device=self.device)
-        n_samples = max(len(td_losses), len(outcome_losses), 1)
+        n_samples = max(len(td_losses), len(outcome_losses))
 
         return total_td, total_outcome, n_samples
 
@@ -405,53 +483,60 @@ class EBMOOnlineLearner:
         Returns:
             TD error (for logging)
         """
+        if not _is_finite_number(reward):
+            raise ValueError(f"reward must be a finite number, got {reward!r}")
+
         self.network.train()
+        try:
+            # Encode current (s, a)
+            state_embed = self.network.encode_state_from_game(state, player, self.device)
+            move_features = self.feature_extractor.extract_tensor([move], self.device)
+            action_embed = self.network.encode_action(move_features).squeeze(0)
 
-        # Encode current (s, a)
-        state_embed = self.network.encode_state_from_game(state, player, self.device)
-        move_features = self.feature_extractor.extract_tensor([move], self.device)
-        action_embed = self.network.encode_action(move_features).squeeze(0)
-
-        current_energy = self.network.compute_energy(
-            state_embed.unsqueeze(0),
-            action_embed.unsqueeze(0),
-        ).squeeze()
-
-        # Encode next (s', a')
-        with torch.no_grad():
-            next_player = next_state.current_player
-            next_state_embed = self.network.encode_state_from_game(
-                next_state, next_player, self.device
-            )
-            next_move_features = self.feature_extractor.extract_tensor([next_move], self.device)
-            next_action_embed = self.network.encode_action(next_move_features).squeeze(0)
-
-            next_energy = self.network.compute_energy(
-                next_state_embed.unsqueeze(0),
-                next_action_embed.unsqueeze(0),
+            current_energy = self.network.compute_energy(
+                state_embed.unsqueeze(0),
+                action_embed.unsqueeze(0),
             ).squeeze()
 
-            # TD target: reward + gamma * next_energy
-            td_target = reward + self.config.gamma * next_energy
+            # Encode next (s', a')
+            with torch.no_grad():
+                next_player = next_state.current_player
+                next_state_embed = self.network.encode_state_from_game(
+                    next_state, next_player, self.device
+                )
+                next_move_features = self.feature_extractor.extract_tensor([next_move], self.device)
+                next_action_embed = self.network.encode_action(next_move_features).squeeze(0)
 
-        # TD error
-        td_error = current_energy - td_target
-        loss = td_error ** 2
+                next_energy = self.network.compute_energy(
+                    next_state_embed.unsqueeze(0),
+                    next_action_embed.unsqueeze(0),
+                ).squeeze()
 
-        # Update with small learning rate
-        self.optimizer.zero_grad()
-        loss.backward()
+                # TD target: reward + gamma * next_energy
+                td_target = reward + self.config.gamma * next_energy
 
-        if self.config.gradient_clip > 0:
-            torch.nn.utils.clip_grad_norm_(
-                self.network.parameters(),
-                self.config.gradient_clip,
-            )
+            # TD error
+            td_error = current_energy - td_target
+            loss = td_error ** 2
 
-        self.optimizer.step()
-        self.network.eval()
+            if not torch.isfinite(loss).all():
+                logger.warning("Skipping TD step update due to non-finite loss")
+                return float("nan")
 
-        return td_error.item()
+            # Update with small learning rate
+            self.optimizer.zero_grad()
+            loss.backward()
+
+            if self.config.gradient_clip > 0:
+                torch.nn.utils.clip_grad_norm_(
+                    self.network.parameters(),
+                    self.config.gradient_clip,
+                )
+
+            self.optimizer.step()
+            return float(td_error.item())
+        finally:
+            self.network.eval()
 
     def get_stats(self) -> dict[str, Any]:
         """Get training statistics.
@@ -472,18 +557,33 @@ class EBMOOnlineLearner:
         }
 
     def save_checkpoint(self, path: str) -> None:
-        """Save model checkpoint.
+        """Save model checkpoint atomically.
 
         Args:
             path: Path to save checkpoint
         """
-        torch.save({
+        target_path = Path(path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
             'model_state_dict': self.network.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
             'games_trained': self.games_trained,
             'total_updates': self.total_updates,
             'config': self.config,
-        }, path)
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(target_path.parent),
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            torch.save(payload, str(tmp_path))
+            os.replace(tmp_path, target_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         logger.info(f"Saved online learning checkpoint to {path}")
 
     def load_checkpoint(self, path: str) -> None:
@@ -494,6 +594,10 @@ class EBMOOnlineLearner:
         """
         from app.utils.torch_utils import safe_load_checkpoint
         checkpoint = safe_load_checkpoint(path, map_location=str(self.device), warn_on_unsafe=False)
+        if not isinstance(checkpoint, dict):
+            raise TypeError(
+                f"Expected checkpoint dict from {path!r}, got {type(checkpoint).__name__}"
+            )
         self.network.load_state_dict(checkpoint['model_state_dict'])
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         self.games_trained = checkpoint.get('games_trained', 0)
@@ -591,7 +695,7 @@ class EBMOOnlineAI:
             Learning metrics, or None if learning disabled
         """
         # Record final transition
-        if self.learner is not None and self._last_state is not None:
+        if self.learner is not None and self._last_state is not None and self._last_move is not None:
             self.learner.record_transition(
                 self._last_state,
                 self._last_move,
@@ -611,6 +715,8 @@ class EBMOOnlineAI:
         self.ai.reset_for_new_game(**kwargs)
         self._last_state = None
         self._last_move = None
+        if self.learner is not None:
+            self.learner.reset_current_game()
 
     def save_checkpoint(self, path: str) -> None:
         """Save model with online learning state."""
