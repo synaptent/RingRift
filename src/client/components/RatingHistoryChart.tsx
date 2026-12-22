@@ -5,7 +5,7 @@
  * Uses a simple SVG-based line chart to show rating progression.
  */
 
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import clsx from 'clsx';
 
 interface RatingHistoryEntry {
@@ -27,7 +27,7 @@ const PADDING = { top: 10, right: 10, bottom: 20, left: 40 };
 
 export function RatingHistoryChart({ history, currentRating, className }: RatingHistoryChartProps) {
   const chartData = useMemo(() => {
-    if (history.length === 0) {
+    if (!Array.isArray(history) || history.length === 0) {
       return null;
     }
 
@@ -81,7 +81,8 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
     };
   }, [history]);
 
-  if (!chartData || history.length < 2) {
+  const historyLength = Array.isArray(history) ? history.length : 0;
+  if (!chartData || historyLength < 2) {
     return (
       <div
         className={clsx(
@@ -89,22 +90,26 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
           className
         )}
       >
-        {history.length === 0
-          ? 'No rating history yet'
-          : 'Play more games to see your rating trend'}
+        {historyLength === 0 ? 'No rating history yet' : 'Play more games to see your rating trend'}
       </div>
     );
   }
 
   const { points, linePath, areaPath, minRating, maxRating, innerHeight } = chartData;
-  if (points.some((point) => !Number.isFinite(point.date.getTime()))) {
+  if (
+    points.some((point) => !Number.isFinite(point.date.getTime()) || !Number.isFinite(point.rating))
+  ) {
     return (
       <p className={clsx('text-red-400 text-sm', className)} role="alert">
         Could not load rating history
       </p>
     );
   }
-  const latestChange = points[points.length - 1]?.change ?? 0;
+  const rawLatestChange = points[points.length - 1]?.change;
+  const latestChange =
+    typeof rawLatestChange === 'number' && Number.isFinite(rawLatestChange) ? rawLatestChange : 0;
+  const displayedCurrentRating =
+    typeof currentRating === 'number' && Number.isFinite(currentRating) ? currentRating : '—';
   // Both profiles request recent entries, without a calendar cutoff.
   const dateFormat = new Intl.DateTimeFormat(undefined, {
     year: 'numeric',
@@ -119,7 +124,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       <div className="flex justify-between items-center mb-3">
         <h3 className="text-sm font-medium text-slate-300">Rating History</h3>
         <div className="flex items-center gap-2">
-          <span className="text-lg font-bold text-white">{currentRating}</span>
+          <span className="text-lg font-bold text-white">{displayedCurrentRating}</span>
           {latestChange !== 0 && (
             <span
               className={clsx(
