@@ -220,6 +220,23 @@ def compute_multi_player_values(
     return values
 
 
+def merge_policy_targets(
+    indices: list[int], values: list[float]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sparse policy target with every slot listed once.
+
+    Several searched moves can share one policy slot (for example placements that
+    differ only in ring count). Their probabilities belong together.
+    """
+    merged: dict[int, float] = {}
+    for index, value in zip(indices, values, strict=True):
+        merged[int(index)] = merged.get(int(index), 0.0) + float(value)
+    return (
+        np.fromiter(merged.keys(), dtype=np.int32, count=len(merged)),
+        np.fromiter(merged.values(), dtype=np.float32, count=len(merged)),
+    )
+
+
 def _finish_turn_if_won(state: GameState, seat: int) -> GameState | None:
     """The finished game if ``seat`` has won with only end-of-turn steps left, else None."""
     from app.game_engine import GameEngine
@@ -694,6 +711,7 @@ __all__ = [
     "compute_multi_player_values",
     "compute_value",
     "encode_state_with_history",
+    "merge_policy_targets",
     "resolve_multiplayer_outcome",
     "value_from_final_ranking",
     "value_from_final_winner",

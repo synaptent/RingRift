@@ -625,7 +625,7 @@ class HexStateEncoder:
         policy = np.zeros(self.POLICY_SIZE, dtype=np.float32)
         for idx, prob in zip(move_indices, move_probs, strict=False):
             if 0 <= idx < self.POLICY_SIZE:
-                policy[idx] = prob
+                policy[idx] += prob  # moves can share a slot
         return policy
 
     def create_sparse_policy_target(
@@ -1181,7 +1181,7 @@ class HexStateEncoderV3:
         policy = np.zeros(self.POLICY_SIZE, dtype=np.float32)
         for idx, prob in zip(move_indices, move_probs, strict=False):
             if 0 <= idx < self.POLICY_SIZE:
-                policy[idx] = prob
+                policy[idx] += prob  # moves can share a slot
         return policy
 
     def create_sparse_policy_target(
