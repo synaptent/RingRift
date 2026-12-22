@@ -351,7 +351,8 @@ VITE_API_URL=https://ringrift.example.com/api
 # VITE_WS_URL is a bare origin (no path); optional, derived from VITE_API_URL's origin when unset
 VITE_WS_URL=wss://ringrift.example.com
 
-# Trust proxy (tells Express it's behind a reverse proxy)
+# Whose X-Forwarded-For to believe. `true` or unset: loopback and private networks.
+# Behind Cloudflare plus a public nginx, use the number of proxies instead, here 2.
 TRUST_PROXY=true
 
 # ... other secrets via secrets manager

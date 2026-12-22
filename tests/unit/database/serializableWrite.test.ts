@@ -1,14 +1,17 @@
 /**
  * Unit tests for database/serializableWrite.ts
  *
- * Pins the retry policy: up to three attempts, only on a confirmed
+ * Pins the retry policy: up to eight attempts, only on a confirmed
  * serialization conflict (Prisma P2034 or a DriverAdapterError whose cause
  * kind is TransactionWriteConflict). Everything else is rethrown at once.
- * Real timers are used; the backoff delays are only 10 ms and 20 ms.
+ * The waits are mocked, and their sizes are checked.
  */
 
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { setTimeout as delay } from 'node:timers/promises';
 import { serializableWrite } from '../../../src/server/database/serializableWrite';
+
+jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn(async () => undefined) }));
 
 type WriteFn = (tx: Prisma.TransactionClient) => Promise<string>;
 
@@ -33,6 +36,8 @@ function driverError(cause?: unknown): Error {
 describe('serializableWrite', () => {
   const write: WriteFn = jest.fn(async () => 'ok');
 
+  beforeEach(() => jest.mocked(delay).mockClear());
+
   it('returns the value after one call, using Serializable isolation', async () => {
     const { db, $transaction } = makeDb();
     $transaction.mockResolvedValueOnce('value');
@@ -55,18 +60,21 @@ describe('serializableWrite', () => {
     expect($transaction).toHaveBeenCalledTimes(3);
   });
 
-  it('gives up after three P2034 failures and rethrows the third error', async () => {
+  it('gives up after eight P2034 failures and rethrows the last error', async () => {
     const { db, $transaction } = makeDb();
-    const errors = [conflict(), conflict(), conflict()];
-    $transaction
-      .mockRejectedValueOnce(errors[0])
-      .mockRejectedValueOnce(errors[1])
-      .mockRejectedValueOnce(errors[2])
-      .mockResolvedValue('never reached');
+    const errors = Array.from({ length: 8 }, conflict);
+    errors.forEach((error) => $transaction.mockRejectedValueOnce(error));
+    $transaction.mockResolvedValue('never reached');
 
-    await expect(serializableWrite(db, write)).rejects.toBe(errors[2]);
+    await expect(serializableWrite(db, write)).rejects.toBe(errors[7]);
 
-    expect($transaction).toHaveBeenCalledTimes(3);
+    expect($transaction).toHaveBeenCalledTimes(8);
+    const waits = jest.mocked(delay).mock.calls.map(([ms]) => ms as number);
+    expect(waits).toHaveLength(7);
+    waits.forEach((ms, i) => {
+      expect(ms).toBeGreaterThanOrEqual(5 * 2 ** i);
+      expect(ms).toBeLessThanOrEqual(10 * 2 ** i);
+    });
   });
 
   it('retries a DriverAdapterError whose cause kind is TransactionWriteConflict', async () => {
