@@ -9,8 +9,8 @@ import type {
 } from '../../../src/client/services/api';
 
 // Mock the game API so we can control the history payload returned to the panel
-const mockGetGameHistory = jest.fn<Promise<GameHistoryResponse>, [string]>();
-const mockGetGameDetails = jest.fn<Promise<GameDetailsResponse>, [string]>();
+const mockGetGameHistory = jest.fn<Promise<GameHistoryResponse>, [string, AbortSignal?]>();
+const mockGetGameDetails = jest.fn<Promise<GameDetailsResponse>, [string, AbortSignal?]>();
 
 jest.mock('../../../src/client/services/api', () => {
   const actual = jest.requireActual('../../../src/client/services/api');
@@ -18,8 +18,8 @@ jest.mock('../../../src/client/services/api', () => {
     ...actual,
     gameApi: {
       ...actual.gameApi,
-      getGameHistory: (gameId: string) => mockGetGameHistory(gameId),
-      getGameDetails: (gameId: string) => mockGetGameDetails(gameId),
+      getGameHistory: (...args: [string, AbortSignal?]) => mockGetGameHistory(...args),
+      getGameDetails: (...args: [string, AbortSignal?]) => mockGetGameDetails(...args),
     },
   };
 });
@@ -92,8 +92,54 @@ describe('GameHistoryPanel', () => {
         result: { winner: 1, reason: 'resignation' },
       });
       mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
-      return { state, placed, load: () => loadOnlineReview(state) };
+      return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
+
+    describe('hosted review cancellation', () => {
+      it.each(['history', 'details'])(
+        'aborts the other read and preserves the %s error',
+        async (part) => {
+          const { load } = await fixture();
+          const failure = new Error('Recording unavailable');
+          if (part === 'history') {
+            mockGetGameHistory.mockRejectedValueOnce(failure);
+            mockGetGameDetails.mockReturnValueOnce(new Promise(() => {}));
+          } else {
+            mockGetGameDetails.mockRejectedValueOnce(failure);
+            mockGetGameHistory.mockReturnValueOnce(new Promise(() => {}));
+          }
+          await expect(load()).rejects.toBe(failure);
+          const signal = mockGetGameHistory.mock.calls[0][1];
+          expect(signal?.aborted).toBe(true);
+          expect(mockGetGameDetails.mock.calls[0][1] === signal).toBe(true);
+        }
+      );
+
+      it('releases stalled reads when the attempt is abandoned, then starts a fresh pair', async () => {
+        const { load } = await fixture();
+        const attempt = new AbortController();
+        mockGetGameHistory.mockReturnValueOnce(new Promise(() => {}));
+        mockGetGameDetails.mockReturnValueOnce(new Promise(() => {}));
+        const read = load(attempt.signal);
+        const first = mockGetGameHistory.mock.calls[0][1];
+        expect(first?.aborted).toBe(false);
+        expect(mockGetGameDetails.mock.calls[0][1] === first).toBe(true);
+        attempt.abort();
+        expect(first?.aborted).toBe(true);
+        await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+        expect((await load()).moves).toHaveLength(1);
+        expect(mockGetGameHistory.mock.calls[1][1] === first).toBe(false);
+      });
+
+      it('does not read a game after the caller has already cancelled', async () => {
+        const { load } = await fixture();
+        const parent = new AbortController();
+        parent.abort();
+        await expect(load(parent.signal)).rejects.toMatchObject({ name: 'AbortError' });
+        expect(mockGetGameHistory).not.toHaveBeenCalled();
+        expect(mockGetGameDetails).not.toHaveBeenCalled();
+      });
+    });
 
     it('accepts a regenerated ID, different timing and implicit single placement', async () => {
       const { load } = await fixture();

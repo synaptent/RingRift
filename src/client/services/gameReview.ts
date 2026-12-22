@@ -108,13 +108,39 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+export type GameReviewLoader = (signal: AbortSignal) => Promise<GameReview>;
+
+async function readHostedRecording(id: string, parent?: AbortSignal) {
+  const cancelled = () => new DOMException('Review cancelled.', 'AbortError');
+  if (parent?.aborted) throw cancelled();
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = () => controller.abort();
+  parent?.addEventListener('abort', abort, { once: true });
+  try {
+    const reads = Promise.all([
+      gameApi.getGameHistory(id, signal),
+      gameApi.getGameDetails(id, signal),
+    ]);
+    // Do not start reconstruction if an adapter ignores the cancellation.
+    const stopped = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(cancelled()), { once: true });
+    });
+    return await Promise.race([reads, stopped]);
+  } catch (error) {
+    // Stop a pending sibling, keeping the first failure for the caller.
+    controller.abort();
+    throw error;
+  } finally {
+    parent?.removeEventListener('abort', abort);
+  }
+}
+
 /** Collect the immutable board references in one strict pass. Replaying
  * every prefix on every slider tick is prohibitively slow on large boards. */
-export async function loadOnlineReview(game: GameState): Promise<GameReview> {
-  const [history, details] = await Promise.all([
-    gameApi.getGameHistory(game.id),
-    gameApi.getGameDetails(game.id),
-  ]);
+export async function loadOnlineReview(game: GameState, signal?: AbortSignal): Promise<GameReview> {
+  const [history, details] = await readHostedRecording(game.id, signal);
   if (history.gameId !== game.id || !history.result || !history.moves.length) {
     throw new Error('No completed move record is available for this game.');
   }

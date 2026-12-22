@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { GameReview } from '../services/gameReview';
+import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import type { Move, BoardType } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
@@ -32,7 +32,7 @@ export function GameReviewDialog({
   backLabel = 'Back to result',
   offline = false,
 }: {
-  load: () => Promise<GameReview>;
+  load: GameReviewLoader;
   onBack: () => void;
   backLabel?: string;
   offline?: boolean;
@@ -44,17 +44,19 @@ export function GameReviewDialog({
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     setError('');
     setReview(null);
     setStep(0);
     const timer = window.setTimeout(() => {
       current = false;
+      controller.abort();
       setError('Checking the recorded game took too long. Please try again.');
     }, REVIEW_TIMEOUT_MS);
 
     async function checkRecording() {
       try {
-        const value = await load();
+        const value = await load(controller.signal);
         if (current) setReview(value);
       } catch (reason) {
         if (!current) return;
@@ -76,6 +78,7 @@ export function GameReviewDialog({
     void checkRecording();
     return () => {
       current = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [load, attempt, offline]);

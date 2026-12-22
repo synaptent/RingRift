@@ -89,6 +89,44 @@ describe('recording review recovery', () => {
     }
   );
 
+  describe('hosted review cancellation', () => {
+    it('cancels before Try again, gives the retry a fresh signal, then cancels on close', async () => {
+      const load = jest.fn().mockImplementation(
+        (signal?: AbortSignal) =>
+          new Promise<never>((_, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('Cancelled read')), {
+              once: true,
+            });
+          })
+      );
+      const page = render(<GameReviewDialog load={load} onBack={back} />);
+      const first = load.mock.calls[0][0] as AbortSignal;
+      expect(first?.aborted).toBe(false);
+      await act(async () => {
+        jest.advanceTimersByTime(30000);
+      });
+      expect(first.aborted).toBe(true);
+      expect(screen.getByRole('alert')).toHaveTextContent(/too long/i);
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      const second = load.mock.calls[1][0] as AbortSignal;
+      expect(second?.aborted).toBe(false);
+      expect(first === second).toBe(false);
+      page.unmount();
+      expect(second.aborted).toBe(true);
+      expect(back).not.toHaveBeenCalled();
+    });
+
+    it('releases reads on a replacement without affecting the new result', async () => {
+      const load = jest.fn().mockReturnValue(new Promise(() => {}));
+      const page = render(<GameReviewDialog load={load} onBack={back} />);
+      await act(async () => {
+        page.rerender(<GameReviewDialog load={async () => review} onBack={back} />);
+      });
+      expect(load.mock.calls[0][0]?.aborted).toBe(true);
+      expect(screen.getByText('Starting position')).toBeVisible();
+    });
+  });
+
   it('retires the pending check when leaving', async () => {
     const old = pending();
     const page = render(<GameReviewDialog load={() => old.promise} onBack={back} />);
