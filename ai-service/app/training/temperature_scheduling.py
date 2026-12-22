@@ -6,7 +6,6 @@ through sophisticated temperature schedules.
 """
 from __future__ import annotations
 
-
 import logging
 import math
 import random
@@ -60,6 +59,10 @@ class TemperatureSchedule(ABC):
     def clip_temperature(self, temp: float, min_temp: float = 0.01,
                          max_temp: float = 2.0) -> float:
         """Clip temperature to valid range."""
+        if min_temp > max_temp:
+            min_temp, max_temp = max_temp, min_temp
+        if math.isnan(temp):
+            return max(min_temp, min(max_temp, 1.0))
         return max(min_temp, min(max_temp, temp))
 
 
@@ -198,13 +201,13 @@ class CosineAnnealingSchedule(TemperatureSchedule):
     ):
         self.initial_temp = initial_temp
         self.final_temp = final_temp
-        self.period_moves = period_moves
-        self.num_cycles = num_cycles
+        self.period_moves = max(1, int(period_moves))
+        self.num_cycles = max(1, int(num_cycles))
 
     def get_temperature(self, move_number: int, game_state: Any | None = None,
                         training_progress: float | None = None) -> float:
         # Cosine annealing with warm restarts
-        cycle_length = self.period_moves // self.num_cycles
+        cycle_length = max(1, self.period_moves // max(1, self.num_cycles))
         move_in_cycle = move_number % cycle_length
         progress = move_in_cycle / cycle_length
 
@@ -321,7 +324,7 @@ class CurriculumSchedule(TemperatureSchedule):
 
     def get_temperature(self, move_number: int, game_state: Any | None = None,
                         training_progress: float | None = None) -> float:
-        if training_progress is None:
+        if training_progress is None or not math.isfinite(training_progress):
             training_progress = 0.0
 
         # Interpolate between early and late configs
@@ -402,19 +405,23 @@ class EloAdaptiveSchedule(TemperatureSchedule):
 
     def _compute_base_temp(self) -> float:
         """Compute base temperature from model Elo."""
+        if not math.isfinite(self.model_elo):
+            return self.medium_temp
         if self.model_elo < self.elo_weak_threshold:
             return self.weak_temp
         elif self.model_elo < self.elo_medium_threshold:
             # Interpolate between weak and medium
-            progress = (self.model_elo - self.elo_weak_threshold) / (
-                self.elo_medium_threshold - self.elo_weak_threshold
-            )
+            span = self.elo_medium_threshold - self.elo_weak_threshold
+            if span <= 0:
+                return self.medium_temp
+            progress = (self.model_elo - self.elo_weak_threshold) / span
             return self.weak_temp + progress * (self.medium_temp - self.weak_temp)
         elif self.model_elo < self.elo_strong_threshold:
             # Interpolate between medium and strong
-            progress = (self.model_elo - self.elo_medium_threshold) / (
-                self.elo_strong_threshold - self.elo_medium_threshold
-            )
+            span = self.elo_strong_threshold - self.elo_medium_threshold
+            if span <= 0:
+                return self.strong_temp
+            progress = (self.model_elo - self.elo_medium_threshold) / span
             return self.medium_temp + progress * (self.strong_temp - self.medium_temp)
         else:
             # Very strong - use lowest temperature
@@ -425,7 +432,10 @@ class EloAdaptiveSchedule(TemperatureSchedule):
 
         Call this when model Elo changes (e.g., after evaluation).
         """
-        self.model_elo = new_elo
+        if not math.isfinite(new_elo):
+            logger.warning(f"[EloAdaptiveSchedule] Ignoring non-finite Elo: {new_elo}")
+            return
+        self.model_elo = float(new_elo)
         self._base_temp = self._compute_base_temp()
         logger.debug(
             f"[EloAdaptiveSchedule] Updated Elo to {new_elo:.0f}, "
@@ -464,8 +474,11 @@ class MixedSchedule(TemperatureSchedule):
         Args:
             schedules: List of (schedule, weight) tuples
         """
-        self.schedules = schedules
+        if not schedules:
+            raise ValueError("MixedSchedule requires at least one schedule")
         total_weight = sum(w for _, w in schedules)
+        if not math.isfinite(total_weight) or total_weight <= 0.0:
+            raise ValueError(f"MixedSchedule total weight must be positive and finite, got {total_weight}")
         self.schedules = [(s, w / total_weight) for s, w in schedules]
 
     def get_temperature(self, move_number: int, game_state: Any | None = None,
@@ -597,7 +610,9 @@ class TemperatureScheduler:
 
     def set_training_progress(self, progress: float):
         """Set current training progress (0-1)."""
-        self._training_progress = max(0.0, min(1.0, progress))
+        if not math.isfinite(progress):
+            return
+        self._training_progress = max(0.0, min(1.0, float(progress)))
 
     def set_exploration_boost(self, boost: float) -> None:
         """Set exploration boost from FeedbackLoopController.
@@ -614,7 +629,9 @@ class TemperatureScheduler:
             scheduler.set_exploration_boost(1.3)  # After failed promotion
             scheduler.set_exploration_boost(1.0)  # After successful promotion
         """
-        self._exploration_boost = max(0.5, min(2.0, boost))
+        if not math.isfinite(boost):
+            return
+        self._exploration_boost = max(0.5, min(2.0, float(boost)))
         if boost != 1.0:
             logger.info(
                 f"[TemperatureScheduler] Exploration boost set to {self._exploration_boost:.2f}"
@@ -666,17 +683,33 @@ class AlphaZeroTemperature:
 
     def sample_move(self, policy: list[float], move_number: int) -> int:
         """Sample a move from policy with temperature."""
+        if not policy:
+            raise ValueError("Cannot sample move from empty policy")
+
         temp = self.get_temperature(move_number)
 
-        if temp == 0:
+        if not math.isfinite(temp) or temp <= 0:
             # Deterministic selection (argmax)
             return max(range(len(policy)), key=lambda i: policy[i])
 
-        # Apply temperature
-        policy_array = [p ** (1.0 / temp) for p in policy]
-        total = sum(policy_array)
-        if total == 0:
+        # Apply temperature in log-space to avoid underflow/overflow and complex powers
+        positive_scores = [
+            (i, math.log(p) / temp)
+            for i, p in enumerate(policy)
+            if math.isfinite(p) and p > 0.0
+        ]
+        if not positive_scores:
             return random.randint(0, len(policy) - 1)
+
+        max_score = max(score for _, score in positive_scores)
+        policy_array = [0.0] * len(policy)
+        for i, score in positive_scores:
+            shifted = score - max_score
+            policy_array[i] = math.exp(shifted) if shifted > -745.0 else 0.0
+
+        total = sum(policy_array)
+        if total <= 0.0 or not math.isfinite(total):
+            return max(range(len(policy)), key=lambda i: policy[i])
 
         policy_array = [p / total for p in policy_array]
 
@@ -709,11 +742,12 @@ class DirichletNoiseTemperature:
 
     def apply_noise(self, policy: list[float], move_number: int) -> list[float]:
         """Apply Dirichlet noise to policy for root exploration."""
-        if move_number >= self.exploration_moves:
-            return policy
+        if not policy or move_number >= self.exploration_moves:
+            return list(policy)
 
+        alpha = max(1e-6, float(self.dirichlet_alpha))
         # Generate Dirichlet noise
-        noise = [random.gammavariate(self.dirichlet_alpha, 1.0) for _ in policy]
+        noise = [random.gammavariate(alpha, 1.0) for _ in policy]
         noise_sum = sum(noise)
         if noise_sum > 0:
             noise = [n / noise_sum for n in noise]
@@ -721,7 +755,8 @@ class DirichletNoiseTemperature:
         # Mix policy with noise
         mixed = []
         for p, n in zip(policy, noise, strict=False):
-            mixed_p = (1 - self.noise_fraction) * p + self.noise_fraction * n
+            clean_p = p if (math.isfinite(p) and p > 0.0) else 0.0
+            mixed_p = (1 - self.noise_fraction) * clean_p + self.noise_fraction * n
             mixed.append(mixed_p)
 
         # Renormalize
@@ -733,15 +768,31 @@ class DirichletNoiseTemperature:
 
     def apply_temperature(self, policy: list[float], move_number: int) -> list[float]:
         """Apply temperature to policy."""
-        if move_number >= self.exploration_moves:
+        if not policy:
+            return []
+
+        if move_number >= self.exploration_moves or not math.isfinite(self.base_temp) or self.base_temp <= 0.0:
             # Argmax (greedy)
             max_idx = max(range(len(policy)), key=lambda i: policy[i])
             return [1.0 if i == max_idx else 0.0 for i in range(len(policy))]
 
-        # Apply temperature
-        temp_policy = [p ** (1.0 / self.base_temp) for p in policy]
+        # Apply temperature in log-space to avoid underflow/overflow on tiny temperatures
+        positive_scores = [
+            (i, math.log(p) / self.base_temp)
+            for i, p in enumerate(policy)
+            if math.isfinite(p) and p > 0.0
+        ]
+        if not positive_scores:
+            return [0.0 for _ in policy]
+
+        max_score = max(score for _, score in positive_scores)
+        temp_policy = [0.0] * len(policy)
+        for i, score in positive_scores:
+            shifted = score - max_score
+            temp_policy[i] = math.exp(shifted) if shifted > -745.0 else 0.0
+
         total = sum(temp_policy)
-        if total > 0:
+        if total > 0.0 and math.isfinite(total):
             temp_policy = [p / total for p in temp_policy]
 
         return temp_policy
@@ -950,10 +1001,10 @@ def create_elo_adaptive_scheduler(
 # Enables FeedbackLoopController to wire exploration boost to active schedulers
 # =============================================================================
 
-_active_schedulers: dict[str, "TemperatureScheduler"] = {}
+_active_schedulers: dict[str, TemperatureScheduler] = {}
 
 
-def get_active_schedulers() -> dict[str, "TemperatureScheduler"]:
+def get_active_schedulers() -> dict[str, TemperatureScheduler]:
     """Get all active temperature schedulers by config_key.
 
     Returns:
@@ -967,7 +1018,7 @@ def get_active_schedulers() -> dict[str, "TemperatureScheduler"]:
     return dict(_active_schedulers)
 
 
-def register_active_scheduler(config_key: str, scheduler: "TemperatureScheduler") -> None:
+def register_active_scheduler(config_key: str, scheduler: TemperatureScheduler) -> None:
     """Register a temperature scheduler as active for a config.
 
     Called during selfplay initialization to make the scheduler available
@@ -997,7 +1048,7 @@ def _emit_scheduler_registered(config_key: str) -> None:
     that are created after FeedbackLoopController initializes.
     """
     try:
-        from app.coordination.event_router import get_event_bus, RouterEvent, EventSource, DataEventType
+        from app.coordination.event_router import DataEventType, EventSource, RouterEvent, get_event_bus
 
         bus = get_event_bus()
         if bus is None:
@@ -1032,7 +1083,7 @@ def _emit_scheduler_registered(config_key: str) -> None:
 
     except ImportError:
         pass
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.debug(f"[TemperatureScheduler] Failed to emit SCHEDULER_REGISTERED: {e}")
 
 
@@ -1070,7 +1121,7 @@ def wire_exploration_boost(
         >>> # Now scheduler will automatically adjust exploration based on feedback
     """
     try:
-        from app.coordination.event_router import get_event_bus, DataEventType
+        from app.coordination.event_router import DataEventType, get_event_bus
 
         bus = get_event_bus()
         if bus is None:
@@ -1080,18 +1131,19 @@ def wire_exploration_boost(
         def on_exploration_boost_updated(event):
             """Handle EXPLORATION_BOOST_UPDATED from FeedbackLoopController."""
             payload = event.payload if hasattr(event, "payload") else event
-            event_config = payload.get("config", "")
+            event_config = payload.get("config_key") or payload.get("config", "")
 
             if event_config != config_key:
                 return
 
             boost = payload.get("exploration_boost", 1.0)
-            scheduler.set_exploration_boost(boost)
+            if isinstance(boost, (int, float)) and math.isfinite(boost):
+                scheduler.set_exploration_boost(boost)
 
         def on_promotion_failed(event):
             """Handle PROMOTION_FAILED - increase exploration."""
             payload = event.payload if hasattr(event, "payload") else event
-            event_config = payload.get("config_key", "")
+            event_config = payload.get("config_key") or payload.get("config", "")
 
             if event_config != config_key:
                 return
@@ -1108,7 +1160,7 @@ def wire_exploration_boost(
         def on_model_promoted(event):
             """Handle MODEL_PROMOTED - decrease exploration."""
             payload = event.payload if hasattr(event, "payload") else event
-            event_config = payload.get("config_key", "")
+            event_config = payload.get("config_key") or payload.get("config", "")
 
             if event_config != config_key:
                 return
@@ -1133,7 +1185,7 @@ def wire_exploration_boost(
             - "degrading": Increase exploration by 20% (need significantly different data)
             """
             payload = event.payload if hasattr(event, "payload") else event
-            event_config = payload.get("config_key", "")
+            event_config = payload.get("config_key") or payload.get("config", "")
 
             if event_config != config_key:
                 return
@@ -1250,7 +1302,8 @@ def wire_exploration_boost(
             if event_config != config_key:
                 return
 
-            severity = payload.get("severity", "MODERATE")
+            severity = payload.get("severity") or "MODERATE"
+            severity_key = str(getattr(severity, "value", severity)).upper()
             current_boost = scheduler.get_exploration_boost()
 
             # Determine boost multiplier based on severity
@@ -1260,7 +1313,7 @@ def wire_exploration_boost(
                 "SEVERE": 1.40,
                 "CRITICAL": 1.40,
             }
-            multiplier = severity_multipliers.get(severity.upper(), 1.25)
+            multiplier = severity_multipliers.get(severity_key, 1.25)
 
             new_boost = min(2.0, current_boost * multiplier)
             scheduler.set_exploration_boost(new_boost)
@@ -1277,12 +1330,14 @@ def wire_exploration_boost(
             we apply it directly to the temperature scheduler.
             """
             payload = event.payload if hasattr(event, "payload") else event
-            event_config = payload.get("config_key", payload.get("config", ""))
+            event_config = payload.get("config_key") or payload.get("config", "")
 
             if event_config != config_key:
                 return
 
             boost_factor = payload.get("boost_factor", 1.3)
+            if not isinstance(boost_factor, (int, float)) or not math.isfinite(boost_factor) or boost_factor <= 0.0:
+                return
             current_boost = scheduler.get_exploration_boost()
             new_boost = min(2.0, current_boost * boost_factor)
             scheduler.set_exploration_boost(new_boost)
@@ -1297,6 +1352,8 @@ def wire_exploration_boost(
         bus.subscribe(DataEventType.TRAINING_LOSS_TREND, on_training_loss_trend)
         bus.subscribe(DataEventType.ELO_SIGNIFICANT_CHANGE, on_elo_significant_change)
         bus.subscribe(DataEventType.REGRESSION_DETECTED, on_regression_detected)
+        if hasattr(DataEventType, "EXPLORATION_BOOST_UPDATED"):
+            bus.subscribe(DataEventType.EXPLORATION_BOOST_UPDATED, on_exploration_boost_updated)
         # P1.4 Dec 2025: Subscribe to EXPLORATION_BOOST for direct temperature adjustment
         if hasattr(DataEventType, 'EXPLORATION_BOOST'):
             bus.subscribe(DataEventType.EXPLORATION_BOOST, on_exploration_boost)
@@ -1310,7 +1367,7 @@ def wire_exploration_boost(
     except ImportError as e:
         logger.debug(f"[TemperatureScheduler] Event system not available: {e}")
         return False
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"[TemperatureScheduler] Failed to wire exploration boost: {e}")
         return False
 
