@@ -217,7 +217,7 @@ function isValidBoardPosition(position: Position, board: BoardState): boolean {
     const radius = (size - 1) / 2;
     const q = position.x;
     const r = position.y;
-    const s = position.z || -q - r;
+    const s = position.z ?? -q - r;
     return (
       Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
     );
@@ -237,21 +237,13 @@ function getMarkerOwner(position: Position, board: BoardState): number | undefin
   if (marker) return marker.player;
 
   // For hex boards, also try alternate key format (with or without z)
-  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
-  if (isHex) {
-    const parts = posKey.split(',');
-    if (parts.length === 3) {
-      // Primary was "x,y,z", also try "x,y"
-      const shortKey = `${parts[0]},${parts[1]}`;
-      const shortMarker = board.markers.get(shortKey);
-      if (shortMarker) return shortMarker.player;
-    } else if (parts.length === 2) {
-      // Primary was "x,y", also try "x,y,z"
-      const z = -Number(parts[0]) - Number(parts[1]);
-      const fullKey = `${parts[0]},${parts[1]},${z}`;
-      const fullMarker = board.markers.get(fullKey);
-      if (fullMarker) return fullMarker.player;
-    }
+  if (board.type === 'hexagonal' || board.type === 'hex8') {
+    const altKey =
+      typeof position.z === 'number'
+        ? `${position.x},${position.y}`
+        : `${position.x},${position.y},${-position.x - position.y}`;
+    const altMarker = board.markers.get(altKey);
+    if (altMarker) return altMarker.player;
   }
 
   return undefined;
@@ -265,17 +257,12 @@ function isCollapsedSpace(position: Position, board: BoardState): boolean {
   const posKey = positionToString(position);
   if (board.collapsedSpaces.has(posKey)) return true;
 
-  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
-  if (isHex) {
-    const parts = posKey.split(',');
-    if (parts.length === 3) {
-      const shortKey = `${parts[0]},${parts[1]}`;
-      if (board.collapsedSpaces.has(shortKey)) return true;
-    } else if (parts.length === 2) {
-      const z = -Number(parts[0]) - Number(parts[1]);
-      const fullKey = `${parts[0]},${parts[1]},${z}`;
-      if (board.collapsedSpaces.has(fullKey)) return true;
-    }
+  if (board.type === 'hexagonal' || board.type === 'hex8') {
+    const altKey =
+      typeof position.z === 'number'
+        ? `${position.x},${position.y}`
+        : `${position.x},${position.y},${-position.x - position.y}`;
+    if (board.collapsedSpaces.has(altKey)) return true;
   }
   return false;
 }
@@ -289,19 +276,13 @@ function getStackAt(position: Position, board: BoardState): RingStack | undefine
   const stack = board.stacks.get(posKey);
   if (stack) return stack;
 
-  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
-  if (isHex) {
-    const parts = posKey.split(',');
-    if (parts.length === 3) {
-      const shortKey = `${parts[0]},${parts[1]}`;
-      const shortStack = board.stacks.get(shortKey);
-      if (shortStack) return shortStack;
-    } else if (parts.length === 2) {
-      const z = -Number(parts[0]) - Number(parts[1]);
-      const fullKey = `${parts[0]},${parts[1]},${z}`;
-      const fullStack = board.stacks.get(fullKey);
-      if (fullStack) return fullStack;
-    }
+  if (board.type === 'hexagonal' || board.type === 'hex8') {
+    const altKey =
+      typeof position.z === 'number'
+        ? `${position.x},${position.y}`
+        : `${position.x},${position.y},${-position.x - position.y}`;
+    const altStack = board.stacks.get(altKey);
+    if (altStack) return altStack;
   }
   return undefined;
 }
@@ -565,6 +546,7 @@ function collapseLinePositions(
   const nextPlayers = state.players.map((p) => ({ ...p }));
   const collapsedKeys = new Set<string>();
   const boardType = board.type;
+  let newlyCollapsedCount = 0;
 
   for (const pos of positions) {
     const key = positionToString(pos);
@@ -609,17 +591,22 @@ function collapseLinePositions(
       }
     }
 
-    // Mark as collapsed territory for the acting player.
+    // Mark as collapsed territory for the acting player (do not double-count
+    // cells that were already collapsed).
+    const wasCollapsed = keysToTry.some((k) => nextBoard.collapsedSpaces.has(k));
     nextBoard.collapsedSpaces.set(key, player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
-  if (collapsedKeys.size > 0) {
+  if (newlyCollapsedCount > 0) {
     const idx = nextPlayers.findIndex((p) => p.playerNumber === player);
     if (idx >= 0) {
       const current = nextPlayers[idx];
       nextPlayers[idx] = {
         ...current,
-        territorySpaces: current.territorySpaces + collapsedKeys.size,
+        territorySpaces: current.territorySpaces + newlyCollapsedCount,
       };
     }
   }
@@ -646,7 +633,7 @@ function collapseLinePositions(
     });
   }
 
-  return { nextState, collapsedCount: collapsedKeys.size };
+  return { nextState, collapsedCount: newlyCollapsedCount };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -668,7 +655,10 @@ function collapseLinePositions(
  */
 export function findAllLines(board: BoardState): DetectedLine[] {
   const lines: DetectedLine[] = [];
-  const processedLines = new Set<string>();
+  if (board.markers.size === 0) {
+    return lines;
+  }
+
   const config = BOARD_CONFIGS[board.type];
   const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   // Detect down to the shortest length any player count uses on this board
@@ -680,6 +670,14 @@ export function findAllLines(board: BoardState): DetectedLine[] {
     getEffectiveLineLengthThreshold(board.type, 3),
     getEffectiveLineLengthThreshold(board.type, 4)
   );
+  if (board.markers.size < minDetectLength) {
+    return lines;
+  }
+
+  const directions = getLineDirections(board.type);
+  // Track visited marker coordinates per direction so each contiguous marker run
+  // is walked once instead of once per marker (preserving exact discovery order).
+  const visitedPerDir: Set<string>[] = directions.map(() => new Set<string>());
 
   // Iterate through all MARKERS (not stacks!)
   for (const [posStr, marker] of board.markers) {
@@ -697,27 +695,28 @@ export function findAllLines(board: BoardState): DetectedLine[] {
       continue;
     }
 
-    const directions = getLineDirections(board.type);
+    const startKey = positionToString(position);
 
-    for (const direction of directions) {
+    for (let d = 0; d < directions.length; d++) {
+      const visited = visitedPerDir[d];
+      if (visited.has(startKey)) {
+        continue;
+      }
+
+      const direction = directions[d];
       const line = findLineInDirection(position, direction, marker.player, board);
 
-      if (line.length >= minDetectLength) {
-        // Create a unique key for this line (sorted positions to avoid duplicates)
-        const lineKey = line
-          .map((p) => positionToString(p))
-          .sort()
-          .join('|');
+      for (const p of line) {
+        visited.add(positionToString(p));
+      }
 
-        if (!processedLines.has(lineKey)) {
-          processedLines.add(lineKey);
-          lines.push({
-            positions: line,
-            player: marker.player,
-            length: line.length,
-            direction: direction,
-          });
-        }
+      if (line.length >= minDetectLength) {
+        lines.push({
+          positions: line,
+          player: marker.player,
+          length: line.length,
+          direction,
+        });
       }
     }
   }
@@ -740,10 +739,10 @@ export function findLinesForPlayer(board: BoardState, playerNumber: number): Det
  * at a specific position changes (placed, removed, or collapsed).
  */
 export function findLinesContainingPosition(state: GameState, position: Position): DetectedLine[] {
-  const posKey = positionToString(position);
+  const targetKeys = new Set(getPositionKeysForHex(position, state.board.type));
   const allLines = findAllLines(state.board);
 
-  return allLines.filter((line) => line.positions.some((p) => positionToString(p) === posKey));
+  return allLines.filter((line) => line.positions.some((p) => targetKeys.has(positionToString(p))));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -832,8 +831,8 @@ export function validateChooseLineReward(
   );
 
   // 5. Option Validity Check
-  if (line.length === requiredLength) {
-    // Exact length lines MUST be fully collapsed
+  if (line.length <= requiredLength) {
+    // Exact-length (or non-overlength) lines MUST NOT choose MINIMUM_COLLAPSE
     if (action.selection === 'MINIMUM_COLLAPSE') {
       return {
         valid: false,
@@ -1230,43 +1229,67 @@ function executeLineCollapse(
   const player = newState.players.find((p) => p.playerNumber === newState.currentPlayer);
   if (!player) throw new Error('LineMutator: Player not found');
 
+  const boardType = newState.board.type;
+  const collapsedKeys = new Set<string>();
+  let newlyCollapsedCount = 0;
+
   // 1. Remove stacks/markers at collapsed positions and mark as collapsed
   for (const pos of positionsToCollapse) {
     const key = positionToString(pos);
+    if (collapsedKeys.has(key)) {
+      continue;
+    }
+    collapsedKeys.add(key);
+
+    const keysToTry = getPositionKeysForHex(pos, boardType);
 
     // Remove stack if any - rings on collapsed spaces are eliminated.
-    const stack = newState.board.stacks.get(key);
-    if (stack) {
+    let foundStackKey: string | undefined;
+    for (const k of keysToTry) {
+      if (newState.board.stacks.has(k)) {
+        foundStackKey = k;
+        break;
+      }
+    }
+    const stack = foundStackKey ? newState.board.stacks.get(foundStackKey) : undefined;
+    if (stack && foundStackKey) {
       const eliminatedCount = stack.rings.length;
       player.eliminatedRings += eliminatedCount;
       newState.board.eliminatedRings[newState.currentPlayer] =
         (newState.board.eliminatedRings[newState.currentPlayer] || 0) + eliminatedCount;
       newState.totalRingsEliminated = (newState.totalRingsEliminated || 0) + eliminatedCount;
       newState.totalRingsInPlay -= eliminatedCount;
-      newState.board.stacks.delete(key);
+      newState.board.stacks.delete(foundStackKey);
     }
 
-    // Remove marker if any
-    if (newState.board.markers.has(key)) {
-      newState.board.markers.delete(key);
+    // Remove marker if any (supports 2D and 3D hex key formats)
+    for (const k of keysToTry) {
+      if (newState.board.markers.has(k)) {
+        newState.board.markers.delete(k);
+        break;
+      }
     }
 
-    // Mark as collapsed territory
+    // Mark as collapsed territory (avoid double-counting already-collapsed spaces)
+    const wasCollapsed = keysToTry.some((k) => newState.board.collapsedSpaces.has(k));
     newState.board.collapsedSpaces.set(key, newState.currentPlayer);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
   // Update territory count
-  const idx = newState.players.findIndex((p) => p.playerNumber === newState.currentPlayer);
-  if (idx >= 0) {
-    newState.players[idx].territorySpaces += positionsToCollapse.length;
+  if (newlyCollapsedCount > 0) {
+    const idx = newState.players.findIndex((p) => p.playerNumber === newState.currentPlayer);
+    if (idx >= 0) {
+      newState.players[idx].territorySpaces += newlyCollapsedCount;
+    }
   }
 
   // 2. Remove the processed line from formedLines
   newState.board.formedLines.splice(lineIndex, 1);
 
   // 3. Check if other lines are broken by this collapse
-  const collapsedKeys = new Set(positionsToCollapse.map((p) => positionToString(p)));
-
   newState.board.formedLines = newState.board.formedLines.filter((l) => {
     for (const pos of l.positions) {
       if (collapsedKeys.has(positionToString(pos))) {

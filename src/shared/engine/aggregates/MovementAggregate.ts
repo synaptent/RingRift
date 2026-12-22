@@ -156,7 +156,7 @@ function createBoardView(board: BoardState, boardType: BoardType, size: number):
 /**
  * Create marker path helpers for board mutation.
  */
-function createMarkerHelpers(): MarkerPathHelpers {
+function createMarkerHelpers(onEffect?: () => void): MarkerPathHelpers {
   return {
     setMarker(position: Position, playerNumber: number, board: BoardState): void {
       const key = positionToString(position);
@@ -170,6 +170,7 @@ function createMarkerHelpers(): MarkerPathHelpers {
       const key = positionToString(position);
       board.markers.delete(key);
       board.collapsedSpaces.set(key, playerNumber);
+      onEffect?.();
     },
     flipMarker(position: Position, playerNumber: number, board: BoardState): void {
       const key = positionToString(position);
@@ -179,6 +180,7 @@ function createMarkerHelpers(): MarkerPathHelpers {
           ...existing,
           player: playerNumber,
         });
+        onEffect?.();
       }
     },
   };
@@ -595,7 +597,9 @@ export function applySimpleMovement(
 
   // Apply marker effects along the path
   const leaveDepartureMarker = params.leaveDepartureMarker !== false;
-  const helpers = createMarkerHelpers();
+  const helpers = createMarkerHelpers(() => {
+    markerEffectsApplied = true;
+  });
 
   // Track initial collapsed count to detect new collapses
   const initialCollapsedCount = newState.board.collapsedSpaces.size;

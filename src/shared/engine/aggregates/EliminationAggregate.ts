@@ -153,8 +153,14 @@ export function isStackEligibleForElimination(
 ): StackEligibility {
   // Recovery has special rules - checks for buried rings, not control
   if (context === 'recovery') {
-    // Find any buried ring belonging to player
-    const hasBuriedRing = stack.rings.slice(1).some((ring: number) => ring === player);
+    // Find any buried ring belonging to player (index 0 is top, indices >= 1 are buried)
+    let hasBuriedRing = false;
+    for (let i = 1; i < stack.rings.length; i++) {
+      if (stack.rings[i] === player) {
+        hasBuriedRing = true;
+        break;
+      }
+    }
     if (!hasBuriedRing) {
       return { eligible: false, reason: 'No buried rings of player in stack' };
     }
@@ -247,17 +253,27 @@ export function eliminateFromStack(params: EliminationParams): EliminationResult
   let remainingRings: number[];
 
   if (context === 'recovery') {
-    // Recovery: extract bottommost buried ring of player
+    // Recovery: extract specified buried ring (index in [1, length-1]) or bottommost buried ring
     ringsToEliminate = 1;
-    const extractIndex =
-      buriedRingIndex ??
-      stack.rings
-        .slice(1)
-        .reverse()
-        .findIndex((ring) => ring === player);
-    const actualIndex = stack.rings.length - 1 - extractIndex;
+    let actualIndex: number;
+    if (buriedRingIndex !== undefined) {
+      actualIndex = buriedRingIndex;
+    } else {
+      actualIndex = -1;
+      for (let i = stack.rings.length - 1; i >= 1; i--) {
+        if (stack.rings[i] === player) {
+          actualIndex = i;
+          break;
+        }
+      }
+    }
 
-    if (actualIndex < 1 || stack.rings[actualIndex] !== player) {
+    if (
+      !Number.isInteger(actualIndex) ||
+      actualIndex < 1 ||
+      actualIndex >= stack.rings.length ||
+      stack.rings[actualIndex] !== player
+    ) {
       return {
         success: false,
         ringsEliminated: 0,
