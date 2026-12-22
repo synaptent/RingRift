@@ -150,12 +150,21 @@ router.post(
     // Validate timeout overrides if provided (only allow in test/dev)
     const shortTimeoutMs = body.shortTimeoutMs;
     const shortWarningBeforeMs = body.shortWarningBeforeMs;
-    if (shortTimeoutMs !== undefined && (shortTimeoutMs < 1000 || shortTimeoutMs > 60000)) {
+    if (
+      shortTimeoutMs !== undefined &&
+      (typeof shortTimeoutMs !== 'number' ||
+        !Number.isFinite(shortTimeoutMs) ||
+        shortTimeoutMs < 1000 ||
+        shortTimeoutMs > 60000)
+    ) {
       throw createError('shortTimeoutMs must be between 1000 and 60000', 400, 'INVALID_TIMEOUT');
     }
     if (
       shortWarningBeforeMs !== undefined &&
-      (shortWarningBeforeMs < 500 || shortWarningBeforeMs > 30000)
+      (typeof shortWarningBeforeMs !== 'number' ||
+        !Number.isFinite(shortWarningBeforeMs) ||
+        shortWarningBeforeMs < 500 ||
+        shortWarningBeforeMs > 30000)
     ) {
       throw createError(
         'shortWarningBeforeMs must be between 500 and 30000',
@@ -275,7 +284,7 @@ sandboxHelperRoutes.post(
     }
 
     const body = (req.body || {}) as { state?: SerializedGameState };
-    if (!body.state) {
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
       throw createError('Missing serialized sandbox state', 400, 'INVALID_REQUEST');
     }
 
@@ -289,7 +298,12 @@ sandboxHelperRoutes.post(
       );
     }
 
-    const gameState = deserializeGameState(body.state);
+    let gameState: GameState;
+    try {
+      gameState = deserializeGameState(body.state);
+    } catch {
+      throw createError('Invalid serialized sandbox state', 400, 'INVALID_REQUEST');
+    }
     const aiClient = getAIServiceClient();
     try {
       const response = await aiClient.evaluatePositionMulti(gameState);
@@ -393,7 +407,7 @@ sandboxHelperRoutes.post(
       playerNumber?: number;
     };
 
-    if (!body.state) {
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
       throw createError('Missing serialized sandbox state', 400, 'INVALID_REQUEST');
     }
 
@@ -407,7 +421,12 @@ sandboxHelperRoutes.post(
       );
     }
 
-    const gameState = deserializeGameState(body.state);
+    let gameState: GameState;
+    try {
+      gameState = deserializeGameState(body.state);
+    } catch {
+      throw createError('Invalid serialized sandbox state', 400, 'INVALID_REQUEST');
+    }
     const playerNumber = body.playerNumber ?? gameState.currentPlayer;
     if (
       !Number.isInteger(playerNumber) ||
@@ -419,7 +438,9 @@ sandboxHelperRoutes.post(
 
     const difficultyRaw = body.difficulty;
     const difficulty =
-      typeof difficultyRaw === 'number' ? Math.max(1, Math.min(10, Math.round(difficultyRaw))) : 5;
+      typeof difficultyRaw === 'number' && Number.isFinite(difficultyRaw)
+        ? Math.max(1, Math.min(10, Math.round(difficultyRaw)))
+        : 5;
 
     const aiClient = getAIServiceClient();
     const controller = new AbortController();
@@ -1430,8 +1451,9 @@ router.post(
     // Apply timeout protection to prevent unbounded hangs on lock contention or
     // rules engine deadlocks. Returns 504 Gateway Timeout if exceeded.
     const timeoutMs = config.featureFlags.httpMoveHarness.timeoutMs;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('HTTP_MOVE_HARNESS_TIMEOUT')), timeoutMs);
+      timeoutHandle = setTimeout(() => reject(new Error('HTTP_MOVE_HARNESS_TIMEOUT')), timeoutMs);
     });
 
     let rulesResult: import('../game/RulesBackendFacade').RulesResult | undefined;
@@ -1556,6 +1578,10 @@ router.post(
         },
       });
       return;
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
     }
 
     // Defensive: handle an explicit non-success RulesResult if the host path
@@ -1743,7 +1769,7 @@ router.get(
       return {
         moveNumber: move.moveNumber,
         playerId: move.playerId,
-        playerName: getDisplayUsername(move.player.username),
+        playerName: getDisplayUsername(move.player?.username),
         moveType: move.moveType,
         moveData: moveData || {},
         timestamp: move.timestamp.toISOString(),
@@ -2198,7 +2224,7 @@ router.get(
 
     for (const entry of searching) {
       byBoardType[entry.boardType] = (byBoardType[entry.boardType] || 0) + 1;
-      totalWaitTime += now - entry.joinedAt.getTime();
+      totalWaitTime += Math.max(0, now - entry.joinedAt.getTime());
     }
 
     // Wait time is measured per player. Match counts are per game,
