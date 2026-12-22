@@ -20,6 +20,8 @@ from app.models import GameState, Move, MoveType, Position
 from app.rules.core import get_effective_line_length
 from app.rules.interfaces import Mutator
 
+_ZOBRIST = ZobristHash()
+
 
 class LineMutator(Mutator):
     """Mutator for line formation and reward moves.
@@ -51,6 +53,10 @@ class LineMutator(Mutator):
         explicit ELIMINATE_RINGS_FROM_STACK territory moves in parity
         fixtures.
         """
+        if move.type == MoveType.NO_LINE_ACTION:
+            state.last_move_at = move.timestamp
+            return
+
         board = state.board
 
         # 1. Locate the target line.
@@ -62,25 +68,40 @@ class LineMutator(Mutator):
             if lines:
                 target_line = lines[0]
 
+        # Legacy line_index lookup into board.formed_lines (handles move.to is None)
+        if (
+            target_line is None
+            and move.line_index is not None
+            and getattr(board, "formed_lines", None)
+            and 0 <= move.line_index < len(board.formed_lines)
+        ):
+            target_line = board.formed_lines[move.line_index]
+
+        move_to_key = move.to.to_key() if move.to is not None else None
+
         # Fallback: any pre-populated board.formed_lines entry whose first
         # position matches the move target.
-        if target_line is None and getattr(board, "formed_lines", None):
+        if target_line is None and move_to_key is not None and getattr(board, "formed_lines", None):
             for line in board.formed_lines:
-                if line.positions and line.positions[0].to_key() == move.to.to_key():
+                if line.positions and line.positions[0].to_key() == move_to_key:
                     target_line = line
                     break
 
         # Final fallback: recompute from markers.
-        if target_line is None:
+        if target_line is None and move_to_key is not None:
             num_players = len(state.players)
             for line in BoardManager.find_all_lines(board, num_players):
-                if line.positions and line.positions[0].to_key() == move.to.to_key():
+                if (
+                    line.player == move.player
+                    and line.positions
+                    and line.positions[0].to_key() == move_to_key
+                ):
                     target_line = line
                     break
 
         if target_line is None:
             raise ValueError(
-                f"Cannot apply line formation - no target line found at {move.to.to_key()} "
+                f"Cannot apply line formation - no target line found at {move_to_key} "
                 f"for player {move.player}"
             )
 
@@ -122,7 +143,7 @@ class LineMutator(Mutator):
         # stacks on collapsed positions back to their owners' hands. We must
         # do the same for parity.
         seen_keys: set[str] = set()
-        zobrist = ZobristHash()
+        zobrist = _ZOBRIST
         collapsed_count = 0
 
         for pos in positions_to_collapse:
@@ -135,6 +156,13 @@ class LineMutator(Mutator):
             # This matches TS LineAggregate.collapseLinePositions behavior.
             stack = board.stacks.get(key)
             if stack and stack.rings:
+                if state.zobrist_hash is not None:
+                    state.zobrist_hash ^= zobrist.get_stack_hash(
+                        key,
+                        stack.controlling_player,
+                        stack.stack_height,
+                        tuple(stack.rings),
+                    )
                 for ring in stack.rings:
                     # ring can be Ring object with .owner or just int
                     ring_owner = ring.owner if hasattr(ring, "owner") else ring
@@ -151,11 +179,13 @@ class LineMutator(Mutator):
                 marker_player = marker.player if hasattr(marker, "player") else marker
                 state.zobrist_hash ^= zobrist.get_marker_hash(key, marker_player)
 
+            was_collapsed = key in board.collapsed_spaces
             BoardManager.set_collapsed_space(pos, move.player, board)
 
-            if state.zobrist_hash is not None:
-                state.zobrist_hash ^= zobrist.get_collapsed_hash(key)
-            collapsed_count += 1
+            if not was_collapsed:
+                if state.zobrist_hash is not None:
+                    state.zobrist_hash ^= zobrist.get_collapsed_hash(key)
+                collapsed_count += 1
 
         # Update the player's territory_spaces to reflect newly collapsed spaces.
         # Territory increases when spaces collapse during line processing.
