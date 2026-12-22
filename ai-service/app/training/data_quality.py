@@ -68,6 +68,7 @@ Last updated: December 2025
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -157,14 +158,13 @@ def verify_npz_checksums(
     try:
         with safe_load_npz(npz_path) as data:
             # Look for embedded checksums if not provided
-            if expected_checksums is None:
-                if "data_checksums" in data:
-                    checksums_arr = data["data_checksums"]
-                    # Parse JSON from array
-                    if isinstance(checksums_arr, np.ndarray):
-                        expected_checksums = json.loads(str(checksums_arr))
-                    else:
-                        expected_checksums = {}
+            if expected_checksums is None and "data_checksums" in data:
+                checksums_arr = data["data_checksums"]
+                # Parse JSON from array
+                if isinstance(checksums_arr, np.ndarray):
+                    expected_checksums = json.loads(str(checksums_arr))
+                else:
+                    expected_checksums = {}
 
             # Compute checksums for all arrays
             for name in data.files:
@@ -185,7 +185,7 @@ def verify_npz_checksums(
                             f"expected {expected[:16]}..., got {computed[name][:16]}..."
                         )
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         errors.append(f"Failed to load NPZ: {e}")
 
     return len(errors) == 0, computed, errors
@@ -349,26 +349,25 @@ class DatabaseQualityChecker:
 
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            cursor = conn.cursor()
+            try:
+                cursor = conn.cursor()
 
-            # Get actual schema
-            cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='games'")
-            result = cursor.fetchone()
+                # Get actual schema
+                cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='games'")
+                result = cursor.fetchone()
 
-            if not result:
-                logger.error("Games table not found in database")
+                if not result:
+                    logger.error("Games table not found in database")
+                    return False
+
+                schema_sql = result[0]
+
+                # Check for required columns (basic validation)
+                missing_columns = [
+                    col for col in self.EXPECTED_SCHEMA if col not in schema_sql.lower()
+                ]
+            finally:
                 conn.close()
-                return False
-
-            schema_sql = result[0]
-
-            # Check for required columns (basic validation)
-            missing_columns = []
-            for col in self.EXPECTED_SCHEMA.keys():
-                if col not in schema_sql.lower():
-                    missing_columns.append(col)
-
-            conn.close()
 
             if missing_columns:
                 logger.warning(f"Missing expected columns: {missing_columns}")
@@ -377,7 +376,7 @@ class DatabaseQualityChecker:
             logger.info(f"Schema validation passed for {db_path}")
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Schema validation failed: {e}")
             return False
 
@@ -406,49 +405,50 @@ class DatabaseQualityChecker:
 
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            cursor = conn.cursor()
+            try:
+                cursor = conn.cursor()
 
-            # Check for NULL winners in completed games
-            cursor.execute(
-                "SELECT COUNT(*) FROM games WHERE game_status = 'completed' AND winner IS NULL"
-            )
-            null_winners = cursor.fetchone()[0]
-            if null_winners > 0:
-                issues.append(f"{null_winners} completed games with NULL winner")
+                # Check for NULL winners in completed games
+                cursor.execute(
+                    "SELECT COUNT(*) FROM games WHERE game_status = 'completed' AND winner IS NULL"
+                )
+                null_winners = cursor.fetchone()[0]
+                if null_winners > 0:
+                    issues.append(f"{null_winners} completed games with NULL winner")
 
-            # Check for invalid move counts
-            cursor.execute("SELECT COUNT(*) FROM games WHERE total_moves <= 0")
-            invalid_moves = cursor.fetchone()[0]
-            if invalid_moves > 0:
-                issues.append(f"{invalid_moves} games with invalid move count")
+                # Check for invalid move counts
+                cursor.execute("SELECT COUNT(*) FROM games WHERE total_moves <= 0")
+                invalid_moves = cursor.fetchone()[0]
+                if invalid_moves > 0:
+                    issues.append(f"{invalid_moves} games with invalid move count")
 
-            # Check for invalid player numbers
-            cursor.execute(
-                "SELECT COUNT(*) FROM games WHERE num_players < 2 OR num_players > 4"
-            )
-            invalid_players = cursor.fetchone()[0]
-            if invalid_players > 0:
-                issues.append(f"{invalid_players} games with invalid player count")
+                # Check for invalid player numbers
+                cursor.execute(
+                    "SELECT COUNT(*) FROM games WHERE num_players < 2 OR num_players > 4"
+                )
+                invalid_players = cursor.fetchone()[0]
+                if invalid_players > 0:
+                    issues.append(f"{invalid_players} games with invalid player count")
 
-            # Check for games with winner outside valid range
-            # Note: RingRift uses 1-indexed player numbers (1 to num_players)
-            # So valid winners are 1, 2, ..., num_players
-            cursor.execute(
-                "SELECT COUNT(*) FROM games WHERE winner IS NOT NULL AND winner > num_players"
-            )
-            invalid_winner_idx = cursor.fetchone()[0]
-            if invalid_winner_idx > 0:
-                issues.append(f"{invalid_winner_idx} games with winner > num_players")
+                # Check for games with winner outside valid range
+                # Note: RingRift uses 1-indexed player numbers (1 to num_players)
+                # So valid winners are 1, 2, ..., num_players
+                cursor.execute(
+                    "SELECT COUNT(*) FROM games WHERE winner IS NOT NULL AND winner > num_players"
+                )
+                invalid_winner_idx = cursor.fetchone()[0]
+                if invalid_winner_idx > 0:
+                    issues.append(f"{invalid_winner_idx} games with winner > num_players")
 
-            # Check for winner indices less than 1 (invalid for 1-indexed system)
-            cursor.execute(
-                "SELECT COUNT(*) FROM games WHERE winner IS NOT NULL AND winner < 1"
-            )
-            invalid_winner_low = cursor.fetchone()[0]
-            if invalid_winner_low > 0:
-                issues.append(f"{invalid_winner_low} games with winner < 1 (should be 1-indexed)")
-
-            conn.close()
+                # Check for winner indices less than 1 (invalid for 1-indexed system)
+                cursor.execute(
+                    "SELECT COUNT(*) FROM games WHERE winner IS NOT NULL AND winner < 1"
+                )
+                invalid_winner_low = cursor.fetchone()[0]
+                if invalid_winner_low > 0:
+                    issues.append(f"{invalid_winner_low} games with winner < 1 (should be 1-indexed)")
+            finally:
+                conn.close()
 
             if issues:
                 for issue in issues:
@@ -458,7 +458,7 @@ class DatabaseQualityChecker:
             logger.info(f"Data integrity checks passed for {db_path}")
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Integrity check failed: {e}")
             return False
 
@@ -503,60 +503,59 @@ class DatabaseQualityChecker:
             # URI mode with file: fails on some systems (macOS)
             abs_path = db_path.resolve()
             conn = sqlite3.connect(str(abs_path), timeout=10.0)
-            cursor = conn.cursor()
+            try:
+                cursor = conn.cursor()
 
-            # Check if game_moves table exists
-            cursor.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-            )
-            has_game_moves_table = cursor.fetchone() is not None
+                # Check if game_moves table exists
+                cursor.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
+                )
+                has_game_moves_table = cursor.fetchone() is not None
 
-            # Check if games table has moves column (old schema)
-            cursor.execute("PRAGMA table_info(games)")
-            columns = [row[1] for row in cursor.fetchall()]
-            has_moves_column = "moves" in columns
+                # Check if games table has moves column (old schema)
+                cursor.execute("PRAGMA table_info(games)")
+                columns = [row[1] for row in cursor.fetchall()]
+                has_moves_column = "moves" in columns
 
-            if not has_game_moves_table and not has_moves_column:
-                stats["issue"] = "No game_moves table and no moves column in games table"
+                if not has_game_moves_table and not has_moves_column:
+                    stats["issue"] = "No game_moves table and no moves column in games table"
+                    return False, stats
+
+                # Count total games
+                cursor.execute("SELECT COUNT(*) FROM games")
+                total_games = cursor.fetchone()[0]
+                stats["total_games"] = total_games
+
+                if total_games == 0:
+                    stats["issue"] = "Database contains no games"
+                    return False, stats
+
+                # Count games with moves based on schema type
+                if has_game_moves_table:
+                    # New schema: check game_moves table
+                    stats["schema_type"] = "game_moves_table"
+                    cursor.execute("""
+                        SELECT COUNT(DISTINCT g.game_id)
+                        FROM games g
+                        WHERE EXISTS (
+                            SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id
+                        )
+                    """)
+                    games_with_moves = cursor.fetchone()[0]
+                else:
+                    # Old schema: check moves column is non-empty
+                    stats["schema_type"] = "moves_column"
+                    cursor.execute("""
+                        SELECT COUNT(*)
+                        FROM games
+                        WHERE moves IS NOT NULL AND moves != '' AND moves != '[]'
+                    """)
+                    games_with_moves = cursor.fetchone()[0]
+                stats["games_with_moves"] = games_with_moves
+                stats["games_without_moves"] = total_games - games_with_moves
+                stats["coverage_percent"] = 100.0 * games_with_moves / total_games
+            finally:
                 conn.close()
-                return False, stats
-
-            # Count total games
-            cursor.execute("SELECT COUNT(*) FROM games")
-            total_games = cursor.fetchone()[0]
-            stats["total_games"] = total_games
-
-            if total_games == 0:
-                stats["issue"] = "Database contains no games"
-                conn.close()
-                return False, stats
-
-            # Count games with moves based on schema type
-            if has_game_moves_table:
-                # New schema: check game_moves table
-                stats["schema_type"] = "game_moves_table"
-                cursor.execute("""
-                    SELECT COUNT(DISTINCT g.game_id)
-                    FROM games g
-                    WHERE EXISTS (
-                        SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id
-                    )
-                """)
-                games_with_moves = cursor.fetchone()[0]
-            else:
-                # Old schema: check moves column is non-empty
-                stats["schema_type"] = "moves_column"
-                cursor.execute("""
-                    SELECT COUNT(*)
-                    FROM games
-                    WHERE moves IS NOT NULL AND moves != '' AND moves != '[]'
-                """)
-                games_with_moves = cursor.fetchone()[0]
-            stats["games_with_moves"] = games_with_moves
-            stats["games_without_moves"] = total_games - games_with_moves
-            stats["coverage_percent"] = 100.0 * games_with_moves / total_games
-
-            conn.close()
 
             # Fail if coverage is below threshold (10% = critical failure)
             if stats["coverage_percent"] < 10.0:
@@ -583,7 +582,7 @@ class DatabaseQualityChecker:
             )
             return True, stats
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             stats["issue"] = f"Failed to check games with moves: {e}"
             logger.error(stats["issue"])
             return False, stats
@@ -612,67 +611,68 @@ class DatabaseQualityChecker:
 
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            cursor = conn.cursor()
+            try:
+                cursor = conn.cursor()
 
-            # Analyze game length distribution by board type
-            cursor.execute(
-                """
-                SELECT board_type,
-                       MIN(total_moves) as min_moves,
-                       MAX(total_moves) as max_moves,
-                       AVG(total_moves) as avg_moves,
-                       COUNT(*) as count
-                FROM games
-                WHERE winner IS NOT NULL
-                GROUP BY board_type
-                """
-            )
-
-            for row in cursor.fetchall():
-                board_type, min_moves, max_moves, avg_moves, count = row
-
-                # Check against expected ranges
-                expected_range = self.GAME_LENGTH_RANGES.get(
-                    board_type, (10, 1000)
+                # Analyze game length distribution by board type
+                cursor.execute(
+                    """
+                    SELECT board_type,
+                           MIN(total_moves) as min_moves,
+                           MAX(total_moves) as max_moves,
+                           AVG(total_moves) as avg_moves,
+                           COUNT(*) as count
+                    FROM games
+                    WHERE winner IS NOT NULL
+                    GROUP BY board_type
+                    """
                 )
 
-                if min_moves < expected_range[0] / 2:
-                    issues.append(
-                        f"{board_type}: suspiciously short games (min={min_moves})"
+                for row in cursor.fetchall():
+                    board_type, min_moves, max_moves, _avg_moves, _count = row
+
+                    # Check against expected ranges
+                    expected_range = self.GAME_LENGTH_RANGES.get(
+                        board_type, (10, 1000)
                     )
 
-                if max_moves > expected_range[1] * 2:
-                    issues.append(
-                        f"{board_type}: suspiciously long games (max={max_moves})"
-                    )
-
-            # Check win rate balance (2-player games only)
-            cursor.execute(
-                """
-                SELECT winner, COUNT(*) as wins
-                FROM games
-                WHERE winner IS NOT NULL AND num_players = 2
-                GROUP BY winner
-                """
-            )
-
-            win_counts = {}
-            for row in cursor.fetchall():
-                winner, count = row
-                win_counts[winner] = count
-
-            if len(win_counts) == 2:
-                total_wins = sum(win_counts.values())
-                for player, wins in win_counts.items():
-                    win_rate = wins / total_wins
-
-                    # Flag if win rate is too skewed (< 30% or > 70%)
-                    if win_rate < 0.30 or win_rate > 0.70:
+                    if min_moves < expected_range[0] / 2:
                         issues.append(
-                            f"Player {player} win rate imbalanced: {win_rate:.1%}"
+                            f"{board_type}: suspiciously short games (min={min_moves})"
                         )
 
-            conn.close()
+                    if max_moves > expected_range[1] * 2:
+                        issues.append(
+                            f"{board_type}: suspiciously long games (max={max_moves})"
+                        )
+
+                # Check win rate balance (2-player games only)
+                cursor.execute(
+                    """
+                    SELECT winner, COUNT(*) as wins
+                    FROM games
+                    WHERE winner IS NOT NULL AND num_players = 2
+                    GROUP BY winner
+                    """
+                )
+
+                win_counts = {}
+                for row in cursor.fetchall():
+                    winner, count = row
+                    win_counts[winner] = count
+
+                if len(win_counts) == 2:
+                    total_wins = sum(win_counts.values())
+                    for player, wins in win_counts.items():
+                        win_rate = wins / total_wins
+
+                        # Flag if win rate is too skewed (< 30% or > 70%)
+                        if win_rate < 0.30 or win_rate > 0.70:
+                            issues.append(
+                                f"Player {player} win rate imbalanced: {win_rate:.1%}"
+                            )
+            finally:
+                conn.close()
 
             if issues:
                 for issue in issues:
@@ -682,7 +682,7 @@ class DatabaseQualityChecker:
             logger.info(f"Game quality checks passed for {db_path}")
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Quality check failed: {e}")
             return False
 
@@ -722,89 +722,92 @@ class DatabaseQualityChecker:
 
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            cursor = conn.cursor()
+            try:
+                cursor = conn.cursor()
 
-            # Get total and valid game counts
-            cursor.execute("SELECT COUNT(*) FROM games")
-            report.total_games = cursor.fetchone()[0]
+                # Get total and valid game counts
+                cursor.execute("SELECT COUNT(*) FROM games")
+                report.total_games = cursor.fetchone()[0]
 
-            cursor.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
-            report.valid_games = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
+                report.valid_games = cursor.fetchone()[0]
 
-            # Component scores (0-100 each)
-            schema_score = 100 if self.check_schema_consistency(db_path) else 0
-            integrity_score = 100 if self.check_data_integrity(db_path) else 50
-            quality_score = 100 if self.check_game_quality(db_path) else 70
+                # Component scores (0-100 each)
+                schema_score = 100 if self.check_schema_consistency(db_path) else 0
+                integrity_score = 100 if self.check_data_integrity(db_path) else 50
+                quality_score = 100 if self.check_game_quality(db_path) else 70
 
-            # CRITICAL: Check for games with move data (export will fail silently without this)
-            moves_ok, moves_stats = self.check_games_with_moves(db_path)
-            if moves_stats["issue"]:
-                report.issues.append(moves_stats["issue"])
-            if not moves_ok:
-                if moves_stats["coverage_percent"] < 10.0:
-                    report.recommendations.append(
-                        "CRITICAL: Database has almost no move data! "
-                        "Re-run selfplay with proper move recording, or fix JSONL-to-DB import."
-                    )
-                else:
-                    report.recommendations.append(
-                        "Some games are missing move data. Check data import pipeline."
-                    )
+                # CRITICAL: Check for games with move data (export will fail silently without this)
+                moves_ok, moves_stats = self.check_games_with_moves(db_path)
+                if moves_stats["issue"]:
+                    report.issues.append(moves_stats["issue"])
+                if not moves_ok:
+                    if moves_stats["coverage_percent"] < 10.0:
+                        report.recommendations.append(
+                            "CRITICAL: Database has almost no move data! "
+                            "Re-run selfplay with proper move recording, or fix JSONL-to-DB import."
+                        )
+                    else:
+                        report.recommendations.append(
+                            "Some games are missing move data. Check data import pipeline."
+                        )
 
-            # Score based on move coverage (0-100)
-            moves_score = int(moves_stats["coverage_percent"])
-            report.metadata["games_with_moves"] = moves_stats["games_with_moves"]
-            report.metadata["games_without_moves"] = moves_stats["games_without_moves"]
-            report.metadata["move_coverage_percent"] = moves_stats["coverage_percent"]
+                # Score based on move coverage (0-100)
+                moves_score = int(moves_stats["coverage_percent"])
+                report.metadata["games_with_moves"] = moves_stats["games_with_moves"]
+                report.metadata["games_without_moves"] = moves_stats["games_without_moves"]
+                report.metadata["move_coverage_percent"] = moves_stats["coverage_percent"]
 
-            # Completeness score
-            completeness_score = 100
-            if report.total_games > 0:
-                completeness_ratio = report.valid_games / report.total_games
-                completeness_score = int(completeness_ratio * 100)
+                # Completeness score
+                completeness_score = 100
+                if report.total_games > 0:
+                    completeness_ratio = report.valid_games / report.total_games
+                    completeness_score = int(completeness_ratio * 100)
 
-                if completeness_ratio < 0.95:
-                    report.issues.append(
-                        f"Low completion rate: {completeness_ratio:.1%}"
-                    )
-                    report.recommendations.append(
-                        "Investigate incomplete games and improve game completion rate"
-                    )
+                    if completeness_ratio < 0.95:
+                        report.issues.append(
+                            f"Low completion rate: {completeness_ratio:.1%}"
+                        )
+                        report.recommendations.append(
+                            "Investigate incomplete games and improve game completion rate"
+                        )
 
-            # Overall quality score (weighted average)
-            # Move coverage is given high weight because exports fail without it
-            weights = {
-                "schema": 0.15,
-                "integrity": 0.25,
-                "quality": 0.20,
-                "completeness": 0.15,
-                "moves": 0.25,  # High weight - critical for training export
-            }
+                # Overall quality score (weighted average)
+                # Move coverage is given high weight because exports fail without it
+                weights = {
+                    "schema": 0.15,
+                    "integrity": 0.25,
+                    "quality": 0.20,
+                    "completeness": 0.15,
+                    "moves": 0.25,  # High weight - critical for training export
+                }
 
-            overall = (
-                schema_score * weights["schema"] +
-                integrity_score * weights["integrity"] +
-                quality_score * weights["quality"] +
-                completeness_score * weights["completeness"] +
-                moves_score * weights["moves"]
-            ) / 100.0
+                overall = (
+                    schema_score * weights["schema"] +
+                    integrity_score * weights["integrity"] +
+                    quality_score * weights["quality"] +
+                    completeness_score * weights["completeness"] +
+                    moves_score * weights["moves"]
+                ) / 100.0
 
-            report.quality_score = overall
+                report.quality_score = overall
 
-            # Add metadata
-            cursor.execute(
-                """
-                SELECT board_type, num_players, COUNT(*) as count
-                FROM games WHERE winner IS NOT NULL
-                GROUP BY board_type, num_players
-                ORDER BY count DESC
-                """
-            )
+                # Add metadata
+                cursor.execute(
+                    """
+                    SELECT board_type, num_players, COUNT(*) as count
+                    FROM games WHERE winner IS NOT NULL
+                    GROUP BY board_type, num_players
+                    ORDER BY count DESC
+                    """
+                )
 
-            config_counts = {}
-            for row in cursor.fetchall():
-                board_type, num_players, count = row
-                config_counts[f"{board_type}_{num_players}p"] = count
+                config_counts = {}
+                for row in cursor.fetchall():
+                    board_type, num_players, count = row
+                    config_counts[f"{board_type}_{num_players}p"] = count
+            finally:
+                conn.close()
 
             report.metadata["config_breakdown"] = config_counts
             report.metadata["schema_valid"] = schema_score == 100
@@ -826,12 +829,10 @@ class DatabaseQualityChecker:
                     "Database quality is good - safe to use for training"
                 )
 
-            conn.close()
-
             # Phase 3 Feedback Loop: Emit quality events for selfplay throttling
             self._emit_quality_events(report)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             report.issues.append(f"Failed to generate report: {e}")
             report.quality_score = 0.0
 
@@ -852,6 +853,7 @@ class DatabaseQualityChecker:
         """
         try:
             import asyncio
+
             from app.coordination.event_router import DataEventType, emit_data_event
 
             # Extract config info from metadata if available
@@ -864,10 +866,8 @@ class DatabaseQualityChecker:
                 parts = config_key.rsplit("_", 1)
                 if len(parts) == 2:
                     board_type = parts[0]
-                    try:
+                    with contextlib.suppress(ValueError):
                         num_players = int(parts[1].replace("p", ""))
-                    except ValueError:
-                        pass
                     break
 
             # Helper to emit events in both sync and async contexts
@@ -930,7 +930,7 @@ class DatabaseQualityChecker:
 
         except ImportError:
             logger.debug("[DataQuality] Event router not available, skipping event emission")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[DataQuality] Failed to emit quality events: {e}")
 
 
@@ -977,7 +977,7 @@ def validate_database_for_export(
     checker = DatabaseQualityChecker()
 
     # Check for games with move data (critical for export)
-    moves_ok, moves_stats = checker.check_games_with_moves(db_path)
+    _moves_ok, moves_stats = checker.check_games_with_moves(db_path)
 
     if moves_stats["total_games"] == 0:
         return False, "Database contains no games"
@@ -997,28 +997,29 @@ def validate_database_for_export(
     # Accept two schema formats (matching game_discovery.py validation):
     # 1. New format: move_json column (JSON-serialized move data)
     # 2. Legacy format: move_type + position_q + position_r columns
+    move_columns: set[str] = set()
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        if cursor.fetchone():
-            cursor.execute("PRAGMA table_info(game_moves)")
-            move_columns = {row[1] for row in cursor.fetchall()}
-            conn.close()
-            has_json_schema = "move_json" in move_columns
-            has_column_schema = {"move_type", "position_q", "position_r"}.issubset(
-                move_columns
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
             )
-            if not (has_json_schema or has_column_schema):
-                return False, (
-                    f"Database has game_moves table but missing required columns. "
-                    f"Need move_json or (move_type, position_q, position_r). "
-                    f"Columns found: {', '.join(sorted(move_columns))}. "
-                    f"This indicates an incompatible database schema version."
+            if cursor.fetchone():
+                cursor.execute("PRAGMA table_info(game_moves)")
+                move_columns = {row[1] for row in cursor.fetchall()}
+                has_json_schema = "move_json" in move_columns
+                has_column_schema = {"move_type", "position_q", "position_r"}.issubset(
+                    move_columns
                 )
-        else:
+                if not (has_json_schema or has_column_schema):
+                    return False, (
+                        f"Database has game_moves table but missing required columns. "
+                        f"Need move_json or (move_type, position_q, position_r). "
+                        f"Columns found: {', '.join(sorted(move_columns))}. "
+                        f"This indicates an incompatible database schema version."
+                    )
+        finally:
             conn.close()
     except sqlite3.Error as e:
         return False, f"Failed to validate game_moves schema: {e}"
@@ -1027,23 +1028,25 @@ def validate_database_for_export(
     if board_type and num_players:
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT COUNT(*)
-                FROM games g
-                WHERE g.board_type = ?
-                  AND g.num_players = ?
-                  AND EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id)
-            """, (board_type, num_players))
-            matching_games = cursor.fetchone()[0]
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT COUNT(*)
+                    FROM games g
+                    WHERE g.board_type = ?
+                      AND g.num_players = ?
+                      AND EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id)
+                """, (board_type, num_players))
+                matching_games = cursor.fetchone()[0]
+            finally:
+                conn.close()
 
             if matching_games == 0:
                 return False, (
                     f"No {board_type} {num_players}p games with move data found. "
                     f"Database has {total} total games but none match this config."
                 )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return False, f"Failed to query database: {e}"
 
     # Warn if coverage is low but above threshold
@@ -1056,26 +1059,47 @@ def validate_database_for_export(
     # Dec 29, 2025: Additional validation for multiplayer games (3p/4p)
     # Check for corrupted move data (e.g., PLACE_RING moves with to=None)
     # This caused hex8_4p Elo regression from 1500 to 594
-    if num_players and num_players >= 3:
+    move_json_col = (
+        "move_json"
+        if "move_json" in move_columns
+        else ("move_data" if "move_data" in move_columns else None)
+    )
+    if num_players and num_players >= 3 and move_json_col is not None:
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            cursor = conn.cursor()
-            # Sample a few moves to check for corruption
-            cursor.execute("""
-                SELECT m.move_data
-                FROM game_moves m
-                JOIN games g ON m.game_id = g.game_id
-                WHERE g.num_players = ?
-                  AND g.board_type = ?
-                LIMIT 100
-            """, (num_players, board_type))
-            rows = cursor.fetchall()
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                # Sample a few moves to check for corruption
+                if board_type:
+                    cursor.execute(
+                        f"""
+                        SELECT m.{move_json_col}
+                        FROM game_moves m
+                        JOIN games g ON m.game_id = g.game_id
+                        WHERE g.num_players = ?
+                          AND g.board_type = ?
+                        LIMIT 100
+                        """,
+                        (num_players, board_type),
+                    )
+                else:
+                    cursor.execute(
+                        f"""
+                        SELECT m.{move_json_col}
+                        FROM game_moves m
+                        JOIN games g ON m.game_id = g.game_id
+                        WHERE g.num_players = ?
+                        LIMIT 100
+                        """,
+                        (num_players,),
+                    )
+                rows = cursor.fetchall()
+            finally:
+                conn.close()
 
             corrupted_count = 0
             for row in rows:
                 try:
-                    import json
                     move_data = json.loads(row[0]) if isinstance(row[0], str) else row[0]
                     # Check for PLACE_RING moves with to=None
                     if isinstance(move_data, dict):
@@ -1095,12 +1119,12 @@ def validate_database_for_export(
                         f"have corrupted data (PLACE_RING with to=None). "
                         f"This {num_players}p database needs regeneration."
                     )
-                elif corruption_rate > 10:
+                if corruption_rate > 10:
                     return True, (
                         f"WARNING: {corrupted_count}/{len(rows)} sampled moves have corrupted data. "
                         f"Export will proceed but some games may fail replay."
                     )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Don't block export on validation failure, just warn
             logger.warning(f"Multiplayer move validation failed: {e}")
 
@@ -1163,56 +1187,55 @@ class TrainingDataValidator:
             return False
 
         try:
-            data = safe_load_npz(npz_path)
+            with safe_load_npz(npz_path) as data:
+                # Check required arrays
+                available = set(data.keys())
+                required = set(self.REQUIRED_ARRAYS)
 
-            # Check required arrays
-            available = set(data.keys())
-            required = set(self.REQUIRED_ARRAYS)
-
-            missing = required - available
-            if missing:
-                logger.error(f"Missing required arrays: {missing}")
-                return False
-
-            # Validate array shapes and types
-            features = data["features"]
-            values = data["values"]
-
-            # Features should be 4D: (N, C, H, W)
-            if features.ndim != 4:
-                logger.error(f"Features should be 4D, got {features.ndim}D")
-                return False
-
-            # Values should be 1D: (N,)
-            if values.ndim != 1:
-                logger.error(f"Values should be 1D, got {values.ndim}D")
-                return False
-
-            # Sample counts should match
-            if len(features) != len(values):
-                logger.error(
-                    f"Sample count mismatch: features={len(features)}, "
-                    f"values={len(values)}"
-                )
-                return False
-
-            # Check for policy data consistency
-            if "policy_indices" in available:
-                if "policy_values" not in available:
-                    logger.error("policy_indices present but policy_values missing")
+                missing = required - available
+                if missing:
+                    logger.error(f"Missing required arrays: {missing}")
                     return False
 
-                policy_indices = data["policy_indices"]
-                policy_values = data["policy_values"]
+                # Validate array shapes and types
+                features = data["features"]
+                values = data["values"]
 
-                if len(policy_indices) != len(features):
-                    logger.error("Policy data length mismatch")
+                # Features should be 4D: (N, C, H, W)
+                if features.ndim != 4:
+                    logger.error(f"Features should be 4D, got {features.ndim}D")
                     return False
 
-            logger.info(f"NPZ validation passed: {len(features)} samples")
-            return True
+                # Values should be 1D: (N,)
+                if values.ndim != 1:
+                    logger.error(f"Values should be 1D, got {values.ndim}D")
+                    return False
 
-        except Exception as e:
+                # Sample counts should match
+                if len(features) != len(values):
+                    logger.error(
+                        f"Sample count mismatch: features={len(features)}, "
+                        f"values={len(values)}"
+                    )
+                    return False
+
+                # Check for policy data consistency
+                if "policy_indices" in available:
+                    if "policy_values" not in available:
+                        logger.error("policy_indices present but policy_values missing")
+                        return False
+
+                    policy_indices = data["policy_indices"]
+                    policy_values = data["policy_values"]
+
+                    if len(policy_indices) != len(features) or len(policy_values) != len(features):
+                        logger.error("Policy data length mismatch")
+                        return False
+
+                logger.info(f"NPZ validation passed: {len(features)} samples")
+                return True
+
+        except Exception as e:  # noqa: BLE001
             logger.error(f"NPZ validation failed: {e}")
             return False
 
@@ -1238,47 +1261,50 @@ class TrainingDataValidator:
             return stats
 
         try:
-            data = safe_load_npz(npz_path)
-            features = data["features"]
+            with safe_load_npz(npz_path) as data:
+                features = data["features"]
 
-            # Overall statistics
-            stats["shape"] = features.shape
-            stats["dtype"] = str(features.dtype)
-            stats["num_samples"] = len(features)
-            stats["num_channels"] = features.shape[1]
+                # Overall statistics
+                stats["shape"] = features.shape
+                stats["dtype"] = str(features.dtype)
+                stats["num_samples"] = len(features)
+                stats["num_channels"] = features.shape[1]
 
-            # Per-channel statistics
-            channel_stats = []
-            for c in range(features.shape[1]):
-                channel = features[:, c, :, :]
+                # Per-channel statistics
+                channel_stats = []
+                for c in range(features.shape[1]):
+                    channel = features[:, c, :, :]
 
-                ch_stats = {
-                    "channel": c,
-                    "mean": float(np.mean(channel)),
-                    "std": float(np.std(channel)),
-                    "min": float(np.min(channel)),
-                    "max": float(np.max(channel)),
-                    "has_nan": bool(np.any(np.isnan(channel))),
-                    "has_inf": bool(np.any(np.isinf(channel))),
-                    "sparsity": float(np.mean(channel == 0.0)),
-                }
-                channel_stats.append(ch_stats)
+                    ch_stats = {
+                        "channel": c,
+                        "mean": float(np.mean(channel)) if channel.size else 0.0,
+                        "std": float(np.std(channel)) if channel.size else 0.0,
+                        "min": float(np.min(channel)) if channel.size else 0.0,
+                        "max": float(np.max(channel)) if channel.size else 0.0,
+                        "has_nan": bool(np.any(np.isnan(channel))),
+                        "has_inf": bool(np.any(np.isinf(channel))),
+                        "sparsity": float(np.mean(channel == 0.0)) if channel.size else 0.0,
+                    }
+                    channel_stats.append(ch_stats)
 
-            stats["channels"] = channel_stats
+                stats["channels"] = channel_stats
 
-            # Check for problematic channels
-            nan_channels = [cs["channel"] for cs in channel_stats if cs["has_nan"]]
-            inf_channels = [cs["channel"] for cs in channel_stats if cs["has_inf"]]
+                # Check for problematic channels (preserve both NaN and Inf warnings)
+                nan_channels = [cs["channel"] for cs in channel_stats if cs["has_nan"]]
+                inf_channels = [cs["channel"] for cs in channel_stats if cs["has_inf"]]
 
-            if nan_channels:
-                stats["warning"] = f"NaN values in channels: {nan_channels}"
-            if inf_channels:
-                stats["warning"] = f"Inf values in channels: {inf_channels}"
+                warning_parts = []
+                if nan_channels:
+                    warning_parts.append(f"NaN values in channels: {nan_channels}")
+                if inf_channels:
+                    warning_parts.append(f"Inf values in channels: {inf_channels}")
+                if warning_parts:
+                    stats["warning"] = "; ".join(warning_parts)
 
-            self.last_stats = stats
-            logger.info(f"Feature distribution analysis complete: {npz_path}")
+                self.last_stats = stats
+                logger.info(f"Feature distribution analysis complete: {npz_path}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Feature analysis failed: {e}")
             stats["error"] = str(e)
 
@@ -1302,39 +1328,38 @@ class TrainingDataValidator:
             return outliers
 
         try:
-            data = safe_load_npz(npz_path)
-            features = data["features"]
-            values = data["values"]
+            with safe_load_npz(npz_path) as data:
+                features = data["features"]
 
-            # Compute feature norms per sample
-            norms = np.linalg.norm(
-                features.reshape(len(features), -1), axis=1
-            )
+                # Compute feature norms per sample
+                norms = np.linalg.norm(
+                    features.reshape(len(features), -1), axis=1
+                )
 
-            # Z-score based outlier detection
-            mean_norm = np.mean(norms)
-            std_norm = np.std(norms)
+                # Z-score based outlier detection
+                mean_norm = np.mean(norms)
+                std_norm = np.std(norms)
 
-            if std_norm > 0:
-                z_scores = np.abs((norms - mean_norm) / std_norm)
-                outlier_mask = z_scores > threshold
-                outlier_indices = np.where(outlier_mask)[0].tolist()
+                if std_norm > 0:
+                    z_scores = np.abs((norms - mean_norm) / std_norm)
+                    outlier_mask = z_scores > threshold
+                    outlier_indices = np.where(outlier_mask)[0].tolist()
 
-                outliers["outlier_indices"] = outlier_indices
-                outliers["num_outliers"] = len(outlier_indices)
-                outliers["threshold"] = threshold
-                outliers["mean_norm"] = float(mean_norm)
-                outliers["std_norm"] = float(std_norm)
+                    outliers["outlier_indices"] = outlier_indices
+                    outliers["num_outliers"] = len(outlier_indices)
+                    outliers["threshold"] = threshold
+                    outliers["mean_norm"] = float(mean_norm)
+                    outliers["std_norm"] = float(std_norm)
 
-                if outlier_indices:
-                    logger.warning(
-                        f"Found {len(outlier_indices)} outliers "
-                        f"(threshold={threshold})"
-                    )
-                else:
-                    logger.info("No outliers detected")
+                    if outlier_indices:
+                        logger.warning(
+                            f"Found {len(outlier_indices)} outliers "
+                            f"(threshold={threshold})"
+                        )
+                    else:
+                        logger.info("No outliers detected")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Outlier detection failed: {e}")
             outliers["error"] = str(e)
 
@@ -1364,54 +1389,68 @@ class TrainingDataValidator:
         issues = []
 
         try:
-            data = safe_load_npz(npz_path)
-            values = data["values"]
+            with safe_load_npz(npz_path) as data:
+                values = data["values"]
 
-            # Validate value range
-            out_of_range = np.sum(
-                (values < self.VALUE_RANGE[0]) | (values > self.VALUE_RANGE[1])
-            )
-            if out_of_range > 0:
-                issues.append(
-                    f"{out_of_range} values out of range {self.VALUE_RANGE}"
+                # Validate value range
+                out_of_range = np.sum(
+                    (values < self.VALUE_RANGE[0]) | (values > self.VALUE_RANGE[1])
                 )
+                if out_of_range > 0:
+                    issues.append(
+                        f"{out_of_range} values out of range {self.VALUE_RANGE}"
+                    )
 
-            # Check for NaN/Inf in values
-            if np.any(np.isnan(values)):
-                issues.append("NaN values found in value labels")
-            if np.any(np.isinf(values)):
-                issues.append("Inf values found in value labels")
+                # Check for NaN/Inf in values
+                if np.any(np.isnan(values)):
+                    issues.append("NaN values found in value labels")
+                if np.any(np.isinf(values)):
+                    issues.append("Inf values found in value labels")
 
-            # Validate policy if present
-            if "policy_indices" in data and "policy_values" in data:
-                policy_indices = data["policy_indices"]
-                policy_values = data["policy_values"]
+                # Validate policy if present
+                if "policy_indices" in data and "policy_values" in data:
+                    policy_indices = data["policy_indices"]
+                    policy_values = data["policy_values"]
 
-                # Check a sample of policies
-                num_samples = min(1000, len(policy_indices))
-                sample_indices = np.random.choice(
-                    len(policy_indices), num_samples, replace=False
-                )
-
-                for idx in sample_indices:
-                    p_vals = policy_values[idx]
-
-                    # Skip empty policies (terminal states)
-                    if len(p_vals) == 0:
-                        continue
-
-                    # Check for negative probabilities
-                    if np.any(p_vals < 0):
+                    if len(policy_indices) != len(policy_values):
                         issues.append(
-                            f"Negative probabilities in sample {idx}"
+                            f"Policy length mismatch: indices={len(policy_indices)}, "
+                            f"values={len(policy_values)}"
+                        )
+                    elif len(policy_indices) > 0:
+                        # Check a sample of policies
+                        num_samples = min(1000, len(policy_indices))
+                        sample_indices = np.random.choice(
+                            len(policy_indices), num_samples, replace=False
                         )
 
-                    # Check sum to 1
-                    p_sum = np.sum(p_vals)
-                    if abs(p_sum - 1.0) > self.POLICY_SUM_TOLERANCE:
-                        issues.append(
-                            f"Policy sum {p_sum:.4f} != 1.0 in sample {idx}"
-                        )
+                        for idx in sample_indices:
+                            p_vals = np.asarray(policy_values[idx], dtype=np.float64)
+
+                            # Skip empty policies (terminal states)
+                            if p_vals.size == 0:
+                                continue
+
+                            # Check for NaN/Inf probabilities (NaN comparisons evaluate False!)
+                            if np.any(np.isnan(p_vals)):
+                                issues.append(f"NaN probabilities in sample {idx}")
+                                continue
+                            if np.any(np.isinf(p_vals)):
+                                issues.append(f"Inf probabilities in sample {idx}")
+                                continue
+
+                            # Check for negative probabilities
+                            if np.any(p_vals < 0):
+                                issues.append(
+                                    f"Negative probabilities in sample {idx}"
+                                )
+
+                            # Check sum to 1
+                            p_sum = float(np.sum(p_vals))
+                            if abs(p_sum - 1.0) > self.POLICY_SUM_TOLERANCE:
+                                issues.append(
+                                    f"Policy sum {p_sum:.4f} != 1.0 in sample {idx}"
+                                )
 
             if issues:
                 for issue in issues:
@@ -1421,7 +1460,7 @@ class TrainingDataValidator:
             logger.info(f"Label validation passed for {npz_path}")
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Label validation failed: {e}")
             return False
 
@@ -1588,8 +1627,8 @@ def validate_multiplayer_training_data(
         )
 
     try:
-        data = safe_load_npz(npz_path)
-    except Exception as e:
+        ctx = safe_load_npz(npz_path)
+    except Exception as e:  # noqa: BLE001
         return MultiplayerValidationResult(
             valid=False,
             num_samples=0,
@@ -1598,111 +1637,121 @@ def validate_multiplayer_training_data(
             errors=[f"Failed to load NPZ: {e}"],
         )
 
-    # Check for required multiplayer arrays
-    if "values_mp" not in data:
-        return MultiplayerValidationResult(
-            valid=False,
-            num_samples=len(data.get("features", [])),
-            expected_players=expected_players,
-            values_mp_shape=None,
-            errors=[
-                "Missing 'values_mp' array - required for multiplayer training. "
-                "Regenerate data with export_replay_dataset.py --multi-player-values"
-            ],
-        )
+    with ctx as data:
+        # Check for required multiplayer arrays
+        if "values_mp" not in data:
+            return MultiplayerValidationResult(
+                valid=False,
+                num_samples=len(data.get("features", [])),
+                expected_players=expected_players,
+                values_mp_shape=None,
+                errors=[
+                    "Missing 'values_mp' array - required for multiplayer training. "
+                    "Regenerate data with export_replay_dataset.py --multi-player-values"
+                ],
+            )
 
-    values_mp = data["values_mp"]
-    num_samples = len(values_mp)
-    values_mp_shape = values_mp.shape
+        values_mp = data["values_mp"]
+        num_samples = len(values_mp)
+        values_mp_shape = values_mp.shape
 
-    # Check 1: Sample count
-    if num_samples < min_samples:
-        errors.append(
-            f"Insufficient samples: {num_samples:,} < {min_samples:,} minimum. "
-            f"Need more games for statistically significant training."
-        )
-
-    # Check 2: values_mp dimension matches expected players
-    if len(values_mp_shape) != 2:
-        errors.append(
-            f"values_mp should be 2D (samples, players), got {len(values_mp_shape)}D"
-        )
-    else:
-        max_players_dim = values_mp_shape[1]
-        if max_players_dim < expected_players:
+        # Check 1: Sample count
+        if num_samples < min_samples:
             errors.append(
-                f"values_mp dimension {max_players_dim} < expected {expected_players} players. "
-                f"Data was generated for fewer players than training config."
+                f"Insufficient samples: {num_samples:,} < {min_samples:,} minimum. "
+                f"Need more games for statistically significant training."
             )
 
-    # Check 3: num_players array consistency
-    if "num_players" in data:
-        num_players_arr = data["num_players"]
-
-        # All samples should have same player count
-        unique_players = np.unique(num_players_arr)
-        if len(unique_players) > 1:
-            warnings.append(
-                f"Mixed player counts in data: {unique_players.tolist()}. "
-                f"Training may be suboptimal with inconsistent data."
-            )
-
-        # Check most common matches expected
-        if len(unique_players) == 1 and unique_players[0] != expected_players:
+        # Check 2: values_mp dimension matches expected players
+        if len(values_mp_shape) != 2:
             errors.append(
-                f"Data generated for {unique_players[0]}p but training expects {expected_players}p. "
-                f"Use correct training data or regenerate with --num-players {expected_players}."
+                f"values_mp should be 2D (samples, players), got {len(values_mp_shape)}D"
             )
-
-        # Check for invalid player counts
-        invalid_mask = (num_players_arr < 2) | (num_players_arr > 4)
-        if np.any(invalid_mask):
-            invalid_count = np.sum(invalid_mask)
-            errors.append(
-                f"{invalid_count:,} samples have invalid player count (not in 2-4 range)"
-            )
-    else:
-        warnings.append(
-            "No 'num_players' array - cannot verify per-sample player count consistency"
-        )
-
-    # Check 4: values_mp value range (should be in [-1, 1])
-    if len(values_mp_shape) == 2:
-        # Only check active player columns (first expected_players columns)
-        active_values = values_mp[:, :expected_players]
-
-        value_min = float(np.min(active_values))
-        value_max = float(np.max(active_values))
-
-        if value_min < -1.0 or value_max > 1.0:
-            errors.append(
-                f"values_mp out of range: [{value_min:.4f}, {value_max:.4f}] "
-                f"(expected [-1, 1])"
-            )
-
-        # Check for all-zero values (common corruption sign)
-        zero_rows = np.all(active_values == 0, axis=1)
-        zero_count = int(np.sum(zero_rows))
-        if zero_count > 0:
-            zero_pct = zero_count / num_samples * 100
-            if zero_pct > 10:
+        else:
+            max_players_dim = values_mp_shape[1]
+            if max_players_dim < expected_players:
                 errors.append(
-                    f"{zero_count:,} samples ({zero_pct:.1f}%) have all-zero values "
-                    f"(likely missing winner data)"
-                )
-            elif zero_pct > 1:
-                warnings.append(
-                    f"{zero_count:,} samples ({zero_pct:.1f}%) have all-zero values"
+                    f"values_mp dimension {max_players_dim} < expected {expected_players} players. "
+                    f"Data was generated for fewer players than training config."
                 )
 
-    # Check 5: Feature/value array length consistency
-    if "features" in data:
-        features_len = len(data["features"])
-        if features_len != num_samples:
-            errors.append(
-                f"Sample count mismatch: features={features_len:,}, "
-                f"values_mp={num_samples:,}"
+        # Check 3: num_players array consistency
+        if "num_players" in data:
+            num_players_arr = data["num_players"]
+
+            # All samples should have same player count
+            unique_players = np.unique(num_players_arr)
+            if len(unique_players) > 1:
+                warnings.append(
+                    f"Mixed player counts in data: {unique_players.tolist()}. "
+                    f"Training may be suboptimal with inconsistent data."
+                )
+
+            # Check most common matches expected
+            if len(unique_players) == 1 and unique_players[0] != expected_players:
+                errors.append(
+                    f"Data generated for {unique_players[0]}p but training expects {expected_players}p. "
+                    f"Use correct training data or regenerate with --num-players {expected_players}."
+                )
+
+            # Check for invalid player counts
+            invalid_mask = (num_players_arr < 2) | (num_players_arr > 4)
+            if np.any(invalid_mask):
+                invalid_count = np.sum(invalid_mask)
+                errors.append(
+                    f"{invalid_count:,} samples have invalid player count (not in 2-4 range)"
+                )
+        else:
+            warnings.append(
+                "No 'num_players' array - cannot verify per-sample player count consistency"
             )
+
+        # Check 4: values_mp value range and finiteness (should be in [-1, 1])
+        if len(values_mp_shape) == 2 and num_samples > 0:
+            # Only check active player columns (first expected_players columns)
+            active_values = values_mp[:, :expected_players]
+
+            if active_values.size > 0:
+                has_nan = bool(np.any(np.isnan(active_values)))
+                has_inf = bool(np.any(np.isinf(active_values)))
+                if has_nan:
+                    errors.append("NaN values found in values_mp")
+                if has_inf:
+                    errors.append("Inf values found in values_mp")
+
+                if not has_nan and not has_inf:
+                    value_min = float(np.min(active_values))
+                    value_max = float(np.max(active_values))
+
+                    if value_min < -1.0 or value_max > 1.0:
+                        errors.append(
+                            f"values_mp out of range: [{value_min:.4f}, {value_max:.4f}] "
+                            f"(expected [-1, 1])"
+                        )
+
+            # Check for all-zero values (common corruption sign)
+            zero_rows = np.all(active_values == 0, axis=1)
+            zero_count = int(np.sum(zero_rows))
+            if zero_count > 0:
+                zero_pct = zero_count / num_samples * 100
+                if zero_pct > 10:
+                    errors.append(
+                        f"{zero_count:,} samples ({zero_pct:.1f}%) have all-zero values "
+                        f"(likely missing winner data)"
+                    )
+                elif zero_pct > 1:
+                    warnings.append(
+                        f"{zero_count:,} samples ({zero_pct:.1f}%) have all-zero values"
+                    )
+
+        # Check 5: Feature/value array length consistency
+        if "features" in data:
+            features_len = len(data["features"])
+            if features_len != num_samples:
+                errors.append(
+                    f"Sample count mismatch: features={features_len:,}, "
+                    f"values_mp={num_samples:,}"
+                )
 
     valid = len(errors) == 0
 
@@ -1809,7 +1858,7 @@ Examples:
             if checksum_ok:
                 print(f"Checksums valid: True ({len(computed)} arrays verified)")
             else:
-                print(f"Checksums valid: False")
+                print("Checksums valid: False")
                 for err in errors:
                     print(f"  - {err}")
         else:
@@ -1818,9 +1867,9 @@ Examples:
                 with safe_load_npz(args.npz) as data:
                     has_checksums = "data_checksums" in data
                     if has_checksums:
-                        print(f"Checksums present: Yes (use --verify-checksums to verify)")
+                        print("Checksums present: Yes (use --verify-checksums to verify)")
                     else:
-                        print(f"Checksums present: No (legacy export)")
+                        print("Checksums present: No (legacy export)")
             except (FileNotFoundError, OSError, ValueError, zipfile.BadZipFile):
                 pass
 
