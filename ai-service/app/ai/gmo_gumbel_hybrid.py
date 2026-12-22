@@ -42,15 +42,13 @@ warnings.warn(
 )
 
 import logging
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
-from ..models import AIConfig, BoardType, GameState, Move
+from ..models import AIConfig, GameState, Move
 from ..rules.mutable_state import MutableGameState
 from .base import BaseAI
 from .gmo_ai import GMOAI, GMOConfig, estimate_uncertainty
@@ -160,12 +158,14 @@ class GumbelMCTSGMOAI(BaseAI):
 
                 scores.append(score.item())
 
-        # Convert to logits (normalize to reasonable range)
+        # Convert to logits (sanitize non-finite outputs and normalize to reasonable range)
         scores = np.array(scores, dtype=np.float32)
+        scores = np.where(np.isfinite(scores), scores, 0.0)
 
         # Scale scores to reasonable logit range
-        if scores.std() > 0:
-            logits = (scores - scores.mean()) / (scores.std() + 1e-8) * 2.0
+        std = float(scores.std())
+        if std > 0.0 and np.isfinite(std):
+            logits = (scores - float(scores.mean())) / (std + 1e-8) * 2.0
         else:
             logits = scores
 
@@ -224,7 +224,12 @@ class GumbelMCTSGMOAI(BaseAI):
         policy_logits: np.ndarray,
     ) -> list[GumbelAction]:
         """Sample top-k actions using Gumbel-Top-K."""
-        k = min(self.gumbel_config.num_sampled_actions, len(valid_moves))
+        if not valid_moves:
+            return []
+
+        k = max(1, min(self.gumbel_config.num_sampled_actions, len(valid_moves)))
+        safe_logits = np.asarray(policy_logits, dtype=np.float64)
+        safe_logits = np.where(np.isfinite(safe_logits), safe_logits, 0.0)
 
         # Generate Gumbel noise
         seed = int(self.rng.randrange(0, 2**32 - 1))
@@ -233,7 +238,7 @@ class GumbelMCTSGMOAI(BaseAI):
         gumbel_noise = -np.log(-np.log(uniform))
 
         # Perturb logits
-        perturbed = policy_logits + gumbel_noise
+        perturbed = safe_logits + gumbel_noise
 
         # Select top-k
         top_k_indices = np.argsort(perturbed)[-k:][::-1]
@@ -242,7 +247,7 @@ class GumbelMCTSGMOAI(BaseAI):
         for idx in top_k_indices:
             action = GumbelAction(
                 move=valid_moves[idx],
-                policy_logit=float(policy_logits[idx]),
+                policy_logit=float(safe_logits[idx]),
                 gumbel_noise=float(gumbel_noise[idx]),
                 perturbed_value=float(perturbed[idx]),
             )

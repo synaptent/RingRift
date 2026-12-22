@@ -68,6 +68,10 @@ class ModelConfig:
     elo: float = 1500.0
     name: str = ""
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, Path):
+            self.path = Path(self.path)
+
 
 @dataclass
 class EnsemblePrediction:
@@ -122,8 +126,10 @@ class EnsemblePredictor:
         else:
             self.configs = []
 
-        # Load models
+        # Load models (track parallel configs for loaded models so partial loads
+        # never misalign weights with models).
         self.models = []
+        self._loaded_configs: list[ModelConfig] = []
         self._load_models()
 
     def _load_models(self):
@@ -139,13 +145,14 @@ class EnsemblePredictor:
                     if hasattr(model, "eval"):
                         model.eval()
                     self.models.append(model)
+                    self._loaded_configs.append(config)
                     logger.info(f"Loaded model: {config.name}")
                 else:
                     logger.warning(f"Model not found: {config.path}")
             except Exception as e:
                 logger.error(f"Error loading model {config.path}: {e}")
 
-    def add_model(self, path: Path, weight: float = 1.0, elo: float = 1500.0):
+    def add_model(self, path: str | Path, weight: float = 1.0, elo: float = 1500.0):
         """Add a model to the ensemble.
 
         Args:
@@ -153,6 +160,7 @@ class EnsemblePredictor:
             weight: Model weight for weighted averaging
             elo: Model Elo for Elo-based weighting
         """
+        path = Path(path)
         config = ModelConfig(path=path, weight=weight, elo=elo, name=path.stem)
         self.configs.append(config)
 
@@ -162,42 +170,72 @@ class EnsemblePredictor:
                 if hasattr(model, "eval"):
                     model.eval()
                 self.models.append(model)
+                self._loaded_configs.append(config)
             except Exception as e:
                 logger.error(f"Error loading model {path}: {e}")
 
-    def _get_model_weights(self) -> np.ndarray:
-        """Compute weights for each model."""
-        if not self.configs:
-            return np.array([])
+    def _weights_for_configs(self, configs: list[ModelConfig]) -> np.ndarray:
+        """Compute normalized non-NaN weights for a list of ModelConfigs."""
+        if not configs:
+            return np.array([], dtype=np.float64)
 
         if self.strategy == EnsembleStrategy.AVERAGE:
-            return np.ones(len(self.configs)) / len(self.configs)
+            return np.ones(len(configs), dtype=np.float64) / len(configs)
 
         elif self.strategy == EnsembleStrategy.WEIGHTED:
-            weights = np.array([c.weight for c in self.configs])
-            return weights / weights.sum()
+            weights = np.array([max(0.0, float(c.weight)) for c in configs], dtype=np.float64)
+            total = float(weights.sum())
+            if not np.isfinite(total) or total <= 0.0:
+                return np.ones(len(configs), dtype=np.float64) / len(configs)
+            return weights / total
 
         elif self.strategy == EnsembleStrategy.BAYESIAN:
-            # Weight by Elo (higher Elo = more weight)
-            elos = np.array([c.elo for c in self.configs])
-            # Convert Elo difference to weight using logistic function
-            mean_elo = np.mean(elos)
-            weights = 1.0 / (1.0 + 10 ** ((mean_elo - elos) / 400))
-            return weights / weights.sum()
+            # Weight by Elo (higher Elo = more weight); clamp exponent to avoid overflow.
+            elos = np.array([float(c.elo) for c in configs], dtype=np.float64)
+            mean_elo = float(np.mean(elos))
+            exponents = np.clip((mean_elo - elos) / 400.0, -50.0, 50.0)
+            weights = 1.0 / (1.0 + 10.0 ** exponents)
+            total = float(weights.sum())
+            if not np.isfinite(total) or total <= 0.0:
+                return np.ones(len(configs), dtype=np.float64) / len(configs)
+            return weights / total
 
         else:
-            return np.ones(len(self.configs)) / len(self.configs)
+            return np.ones(len(configs), dtype=np.float64) / len(configs)
+
+    def _get_model_weights(self) -> np.ndarray:
+        """Compute weights for each model."""
+        return self._weights_for_configs(self.configs)
+
+    def _effective_weights(self, count: int) -> np.ndarray:
+        """Compute normalized weights aligned with the ``count`` produced outputs."""
+        if count <= 0:
+            return np.array([], dtype=np.float64)
+        # Prefer loaded-model configs when they match the exact loaded model list;
+        # otherwise use self.configs when manually populated in tests/callers.
+        if len(self._loaded_configs) == count and len(self.models) == count:
+            weights = self._weights_for_configs(self._loaded_configs)
+        elif len(self.configs) >= count:
+            weights = self._weights_for_configs(self.configs[:count])
+        else:
+            weights = np.ones(count, dtype=np.float64) / count
+        total = float(weights.sum())
+        if len(weights) != count or not np.isfinite(total) or total <= 0.0:
+            return np.ones(count, dtype=np.float64) / count
+        return weights / total
 
     def _forward_models(
         self,
         state: Any,
         features: np.ndarray | None = None,
+        globals_features: np.ndarray | None = None,
     ) -> tuple[list[np.ndarray], list[float]]:
         """Run forward pass on all models.
 
         Args:
             state: Game state (for models that take state directly)
             features: Pre-computed features tensor
+            globals_features: Optional global feature vector for 2-input RingRift models
 
         Returns:
             Tuple of (policies, values) from each model
@@ -219,16 +257,38 @@ class EnsemblePredictor:
                                 input_tensor = input_tensor.unsqueeze(0)
                             input_tensor = input_tensor.to(self.device)
 
-                            output = model(input_tensor)
+                            if globals_features is not None:
+                                globals_tensor = torch.tensor(globals_features, dtype=torch.float32)
+                                if globals_tensor.dim() == 1:
+                                    globals_tensor = globals_tensor.unsqueeze(0)
+                                globals_tensor = globals_tensor.to(self.device)
+                                output = model(input_tensor, globals_tensor)
+                            else:
+                                output = model(input_tensor)
 
-                            if isinstance(output, tuple):
-                                policy_logits, value = output
+                            if isinstance(output, tuple) and len(output) >= 2:
+                                first, second = output[0], output[1]
+                                # RingRift CNN models return (value[B, P<=4], policy[B, A]);
+                                # HybridPolicyNet & generic mocks return (policy, value).
+                                first_last = first.shape[-1] if first.ndim >= 1 else 1
+                                second_last = second.shape[-1] if second.ndim >= 1 else 1
+                                if first_last <= 4 < second_last:
+                                    value, policy_logits = first, second
+                                else:
+                                    policy_logits, value = first, second
                             else:
                                 policy_logits = output
                                 value = torch.tensor([0.5])
 
-                            policy = F.softmax(policy_logits / self.temperature, dim=-1)
-                            policies.append(policy.cpu().numpy().flatten())
+                            if self.temperature <= 0:
+                                flat_logits = policy_logits.reshape(-1)
+                                greedy = torch.zeros_like(flat_logits, dtype=torch.float32)
+                                if flat_logits.numel() > 0:
+                                    greedy[int(torch.argmax(flat_logits).item())] = 1.0
+                                policies.append(greedy.cpu().numpy())
+                            else:
+                                policy = F.softmax(policy_logits / self.temperature, dim=-1)
+                                policies.append(policy.cpu().numpy().flatten())
                             values.append(float(value.cpu().numpy().flatten()[0]))
                         else:
                             # Model takes state directly
@@ -251,18 +311,19 @@ class EnsemblePredictor:
         self,
         state: Any = None,
         features: np.ndarray | None = None,
+        globals_features: np.ndarray | None = None,
     ) -> EnsemblePrediction:
         """Get ensemble prediction.
 
         Args:
             state: Game state
             features: Pre-computed features
+            globals_features: Optional global features for RingRift CNN/GNN models
 
         Returns:
             EnsemblePrediction with combined policy, value, and uncertainty
         """
-        policies, values = self._forward_models(state, features)
-        weights = self._get_model_weights()
+        policies, values = self._forward_models(state, features, globals_features)
 
         if not policies:
             return EnsemblePrediction(
@@ -273,6 +334,8 @@ class EnsemblePredictor:
                 individual_policies=[],
                 agreement=0.0,
             )
+
+        weights = self._effective_weights(len(policies))
 
         # Combine policies based on strategy
         if self.strategy == EnsembleStrategy.VOTING:
@@ -286,7 +349,7 @@ class EnsemblePredictor:
             combined_policy = self._weighted_combine(policies, weights)
 
         # Combine values (always weighted average)
-        combined_value = np.average(values, weights=weights[:len(values)])
+        combined_value = np.average(values, weights=weights)
 
         # Compute uncertainty and agreement
         uncertainty = self._compute_uncertainty(policies, values)
@@ -375,14 +438,19 @@ class EnsemblePredictor:
         if len(policies) < 2:
             return 0.0
 
-        # Policy uncertainty: average KL divergence from mean
-        mean_policy = np.mean(list(policies), axis=0)
+        # Policy uncertainty: average KL divergence from mean (pad heterogeneous policy sizes)
+        max_size = max(len(p) for p in policies)
+        padded = [
+            np.pad(p, (0, max_size - len(p))) if len(p) < max_size else p
+            for p in policies
+        ]
+        mean_policy = np.mean(padded, axis=0)
         policy_kl_divs = []
-        for policy in policies:
+        for policy in padded:
             # KL(P || Q) = sum(P * log(P/Q))
             # Clip to avoid log(0)
             p = np.clip(policy, 1e-10, 1.0)
-            q = np.clip(mean_policy[:len(p)], 1e-10, 1.0)
+            q = np.clip(mean_policy, 1e-10, 1.0)
             kl = np.sum(p * np.log(p / q))
             policy_kl_divs.append(kl)
 
@@ -487,6 +555,10 @@ class DynamicEnsemble(EnsemblePredictor):
             i: [] for i in range(len(self.configs))
         }
 
+    def add_model(self, path: Path, weight: float = 1.0, elo: float = 1500.0):
+        super().add_model(path, weight=weight, elo=elo)
+        self.performance_history.setdefault(len(self.configs) - 1, [])
+
     def update_weights(self, model_idx: int, reward: float):
         """Update model weight based on reward.
 
@@ -494,13 +566,14 @@ class DynamicEnsemble(EnsemblePredictor):
             model_idx: Index of model to update
             reward: Reward signal (1 for correct, 0 for incorrect)
         """
-        if model_idx >= len(self.configs):
+        if model_idx < 0 or model_idx >= len(self.configs):
             return
 
-        self.performance_history[model_idx].append(reward)
+        history_list = self.performance_history.setdefault(model_idx, [])
+        history_list.append(reward)
 
         # Compute running average
-        history = self.performance_history[model_idx][-100:]  # Last 100 samples
+        history = history_list[-100:]  # Last 100 samples
         avg_performance = np.mean(history)
 
         # Update weight

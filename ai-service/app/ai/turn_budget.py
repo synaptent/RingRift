@@ -112,7 +112,7 @@ class TurnBudget:
     def __init__(
         self, state: GameState, milliseconds: int, *, now: Callable[[], float] = time.monotonic
     ):
-        if not isinstance(milliseconds, int) or milliseconds <= 0:
+        if type(milliseconds) is not int or milliseconds <= 0:
             raise ValueError("turn time must be positive milliseconds")
         self.owner = (state.id, state.current_player)
         self.explicit = (getattr(state, "rules_options", None) or {}).get("turnProtocol") == "explicit-v2"
@@ -136,7 +136,8 @@ class TurnBudget:
         self.check()
         # Reserve movement time after placement, then leave space for further
         # captures and optional choices. Identical policy for every arm.
-        phase = state.current_phase.value
+        raw_phase = state.current_phase
+        phase = raw_phase.value if hasattr(raw_phase, "value") else str(raw_phase)
         remaining = self.remaining_ms()
         if not remaining:
             raise TimeoutError("no time for another decision")
@@ -145,7 +146,11 @@ class TurnBudget:
         self.allowances.append(allowance)
         previous = config.think_time
         config.think_time = allowance
-        token = _cutoff.set(min(self.deadline, self.now() + allowance / 1000))
+        candidate = min(self.deadline, self.now() + allowance / 1000)
+        outer = active_deadline()
+        if outer is not None:
+            candidate = min(outer, candidate)
+        token = _cutoff.set(candidate)
         try:
             yield
             self.check()
