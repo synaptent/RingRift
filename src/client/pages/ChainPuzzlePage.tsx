@@ -17,7 +17,6 @@ import {
 import {
   buildPuzzleShareUrl,
   getDailyPuzzleIndex,
-  getDifficultyLabel,
   getPuzzleDifficulty,
   loadSolvedPuzzleIds,
   saveSolvedPuzzleIds,
@@ -95,18 +94,85 @@ export default function ChainPuzzlePage() {
   useEffect(() => {
     if (previous.current === id) return;
     previous.current = id;
+    setCopyStatus('');
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     heading.current?.focus({ preventScroll: true });
     if (typeof window.scrollTo === 'function') {
       window.scrollTo(0, 0);
     }
   }, [id]);
-  const open = (i: number) => {
-    const target = bank[i];
-    if (target) setParams({ id: target.id });
-  };
-  const next = () => {
+
+  const open = useCallback(
+    (i: number) => {
+      const target = bank[i];
+      if (target) setParams({ id: target.id });
+    },
+    [bank, setParams]
+  );
+  const next = useCallback(() => {
     if (bank.length > 0) open((index + 1) % bank.length);
-  };
+  }, [bank.length, index, open]);
+  const prev = useCallback(() => {
+    if (bank.length > 0) open((index - 1 + bank.length) % bank.length);
+  }, [bank.length, index, open]);
+
+  const markSolved = useCallback((puzzleId: string) => {
+    setSolvedIds((current) => {
+      if (current.has(puzzleId)) return current;
+      const updated = new Set(current);
+      updated.add(puzzleId);
+      saveSolvedPuzzleIds(updated);
+      return updated;
+    });
+  }, []);
+
+  const solvedInBankCount = useMemo(
+    () => bank.reduce((acc, p) => acc + (solvedIds.has(p.id) ? 1 : 0), 0),
+    [bank, solvedIds]
+  );
+
+  const filteredEntries = useMemo(() => {
+    return bank
+      .map((p, idx) => ({ puzzle: p, idx }))
+      .filter(({ puzzle: p }) => {
+        if (filter === 'all') return true;
+        if (filter === 'unsolved') return !solvedIds.has(p.id);
+        return getPuzzleDifficulty(p.solution.score) === filter;
+      });
+  }, [bank, filter, solvedIds]);
+
+  const copyShareLink = useCallback(async () => {
+    if (!puzzle) return;
+    const shareUrl = buildPuzzleShareUrl(
+      window.location.origin,
+      window.location.pathname,
+      puzzle.id
+    );
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    setCopyStatus(copied ? 'Link copied' : shareUrl);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (copied) {
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyStatus('');
+      }, 3000);
+    }
+  }, [puzzle]);
+
   return (
     <main className="mx-auto max-w-5xl px-3 py-4 text-slate-100">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-300">
@@ -324,13 +390,13 @@ function Challenge({
   const [selected, select] = useState<Position>();
   const [hint, setHint] = useState<Move>();
   const [revealed, reveal] = useState(false);
+  const [usedSolutionStep, setUsedSolutionStep] = useState(false);
   const [feedback, say] = useState('Choose your stack, then its landing space.');
   const moves = useMemo(() => captures(state), [state]);
   const taken = state.moveHistory.length;
   const goal = puzzle.solution.score;
-  const tier = getPuzzleDifficulty(goal);
   const finished = taken > 0 && state.currentPhase !== 'chain_capture';
-  const solved = finished && taken === goal;
+  const solved = finished && taken === goal && !usedSolutionStep;
   const targets = moves.filter((m) => sameCell(m.from, selected)).map((m) => m.to);
   const pos = (p: Position) => formatPosition(p, { boardType: state.boardType });
 
@@ -371,7 +437,7 @@ function Challenge({
           : 'Keep capturing with the same stack.'
       );
     } else if (taken + 1 === goal) {
-      if (!fromSolution) {
+      if (!fromSolution && !usedSolutionStep) {
         onSolved();
         say('Solved! You found the longest chain.');
       } else {
@@ -415,6 +481,7 @@ function Challenge({
     select(undefined);
     setHint(undefined);
     reveal(false);
+    setUsedSolutionStep(false);
     say('Choose your stack, then its landing space.');
   }
   function showHint() {
@@ -450,6 +517,7 @@ function Challenge({
         sameCell(m.captureTarget, targetStep.captureTarget)
     );
     if (!legal) return;
+    setUsedSolutionStep(true);
     const after = takeSegment(baseState, legal);
     setHistory(matchesSolutionPrefix ? (h) => [...h, after] : [initial, after]);
     setHint(undefined);
@@ -490,10 +558,6 @@ function Challenge({
               Player {player} ({name})
             </strong>
             . Capture {goal} rings in one turn.
-          </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Difficulty: {getDifficultyLabel(tier)} · Unique best chain (+{puzzle.solution.margin}{' '}
-            over 2nd best)
           </p>
           <p className="mt-2 font-semibold text-emerald-300" aria-live="polite">
             {taken} of {goal} captured

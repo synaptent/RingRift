@@ -252,7 +252,44 @@ describe('Issue #104 Hex8 player features (progress, undo, step solution, daily,
     const hardButtons = screen.getAllByRole('button', { name: /Puzzle \d+, [6-9]|10 rings/ });
     expect(hardButtons.length).toBeGreaterThan(0);
     fireEvent.click(hardButtons[0]);
-    expect(screen.getByText(/Difficulty: 6\+ rings/)).toBeVisible();
+    expect(screen.getByText(/Capture (?:[6-9]|10) rings in one turn\./)).toBeVisible();
+    // No false uniqueness or misleading difficulty labels
+    expect(screen.queryByText(/Unique best chain/i)).toBeNull();
+    expect(screen.queryByText(/Difficulty:/i)).toBeNull();
+  });
+
+  it('does not count stepping to the last jump and manually playing it as solved', async () => {
+    show();
+    await advance(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Show solution' }));
+    const stepBtn = screen.getByRole('button', { name: 'Step solution on board' });
+    // Step through jumps 1 and 2 via solution playback
+    fireEvent.click(stepBtn);
+    fireEvent.click(stepBtn);
+    expect(screen.getByText('2 of 3 captured')).toBeVisible();
+
+    // Manually play the final jump (c4 -> f7)
+    fireEvent.click(screen.getByText('Play by coordinate'));
+    fireEvent.click(screen.getByRole('button', { name: /^Land on f7,/ }));
+    expect(screen.getByText('3 of 3 captured')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('Restart to solve it yourself');
+    expect(screen.getByText(`0/${bank.count} solved`)).toBeVisible();
+  });
+
+  it('keeps the share link visible when clipboard copying fails', async () => {
+    const writeText = jest.fn().mockRejectedValue(new Error('Clipboard blocked'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    show();
+    await advance(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+    await advance(0);
+    expect(screen.getByText(/Share link:.*\?id=/)).toBeVisible();
+    // Must stay visible past 3 seconds so the user can manually copy it
+    await advance(10_000);
+    expect(screen.getByText(/Share link:.*\?id=/)).toBeVisible();
   });
 
   it('steps through the winning solution on the board without marking solved', async () => {
@@ -281,7 +318,9 @@ describe('Issue #104 Hex8 player features (progress, undo, step solution, daily,
     await advance(0);
     fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
     await advance(0);
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`?id=${encodeURIComponent(bank.puzzles[0].id)}`));
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining(`?id=${encodeURIComponent(bank.puzzles[0].id)}`)
+    );
     expect(screen.getByRole('button', { name: 'Link copied' })).toBeVisible();
   });
 });

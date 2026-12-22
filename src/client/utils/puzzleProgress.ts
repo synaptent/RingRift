@@ -67,7 +67,9 @@ export function saveSolvedPuzzleIds(
   try {
     const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
     if (!store) return;
-    const clean = Array.from(new Set(ids)).filter((v) => typeof v === 'string' && v.trim().length > 0);
+    const clean = Array.from(new Set(ids)).filter(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    );
     store.setItem(SOLVED_PUZZLES_STORAGE_KEY, JSON.stringify(clean));
   } catch {
     // Storage unavailable or quota exceeded — degrade silently without breaking gameplay
