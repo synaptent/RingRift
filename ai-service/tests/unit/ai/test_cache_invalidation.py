@@ -215,3 +215,88 @@ class TestEdgeCases:
         assert full_result.total_success is False
         assert full_result.caches_cleared == 1
         assert len(full_result.results) == 2
+
+
+class TestCacheInvalidatorSubscriptionLifecycle:
+    """Regression tests for subscription leaks, idempotency, re-wiring, and None payload."""
+
+    def test_unsubscribe_removes_all_triggers_not_just_model_promoted(self):
+        from app.ai.cache_invalidation import ModelPromotionCacheInvalidator
+
+        active: list[tuple[object, object]] = []
+
+        class FakeBus:
+            def subscribe(self, etype, handler):
+                active.append((etype, handler))
+
+            def unsubscribe(self, etype, handler):
+                active.remove((etype, handler))
+
+        bus = FakeBus()
+        inv = ModelPromotionCacheInvalidator(clear_gpu_memory=False)
+        with patch("app.coordination.event_router.get_event_bus", return_value=bus):
+            count = inv.subscribe_to_all_invalidation_triggers()
+            assert count == 6
+            assert len(active) == 6
+            # Calling again must be idempotent (no duplicate subscriptions)
+            count2 = inv.subscribe_to_all_invalidation_triggers()
+            assert count2 == 0
+            assert len(active) == 6
+            inv.unsubscribe()
+            assert active == []
+
+    def test_rewiring_singleton_unsubscribes_previous_invalidator(self):
+        import app.ai.cache_invalidation as ci
+
+        active: list[tuple[object, object]] = []
+
+        class FakeBus:
+            def subscribe(self, etype, handler):
+                active.append((etype, handler))
+
+            def unsubscribe(self, etype, handler):
+                if (etype, handler) in active:
+                    active.remove((etype, handler))
+
+        bus = FakeBus()
+        prev = ci._cache_invalidator
+        ci._cache_invalidator = None
+        try:
+            with patch("app.coordination.event_router.get_event_bus", return_value=bus):
+                ci.wire_all_cache_invalidation_triggers(clear_gpu_memory=False)
+                assert len(active) == 6
+                ci.wire_promotion_to_cache_invalidation(clear_gpu_memory=False)
+                # Previous 6 subscriptions must have been unsubscribed, leaving only the 1 new subscription
+                assert len(active) == 1
+                ci._cache_invalidator.unsubscribe()
+                assert active == []
+        finally:
+            ci._cache_invalidator = prev
+
+    def test_event_handlers_handle_none_payload_safely(self):
+        from types import SimpleNamespace
+
+        from app.ai.cache_invalidation import ModelPromotionCacheInvalidator
+
+        inv = ModelPromotionCacheInvalidator(invalidation_cooldown_seconds=0.0, clear_gpu_memory=False)
+        inv._cache_invalidators = {"eval_cache": lambda: 0, "export_cache": lambda: 0, "model_cache": lambda: 0}
+        event = SimpleNamespace(payload=None)
+        inv._on_training_completed(event)
+        inv._on_hyperparameter_updated(event)
+        inv._on_optimization_completed(event)
+        with patch.object(inv, "_emit_invalidation_event"):
+            inv._on_regression_detected(event)
+            inv._on_model_promoted(event)
+
+    def test_unsubscribe_uses_the_bus_that_registered_the_handler(self):
+        from unittest.mock import Mock, patch
+
+        from app.ai.cache_invalidation import ModelPromotionCacheInvalidator
+
+        first, second = Mock(), Mock()
+        inv = ModelPromotionCacheInvalidator(clear_gpu_memory=False)
+        with patch("app.coordination.event_router.get_event_bus", side_effect=[first, second]):
+            assert inv.subscribe_to_promotion_events()
+            inv.unsubscribe()
+        first.unsubscribe.assert_called_once_with(*first.subscribe.call_args.args)
+        second.unsubscribe.assert_not_called()

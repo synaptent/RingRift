@@ -61,7 +61,7 @@ def holdout_mask_by_game(
     seed: int = 0,
 ) -> np.ndarray:
     """Boolean mask, True for samples whose game is held out for validation."""
-    if not 0.0 < val_fraction < 1.0:
+    if not (0.0 < val_fraction < 1.0):
         raise ValueError(f"val_fraction must be in (0, 1), got {val_fraction}")
     return game_buckets(game_ids, seed) < val_fraction
 
@@ -77,6 +77,8 @@ def split_indices_by_game(
     smallest bucket is moved to validation / the largest to train so that both
     sides are non-empty whenever there are at least two games.
     """
+    if not (0.0 < val_fraction < 1.0):
+        raise ValueError(f"val_fraction must be in (0, 1), got {val_fraction}")
     keys = _game_keys(game_ids)
     buckets = game_buckets(keys, seed)
     val = buckets < val_fraction
@@ -167,12 +169,20 @@ def weighted_value_loss(
                 f"scalar value loss expects one target per sample; got pred {tuple(pred.shape)} "
                 f"targets {tuple(value_targets.shape)}"
             )
+        if w.shape[0] != pred.shape[0]:
+            raise ValueError(
+                f"weights length ({w.shape[0]}) must match batch size ({pred.shape[0]})"
+            )
         se = (pred.reshape(-1) - target) ** 2
         return (se * w).sum() / w.sum().clamp_min(1e-12)
 
     width = min(int(value_pred.shape[1]), int(value_targets.shape[1]))
     pred = value_pred[:, :width]
     target = value_targets[:, :width].to(pred.dtype)
+    if w.shape[0] != pred.shape[0]:
+        raise ValueError(
+            f"weights length ({w.shape[0]}) must match batch size ({pred.shape[0]})"
+        )
     if num_players is None:
         num_players = 2
     if isinstance(num_players, int):
@@ -199,7 +209,9 @@ def dataset_row_game_ids(dataset: Any, data_path: str | None) -> np.ndarray | No
         return None
     valid = getattr(dataset, "valid_indices", None)
     rows = np.arange(len(gids)) if valid is None else np.asarray(valid, dtype=np.int64)
-    if len(rows) != len(dataset) or (len(rows) and rows.max() >= len(gids)):
+    if len(rows) != len(dataset) or (
+        len(rows) and (rows.min() < 0 or rows.max() >= len(gids))
+    ):
         logger.warning(
             "game_ids of %s do not line up with the dataset (%d ids, %d items); ignoring them",
             data_path, len(gids), len(dataset),
@@ -225,6 +237,8 @@ def build_train_val_subsets(
     ``per_game_value_weighting`` both subsets yield a trailing per-sample
     value-loss weight and ``value_weights_in_batch`` is True.
     """
+    if not (0.0 < val_fraction < 1.0):
+        raise ValueError(f"val_fraction must be in (0, 1), got {val_fraction}")
     n = len(dataset)
     gids = dataset_row_game_ids(dataset, data_path) if (split_by_game or per_game_value_weighting) else None
     if split_by_game:

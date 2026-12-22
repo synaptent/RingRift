@@ -106,7 +106,7 @@ def decode_key(key: int) -> tuple[int, int]:
 @njit(cache=True)
 def evaluate_line_potential_numba(
     marker_positions: np.ndarray,  # Shape (n, 2) - q, r coordinates
-    all_marker_set: np.ndarray,  # Set of all marker keys (encoded)
+    all_marker_set: np.ndarray,  # All encoded keys for the current player
     board_type_is_hex: bool,
     board_size: int,
     weight_two: float,
@@ -118,7 +118,7 @@ def evaluate_line_potential_numba(
 
     Args:
         marker_positions: Array of (q, r) coordinates for player's markers
-        all_marker_set: Array of encoded keys for ALL markers (for lookup)
+        all_marker_set: Encoded positions of this player only, for line membership
         board_type_is_hex: True for hex board, False for square
         board_size: Board size (side length for square, radius for hex)
         weight_two: Weight for 2-in-a-row
@@ -367,19 +367,19 @@ def prepare_marker_arrays(markers, player_id):
         player_id: Player ID (player number) to filter markers for
 
     Returns:
-        Tuple of (player_marker_positions, all_marker_keys)
+        Tuple of positions and encoded keys, both restricted to this player.
     """
     player_positions = []
     all_keys = []
 
     for key, marker in markers.items():
-        # Parse key "q,r" format
+        if marker.player != player_id:
+            continue
+        # Parse key "q,r" or "q,r,s" format
         parts = key.split(",")
         q, r = int(parts[0]), int(parts[1])
         all_keys.append(encode_key(q, r))
-
-        if marker.player == player_id:
-            player_positions.append([q, r])
+        player_positions.append([q, r])
 
     player_arr = np.array(player_positions, dtype=np.int32) if player_positions else np.empty((0, 2), dtype=np.int32)
     keys_arr = np.array(all_keys, dtype=np.int64) if all_keys else np.empty(0, dtype=np.int64)
