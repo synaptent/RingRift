@@ -12,6 +12,20 @@ import { getDisplayUsername } from '../user';
 // Largest value a 32-bit signed integer column (Prisma `skip`) accepts.
 const MAX_OFFSET = 2147483647;
 
+function toIsoTimestamp(value: Date | string | null | undefined): string | null {
+  if (value == null) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value === 'string') {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+  return null;
+}
+
 /**
  * @openapi
  * /games/user/{userId}:
@@ -210,12 +224,17 @@ export function registerUserGamesRoute(router: Router): void {
         const gameRecord = game as typeof game & { recordMetadata?: Prisma.JsonObject | null };
         const recordMetadata = gameRecord.recordMetadata;
         const source =
-          recordMetadata && typeof recordMetadata.source === 'string'
-            ? recordMetadata.source
+          recordMetadata &&
+          typeof recordMetadata.source === 'string' &&
+          recordMetadata.source.trim().length > 0
+            ? recordMetadata.source.trim()
             : 'online_game';
 
         const rawOutcome = gameRecord.outcome;
-        const outcome = typeof rawOutcome === 'string' ? rawOutcome : resultReason;
+        const outcome =
+          typeof rawOutcome === 'string' && rawOutcome.trim().length > 0
+            ? rawOutcome.trim()
+            : resultReason;
 
         return {
           id: game.id,
@@ -227,8 +246,8 @@ export function registerUserGamesRoute(router: Router): void {
           winnerId: game.winnerId,
           ...(winnerSeat != null && { winnerSeat }),
           winnerName: game.winner ? getDisplayUsername(game.winner.username) : null,
-          createdAt: game.createdAt.toISOString(),
-          endedAt: game.endedAt?.toISOString() || null,
+          createdAt: toIsoTimestamp(game.createdAt) ?? new Date(0).toISOString(),
+          endedAt: toIsoTimestamp(game.endedAt),
           moveCount: game._count.moves,
           isRated: gameRecord.isRated === true,
           source,
