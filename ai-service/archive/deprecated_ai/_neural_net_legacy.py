@@ -48,6 +48,7 @@ import os
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 
 # Runtime deprecation warning - emit once per session
 warnings.warn(
@@ -1146,6 +1147,7 @@ def _infer_board_size(board: BoardState | GameState) -> int:
     return int(size)
 
 
+@lru_cache(maxsize=2048)
 def _pos_from_key(pos_key: str) -> Position:
     """Parse a BoardState dict key like 'x,y' or 'x,y,z' into a Position."""
     parts = pos_key.split(",")
@@ -1156,6 +1158,21 @@ def _pos_from_key(pos_key: str) -> Position:
         x, y, z = int(parts[0]), int(parts[1]), int(parts[2])
         return Position(x=x, y=y, z=z)
     raise ValueError(f"Invalid position key: {pos_key!r}")
+
+
+@lru_cache(maxsize=2048)
+def _feature_neighbor_keys(
+    pos_key: str,
+    board_type: BoardType,
+    size: int,
+) -> tuple[str, ...]:
+    """Cache only immutable neighbor keys, never board contents."""
+    pos = _pos_from_key(pos_key)
+    return tuple(
+        n.to_key()
+        for n in BoardGeometry.get_adjacent_positions(pos, board_type, size)
+        if BoardGeometry.is_within_bounds(n, board_type, size)
+    )
 
 
 def _to_canonical_xy(board: BoardState, pos: Position) -> tuple[int, int]:
@@ -6789,20 +6806,8 @@ class NeuralNetAI(BaseAI):
             if not (0 <= cx < board_size and 0 <= cy < board_size):
                 continue
 
-            neighbors = BoardGeometry.get_adjacent_positions(
-                pos,
-                board.type,
-                board.size,
-            )
             liberties = 0
-            for npos in neighbors:
-                if not BoardGeometry.is_within_bounds(
-                    npos,
-                    board.type,
-                    board.size,
-                ):
-                    continue
-                n_key = npos.to_key()
+            for n_key in _feature_neighbor_keys(pos_key, board.type, board.size):
                 if n_key in board.stacks or n_key in board.collapsed_spaces:
                     continue
                 liberties += 1
@@ -6826,20 +6831,8 @@ class NeuralNetAI(BaseAI):
             if not (0 <= cx < board_size and 0 <= cy < board_size):
                 continue
 
-            neighbors = BoardGeometry.get_adjacent_positions(
-                pos,
-                board.type,
-                board.size,
-            )
             neighbor_count = 0
-            for npos in neighbors:
-                if not BoardGeometry.is_within_bounds(
-                    npos,
-                    board.type,
-                    board.size,
-                ):
-                    continue
-                n_key = npos.to_key()
+            for n_key in _feature_neighbor_keys(pos_key, board.type, board.size):
                 neighbor_marker = board.markers.get(n_key)
                 if neighbor_marker is not None and neighbor_marker.player == marker.player:
                     neighbor_count += 1

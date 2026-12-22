@@ -114,3 +114,26 @@ def test_get_path_positions_degenerate_single_point() -> None:
     pos = Position(x=5, y=7)
     path = BoardGeometry.get_path_positions(pos, pos)
     assert path == [pos]
+
+
+@pytest.mark.parametrize("board_type", [BoardType.HEX8, BoardType.HEXAGONAL])
+def test_calculate_distance_hex_infers_missing_z(board_type: BoardType) -> None:
+    """2D hex positions (z=None) must infer z = -x - y instead of z = 0."""
+    assert BoardGeometry.calculate_distance(board_type, Position(x=0, y=0), Position(x=2, y=0)) == 2
+    assert BoardGeometry.calculate_distance(board_type, Position(x=0, y=0), Position(x=1, y=1)) == 2
+    assert BoardGeometry.calculate_distance(board_type, Position(x=-2, y=0), Position(x=2, y=0)) == 4
+    assert BoardGeometry.calculate_distance(board_type, Position(x=2, y=0), Position(x=0, y=0, z=0)) == 2
+
+
+def test_get_path_positions_mixed_2d_and_3d_hex() -> None:
+    """Mixed 2D/3D hex endpoints must infer z=-x-y and preserve z on steps."""
+    path_2d_to_3d = BoardGeometry.get_path_positions(Position(x=2, y=0), Position(x=0, y=0, z=0))
+    assert path_2d_to_3d[1] == Position(x=1, y=0, z=-1)
+    assert path_2d_to_3d[2] == Position(x=0, y=0, z=0)
+
+    path_3d_to_2d = BoardGeometry.get_path_positions(Position(x=0, y=0, z=0), Position(x=2, y=0))
+    assert path_3d_to_2d == [
+        Position(x=0, y=0, z=0),
+        Position(x=1, y=0, z=-1),
+        Position(x=2, y=0, z=-2),
+    ]

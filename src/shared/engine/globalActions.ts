@@ -5,7 +5,7 @@ import {
   hasAnyLegalMoveOrCaptureFromOnBoard,
   computeProgressSnapshot,
 } from './core';
-import { enumeratePlacementPositions } from './aggregates/PlacementAggregate';
+import { hasAnyPlacementOption } from './aggregates/PlacementAggregate';
 import { isEligibleForRecovery } from './playerStateHelpers';
 import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
 import {
@@ -127,8 +127,7 @@ export function hasGlobalPlacementAction(state: GameState, player: number): bool
   if (!playerState || playerState.ringsInHand <= 0) {
     return false;
   }
-  const positions = enumeratePlacementPositions(state, player);
-  return positions.length > 0;
+  return hasAnyPlacementOption(state, player);
 }
 
 /**

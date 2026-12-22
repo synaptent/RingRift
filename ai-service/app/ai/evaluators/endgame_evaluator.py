@@ -34,6 +34,23 @@ if TYPE_CHECKING:
     from ..fast_geometry import FastGeometry
 
 
+# Lazy-loaded rule helpers (avoids circular imports while eliminating per-call import overhead)
+_RECOVERY_HELPERS: tuple | None = None
+
+
+def _get_recovery_helpers():
+    global _RECOVERY_HELPERS
+    if _RECOVERY_HELPERS is None:
+        from ...rules.core import count_buried_rings, is_eligible_for_recovery
+        from ...rules.recovery import has_any_recovery_move
+        _RECOVERY_HELPERS = (
+            count_buried_rings,
+            is_eligible_for_recovery,
+            has_any_recovery_move,
+        )
+    return _RECOVERY_HELPERS
+
+
 @dataclass
 class EndgameWeights:
     """Weight configuration for endgame evaluation.
@@ -516,16 +533,13 @@ class EndgameEvaluator:
         Returns:
             Raw recovery score (before symmetry adjustment).
         """
-        # Import here to avoid circular imports
-        from ...rules.core import count_buried_rings, is_eligible_for_recovery
-        from ...rules.recovery import has_any_recovery_move
+        count_buried_rings, is_eligible_for_recovery, has_any_recovery_move = (
+            _get_recovery_helpers()
+        )
 
         score = 0.0
 
-        eligible = is_eligible_for_recovery(state, player_num)
-        buried = count_buried_rings(state.board, player_num)
-
-        if eligible:
+        if is_eligible_for_recovery(state, player_num):
             # Bonus for having recovery available
             score += self.weights.recovery_eligibility
 
@@ -535,6 +549,7 @@ class EndgameEvaluator:
         else:
             # Small bonus for buried rings even if not currently eligible
             # (potential future recovery resource)
+            buried = count_buried_rings(state.board, player_num)
             score += buried * self.weights.buried_ring_value * 0.3
 
         return score

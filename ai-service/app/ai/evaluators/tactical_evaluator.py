@@ -24,6 +24,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
+from ...models import BoardType
+
 if TYPE_CHECKING:
     from ...models import GameState, Position, RingStack
     from ..fast_geometry import FastGeometry
@@ -468,12 +470,10 @@ class TacticalEvaluator:
         self._visible_stacks_cache.clear()
         vuln = 0.0
         over = 0.0
-        my_stacks = [
-            s for s in state.board.stacks.values()
-            if s.controlling_player == player_idx
-        ]
-        for stack in my_stacks:
-            visible_stacks = self._get_visible_stacks(stack.position, state)
+        for pos_key, stack in state.board.stacks.items():
+            if stack.controlling_player != player_idx:
+                continue
+            visible_stacks = self._get_visible_stacks(stack.position, state, pos_key=pos_key)
             my_cap = stack.cap_height
             for adj_stack in visible_stacks:
                 if adj_stack.controlling_player != player_idx:
@@ -639,6 +639,7 @@ class TacticalEvaluator:
         self,
         position: "Position",
         state: "GameState",
+        pos_key: str | None = None,
     ) -> list["RingStack"]:
         """Compute line-of-sight visible stacks from a position.
         
@@ -652,16 +653,16 @@ class TacticalEvaluator:
         Args:
             position: Starting position for LoS check.
             state: Current game state.
+            pos_key: Optional pre-computed position key (avoids to_key() allocation).
             
         Returns:
             List of stacks visible in line of sight from position.
         """
-        from ...models import BoardType
-        
         # Check cache first
-        cache_key = position.to_key()
-        if cache_key in self._visible_stacks_cache:
-            return self._visible_stacks_cache[cache_key]
+        cache_key = pos_key if pos_key is not None else position.to_key()
+        cached = self._visible_stacks_cache.get(cache_key)
+        if cached is not None:
+            return cached
         
         visible: list = []
         board = state.board

@@ -6,6 +6,13 @@ import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSand
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
 
+// Hook under test has no timers: flush queued promise callbacks instead of sleeping on the real clock.
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
+};
+
 describe('useSandboxEvaluation', () => {
   // Create mock engine
   const createMockEngine = (overrides: Partial<ClientSandboxEngine> = {}): ClientSandboxEngine =>
@@ -582,7 +589,7 @@ describe('useSandboxEvaluation', () => {
 
       // Wait a bit to ensure no auto-evaluation happens
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 100));
+        await flushMicrotasks();
       });
 
       expect(mockFetch).not.toHaveBeenCalled();
@@ -630,7 +637,7 @@ describe('useSandboxEvaluation', () => {
       );
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 100));
+        await flushMicrotasks();
       });
 
       expect(mockFetch).not.toHaveBeenCalled();
@@ -648,7 +655,7 @@ describe('useSandboxEvaluation', () => {
       );
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 100));
+        await flushMicrotasks();
       });
 
       expect(mockFetch).not.toHaveBeenCalled();
@@ -672,7 +679,7 @@ describe('useSandboxEvaluation', () => {
       );
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 100));
+        await flushMicrotasks();
       });
 
       expect(mockFetch).not.toHaveBeenCalled();
