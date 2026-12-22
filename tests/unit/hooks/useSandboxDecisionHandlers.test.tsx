@@ -4,6 +4,8 @@ import {
   useSandboxDecisionHandlers,
   type UseSandboxDecisionHandlersOptions,
 } from '../../../src/client/hooks/useSandboxDecisionHandlers';
+import { useSandboxInteractions } from '../../../src/client/hooks/useSandboxInteractions';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import type { Move, PlayerChoice, PlayerChoiceResponseFor } from '../../../src/shared/types/game';
 
 const cell = { x: 3, y: 2 };
@@ -388,5 +390,141 @@ describe('sandbox decision handoff', () => {
     });
     expect(bump).not.toHaveBeenCalled();
     expect(wake).not.toHaveBeenCalled();
+  });
+});
+
+function setupPayment() {
+  const resolver: UseSandboxDecisionHandlersOptions['choiceResolverRef'] = { current: null };
+  const { result } = renderHook(
+    () => ({
+      sandbox: useSandbox(),
+      interactions: useSandboxInteractions({
+        selected: undefined,
+        setSelected: jest.fn(),
+        validTargets: [stack],
+        setValidTargets: jest.fn(),
+        choiceResolverRef: resolver,
+      }),
+    }),
+    { wrapper: SandboxProvider }
+  );
+  const interactionHandler = { requestChoice: jest.fn() };
+  act(() => {
+    const engine = result.current.sandbox.initLocalSandboxEngine({
+      boardType: 'square8',
+      numPlayers: 2,
+      playerTypes: ['human', 'human'],
+      interactionHandler,
+    });
+    const state = engine.getGameState();
+    state.currentPhase = 'territory_processing';
+    state.currentPlayer = 1;
+    state.gameStatus = 'active';
+    state.board.collapsedSpaces.set('3,2', 1);
+    state.players[0].territorySpaces = 1;
+    state.players[0].ringsInHand -= 2;
+    state.board.stacks.set('5,4', {
+      position: stack,
+      controllingPlayer: 1,
+      rings: [1, 1],
+      stackHeight: 2,
+      capHeight: 2,
+    });
+    state.moveHistory = [
+      {
+        id: 'claim',
+        moveNumber: 1,
+        player: 1,
+        timestamp: new Date(),
+        thinkTime: 0,
+        type: 'choose_territory_option',
+        to: cell,
+        disconnectedRegions: [{ controllingPlayer: 1, spaces: [cell], isDisconnected: true }],
+      },
+    ];
+    engine.initFromSerializedState(
+      serializeGameState(state),
+      ['human', 'human'],
+      interactionHandler
+    );
+  });
+  const engine = result.current.sandbox.sandboxEngine;
+  if (!engine) throw new Error('Expected the restored sandbox');
+  const legal = engine.getValidMoves(1);
+  expect(legal).toEqual([
+    expect.objectContaining({ type: 'eliminate_rings_from_stack', to: stack }),
+  ]);
+  const highlight = {
+    ...payment,
+    gameId: engine.getGameState().id,
+    id: 'derived-territory-elim-1',
+    eliminationContext: 'territory',
+    options: [
+      {
+        stackPosition: stack,
+        moveId: legal[0].id,
+        totalHeight: 2,
+        capHeight: 2,
+        ringsToEliminate: 2,
+      },
+    ],
+  } satisfies PlayerChoice;
+  act(() => result.current.sandbox.setSandboxPendingChoice(highlight));
+  return { result, engine, resolver, highlight };
+}
+
+describe('sandbox territory payment after loading a position', () => {
+  it.each([1, 2])(
+    'records one canonical payment for %i click(s) on a derived target',
+    async (count) => {
+      const { engine, result } = setupPayment();
+      await act(async () => {
+        for (let i = 0; i < count; i++) result.current.interactions.handleCellClick(stack);
+      });
+      const state = engine.getGameState();
+      expect(state.moveHistory.map((move) => move.type)).toEqual([
+        'choose_territory_option',
+        'eliminate_rings_from_stack',
+      ]);
+      expect(state.board.stacks.has('5,4')).toBe(false);
+      expect(state.totalRingsEliminated).toBe(2);
+      expect(result.current.sandbox.sandboxPendingChoice).toBeNull();
+    }
+  );
+
+  it('leaves an unselected stack and the highlighted choice intact', async () => {
+    const { engine, result, highlight } = setupPayment();
+    await act(async () => {
+      result.current.interactions.handleCellClick(cell);
+    });
+    expect(engine.getGameState().moveHistory).toHaveLength(1);
+    expect(result.current.sandbox.sandboxPendingChoice).toBe(highlight);
+  });
+
+  it('uses a waiting resolver instead of applying a second move', async () => {
+    const { engine, result, resolver, highlight } = setupPayment();
+    const resolve = jest.fn();
+    resolver.current = resolve;
+    await act(async () => {
+      result.current.interactions.handleCellClick(stack);
+      result.current.interactions.handleCellClick(stack);
+    });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedOption: highlight.options[0] })
+    );
+    expect(engine.getGameState().moveHistory).toHaveLength(1);
+    expect(result.current.sandbox.sandboxPendingChoice).toBeNull();
+  });
+
+  it('keeps the next request published while applying the payment', async () => {
+    const { engine, result, highlight } = setupPayment();
+    const next = { ...highlight };
+    await act(async () => {
+      result.current.interactions.handleCellClick(stack);
+      result.current.sandbox.setSandboxPendingChoice(next);
+    });
+    expect(result.current.sandbox.sandboxPendingChoice).toBe(next);
+    expect(engine.getGameState().totalRingsEliminated).toBe(2);
   });
 });

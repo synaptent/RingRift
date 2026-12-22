@@ -106,6 +106,7 @@ export function useSandboxDecisionHandlers({
     };
   }, [regionDialog, sandboxEngine, sandboxPendingChoice, sandboxCaptureChoice, choiceResolverRef]);
 
+  const answeredPayment = useRef<PlayerChoice | null>(null);
   const followUp = useRef<number | null>(null);
   const cancelFollowUp = useCallback(() => {
     if (followUp.current !== null) {
@@ -303,33 +304,27 @@ export function useSandboxDecisionHandlers({
         const options = (currentChoice.options ?? []) as Array<{ stackPosition: Position }>;
         const matching = options.find((opt) => positionsEqual(opt.stackPosition, pos));
 
+        // A second click before React commits the answer must not turn a
+        // just-resolved live choice into a direct move.
+        if (answeredPayment.current === currentChoice) return true;
+
+        // Restored territory payments have a visual choice but no waiting
+        // promise. Let the ordinary phase handler apply the legal move.
+        const resolver = choiceResolverRef.current;
+        if (!resolver || !options.length) return false;
         if (matching) {
-          const resolver = choiceResolverRef.current;
-          if (resolver) {
-            resolver({
-              choiceId: currentChoice.id,
-              playerNumber: currentChoice.playerNumber,
-              choiceType: currentChoice.type,
-              selectedOption: matching,
-            } as PlayerChoiceResponseFor<PlayerChoice>);
-          }
+          answeredPayment.current = currentChoice;
           choiceResolverRef.current = null;
+          resolver({
+            choiceId: currentChoice.id,
+            playerNumber: currentChoice.playerNumber,
+            choiceType: currentChoice.type,
+            selectedOption: matching,
+          } as PlayerChoiceResponseFor<PlayerChoice>);
           scheduleFollowUp(currentChoice);
-          return true;
         }
-
-        // RR-FIX-2026-01-12: If there are valid options with a resolver waiting, block
-        // fall-through to prevent normal movement handling from interfering. Only return
-        // false when options are empty (stale choice) to allow phase handler fallback.
-        if (options.length > 0 && choiceResolverRef.current) {
-          // User clicked elsewhere while elimination choice is active.
-          // Block the click - they must click on a highlighted elimination target.
-          // The UI should be showing valid targets via decisionHighlights.
-          return true;
-        }
-
-        // Options empty or no resolver - allow phase handler fallback via getValidMoves()
-        return false;
+        // A live prompt blocks unrelated clicks until the player pays.
+        return true;
       }
 
       // Handle capture_direction choice
