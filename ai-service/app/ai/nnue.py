@@ -25,6 +25,7 @@ import contextlib
 import gc
 import logging
 import warnings
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -502,13 +503,19 @@ class RingRiftNNUE(nn.Module):
         Returns:
             Scalar value in [-1, 1]
         """
-        self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(features[None, ...]).float()
-            device = next(self.parameters()).device
-            x = x.to(device)
+        if self.training:
+            self.eval()
+        with torch.inference_mode():
+            x = torch.from_numpy(features).unsqueeze(0)
+            if x.dtype != torch.float32:
+                x = x.float()
+            acc = getattr(self, "accumulator", None)
+            weight = getattr(acc, "weight", None)
+            device = weight.device if isinstance(weight, torch.Tensor) else next(self.parameters()).device
+            if x.device != device:
+                x = x.to(device)
             value = self.forward(x)
-        return float(value.cpu().item())
+        return float(value.item() if value.device.type == "cpu" else value.cpu().item())
 
     def quantize_dynamic(self) -> "RingRiftNNUE":
         """Apply dynamic int8 quantization for faster CPU inference.
@@ -872,41 +879,302 @@ def _rotate_player_perspective(owner: int, player_number: int, num_players: int 
     return rotated
 
 
-def _compute_line_length(markers: dict, pos_key: str, player: int, dx: int, dy: int, board_size: int) -> int:
-    """Compute line length in a direction from a marker position."""
+_LINE_DIRECTIONS: tuple[tuple[int, int], ...] = (
+    (1, 0),
+    (0, 1),
+    (1, 1),
+    (1, -1),
+)
+
+_CAPTURE_DIRECTIONS: tuple[tuple[int, int], ...] = (
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (1, 1),
+    (-1, -1),
+    (1, -1),
+    (-1, 1),
+)
+
+_PHASE_MAP: dict[str, int] = {
+    "ring_placement": 0,
+    "movement": 1,
+    "capture": 2,
+    "chain_capture": 2,
+    "line_processing": 3,
+    "territory_processing": 4,
+    "forced_elimination": 5,
+    "game_over": 6,
+    "recovery": 1,
+}
+
+
+@lru_cache(maxsize=4096)
+def _parse_pos_key_coords(pos_key: str) -> tuple[int, int] | None:
+    """Parse a board dict key ('x,y' or 'x,y,z') into (x, y) without constructing Position."""
     parts = pos_key.split(",")
     if len(parts) < 2:
+        return None
+    try:
+        x = int(parts[0])
+        y = int(parts[1])
+        if len(parts) == 3:
+            int(parts[2])
+    except ValueError:
+        return None
+    return x, y
+
+
+@lru_cache(maxsize=2048)
+def _capture_neighbor_keys(x: int, y: int) -> tuple[str, ...]:
+    """Cached 8-direction neighbor key strings for V3 capture-threat lookup."""
+    return tuple(f"{x + dx},{y + dy}" for dx, dy in _CAPTURE_DIRECTIONS)
+
+
+@lru_cache(maxsize=2048)
+def _line_step_keys(
+    x: int, y: int
+) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+    """Cached 4-direction forward/backward step key tuples (steps 1..5) for line length."""
+    return tuple(
+        (
+            tuple(f"{x + dx * step},{y + dy * step}" for step in range(1, 6)),
+            tuple(f"{x - dx * step},{y - dy * step}" for step in range(1, 6)),
+        )
+        for dx, dy in _LINE_DIRECTIONS
+    )
+
+
+def _compute_line_length(markers: dict, pos_key: str, player: int, dx: int, dy: int, board_size: int) -> int:
+    """Compute line length in a direction from a marker position."""
+    coords = _parse_pos_key_coords(pos_key)
+    if coords is None:
         return 1
-    x, y = int(parts[0]), int(parts[1])
+    x, y = coords
     length = 1  # Count self
 
     # Count forward
     for step in range(1, 6):  # Max line length is 5+
-        nx, ny = x + dx * step, y + dy * step
-        neighbor_key = f"{nx},{ny}"
-        if neighbor_key in markers:
-            m = markers[neighbor_key]
-            if getattr(m, 'player', 0) == player:
-                length += 1
-            else:
-                break
+        neighbor_key = f"{x + dx * step},{y + dy * step}"
+        m = markers.get(neighbor_key)
+        if m is not None and getattr(m, 'player', 0) == player:
+            length += 1
         else:
             break
 
     # Count backward
     for step in range(1, 6):
-        nx, ny = x - dx * step, y - dy * step
-        neighbor_key = f"{nx},{ny}"
-        if neighbor_key in markers:
-            m = markers[neighbor_key]
-            if getattr(m, 'player', 0) == player:
-                length += 1
-            else:
-                break
+        neighbor_key = f"{x - dx * step},{y - dy * step}"
+        m = markers.get(neighbor_key)
+        if m is not None and getattr(m, 'player', 0) == player:
+            length += 1
         else:
             break
 
     return length
+
+
+def _extract_v3_features_core(
+    *,
+    board_type: BoardType,
+    stacks: dict | None,
+    territories: dict | None,
+    markers: dict | None,
+    players: list | None,
+    player_number: int,
+    phase_name: object,
+    turn_count: int,
+) -> np.ndarray:
+    """Shared bit-exact NNUE V3 feature extractor for immutable and mutable states."""
+    board_size = get_board_size(board_type)
+    num_positions = board_size * board_size
+    is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
+    radius = (board_size - 1) // 2 if is_hex else 0
+    num_players = len(players) if players is not None else 2
+
+    # Precompute 1-indexed player perspective rotation lookup tuple.
+    rot = (
+        0,
+        _rotate_player_perspective(1, player_number, num_players),
+        _rotate_player_perspective(2, player_number, num_players),
+        _rotate_player_perspective(3, player_number, num_players),
+        _rotate_player_perspective(4, player_number, num_players),
+    )
+
+    # Allocate single contiguous output buffer (spatial + global view, no concatenate copy).
+    spatial_size = num_positions * FEATURE_PLANES
+    out = np.zeros(spatial_size + GLOBAL_FEATURES, dtype=np.float32)
+    global_features = out[spatial_size:]
+
+    # Collect stacks info for capture threat computation: pos_key -> (owner, cap_height, x, y)
+    stacks_by_pos: dict[str, tuple[int, int, int, int]] = {}
+    our_stacks: list[tuple[int, int, int, int]] = []  # (owner, cap_height, x, y)
+
+    # Extract ring/stack/cap_height from stacks
+    if stacks:
+        for pos_key, ring_stack in stacks.items():
+            coords = _parse_pos_key_coords(pos_key)
+            if coords is None:
+                continue
+            x, y = coords
+            idx = ((y + radius) * board_size + (x + radius)) if is_hex else (y * board_size + x)
+            if not (0 <= idx < num_positions):
+                continue
+
+            # Ring features (planes 0-3) - ROTATED perspective
+            rings = getattr(ring_stack, 'rings', ())
+            for ring_owner in rings:
+                if 1 <= ring_owner <= 4:
+                    out[(rot[ring_owner] - 1) * num_positions + idx] = 1.0
+
+            # Stack height & cap height features - ROTATED perspective
+            owner = getattr(ring_stack, 'controlling_player', 0)
+            height = getattr(ring_stack, 'stack_height', 0)
+            cap_height = getattr(ring_stack, 'cap_height', 0)
+
+            if 1 <= owner <= 4 and height > 0:
+                rotated = rot[owner]
+                out[(3 + rotated) * num_positions + idx] = min(height / 5.0, 1.0)
+                out[(15 + rotated) * num_positions + idx] = min(cap_height / 5.0, 1.0)
+                entry = (owner, cap_height, x, y)
+                stacks_by_pos[pos_key] = entry
+                if rotated == 1:
+                    our_stacks.append(entry)
+
+    # Extract territory features (planes 8-11) - ROTATED perspective
+    if territories:
+        for territory in territories.values():
+            try:
+                pnum = getattr(territory, 'player', 0)
+                if 1 <= pnum <= 4:
+                    plane_base = (7 + rot[pnum]) * num_positions
+                    for pos in (getattr(territory, 'spaces', None) or ()):
+                        idx = (
+                            ((pos.y + radius) * board_size + (pos.x + radius))
+                            if is_hex
+                            else (pos.y * board_size + pos.x)
+                        )
+                        if 0 <= idx < num_positions:
+                            out[plane_base + idx] = 1.0
+            except (ValueError, AttributeError):
+                continue
+
+    # Extract marker features (planes 12-15) [V3] and compute line threats (planes 20-23)
+    marker_count = 0
+    if markers:
+        markers_get = markers.get
+        for pos_key, marker in markers.items():
+            coords = _parse_pos_key_coords(pos_key)
+            if coords is None:
+                continue
+            x, y = coords
+            idx = ((y + radius) * board_size + (x + radius)) if is_hex else (y * board_size + x)
+            marker_owner = getattr(marker, 'player', 0)
+
+            if 0 <= idx < num_positions and 1 <= marker_owner <= 4:
+                marker_count += 1
+                rotated = rot[marker_owner]
+                out[(11 + rotated) * num_positions + idx] = 1.0
+
+                # Line threat detection (planes 20-23) - only for current player
+                if rotated == 1:
+                    for dir_idx, (fwd_keys, bwd_keys) in enumerate(_line_step_keys(x, y)):
+                        line_len = 1
+                        for n_key in fwd_keys:
+                            m = markers_get(n_key)
+                            if m is not None and getattr(m, 'player', 0) == marker_owner:
+                                line_len += 1
+                            else:
+                                break
+                        for n_key in bwd_keys:
+                            m = markers_get(n_key)
+                            if m is not None and getattr(m, 'player', 0) == marker_owner:
+                                line_len += 1
+                            else:
+                                break
+                        slot = (20 + dir_idx) * num_positions + idx
+                        val = min(line_len / 5.0, 1.0)
+                        if val > out[slot]:
+                            out[slot] = val
+
+    # Capture threat map (planes 24-25) [V3] - only our stacks write planes 24-25
+    if our_stacks:
+        stacks_get = stacks_by_pos.get
+        p24_base = 24 * num_positions
+        p25_base = 25 * num_positions
+        for owner, cap_height, x, y in our_stacks:
+            idx_cap = y * board_size + x
+            if idx_cap < 0 or idx_cap >= num_positions:
+                continue
+            slot24 = p24_base + idx_cap
+            slot25 = p25_base + idx_cap
+            v24 = float(out[slot24])
+            v25 = float(out[slot25])
+            for neighbor_key in _capture_neighbor_keys(x, y):
+                n_entry = stacks_get(neighbor_key)
+                if n_entry is not None and n_entry[0] != owner:
+                    n_cap = n_entry[1]
+                    if n_cap >= cap_height:
+                        cand = min((n_cap - cap_height + 1) / 5.0, 1.0)
+                        if cand > v24:
+                            v24 = cand
+                    if cap_height >= n_cap:
+                        cand = min((cap_height - n_cap + 1) / 5.0, 1.0)
+                        if cand > v25:
+                            v25 = cand
+            if v24:
+                out[slot24] = v24
+            if v25:
+                out[slot25] = v25
+
+    # Rings in hand per player (indices 0-3)
+    initial_rings = 18 if num_players == 2 else (12 if num_players == 3 else 9)
+    total_rings_remaining = 0
+    player_count = len(players) if players is not None else 0
+    max_p = min(num_players + 1, 5)
+    for p in range(1, max_p):
+        rotated = rot[p]
+        player_data = players[p - 1] if players is not None and p <= player_count else None
+        rings_in_hand = getattr(player_data, 'rings_in_hand', initial_rings) if player_data else initial_rings
+        global_features[rotated - 1] = rings_in_hand / initial_rings
+        total_rings_remaining += rings_in_hand
+
+    # Game phase one-hot encoding (indices 4-11)
+    if phase_name:
+        phase_str = phase_name.value if hasattr(phase_name, 'value') else str(phase_name).lower()
+        global_features[4 + _PHASE_MAP.get(phase_str, 7)] = 1.0
+    else:
+        global_features[4] = 1.0
+
+    # Eliminated rings (12-15), territory count (16-19), victory proximity (20-23), supply ratio (27-30)
+    victory_threshold = 3 if num_players == 2 else (2 if num_players <= 3 else 1)
+    elimination_threshold = 12
+
+    for p in range(1, max_p):
+        rotated = rot[p]
+        player_data = players[p - 1] if players is not None and p <= player_count else None
+        eliminated = getattr(player_data, 'eliminated_rings', 0) if player_data else 0
+        territory_count = getattr(player_data, 'territory_spaces', 0) if player_data else 0
+
+        global_features[11 + rotated] = min(eliminated / 5.0, 1.0)
+        global_features[15 + rotated] = min(territory_count / (victory_threshold * 2), 1.0)
+
+        territory_progress = territory_count / victory_threshold if victory_threshold > 0 else 0
+        elim_progress = eliminated / elimination_threshold
+        victory_prox = max(territory_progress, elim_progress)
+        global_features[19 + rotated] = min(victory_prox, 1.0)
+
+        rings_in_hand = getattr(player_data, 'rings_in_hand', 0) if player_data else 0
+        if total_rings_remaining > 0:
+            global_features[26 + rotated] = rings_in_hand / total_rings_remaining
+
+    # Board occupancy (24), marker density (25), turn number (26)
+    global_features[24] = len(stacks_by_pos) / num_positions
+    global_features[25] = marker_count / num_positions
+    global_features[26] = min(turn_count / 100.0, 1.0)
+
+    return out
 
 
 def extract_features_from_gamestate(
@@ -944,206 +1212,18 @@ def extract_features_from_gamestate(
         Flattened feature vector of shape (FEATURE_DIMS[board_type],)
     """
     board = state.board
-    board_type = board.type
-    board_size = get_board_size(board_type)
-    num_positions = board_size * board_size
-    num_players = len(state.players) if hasattr(state, 'players') else 2
-
-    # Initialize feature planes (26 planes for V3)
-    features = np.zeros(num_positions * FEATURE_PLANES, dtype=np.float32)
-
-    # Collect stacks info for capture threat computation
-    stacks_by_pos: dict[str, tuple[int, int, int]] = {}  # pos_key -> (owner, height, cap_height)
-
-    # Extract ring/stack/cap_height from board.stacks
-    for pos_key, ring_stack in (board.stacks or {}).items():
-        try:
-            parts = pos_key.split(",")
-            if len(parts) >= 2:
-                x, y = int(parts[0]), int(parts[1])
-                z = int(parts[2]) if len(parts) == 3 else None
-                pos = Position(x=x, y=y, z=z)
-                idx = _pos_to_index(pos, board_size, board_type)
-
-                if 0 <= idx < num_positions:
-                    # Ring features (planes 0-3) - ROTATED perspective
-                    rings = getattr(ring_stack, 'rings', [])
-                    for ring_owner in rings:
-                        if 1 <= ring_owner <= 4:
-                            rotated = _rotate_player_perspective(ring_owner, player_number, num_players)
-                            plane_idx = (rotated - 1) * num_positions
-                            features[plane_idx + idx] = 1.0
-
-                    # Stack height features (planes 4-7) - ROTATED perspective
-                    owner = getattr(ring_stack, 'controlling_player', 0)
-                    height = getattr(ring_stack, 'stack_height', 0)
-                    cap_height = getattr(ring_stack, 'cap_height', 0)
-
-                    if 1 <= owner <= 4 and height > 0:
-                        rotated = _rotate_player_perspective(owner, player_number, num_players)
-                        # Stack height (planes 4-7)
-                        plane_idx = (4 + rotated - 1) * num_positions
-                        features[plane_idx + idx] = min(height / 5.0, 1.0)
-
-                        # Cap height (planes 16-19) [V3]
-                        plane_idx = (16 + rotated - 1) * num_positions
-                        features[plane_idx + idx] = min(cap_height / 5.0, 1.0)
-
-                        # Store for capture threat computation
-                        stacks_by_pos[pos_key] = (owner, height, cap_height)
-        except (ValueError, AttributeError):
-            continue
-
-    # Extract territory features (planes 8-11) - ROTATED perspective
-    for _territory_key, territory in (board.territories or {}).items():
-        try:
-            pnum = getattr(territory, 'player', 0)
-            if 1 <= pnum <= 4:
-                rotated = _rotate_player_perspective(pnum, player_number, num_players)
-                for pos in (getattr(territory, 'spaces', None) or []):
-                    idx = _pos_to_index(pos, board_size, board_type)
-                    if 0 <= idx < num_positions:
-                        plane_idx = (8 + rotated - 1) * num_positions
-                        features[plane_idx + idx] = 1.0
-        except (ValueError, AttributeError):
-            continue
-
-    # Extract marker features (planes 12-15) [V3] and compute line threats
-    markers = getattr(board, 'markers', None) or {}
-    marker_count = 0
-    line_directions = [(1, 0), (0, 1), (1, 1), (1, -1)]  # H, V, diag, anti-diag
-
-    for pos_key, marker in markers.items():
-        try:
-            parts = pos_key.split(",")
-            if len(parts) >= 2:
-                x, y = int(parts[0]), int(parts[1])
-                z = int(parts[2]) if len(parts) == 3 else None
-                pos = Position(x=x, y=y, z=z)
-                idx = _pos_to_index(pos, board_size, board_type)
-                marker_owner = getattr(marker, 'player', 0)
-
-                if 0 <= idx < num_positions and 1 <= marker_owner <= 4:
-                    marker_count += 1
-                    rotated = _rotate_player_perspective(marker_owner, player_number, num_players)
-
-                    # Marker presence (planes 12-15)
-                    plane_idx = (12 + rotated - 1) * num_positions
-                    features[plane_idx + idx] = 1.0
-
-                    # Line threat detection (planes 20-23) - only for current player
-                    if rotated == 1:  # Current player's markers
-                        for dir_idx, (dx, dy) in enumerate(line_directions):
-                            line_len = _compute_line_length(markers, pos_key, marker_owner, dx, dy, board_size)
-                            # Normalize: 5+ is max (forms a capture line)
-                            plane_idx = (20 + dir_idx) * num_positions
-                            features[plane_idx + idx] = max(features[plane_idx + idx], min(line_len / 5.0, 1.0))
-        except (ValueError, AttributeError):
-            continue
-
-    # Capture threat map (planes 24-25) [V3]
-    # Simplified: check for stacks that can be captured based on cap height
-    for pos_key, (owner, height, cap_height) in stacks_by_pos.items():
-        try:
-            parts = pos_key.split(",")
-            if len(parts) < 2:
-                continue
-            x, y = int(parts[0]), int(parts[1])
-            idx = y * board_size + x
-            if idx < 0 or idx >= num_positions:
-                continue
-
-            rotated_owner = _rotate_player_perspective(owner, player_number, num_players)
-
-            # Check adjacent stacks for capture threats
-            for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)]:
-                neighbor_key = f"{x + dx},{y + dy}"
-                if neighbor_key in stacks_by_pos:
-                    n_owner, n_height, n_cap = stacks_by_pos[neighbor_key]
-                    if n_owner != owner:  # Enemy stack
-                        if rotated_owner == 1:  # Our stack
-                            if n_cap >= cap_height:
-                                # We are vulnerable (plane 24)
-                                features[24 * num_positions + idx] = max(
-                                    features[24 * num_positions + idx],
-                                    min((n_cap - cap_height + 1) / 5.0, 1.0)
-                                )
-                            if cap_height >= n_cap:
-                                # We can capture (plane 25)
-                                features[25 * num_positions + idx] = max(
-                                    features[25 * num_positions + idx],
-                                    min((cap_height - n_cap + 1) / 5.0, 1.0)
-                                )
-        except (ValueError, AttributeError):
-            continue
-
-    # Add global features (32 total for V3)
-    global_features = np.zeros(GLOBAL_FEATURES, dtype=np.float32)
-
-    # Rings in hand per player (indices 0-3)
-    initial_rings = 18 if num_players == 2 else (12 if num_players == 3 else 9)
-    total_rings_remaining = 0
-    for p in range(1, min(num_players + 1, 5)):
-        rotated = _rotate_player_perspective(p, player_number, num_players)
-        player_data = state.players[p - 1] if hasattr(state, 'players') and p <= len(state.players) else None
-        rings_in_hand = getattr(player_data, 'rings_in_hand', initial_rings) if player_data else initial_rings
-        global_features[rotated - 1] = rings_in_hand / initial_rings
-        total_rings_remaining += rings_in_hand
-
-    # Game phase one-hot encoding (indices 4-11)
-    phase_map = {
-        'ring_placement': 0, 'movement': 1, 'capture': 2, 'chain_capture': 2,
-        'line_processing': 3, 'territory_processing': 4, 'forced_elimination': 5,
-        'game_over': 6, 'recovery': 1,
-    }
-    phase_name = getattr(state, 'phase', None)
-    if phase_name:
-        phase_str = phase_name.value if hasattr(phase_name, 'value') else str(phase_name).lower()
-        phase_idx = phase_map.get(phase_str, 7)
-        global_features[4 + phase_idx] = 1.0
-    else:
-        global_features[4] = 1.0
-
-    # Eliminated rings per player (indices 12-15)
-    victory_threshold = 3 if num_players == 2 else (2 if num_players <= 3 else 1)
-    elimination_threshold = 12
-
-    for p in range(1, min(num_players + 1, 5)):
-        rotated = _rotate_player_perspective(p, player_number, num_players)
-        player_data = state.players[p - 1] if hasattr(state, 'players') and p <= len(state.players) else None
-        eliminated = getattr(player_data, 'eliminated_rings', 0) if player_data else 0
-        territory_count = getattr(player_data, 'territory_spaces', 0) if player_data else 0
-
-        global_features[12 + rotated - 1] = min(eliminated / 5.0, 1.0)
-
-        # Territory count (indices 16-19)
-        global_features[16 + rotated - 1] = min(territory_count / (victory_threshold * 2), 1.0)
-
-        # Victory proximity (indices 20-23) [V3]
-        territory_progress = territory_count / victory_threshold if victory_threshold > 0 else 0
-        elim_progress = eliminated / elimination_threshold
-        victory_prox = max(territory_progress, elim_progress)
-        global_features[20 + rotated - 1] = min(victory_prox, 1.0)
-
-        # Ring supply ratio (indices 27-30) [V3]
-        rings_in_hand = getattr(player_data, 'rings_in_hand', 0) if player_data else 0
-        if total_rings_remaining > 0:
-            global_features[27 + rotated - 1] = rings_in_hand / total_rings_remaining
-
-    # Board occupancy (index 24) [V3]
-    global_features[24] = len(stacks_by_pos) / num_positions
-
-    # Marker density (index 25) [V3]
-    global_features[25] = marker_count / num_positions
-
-    # Turn number normalized (index 26) [V3]
+    players = state.players if hasattr(state, 'players') else None
     turn_count = getattr(state, 'turn_count', 0) or getattr(state, 'move_count', 0) or 0
-    global_features[26] = min(turn_count / 100.0, 1.0)
-
-    # Index 31: Reserved for future use
-
-    # Concatenate spatial and global features
-    return np.concatenate([features, global_features])
+    return _extract_v3_features_core(
+        board_type=board.type,
+        stacks=board.stacks,
+        territories=board.territories,
+        markers=getattr(board, 'markers', None),
+        players=players,
+        player_number=player_number,
+        phase_name=getattr(state, 'phase', None),
+        turn_count=turn_count,
+    )
 
 
 def extract_features_from_mutable(
@@ -1171,6 +1251,23 @@ def extract_features_from_mutable(
     Returns:
         Flattened feature vector of shape (board_size * board_size * 12 + 20,)
     """
+    # Fast direct path for real MutableGameState instances: extract bit-exact
+    # V3 features directly from _stacks/_markers/_territories/_players without
+    # allocating a full immutable GameState via to_immutable().
+    if type(state) is MutableGameState:
+        players_dict = state._players
+        players_list = [players_dict[pn] for pn in sorted(players_dict)]
+        return _extract_v3_features_core(
+            board_type=state._board_type,
+            stacks=state._stacks,
+            territories=state._territories,
+            markers=state._markers,
+            players=players_list,
+            player_number=player_number,
+            phase_name=None,
+            turn_count=0,
+        )
+
     board_type = state.board_type
     board_size = get_board_size(board_type)
     num_positions = board_size * board_size
