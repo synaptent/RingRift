@@ -66,6 +66,11 @@ const DEFAULT_TIMEOUT_BEHAVIOR: ChoiceTimeoutBehavior = {
   warningThresholdMs: 5000,
 };
 
+function formatActorName(name: string): string {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  return trimmed || 'Player';
+}
+
 /**
  * Canonical mapping from PlayerChoiceType → high-level UX semantics.
  *
@@ -85,7 +90,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
         'Processing order matters! If lines share markers, choosing one may alter or dissolve the other. Consider which territory placement benefits your position most.',
       shortLabel: 'Line order',
       spectatorLabel: ({ actingPlayerName }) =>
-        `${actingPlayerName} is choosing which line to score first`,
+        `${formatActorName(actingPlayerName)} is choosing which line to score first`,
     },
     timeout: DEFAULT_TIMEOUT_BEHAVIOR,
   },
@@ -98,7 +103,8 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
       strategicTip:
         "More territory helps win via Territory Control, but eliminating your rings helps win via Ring Elimination. Consider which victory path you're pursuing and how many rings you can afford to lose.",
       shortLabel: 'Line reward',
-      spectatorLabel: ({ actingPlayerName }) => `${actingPlayerName} is choosing their line reward`,
+      spectatorLabel: ({ actingPlayerName }) =>
+        `${formatActorName(actingPlayerName)} is choosing their line reward`,
     },
     timeout: DEFAULT_TIMEOUT_BEHAVIOR,
   },
@@ -112,7 +118,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
         'Pick a stack where losing control hurts least. Losing your top ring from a tall stack keeps you in control of it; losing from a 1-ring stack gives it to your opponent (or makes it neutral).',
       shortLabel: 'Ring elimination',
       spectatorLabel: ({ actingPlayerName }) =>
-        `${actingPlayerName} is choosing which ring to remove`,
+        `${formatActorName(actingPlayerName)} is choosing which ring to remove`,
     },
     timeout: DEFAULT_TIMEOUT_BEHAVIOR,
   },
@@ -126,7 +132,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
         'Each region you claim costs your ENTIRE CAP (all your rings) from one stack OUTSIDE the region. Make sure you have a stack to pay with! Larger regions may be worth the cost; smaller ones might not be.',
       shortLabel: 'Territory region',
       spectatorLabel: ({ actingPlayerName }) =>
-        `${actingPlayerName} is choosing which territory to claim`,
+        `${formatActorName(actingPlayerName)} is choosing which territory to claim`,
     },
     timeout: DEFAULT_TIMEOUT_BEHAVIOR,
   },
@@ -140,7 +146,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
         "Each capture takes the TOP RING from the enemy stack you jump over. Plan your chain to maximize rings captured, but watch out—you might be forced into a bad position if you don't think ahead!",
       shortLabel: 'Capture direction',
       spectatorLabel: ({ actingPlayerName }) =>
-        `${actingPlayerName} is choosing their next capture`,
+        `${formatActorName(actingPlayerName)} is choosing their next capture`,
     },
     timeout: DEFAULT_TIMEOUT_BEHAVIOR,
   },
@@ -150,7 +156,9 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
  * Return the ChoiceViewModel for a given PlayerChoiceType.
  */
 export function getChoiceViewModelForType(type: PlayerChoiceType): ChoiceViewModel {
-  const config = CHOICE_VIEW_MODEL_MAP[type];
+  const config = Object.prototype.hasOwnProperty.call(CHOICE_VIEW_MODEL_MAP, type)
+    ? CHOICE_VIEW_MODEL_MAP[type]
+    : undefined;
 
   if (!config) {
     // Fallback that remains safe for unknown/experimental types while still
@@ -163,7 +171,7 @@ export function getChoiceViewModelForType(type: PlayerChoiceType): ChoiceViewMod
         description: 'A decision is required to continue this phase.',
         shortLabel: 'Decision',
         spectatorLabel: ({ actingPlayerName }) =>
-          `Waiting for ${actingPlayerName} to make a decision`,
+          `Waiting for ${formatActorName(actingPlayerName)} to make a decision`,
       },
       timeout: DEFAULT_TIMEOUT_BEHAVIOR,
     };
