@@ -10,6 +10,7 @@
 
 import {
   getUnsyncedGames,
+  retryAccountUpload,
   markGameSynced,
   deleteGame,
   getPendingCount,
@@ -60,12 +61,24 @@ class GameSyncServiceImpl {
   private isSyncing = false;
   private interrupted = false;
   private session = Symbol();
+  private accountId?: string;
   private pendingRevision = 0;
 
   /**
    * Start the sync service.
    */
-  start(): void {
+  start(accountId?: string): void {
+    if (this.accountId !== accountId) {
+      this.stop();
+      this.accountId = accountId;
+      this.updateState({
+        pendingCount: 0,
+        lastSyncAttempt: null,
+        lastSuccessfulSync: null,
+        consecutiveFailures: 0,
+        status: 'idle',
+      });
+    }
     if (this.syncIntervalId !== null) return;
     // Initial pending count check
     this.updatePendingCount();
@@ -163,7 +176,7 @@ class GameSyncServiceImpl {
     const session = this.session;
     const revision = this.pendingRevision;
     try {
-      const count = await getPendingCount();
+      const count = await getPendingCount(this.accountId);
       if (session !== this.session || revision !== this.pendingRevision) return;
       this.updateState({ pendingCount: count });
     } catch (err) {
@@ -173,6 +186,7 @@ class GameSyncServiceImpl {
 
   private async attemptSync(): Promise<void> {
     // Skip if offline, already syncing, or no pending games
+    if (this.accountId && this.syncIntervalId === null) return;
     if (!navigator.onLine || this.isSyncing) {
       return;
     }
@@ -213,7 +227,7 @@ class GameSyncServiceImpl {
     // Get pending games
     let pendingGames: LocalGameRecord[];
     try {
-      pendingGames = await getUnsyncedGames();
+      pendingGames = await getUnsyncedGames(this.accountId);
     } catch (err) {
       if (session !== this.session) return;
       const paused = this.interruptedStatus;
@@ -247,6 +261,43 @@ class GameSyncServiceImpl {
       lastSyncAttempt: new Date(),
     });
 
+    const upload = async (game: LocalGameRecord): Promise<boolean | null> => {
+      if (session !== this.session || this.interruptedStatus) return null;
+      // A receipt for one identity cannot justify deleting a different recording.
+      // Older saves may omit IDs, but every ID they do provide must agree.
+      const ids = [game.metadata.gameId, game.finalState.id, game.initialState.id].filter(
+        (id) => id != null && id !== ''
+      );
+      const [recordedId] = ids;
+      if (ids.some((id) => typeof id !== 'string' || id.trim() !== id || id !== recordedId)) {
+        console.warn(
+          '[GameSyncService] Inconsistent recording identity, keeping local copy:',
+          game.id
+        );
+        return false;
+      }
+
+      // The local key is stable across retries and unique even for old sandbox-local records.
+      const legacy = !recordedId || recordedId === 'sandbox-local';
+      const gameId = legacy ? game.id : recordedId;
+      const result = await replayService.storeGame({
+        gameId,
+        initialState:
+          game.initialState.id === gameId
+            ? game.initialState
+            : { ...game.initialState, id: gameId },
+        finalState:
+          game.finalState.id === gameId ? game.finalState : { ...game.finalState, id: gameId },
+        moves: game.moves as Record<string, unknown>[],
+        metadata: {
+          ...game.metadata,
+          gameId,
+        },
+      });
+
+      return result.success;
+    };
+
     let syncedCount = 0;
     let failedCount = 0;
 
@@ -254,41 +305,14 @@ class GameSyncServiceImpl {
       if (session !== this.session) return;
       if (this.interruptedStatus) break;
       try {
-        // A receipt for one identity cannot justify deleting a different recording.
-        // Older saves may omit IDs, but every ID they do provide must agree.
-        const ids = [game.metadata.gameId, game.finalState.id, game.initialState.id].filter(
-          (id) => id != null && id !== ''
-        );
-        const [recordedId] = ids;
-        if (ids.some((id) => typeof id !== 'string' || id.trim() !== id || id !== recordedId)) {
-          console.warn(
-            '[GameSyncService] Inconsistent recording identity, keeping local copy:',
-            game.id
-          );
-          failedCount++;
-          continue;
-        }
-
-        // The local key is stable across retries and unique even for old sandbox-local records.
-        const legacy = !recordedId || recordedId === 'sandbox-local';
-        const gameId = legacy ? game.id : recordedId;
-        const result = await replayService.storeGame({
-          gameId,
-          initialState:
-            game.initialState.id === gameId
-              ? game.initialState
-              : { ...game.initialState, id: gameId },
-          finalState:
-            game.finalState.id === gameId ? game.finalState : { ...game.finalState, id: gameId },
-          moves: game.moves as Record<string, unknown>[],
-          metadata: {
-            ...game.metadata,
-            gameId,
-          },
-        });
-
-        if (result.success && (await markGameSynced(game.id))) {
-          // If deletion fails, periodic cleanup can retry with the durable receipt.
+        if (game.accountId !== undefined) {
+          if (!this.accountId || this.accountId !== game.accountId) continue;
+          const sent = await retryAccountUpload(game.id, this.accountId, upload);
+          if (sent === null) continue;
+          if (sent) syncedCount++;
+          else failedCount++;
+        } else if ((await upload(game)) && (await markGameSynced(game.id))) {
+          // Legacy queue records have no owner. Cleanup can retry deletion.
           await deleteGame(game.id);
           syncedCount++;
         } else {
@@ -304,7 +328,7 @@ class GameSyncServiceImpl {
     let newPendingCount: number;
     let recountFailed = false;
     try {
-      newPendingCount = await getPendingCount();
+      newPendingCount = await getPendingCount(this.accountId);
     } catch (err) {
       if (session !== this.session) return;
       // Account for durable receipts without claiming a successful queue refresh.
@@ -315,7 +339,7 @@ class GameSyncServiceImpl {
 
     if (session !== this.session) return;
     const interrupted = this.interruptedStatus;
-    const failed = recountFailed || syncedCount === 0;
+    const failed = recountFailed || (syncedCount === 0 && failedCount > 0);
     if (!interrupted && !recountFailed && failedCount > 0) {
       console.warn(
         syncedCount > 0

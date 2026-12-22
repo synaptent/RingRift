@@ -14,6 +14,8 @@ const STORE_NAME = 'pendingGames';
 
 export interface LocalGameRecord {
   id: string;
+  /** Local only. Never include this in replay metadata or the HTTP request. */
+  accountId?: string;
   initialState: GameState;
   finalState: GameState;
   moves: unknown[];
@@ -28,7 +30,7 @@ export interface LocalGameRecord {
     submittedForTraining?: boolean;
     localOnly?: boolean;
     skipServerSync?: boolean;
-    syncPolicy?: 'sync_when_available' | 'local_only';
+    syncPolicy?: 'sync_when_available' | 'local_only' | 'account_locked' | 'account_pending';
     [key: string]: unknown;
   };
   createdAt: string;
@@ -134,15 +136,24 @@ export async function storeGameLocally(
   initialState: GameState,
   finalState: GameState,
   moves: unknown[],
-  metadata: LocalGameRecord['metadata']
+  metadata: LocalGameRecord['metadata'],
+  account?: { id?: string; accountId: string }
 ): Promise<{ success: boolean; id: string }> {
   try {
     const record: LocalGameRecord = {
-      id: generateId(),
+      id: account?.id ?? generateId(),
+      ...(account && { accountId: account.accountId }),
       initialState,
       finalState,
       moves,
-      metadata,
+      // Older clients must neither upload the journal nor display it as a guest game.
+      metadata: account
+        ? {
+            ...metadata,
+            skipServerSync: true,
+            syncPolicy: account.id ? 'account_locked' : 'account_pending',
+          }
+        : metadata,
       createdAt: new Date().toISOString(),
       synced: false,
     };
@@ -168,6 +179,7 @@ function guestSave(record: LocalGameRecord): boolean {
   // Older guest recordings may have only one marker. A conflicting or
   // unknown setting leaves ownership ambiguous, even when sync is blocked.
   return (
+    record.accountId === undefined &&
     !!data &&
     typeof data === 'object' &&
     !Array.isArray(data) &&
@@ -214,16 +226,103 @@ export function getGuestGame(id: string): Promise<LocalGameRecord | null> {
   });
 }
 
+function uploadLock(id: string): string {
+  return 'ringrift:replay:' + id;
+}
+
+// Hold the same exclusive lock from before the write through settlement.
+// Closing the page releases it without relying on unload handlers or timeouts.
+export async function withInitialUpload(save: (id?: string) => Promise<void>): Promise<void> {
+  const id = generateId();
+  let entered = false;
+  try {
+    await navigator.locks.request(uploadLock(id), { mode: 'exclusive' }, async () => {
+      entered = true;
+      await save(id);
+    });
+  } catch (error) {
+    // A denied lock can fall back to the previous network-first path. Never
+    // retry a callback that may already have dispatched its request.
+    if (entered) throw error;
+    await save();
+  }
+}
+
+function owned(record: LocalGameRecord, accountId?: string): boolean {
+  return (
+    !!accountId &&
+    record.accountId === accountId &&
+    record.synced === false &&
+    (record.metadata?.syncPolicy === 'account_locked' ||
+      record.metadata?.syncPolicy === 'account_pending') &&
+    record.metadata.skipServerSync === true &&
+    record.metadata.localOnly === undefined &&
+    typeof record.metadata.source === 'string' &&
+    !!record.metadata.source.trim()
+  );
+}
+
+// A queue read is only a snapshot. Another tab may have sent or discarded this
+// row since then. Re-read under the lock, and hold it through the receipt.
+export async function retryAccountUpload(
+  id: string,
+  accountId: string,
+  send: (game: LocalGameRecord) => Promise<boolean | null>
+): Promise<boolean | null> {
+  const retry = async (locked: boolean) => {
+    const row = await withStore('readonly', (store) => {
+      const request = store.get(id);
+      return () => request.result as LocalGameRecord | undefined;
+    });
+    if (!row || !owned(row, accountId)) return null;
+    if (!locked && row.metadata.syncPolicy !== 'account_pending') return null;
+    const metadata = { ...row.metadata };
+    delete metadata.skipServerSync;
+    delete metadata.syncPolicy;
+    const sent = await send({ ...row, metadata });
+    if (!sent) return sent;
+    return deleteGame(id);
+  };
+  // A fallback written only after a failed network request cannot race a
+  // live initial upload. It is recoverable on older browsers without locks.
+  if (!navigator.locks) return retry(false);
+  return navigator.locks.request(uploadLock(id), { ifAvailable: true }, (lock) =>
+    lock ? retry(true) : null
+  );
+}
+
 // Avoid a single getAll result holding every replay on the device. The
 // boolean synced field cannot serve as an IndexedDB index key.
-function forEachPending(visit: (record: LocalGameRecord) => void): Promise<void> {
+async function forEachPending(
+  visit: (record: LocalGameRecord) => void,
+  accountId?: string
+): Promise<void> {
+  // The snapshot is only for display and to avoid contending with active uploads.
+  // The journal send itself requires the lock and a fresh ownership check.
+  let held: Set<string | undefined> | undefined;
+  if (accountId && navigator.locks) {
+    try {
+      const snapshot = await navigator.locks.query();
+      held = new Set(snapshot.held?.map((lock) => lock.name));
+    } catch {
+      // The legacy queue is still usable if lock access is denied.
+      held = new Set();
+    }
+  }
   return withStore('readonly', (store) => {
     const request = store.openCursor();
     request.onsuccess = () => {
       const cursor = request.result;
       if (!cursor) return;
       const record = cursor.value as LocalGameRecord;
-      if (record.synced === false && allowsSync(record.metadata)) visit(record);
+      if (record.accountId === undefined) {
+        if (record.synced === false && allowsSync(record.metadata)) visit(record);
+      } else if (
+        owned(record, accountId) &&
+        (held ? !held.has(uploadLock(record.id)) : record.metadata.syncPolicy === 'account_pending')
+      ) {
+        visit(record);
+      }
       cursor.continue();
     };
     return () => undefined;
@@ -234,9 +333,9 @@ function forEachPending(visit: (record: LocalGameRecord) => void): Promise<void>
  * Get queued games. Reject on read failure so callers can distinguish an
  * inaccessible queue from a successfully verified empty queue.
  */
-export async function getUnsyncedGames(): Promise<LocalGameRecord[]> {
+export async function getUnsyncedGames(accountId?: string): Promise<LocalGameRecord[]> {
   const games: LocalGameRecord[] = [];
-  await forEachPending((record) => games.push(record));
+  await forEachPending((record) => games.push(record), accountId);
   return games;
 }
 
@@ -281,11 +380,11 @@ export async function deleteGame(id: string): Promise<boolean> {
 /**
  * Get the count of pending (unsynced) games.
  */
-export async function getPendingCount(): Promise<number> {
+export async function getPendingCount(accountId?: string): Promise<number> {
   let count = 0;
   await forEachPending(() => {
     count++;
-  });
+  }, accountId);
   return count;
 }
 

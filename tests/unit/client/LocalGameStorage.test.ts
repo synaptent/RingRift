@@ -6,6 +6,11 @@
  * external polyfills.
  */
 
+import { act, renderHook, waitFor } from '@testing-library/react';
+import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
+import { GameSyncService } from '../../../src/client/services/GameSyncService';
+import { createTestGameState, createTestMove } from '../../utils/fixtures';
 import type { LocalGameRecord } from '../../../src/client/services/LocalGameStorage';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -834,5 +839,266 @@ describe('LocalGameStorage with in-memory IndexedDB stub', () => {
     // The older record should have been removed; the newer should remain.
     expect(storeData.has(rec1.id)).toBe(false);
     expect(storeData.has(rec2.id)).toBe(true);
+  });
+});
+
+jest.mock('react-hot-toast', () => ({ success: jest.fn(), error: jest.fn() }));
+describe('account recording recovery', () => {
+  const owner = 'original-player';
+  const held = new Set<string>();
+  const send = jest.fn();
+  const locks = {
+    async request(
+      name: string,
+      options: { ifAvailable?: boolean },
+      work: (lock: unknown) => Promise<unknown>
+    ) {
+      if (held.has(name)) {
+        expect(options.ifAvailable).toBe(true);
+        return work(null);
+      }
+      held.add(name);
+      try {
+        return await work({ name });
+      } finally {
+        held.delete(name);
+      }
+    },
+    async query() {
+      return { held: [...held].map((name) => ({ name })) };
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+  const oldFetch = globalThis.fetch;
+  const response = () => ({
+    ok: true,
+    json: async () => ({ success: true, gameId: 'recorded', totalMoves: 1 }),
+  });
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'locks', { value: locks, configurable: true });
+    held.clear();
+    send.mockReset();
+    globalThis.fetch = send;
+  });
+  afterEach(() => {
+    globalThis.fetch = oldFetch;
+    if (original) Object.defineProperty(navigator, 'locks', original);
+    else Reflect.deleteProperty(navigator, 'locks');
+    GameSyncService.stop();
+    jest.restoreAllMocks();
+  });
+  async function play(accountId = owner, finishAs = accountId) {
+    const initial = createTestGameState({ id: 'recorded' });
+    const final = {
+      ...initial,
+      gameStatus: 'completed',
+      winner: 1,
+      moveHistory: [createTestMove(1, { id: 'move-one' })],
+    };
+    let won = false;
+    const engine = {
+      getGameState: () => (won ? final : initial),
+      getVictoryResult: () => (won ? { winner: 1, reason: 'timeout' } : null),
+    } as unknown as ClientSandboxEngine;
+    const view = renderHook(
+      (account: string | undefined) =>
+        useSandboxPersistence({
+          engine,
+          playerTypes: ['human', 'human'],
+          numPlayers: 2,
+          serverPersistenceEnabled: Boolean(account),
+          accountId: account,
+        }),
+      { initialProps: accountId }
+    );
+    await act(async () => {
+      await getPendingCount();
+    });
+    won = true;
+    view.rerender(finishAs);
+    return view;
+  }
+  it('commits before dispatch, isolates a held row and retires it on receipt', async () => {
+    let resolve!: (x: unknown) => void;
+    send.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        })
+    );
+    const v = await play();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(storeData.size).toBe(1);
+    const [row] = [...storeData.values()];
+    if (!row) throw new Error('Missing row');
+    expect(row.accountId).toBe(owner);
+    expect(held.size).toBe(1);
+    expect(JSON.stringify(send.mock.calls)).not.toContain(owner);
+    expect(await getPendingCount(owner)).toBe(0);
+    expect(await getUnsyncedGames(owner)).toEqual([]);
+    expect(await getUnsyncedGames('another')).toEqual([]);
+    expect(await getUnsyncedGames()).toEqual([]);
+    const db = await import('../../../src/client/services/LocalGameStorage');
+    expect(await db.listGuestGames()).toEqual([]);
+    expect(await db.getGuestGame(row.id)).toBeNull();
+    expect(await cleanupSyncedGames(0)).toBe(0);
+    await act(async () => GameSyncService.triggerSync());
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => resolve(response()));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved'));
+    expect(storeData.size).toBe(0);
+    expect(held.size).toBe(0);
+  });
+  it('keeps one original receipt candidate through a failed response and a change of account', async () => {
+    send.mockRejectedValueOnce(new Error('lost')).mockResolvedValue(response());
+    const v = await play();
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    expect(storeData.size).toBe(1);
+    expect(await getPendingCount('another')).toBe(0);
+    expect(await getPendingCount(owner)).toBe(1);
+    v.rerender('another');
+    await act(async () => {
+      await getPendingCount();
+      await GameSyncService.triggerSync();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    v.rerender(owner);
+    await waitFor(() => expect(storeData.size).toBe(0));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][1].body)).toEqual(JSON.parse(send.mock.calls[0][1].body));
+  });
+  it('removes a held copy on opt-out before an outstanding request resolves', async () => {
+    let reject!: (x: Error) => void;
+    send.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        })
+    );
+    const v = await play();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(storeData.size).toBe(1);
+    act(() => v.result.current.setAutoSaveGames(false));
+    await waitFor(() => expect(storeData.size).toBe(0));
+    await act(async () => reject(new Error('lost')));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('idle'));
+    expect(storeData.size).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops manual sync on sign-out, including a late failure from the original account', async () => {
+    let fail!: (x: Error) => void;
+    send
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          })
+      )
+      .mockResolvedValue(response());
+    const v = await play();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    v.rerender('');
+    await act(async () => fail(new Error('lost response')));
+    await waitFor(() => expect(held.size).toBe(0));
+    await act(async () => GameSyncService.triggerSync());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await getPendingCount()).toBe(0);
+    expect(await getPendingCount(owner)).toBe(1);
+    v.rerender('another');
+    await act(async () => {
+      await getPendingCount();
+      await GameSyncService.triggerSync();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    v.rerender(owner);
+    await waitFor(() => expect(storeData.size).toBe(0));
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors an opt-out while a pre-upload write is in progress', async () => {
+    send.mockResolvedValue(response());
+    const v = await play();
+    expect(held.size).toBe(1);
+    act(() => v.result.current.setAutoSaveGames(false));
+    await waitFor(() => expect(held.size).toBe(0));
+    expect(send).not.toHaveBeenCalled();
+    expect(storeData.size).toBe(0);
+    expect(v.result.current.gameSaveStatus).toBe('idle');
+    act(() => v.result.current.setAutoSaveGames(true));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved'));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['missing locks', 'denied lock', 'quota'])(
+    'still saves online when the browser has %s',
+    async (problem) => {
+      if (problem === 'missing locks') Reflect.deleteProperty(navigator, 'locks');
+      if (problem === 'denied lock')
+        jest.spyOn(locks, 'request').mockRejectedValueOnce(new Error('denied'));
+      if (problem === 'quota') abortNextWrite = true;
+      send.mockResolvedValue(response());
+      const v = await play();
+      await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved'));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(storeData.size).toBe(0);
+    }
+  );
+
+  it('keeps a failed pre-write fallback restricted to the original account', async () => {
+    abortNextWrite = true;
+    send.mockRejectedValue(new Error('offline'));
+    const v = await play();
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    expect(storeData.size).toBe(1);
+    expect(await getPendingCount('another')).toBe(0);
+    expect(await getPendingCount(owner)).toBe(1);
+  });
+
+  it('rejects stale reads, a busy lock and an incomplete ownership marker', async () => {
+    send.mockRejectedValue(new Error('offline'));
+    const v = await play();
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    const row = [...storeData.values()][0];
+    if (!row) throw Error('Missing saved row');
+    const { retryAccountUpload } = await import('../../../src/client/services/LocalGameStorage');
+    const retry = jest.fn(async () => true);
+    await locks.request('ringrift:replay:' + row.id, {}, async () => {
+      expect(await retryAccountUpload(row.id, owner, retry)).toBeNull();
+    });
+    expect(await retryAccountUpload(row.id, 'another', retry)).toBeNull();
+    delete row.accountId;
+    expect(await getPendingCount(owner)).toBe(0);
+    expect(await retryAccountUpload(row.id, owner, retry)).toBeNull();
+    storeData.clear();
+    expect(await retryAccountUpload(row.id, owner, retry)).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('keeps a game started by an account out of guest history when sign-out precedes victory', async () => {
+    send.mockResolvedValue(response());
+    const v = await play(owner, '');
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    const { listGuestGames } = await import('../../../src/client/services/LocalGameStorage');
+    expect(await listGuestGames()).toEqual([]);
+    expect(await getPendingCount(owner)).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+    v.rerender(owner);
+    await waitFor(() => expect(storeData.size).toBe(0));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a fallback account-specific with no Web Locks and still retries it on reconnect', async () => {
+    Reflect.deleteProperty(navigator, 'locks');
+    send.mockRejectedValueOnce(new Error('lost')).mockResolvedValue(response());
+    const v = await play();
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    expect(await getPendingCount()).toBe(0);
+    expect(await getPendingCount('another')).toBe(0);
+    expect(await getPendingCount(owner)).toBe(1);
+    await act(async () => {
+      await GameSyncService.triggerSync();
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(storeData.size).toBe(0);
   });
 });

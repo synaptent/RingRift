@@ -817,6 +817,7 @@ export const SandboxGameHost: React.FC = () => {
     numPlayers: config.numPlayers,
     stateVersion: _sandboxStateVersion,
     serverPersistenceEnabled: Boolean(user),
+    accountId: user?.id,
   });
 
   // Screen reader announcements for accessibility - using priority queue (mirrors BackendGameHost)
