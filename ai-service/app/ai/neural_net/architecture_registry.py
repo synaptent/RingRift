@@ -239,9 +239,10 @@ def get_expected_channels_from_model(model: "nn.Module") -> Optional[int]:
         for name, param in model.named_parameters():
             if any(key in name for key in ('conv1.weight', 'initial_conv.weight')):
                 # Conv weight shape is [out_channels, in_channels, H, W]
-                in_channels = param.shape[1]
-                logger.debug(f"Detected {in_channels} channels from {name}")
-                return int(in_channels)
+                if getattr(param, 'ndim', 0) >= 2:
+                    in_channels = param.shape[1]
+                    logger.debug(f"Detected {in_channels} channels from {name}")
+                    return int(in_channels)
 
         # Try accessing the in_channels attribute directly
         if hasattr(model, 'in_channels'):
@@ -448,8 +449,46 @@ def get_validated_encoder(
         )
 
     # Apply board-specific parameters if provided
+    if board_type is not None and hasattr(encoder, 'board_type'):
+        from app.models import BoardType
+
+        resolved_bt = board_type
+        if isinstance(board_type, str):
+            bt_key = board_type.strip().lower()
+            bt_map = {
+                "square8": BoardType.SQUARE8,
+                "square19": BoardType.SQUARE19,
+                "hex8": BoardType.HEX8,
+                "hex": BoardType.HEXAGONAL,
+                "hexagonal": BoardType.HEXAGONAL,
+            }
+            if bt_key in bt_map:
+                resolved_bt = bt_map[bt_key]
+        encoder.board_type = resolved_bt
+        if board_size is None:
+            bt_to_size = {
+                BoardType.SQUARE8: 8,
+                BoardType.SQUARE19: 19,
+                BoardType.HEX8: 9,
+                BoardType.HEXAGONAL: 25,
+            }
+            if resolved_bt in bt_to_size:
+                board_size = bt_to_size[resolved_bt]
+
     if board_size is not None and hasattr(encoder, 'board_size'):
         encoder.board_size = board_size
+        if board_type is None and hasattr(encoder, 'board_type'):
+            from app.models import BoardType
+
+            if encoder.__class__.__name__ == "SquareStateEncoder":
+                encoder.board_type = (
+                    BoardType.SQUARE19 if board_size == 19 else BoardType.SQUARE8
+                )
+        if policy_size is None and hasattr(encoder, 'policy_size') and "Hex" in encoder.__class__.__name__:
+            from app.ai.neural_net import POLICY_SIZE_HEX8, P_HEX
+
+            encoder.policy_size = POLICY_SIZE_HEX8 if board_size == 9 else P_HEX
+
     if policy_size is not None and hasattr(encoder, 'policy_size'):
         encoder.policy_size = policy_size
 
@@ -488,10 +527,38 @@ CHANNEL_TO_ENCODER_NAME: Dict[int, str] = {
     for spec in ARCHITECTURE_REGISTRY.values()
 }
 
-ENCODER_NAME_TO_CHANNELS: Dict[str, int] = {
-    spec.encoder_name: spec.expected_channels
-    for spec in ARCHITECTURE_REGISTRY.values()
-}
+# Preserve first/canonical registration for each encoder name (e.g. 40ch
+# HexStateEncoder must not be overwritten by 36ch V2_LITE_SPEC).
+ENCODER_NAME_TO_CHANNELS: Dict[str, int] = {}
+for _spec in ARCHITECTURE_REGISTRY.values():
+    ENCODER_NAME_TO_CHANNELS.setdefault(_spec.encoder_name, _spec.expected_channels)
+
+
+def _extract_arch_version(checkpoint: Any) -> str:
+    """Safely extract normalized architecture_version metadata from a checkpoint."""
+    if not isinstance(checkpoint, dict):
+        return ""
+    meta = checkpoint.get("_versioning_metadata")
+    if not isinstance(meta, dict):
+        return ""
+    arch_ver = meta.get("architecture_version")
+    if not isinstance(arch_ver, str):
+        return ""
+    return arch_ver.strip().lower()
+
+
+def _extract_checkpoint_state_dict(checkpoint: Any) -> Optional[Dict[str, Any]]:
+    """Safely extract a state_dict mapping from a checkpoint dict or nn.Module."""
+    if isinstance(checkpoint, dict):
+        for key in ("state_dict", "model_state_dict"):
+            candidate = checkpoint.get(key)
+            if isinstance(candidate, dict):
+                return candidate
+        return checkpoint
+    if hasattr(checkpoint, "state_dict"):
+        sd = checkpoint.state_dict()
+        return sd if isinstance(sd, dict) else None
+    return None
 
 
 def get_encoder_version_from_checkpoint(checkpoint_path: str) -> Optional[str]:
@@ -527,33 +594,26 @@ def get_encoder_version_from_checkpoint(checkpoint_path: str) -> Optional[str]:
         # This helper returns the ENCODER FAMILY, not the full architecture tag:
         # all 64-channel hex v3/v4/v5-heavy checkpoints share the same V3-family
         # encoder contract and must therefore normalize to "v3" here.
-        if isinstance(checkpoint, dict):
-            meta = checkpoint.get("_versioning_metadata", {})
-            arch_ver = meta.get("architecture_version", "")
-            if arch_ver.startswith("v2"):
-                return "v2"
-            elif arch_ver.startswith("v3"):
-                return "v3"
-            elif arch_ver.startswith("v4"):
-                return "v3"  # v4 uses v3 encoder
-            elif "v5" in arch_ver:
-                return "v3"  # v5-heavy uses the same 64-channel V3-family encoder
+        arch_ver = _extract_arch_version(checkpoint)
+        if arch_ver.startswith("v2"):
+            return "v2"
+        elif arch_ver.startswith("v3"):
+            return "v3"
+        elif arch_ver.startswith("v4"):
+            return "v3"  # v4 uses v3 encoder
+        elif "v5" in arch_ver:
+            return "v3"  # v5-heavy uses the same 64-channel V3-family encoder
 
         # Fallback: infer from conv1 weight shape
-        if isinstance(checkpoint, dict):
-            state_dict = checkpoint.get("state_dict", checkpoint.get("model_state_dict", checkpoint))
-        else:
-            state_dict = checkpoint.state_dict() if hasattr(checkpoint, "state_dict") else None
-
+        state_dict = _extract_checkpoint_state_dict(checkpoint)
         if state_dict is None:
             logger.warning(f"Could not extract state_dict from {checkpoint_path}")
             return None
 
         # Find conv1 weight to detect input channels
-        for key in state_dict:
-            if "conv1.weight" in key or "initial_conv.weight" in key:
-                weight = state_dict[key]
-                in_channels = weight.shape[1]
+        for key, weight in state_dict.items():
+            if ("conv1.weight" in key or "initial_conv.weight" in key) and getattr(weight, "ndim", 0) >= 2:
+                in_channels = int(weight.shape[1])
                 logger.debug(f"Detected {in_channels} channels from {key}")
 
                 # Map channels to encoder family. Square 56ch models use the
@@ -605,24 +665,18 @@ def get_model_version_from_checkpoint(checkpoint_path: str) -> Optional[str]:
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
 
         # April 2026: Prefer explicit versioning metadata over weight-shape inference.
-        if isinstance(checkpoint, dict):
-            meta = checkpoint.get("_versioning_metadata", {})
-            arch_ver = meta.get("architecture_version", "")
-            if arch_ver.startswith("v2"):
-                return "v2"
-            elif arch_ver.startswith("v3"):
-                return "v3"
-            elif arch_ver.startswith("v4"):
-                return "v4"
-            elif "v5" in arch_ver:
-                return "v5-heavy"
+        arch_ver = _extract_arch_version(checkpoint)
+        if arch_ver.startswith("v2"):
+            return "v2"
+        elif arch_ver.startswith("v3"):
+            return "v3"
+        elif arch_ver.startswith("v4"):
+            return "v4"
+        elif "v5" in arch_ver:
+            return "v5-heavy"
 
         # Fallback: infer from model weight structure
-        if isinstance(checkpoint, dict):
-            state_dict = checkpoint.get("state_dict", checkpoint.get("model_state_dict", checkpoint))
-        else:
-            state_dict = checkpoint.state_dict() if hasattr(checkpoint, "state_dict") else None
-
+        state_dict = _extract_checkpoint_state_dict(checkpoint)
         if state_dict is None:
             return None
 
@@ -641,9 +695,11 @@ def get_model_version_from_checkpoint(checkpoint_path: str) -> Optional[str]:
             # Check input channels to distinguish square-family from hex-family
             # checkpoints when structural signals are otherwise limited.
             for key in keys:
-                if "conv1.weight" in key:
+                if "conv1.weight" in key or "initial_conv.weight" in key:
                     weight = state_dict[key]
-                    in_channels = weight.shape[1]
+                    if getattr(weight, "ndim", 0) < 2:
+                        continue
+                    in_channels = int(weight.shape[1])
                     if in_channels == 40:
                         return "v2"
                     elif in_channels == 64:
