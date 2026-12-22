@@ -108,8 +108,20 @@ export function ReplayPanel({
   // service is available, automatically expand the panel and attempt to
   // load that game. If the game is missing from the replay DB, we log
   // an error but leave the panel in browse mode.
+  const autoLoadSequenceRef = useRef(0);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      autoLoadSequenceRef.current += 1;
+    };
+  }, []);
+
   useEffect(() => {
     if (!requestedGameId) {
+      lastRequestedGameIdRef.current = null;
+      autoLoadSequenceRef.current += 1;
       if (autoLoadError) {
         setAutoLoadError(null);
       }
@@ -125,6 +137,7 @@ export function ReplayPanel({
     }
 
     lastRequestedGameIdRef.current = requestedGameId;
+    const sequence = ++autoLoadSequenceRef.current;
     setAutoLoadError(null);
 
     if (playback.gameId === requestedGameId) {
@@ -134,6 +147,7 @@ export function ReplayPanel({
     setIsCollapsed(false);
 
     playback.loadGame(requestedGameId).catch((err) => {
+      if (!isMountedRef.current || sequence !== autoLoadSequenceRef.current) return;
       console.error('ReplayPanel: failed to auto-load requested game', {
         gameId: requestedGameId,
         error: err,
@@ -154,7 +168,8 @@ export function ReplayPanel({
 
   // Handle page change
   const handlePageChange = useCallback((newOffset: number) => {
-    setFilters((prev) => ({ ...prev, offset: newOffset }));
+    if (!Number.isFinite(newOffset)) return;
+    setFilters((prev) => ({ ...prev, offset: Math.max(0, Math.floor(newOffset)) }));
   }, []);
 
   // Handle close replay
@@ -175,9 +190,18 @@ export function ReplayPanel({
     if (playback.gameId === null) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if typing in an input
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+      // Ignore if typing in an input, textarea, select, or contentEditable
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
 
