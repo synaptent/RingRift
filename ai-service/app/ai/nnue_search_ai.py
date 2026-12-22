@@ -44,7 +44,9 @@ def _as_board_type(board_type: BoardType | str) -> BoardType:
     """Accept a BoardType or its string value / name."""
     if isinstance(board_type, BoardType):
         return board_type
-    text = str(board_type).lower()
+    text = str(board_type).strip().lower()
+    if text == "hex":
+        return BoardType.HEXAGONAL
     for bt in BoardType:
         if text in (str(bt.value).lower(), bt.name.lower()):
             return bt
@@ -233,15 +235,21 @@ class _NNUEValueAdapter(NNUEMCTSAdapter):
             # Score children from the mover's seat (the parent value is the
             # mover's); a child's own side to move may be the next player.
             child_values = self._evaluate_values(
-                child_states, value_head or state.current_player
+                child_states,
+                state.current_player if value_head is None else value_head,
             )
+            temperature = cfg.temperature if cfg.temperature > 0 else 1.0
             logits = np.clip(
-                (np.asarray(child_values, dtype=np.float64) - parent_value) / cfg.temperature,
+                (np.asarray(child_values, dtype=np.float64) - parent_value) / temperature,
                 cfg.min_logit,
                 cfg.max_logit,
             )
             probs = np.exp(logits - logits.max())
-            probs /= probs.sum()
+            prob_sum = float(probs.sum())
+            if prob_sum > 0.0 and np.isfinite(prob_sum):
+                probs /= prob_sum
+            else:
+                probs = np.full(len(slots), 1.0 / len(slots), dtype=np.float64)
             for idx, prob in zip(slots, probs, strict=True):
                 policies[row, idx] += prob  # moves sharing an index share its mass
         return policies
@@ -281,6 +289,8 @@ class NNUEScorer:
 
     def scores(self, state: GameState, players: list[int]) -> dict[int, float]:
         """Value of ``state`` for each seat in ``players`` (heuristic scale)."""
+        if not players:
+            return {}
         import torch
 
         from app.ai.nnue import extract_features_from_gamestate
@@ -303,7 +313,7 @@ def _make_nnue_maxn(player_number: int, config: AIConfig, scorer: NNUEScorer | N
     from app.ai.maxn_ai import MaxNAI
 
     if scorer is None:
-        return MaxNAI(player_number, config)
+        return MaxNAI(player_number, config.model_copy(update={"use_neural_net": False}))
 
     class _NNUEMaxN(MaxNAI):
         """MaxNAI whose leaf evaluation is the NNUE value of every seat."""
@@ -326,7 +336,7 @@ def _make_nnue_brs(player_number: int, config: AIConfig, scorer: NNUEScorer | No
     from app.ai.maxn_ai import BRSAI
 
     if scorer is None:
-        return BRSAI(player_number, config)
+        return BRSAI(player_number, config.model_copy(update={"use_neural_net": False}))
 
     class _NNUEBRS(BRSAI):
         """BRSAI whose leaf evaluation is the NNUE value for this seat."""
@@ -472,7 +482,7 @@ class _NNUESearchBase(BaseAI):
         values, _ = self._nnue_adapter.evaluate_batch(
             [game_state], value_head=self.player_number
         )
-        return values[0] if values else 0.0
+        return float(values[0]) if values is not None and len(values) > 0 else 0.0
 
 
 # =============================================================================
@@ -592,7 +602,16 @@ class NNUEGumbelAI(_NNUESearchBase):
             move = self.select_move(game_state)
             return move, {"fallback": True}
 
-        return self._gumbel_ai.select_move_with_details(game_state)
+        if hasattr(self._gumbel_ai, "select_move_with_details"):
+            return self._gumbel_ai.select_move_with_details(game_state)
+
+        move = self._gumbel_ai.select_move(game_state)
+        return move, {
+            "fallback": False,
+            "has_nnue": self._nnue_adapter is not None,
+            "board_type": self._board_type.value if self._board_type else None,
+            "simulation_budget": getattr(self._gumbel_ai, "simulation_budget", None),
+        }
 
 
 # =============================================================================
