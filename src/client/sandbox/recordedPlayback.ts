@@ -30,6 +30,22 @@ export function prepareRecordedPlayback(scenario: LoadableScenario): RecordedPla
       throw new RecordingError('Recording has no actions.');
     return undefined;
   }
+  // Compact file fixtures may omit action numbers. Supply only missing
+  // ordinals on a playback copy. Database rows and explicit numbers stay strict.
+  const fixture =
+    scenario.source === 'custom' &&
+    meta.dbPath === 'sandbox_fixture' &&
+    meta.rows === undefined &&
+    meta.completed === undefined &&
+    meta.winner === undefined;
+  const moves =
+    fixture && Array.isArray(meta.moves)
+      ? meta.moves.map((action, index) =>
+          action && !Object.prototype.hasOwnProperty.call(action, 'moveNumber')
+            ? { ...action, moveNumber: index + 1 }
+            : action
+        )
+      : meta.moves;
   let initial: GameState | undefined;
   const snapshots: GameState[] = [];
   const history: GameState['history'] = [];
@@ -39,7 +55,7 @@ export function prepareRecordedPlayback(scenario: LoadableScenario): RecordedPla
       numPlayers: scenario.playerCount,
       initialState: scenario.state,
       totalMoves: meta.totalMoves,
-      moves: meta.moves,
+      moves,
       rows: meta.rows,
       completed: !!meta.completed,
       winner: meta.winner,

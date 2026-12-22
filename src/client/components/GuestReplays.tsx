@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BOARD_CONFIGS } from '../../shared/types/game';
 import { listGuestGames, type GuestGameSummary } from '../services/LocalGameStorage';
 import { loadGuestReview } from '../services/gameReview';
 import { GameReviewDialog } from './GameReviewDialog';
@@ -6,6 +7,35 @@ import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 
 const PAGE = 8;
+
+function SaveSummary({ game }: { game: GuestGameSummary }) {
+  // IndexedDB summaries can predate the current metadata format. The full
+  // review reader still checks the recording before showing a board.
+  const { boardType, numPlayers, totalMoves, createdAt } = game;
+  const details =
+    typeof boardType === 'string' &&
+    Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, boardType) &&
+    Number.isInteger(numPlayers) &&
+    numPlayers >= 2 &&
+    numPlayers <= 4 &&
+    Number.isSafeInteger(totalMoves) &&
+    totalMoves >= 0;
+  const date = typeof createdAt === 'string' ? new Date(createdAt) : null;
+  return (
+    <>
+      <span className="text-sm font-semibold">
+        {details
+          ? `Review ${boardType} · ${numPlayers} players`
+          : 'Review saved game · details unavailable'}
+      </span>
+      <span className="text-xs text-slate-300">
+        {date && Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Date unavailable'}
+        {details && ` · ${totalMoves} ${totalMoves === 1 ? 'action' : 'actions'}`}
+      </span>
+    </>
+  );
+}
+
 export function GuestReplays() {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
@@ -80,23 +110,23 @@ export function GuestReplays() {
               <p role="status">No guest games saved here yet.</p>
             ) : (
               <ul className="space-y-2">
-                {games.slice(0, PAGE).map((game) => (
-                  <li key={game.id}>
-                    <button
-                      type="button"
-                      onClick={() => setSelected(game.id)}
-                      className="flex w-full flex-col items-start rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-left hover:border-emerald-400"
-                    >
-                      <span className="text-sm font-semibold">
-                        Review {game.boardType} · {game.numPlayers} players
-                      </span>
-                      <span className="text-xs text-slate-300">
-                        {new Date(game.createdAt).toLocaleString()} · {game.totalMoves}{' '}
-                        {game.totalMoves === 1 ? 'action' : 'actions'}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                {games.slice(0, PAGE).map((game, index) =>
+                  typeof game?.id !== 'string' || !game.id.trim() ? (
+                    <li key={`invalid-${index}`} className="p-3 text-sm text-slate-400">
+                      Save unavailable
+                    </li>
+                  ) : (
+                    <li key={`game-${game.id}`}>
+                      <button
+                        type="button"
+                        onClick={() => setSelected(game.id)}
+                        className="flex w-full flex-col items-start rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-left hover:border-emerald-400"
+                      >
+                        <SaveSummary game={game} />
+                      </button>
+                    </li>
+                  )
+                )}
               </ul>
             )}
             {(page > 0 || (games?.length ?? 0) > PAGE) && (

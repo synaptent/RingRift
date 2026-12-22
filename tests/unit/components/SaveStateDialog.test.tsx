@@ -6,6 +6,16 @@ import { SaveStateDialog } from '../../../src/client/components/SaveStateDialog'
 import type { GameState } from '../../../src/shared/types/game';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
 
+import { createTestGameState } from '../../utils/fixtures';
+import {
+  deleteCustomScenario,
+  loadCustomScenarios,
+} from '../../../src/client/sandbox/scenarioLoader';
+import {
+  CUSTOM_SCENARIOS_STORAGE_KEY,
+  MAX_CUSTOM_SCENARIOS,
+} from '../../../src/client/sandbox/scenarioTypes';
+
 // Mock statePersistence module
 jest.mock('../../../src/client/sandbox/statePersistence', () => ({
   saveCurrentGameState: jest.fn(),
@@ -47,6 +57,50 @@ describe('SaveStateDialog', () => {
       tags: [],
       gameState: mockGameState,
     });
+  });
+
+  it('keeps a full-list save editable until the player frees a slot', () => {
+    const real = jest.requireActual<typeof statePersistence>(
+      '../../../src/client/sandbox/statePersistence'
+    );
+    const game = createTestGameState({ currentPlayer: 1, rngSeed: 123 });
+    const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+    localStorage.removeItem(key);
+    try {
+      for (let i = 0; i < MAX_CUSTOM_SCENARIOS; i++) {
+        real.saveCurrentGameState(game, { name: `Saved ${i}` });
+      }
+      const before = localStorage.getItem(key);
+      const original = loadCustomScenarios();
+      mockSaveCurrentGameState.mockImplementation(real.saveCurrentGameState);
+      render(
+        <SaveStateDialog isOpen onClose={mockOnClose} onSaved={mockOnSaved} gameState={game} />
+      );
+      const name = screen.getByLabelText(/Name/);
+      const description = screen.getByLabelText(/Description/);
+      fireEvent.change(name, { target: { value: 'Endgame' } });
+      fireEvent.change(description, { target: { value: 'Try another reply' } });
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(/20.*Nothing was removed.*My Scenarios/i);
+      expect(localStorage.getItem(key)).toBe(before);
+      expect(name).toHaveValue('Endgame');
+      expect(description).toHaveValue('Try another reply');
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(mockOnSaved).not.toHaveBeenCalled();
+      expect(mockExportScenarioToFile).not.toHaveBeenCalled();
+
+      expect(deleteCustomScenario(original[0].id)).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      const [added, ...retained] = loadCustomScenarios();
+      expect(added).toMatchObject({ name: 'Endgame', description: 'Try another reply' });
+      expect(retained).toEqual(original.slice(1));
+    } finally {
+      localStorage.removeItem(key);
+    }
   });
 
   describe('visibility', () => {
@@ -297,6 +351,84 @@ describe('SaveStateDialog', () => {
       await user.click(cancelButton);
 
       expect(mockOnClose).toHaveBeenCalled();
+    });
+  });
+
+  describe('partial save and export', () => {
+    const props = {
+      isOpen: true,
+      gameState: mockGameState,
+      onClose: mockOnClose,
+      onSaved: mockOnSaved,
+    };
+    function submitWithExport() {
+      fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Test Save' } });
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    }
+    function rejectExport() {
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('Download blocked');
+      });
+    }
+
+    it('reports the local save immediately and offers only a file retry', () => {
+      rejectExport();
+      render(<SaveStateDialog {...props} />);
+      submitWithExport();
+      expect(screen.getByRole('alert')).toHaveTextContent(/saved locally.*export failed/i);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).toHaveBeenCalledWith(mockSaveCurrentGameState.mock.results[0].value);
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/Name/)).toBeDisabled();
+      expect(screen.getByRole('checkbox')).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries just the original file even if the board has since closed', () => {
+      rejectExport();
+      const { rerender } = render(<SaveStateDialog {...props} />);
+      submitWithExport();
+      const original = mockSaveCurrentGameState.mock.results[0].value;
+      rerender(<SaveStateDialog {...props} gameState={null} />);
+      const retry = screen.getByRole('button', { name: 'Retry export' });
+      rejectExport();
+      fireEvent.click(retry);
+      expect(mockOnClose).not.toHaveBeenCalled();
+      fireEvent.click(retry);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(3);
+      for (const [scenario] of mockExportScenarioToFile.mock.calls) expect(scenario).toBe(original);
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts a new save after closing and reopening the dialog', () => {
+      rejectExport();
+      const { rerender } = render(<SaveStateDialog {...props} />);
+      submitWithExport();
+      rerender(<SaveStateDialog {...props} isOpen={false} />);
+      rerender(<SaveStateDialog {...props} />);
+      expect(screen.getByLabelText(/Name/)).toBeEnabled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Second' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(2);
+      expect(mockOnSaved).toHaveBeenCalledTimes(2);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps local storage failures editable and never attempts export', () => {
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('Storage full');
+      });
+      render(<SaveStateDialog {...props} />);
+      submitWithExport();
+      expect(screen.getByRole('alert')).toHaveTextContent('Storage full');
+      expect(mockOnSaved).not.toHaveBeenCalled();
+      expect(mockExportScenarioToFile).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
     });
   });
 

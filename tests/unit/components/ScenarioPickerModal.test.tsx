@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { ScenarioPickerModal } from '../../../src/client/components/ScenarioPickerModal';
 import type { ScenarioPickerModalProps } from '../../../src/client/components/ScenarioPickerModal';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
 import * as scenarioLoader from '../../../src/client/sandbox/scenarioLoader';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
@@ -82,6 +83,7 @@ describe('ScenarioPickerModal', () => {
     mockLoadCuratedScenarios.mockResolvedValue(mockCuratedScenarios);
     mockLoadVectorScenarios.mockResolvedValue(mockVectorScenarios);
     mockLoadCustomScenarios.mockReturnValue(mockCustomScenarios);
+    mockDeleteCustomScenario.mockReturnValue(true);
     mockFilterScenarios.mockImplementation((scenarios) => scenarios);
   });
 
@@ -184,6 +186,64 @@ describe('ScenarioPickerModal', () => {
   });
 
   describe('loading state', () => {
+    it('allows loading a device save while the scenario catalog is pending', async () => {
+      mockLoadCuratedScenarios.mockReturnValueOnce(new Promise(() => {}));
+      const { user } = await renderOpenModal();
+      await user.click(screen.getByText(/My Scenarios/));
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Load' }));
+      expect(mockOnSelectScenario).toHaveBeenCalledWith(mockCustomScenarios[0]);
+    });
+
+    it('keeps the imported card when the catalog arrives later', async () => {
+      let finish!: (scenarios: LoadableScenario[]) => void;
+      mockLoadCuratedScenarios.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      const imported = createMockScenario('imported', 'Local study');
+      jest.mocked(statePersistence.importScenarioFromFile).mockResolvedValueOnce(imported);
+      const { user, baseElement } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const input = baseElement.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error('Missing scenario file input');
+      await act(async () => {
+        fireEvent.change(input, {
+          target: { files: [new File(['{}'], 'study.json')] },
+        });
+      });
+      await act(async () => finish(mockCuratedScenarios));
+      expect(screen.getByText('Local study')).toBeVisible();
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+    });
+
+    it.each(['resolve', 'reject'])(
+      'ignores an older catalog after reopening (%s)',
+      async (outcome) => {
+        let finish!: () => void;
+        mockLoadCuratedScenarios.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            finish = () => (outcome === 'resolve' ? resolve([]) : reject(new Error('old catalog')));
+          })
+        );
+        const { rerender } = await renderOpenModal();
+        const picker = (isOpen: boolean) => (
+          <ScenarioPickerModal
+            isOpen={isOpen}
+            onClose={mockOnClose}
+            onSelectScenario={mockOnSelectScenario}
+          />
+        );
+        rerender(picker(false));
+        rerender(picker(true));
+        expect(await screen.findByText('Ring Placement Tutorial')).toBeVisible();
+        await act(async () => finish());
+        expect(screen.queryByText('Failed to load scenarios')).toBeNull();
+        expect(screen.getByText('Ring Placement Tutorial')).toBeVisible();
+      }
+    );
+
     it('should show loading state while scenarios load', async () => {
       // Make loading slow
       mockLoadCuratedScenarios.mockImplementation(() => new Promise(() => {}));
@@ -277,6 +337,206 @@ describe('ScenarioPickerModal', () => {
       });
     });
 
+    async function startImport() {
+      const view = await renderOpenModal({ developerToolsEnabled: true });
+      await view.user.click(screen.getByText(/My Scenarios/));
+      const input = view.baseElement.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error('Missing scenario file input');
+      let finish!: () => void;
+      let fail!: () => void;
+      const pending = new Promise<LoadableScenario>((resolve, reject) => {
+        finish = () => resolve(createMockScenario('previous', 'Earlier file'));
+        fail = () => reject(new Error('Earlier error'));
+      });
+      jest.mocked(statePersistence.importScenarioFromFile).mockReturnValueOnce(pending);
+      const choose = (name: string) =>
+        fireEvent.change(input, { target: { files: [new File(['{}'], name)] } });
+      choose('old.json');
+      return { ...view, finish, fail, choose };
+    }
+
+    it.each(['finish', 'fail'] as const)(
+      'ignores a file from a closed picker (%s)',
+      async (result) => {
+        const view = await startImport();
+        const picker = (isOpen: boolean) => (
+          <ScenarioPickerModal
+            isOpen={isOpen}
+            developerToolsEnabled
+            onClose={mockOnClose}
+            onSelectScenario={mockOnSelectScenario}
+          />
+        );
+        view.rerender(picker(false));
+        view.rerender(picker(true));
+        await view.user.click(screen.getByText(/Test Scenarios/));
+        await act(async () => view[result]());
+        expect(screen.getByText('Capture Test')).toBeVisible();
+        expect(screen.queryByText('Earlier error')).toBeNull();
+        await view.user.click(screen.getByText(/My Scenarios/));
+        expect(screen.queryByText('Earlier file')).toBeNull();
+      }
+    );
+
+    it('does not let a rejected import cover a newer selection', async () => {
+      const { choose, fail } = await startImport();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('current', 'Latest file'));
+      choose('new.json');
+      expect(await screen.findByText('Latest file')).toBeVisible();
+      await act(async () => fail());
+      expect(screen.queryByText('Earlier error')).toBeNull();
+    });
+
+    it('keeps both successful imports when they finish in reverse order', async () => {
+      const { choose, finish } = await startImport();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('latest', 'Latest file'));
+      choose('new.json');
+      expect(await screen.findByText('Latest file')).toBeVisible();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText('Latest file')).toBeVisible();
+    });
+
+    it('keeps a newer version when the earlier file shares its ID', async () => {
+      const { choose, finish } = await startImport();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('previous', 'Revised file'));
+      choose('revised.json');
+      expect(await screen.findByText('Revised file')).toBeVisible();
+      await act(async () => finish());
+      expect(screen.getByText('Revised file')).toBeVisible();
+      expect(screen.queryByText('Earlier file')).toBeNull();
+    });
+
+    it('leaves a different tab selected after a file finishes', async () => {
+      const { user, finish } = await startImport();
+      await user.click(screen.getByText(/Test Scenarios/));
+      await act(async () => finish());
+      expect(screen.getByText('Capture Test')).toBeVisible();
+    });
+
+    it('keeps a catalog warning after an import succeeds', async () => {
+      mockLoadCuratedScenarios.mockRejectedValueOnce(new Error('catalog'));
+      const { finish } = await startImport();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText('Failed to load scenarios')).toBeVisible();
+    });
+
+    it('clears a previous import error on successful retry', async () => {
+      const { choose, fail } = await startImport();
+      await act(async () => fail());
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      jest
+        .mocked(statePersistence.importScenarioFromFile)
+        .mockResolvedValueOnce(createMockScenario('corrected', 'Corrected file'));
+      choose('old.json');
+      expect(await screen.findByText('Corrected file')).toBeVisible();
+      expect(screen.queryByText('Earlier error')).toBeNull();
+    });
+
+    it('removes an imported preview without deleting the save with the same ID', async () => {
+      mockLoadCustomScenarios.mockReturnValueOnce([
+        createMockScenario('previous', 'Saved copy', 'custom'),
+      ]);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText('Saved copy')).toBeVisible();
+      expect(screen.getByText(/not saved/i)).toBeVisible();
+      expect(screen.getByText(/My Scenarios/)).toHaveTextContent('(2)');
+      await user.click(screen.getByRole('button', { name: 'Remove' }));
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      expect(screen.queryByText('Earlier file')).toBeNull();
+      expect(screen.getByText('Saved copy')).toBeVisible();
+      expect(screen.getByText(/My Scenarios/)).toHaveTextContent('(1)');
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(mockDeleteCustomScenario).toHaveBeenCalledWith('previous');
+    });
+
+    it('does not require a storage write to discard a temporary file', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      const actions = screen.getAllByRole('button', { name: /Delete|Remove/ });
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      localStorage.setItem(key, '[broken');
+      try {
+        await user.click(actions[0]);
+        expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+        expect(localStorage.getItem(key)).toBe('[broken');
+        expect(screen.queryByText('Earlier file')).toBeNull();
+        expect(screen.getByText('My Saved Game')).toBeVisible();
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
+    it.each(['finish', 'fail'] as const)(
+      'resets filters only on import success (%s)',
+      async (outcome) => {
+        mockFilterScenarios.mockImplementation(
+          jest.requireActual<typeof scenarioLoader>('../../../src/client/sandbox/scenarioLoader')
+            .filterScenarios
+        );
+        const { user, finish, fail } = await startImport();
+        const query = screen.getByPlaceholderText('Search scenarios...');
+        const category = screen.getByRole('combobox');
+        await user.type(query, 'no-cards');
+        await user.selectOptions(category, 'capture');
+        await act(async () => (outcome === 'finish' ? finish() : fail()));
+        if (outcome === 'finish') {
+          expect(query).toHaveValue('');
+          expect(category).toHaveValue('all');
+          expect(screen.getByText('Earlier file')).toBeVisible();
+        } else {
+          expect(query).toHaveValue('no-cards');
+          expect(category).toHaveValue('capture');
+        }
+      }
+    );
+
+    it.each([/My Scenarios/, /Learning/])(
+      'distinguishes filtered %s cards from an empty list',
+      async (tab) => {
+        mockFilterScenarios.mockImplementation(
+          jest.requireActual<typeof scenarioLoader>('../../../src/client/sandbox/scenarioLoader')
+            .filterScenarios
+        );
+        const { user } = await renderOpenModal();
+        await user.click(screen.getByRole('button', { name: tab }));
+        await user.type(screen.getByPlaceholderText('Search scenarios...'), 'no-cards');
+        expect(screen.getByText('No scenarios match your filters.')).toBeVisible();
+      }
+    );
+
+    it('drops temporary previews when reopened and keeps device saves', async () => {
+      const { rerender, finish } = await startImport();
+      await act(async () => finish());
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      const picker = (isOpen: boolean) => (
+        <ScenarioPickerModal
+          isOpen={isOpen}
+          developerToolsEnabled
+          onClose={mockOnClose}
+          onSelectScenario={mockOnSelectScenario}
+        />
+      );
+      rerender(picker(false));
+      rerender(picker(true));
+      expect(await screen.findByText('My Saved Game')).toBeVisible();
+      expect(screen.queryByText('Earlier file')).toBeNull();
+      expect(screen.queryByText(/not saved/i)).toBeNull();
+    });
+
     it('should show Delete button for custom scenarios', async () => {
       const { user } = await renderOpenModal({ developerToolsEnabled: true });
 
@@ -297,6 +557,52 @@ describe('ScenarioPickerModal', () => {
       });
     });
 
+    it('corrupt delete keeps the real stored card and error until retry succeeds', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const original = JSON.stringify(mockCustomScenarios);
+      const truncated = original.slice(0, -1);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        localStorage.setItem(key, original);
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        await user.click(screen.getByText(/My Scenarios/));
+        localStorage.setItem(key, truncated);
+        await user.click(screen.getByRole('button', { name: /^Delete/ }));
+        expect(localStorage.getItem(key)).toBe(truncated);
+        expect(screen.getByText('My Saved Game')).toBeInTheDocument();
+        expect(screen.getByText(/could not delete/i)).toBeInTheDocument();
+
+        localStorage.setItem(key, original);
+        await user.click(screen.getByRole('button', { name: /^Delete/ }));
+        expect(storage.loadCustomScenarios()).toEqual([]);
+        expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
+        expect(screen.queryByText(/could not delete/i)).not.toBeInTheDocument();
+      } finally {
+        localStorage.removeItem(key);
+        warn.mockRestore();
+      }
+    });
+
+    it('keeps the row visible after a scenario deletion failure and allows retry', async () => {
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(screen.getByText('My Saved Game')).toBeInTheDocument();
+      expect(screen.getByText(/could not delete/i)).toBeInTheDocument();
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(mockDeleteCustomScenario.mock.calls).toEqual([['custom-1'], ['custom-1']]);
+      expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
+      expect(screen.queryByText(/could not delete/i)).not.toBeInTheDocument();
+    });
+
     it('should call deleteCustomScenario when Delete is clicked', async () => {
       const { user } = await renderOpenModal({ developerToolsEnabled: true });
 
@@ -309,6 +615,79 @@ describe('ScenarioPickerModal', () => {
       await user.click(screen.getByRole('button', { name: 'Delete' }));
 
       expect(mockDeleteCustomScenario).toHaveBeenCalledWith('custom-1');
+      expect(screen.queryByText('My Saved Game')).not.toBeInTheDocument();
+    });
+
+    it('allows retrying an export on the same card without touching other saves', async () => {
+      const extra = createMockScenario('other', 'Other position');
+      mockLoadCustomScenarios.mockReturnValueOnce([...mockCustomScenarios, extra]);
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('private file details');
+      });
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      const [first, second] = screen.getAllByRole('button', { name: 'Export' });
+      await user.click(first);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not export/i);
+      expect(screen.queryByText(/private file details/)).toBeNull();
+      expect(screen.getByText('My Saved Game')).toBeVisible();
+      await user.click(second);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not export/i);
+      await user.click(first);
+      expect(screen.queryByText(/could not export/i)).toBeNull();
+      expect(mockExportScenarioToFile.mock.calls).toEqual([
+        [mockCustomScenarios[0]],
+        [extra],
+        [mockCustomScenarios[0]],
+      ]);
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      expect(mockOnSelectScenario).not.toHaveBeenCalled();
+    });
+
+    it('keeps import and export failures independently visible and dismissible', async () => {
+      const { user, fail } = await startImport();
+      await act(async () => fail());
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('download blocked');
+      });
+      await user.click(screen.getByRole('button', { name: 'Export' }));
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      expect(screen.getByText(/could not export/i)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Dismiss export error' }));
+      expect(screen.getByText('Earlier error')).toBeVisible();
+      expect(screen.queryByText(/could not export/i)).toBeNull();
+    });
+
+    it('preserves a failed deletion when an export succeeds', async () => {
+      mockDeleteCustomScenario.mockReturnValueOnce(false);
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      await user.click(screen.getByRole('button', { name: 'Export' }));
+      expect(screen.getByText(/could not delete/i)).toBeVisible();
+    });
+
+    it('keeps a temporary preview usable after its export fails', async () => {
+      mockLoadCustomScenarios.mockReturnValueOnce([createMockScenario('previous', 'Device save')]);
+      const { user, finish } = await startImport();
+      await act(async () => finish());
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('download blocked');
+      });
+      await user.click(screen.getAllByRole('button', { name: 'Export' })[0]);
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not export/i);
+      expect(screen.getByText('Earlier file')).toBeVisible();
+      expect(screen.getByText(/not saved/i)).toBeVisible();
+      await user.click(screen.getAllByRole('button', { name: 'Export' })[0]);
+      const preview = mockExportScenarioToFile.mock.calls[0][0];
+      expect(preview.name).toBe('Earlier file');
+      expect(mockExportScenarioToFile.mock.calls[1][0]).toBe(preview);
+      expect(screen.getByText('Device save')).toBeVisible();
+      await user.click(screen.getAllByRole('button', { name: 'Load' })[0]);
+      expect(mockOnSelectScenario).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'previous' })
+      );
     });
 
     it('should call exportScenarioToFile when Export is clicked', async () => {

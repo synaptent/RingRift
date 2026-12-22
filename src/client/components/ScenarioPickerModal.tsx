@@ -39,8 +39,13 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     vectors: LoadableScenario[];
     custom: LoadableScenario[];
   }>({ curated: [], vectors: [], custom: [] });
+  // Imported files belong to this picker session, even when their IDs
+  // overlap a saved position. Only device saves can write through Delete.
+  const [previews, setPreviews] = useState<LoadableScenario[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const importSequence = useRef(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<ScenarioCategory | 'all'>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -50,36 +55,53 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    const loadAll = async () => {
+    let cancelled = false;
+    const loadCatalog = async () => {
       setLoading(true);
+      setPreviews([]);
+      setImportError(null);
       setError(null);
       try {
+        // Device saves need no network. Preserve any imports or deletions
+        // made before the catalog downloads finish.
+        setScenarios({ curated: [], vectors: [], custom: loadCustomScenarios() });
         const [curated, vectors] = await Promise.all([
           loadCuratedScenarios(),
           loadVectorScenarios(),
         ]);
-        const custom = loadCustomScenarios();
-        setScenarios({ curated, vectors, custom });
+        if (!cancelled) setScenarios((prev) => ({ ...prev, curated, vectors }));
       } catch (err) {
+        if (cancelled) return;
         setError('Failed to load scenarios');
         if (process.env.NODE_ENV !== 'test') {
           console.error('Failed to load scenarios:', err);
         }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
-    loadAll();
+    void loadCatalog();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
-  const handleDelete = useCallback((id: string) => {
-    deleteCustomScenario(id);
+  const handleDelete = (scenario: LoadableScenario) => {
+    if (previews.includes(scenario)) {
+      setPreviews((prev) => prev.filter((card) => card !== scenario));
+      return;
+    }
+    if (!deleteCustomScenario(scenario.id)) {
+      setError('Could not delete this scenario. Check browser storage access and try again.');
+      return;
+    }
+    setError(null);
     setScenarios((prev) => ({
       ...prev,
-      custom: prev.custom.filter((s) => s.id !== id),
+      custom: prev.custom.filter((s) => s.id !== scenario.id),
     }));
-  }, []);
+  };
 
   const handleExport = useCallback((scenario: LoadableScenario) => {
     exportScenarioToFile(scenario);
@@ -90,28 +112,35 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   }, []);
 
   const handleFileChange = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
-
+    input.value = '';
+    const sequence = ++importSequence.current;
+    setImportError(null);
     try {
       const scenario = await importScenarioFromFile(file);
-      // Add to custom scenarios
-      setScenarios((prev) => ({
-        ...prev,
-        custom: [scenario, ...prev.custom.filter((s) => s.id !== scenario.id)],
-      }));
-      setActiveTab('custom');
+      // Leaving the custom tab or closing the picker retires its file input.
+      if (fileInputRef.current !== input) return;
+      const latest = sequence === importSequence.current;
+      if (latest) {
+        setSearchQuery('');
+        setCategoryFilter('all');
+      }
+      setPreviews((prev) => {
+        if (!latest && prev.some((card) => card.id === scenario.id)) return prev;
+        return [scenario, ...prev.filter((card) => card.id !== scenario.id)];
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to import scenario');
+      if (fileInputRef.current !== input || sequence !== importSequence.current) return;
+      setImportError(err instanceof Error ? err.message : 'Failed to import scenario');
     }
-
-    // Reset file input
-    event.target.value = '';
   }, []);
 
   if (!isOpen) return null;
 
-  const currentScenarios = scenarios[activeTab];
+  const cards = { ...scenarios, custom: [...previews, ...scenarios.custom] };
+  const currentScenarios = cards[activeTab];
   const filteredScenarios = filterScenarios(currentScenarios, {
     category: categoryFilter,
     searchQuery,
@@ -170,7 +199,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
               : tab === 'vectors'
                 ? 'Test Scenarios'
                 : 'My Scenarios'}
-            <span className="ml-1 text-xs opacity-60">({scenarios[tab].length})</span>
+            <span className="ml-1 text-xs opacity-60">({cards[tab].length})</span>
           </button>
         ))}
       </div>
@@ -221,33 +250,40 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       </div>
 
       {/* Error Message */}
-      {error && (
+      {(importError || error) && (
         <div className="mx-4 mt-3">
           <StatusBanner
             variant="error"
             title="Error"
             actions={
-              <Button type="button" variant="secondary" size="sm" onClick={() => setError(null)}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => (importError ? setImportError(null) : setError(null))}
+              >
                 Dismiss
               </Button>
             }
           >
-            {error}
+            {importError || error}
           </StatusBanner>
         </div>
       )}
 
       {/* Scenario List */}
       <div className="flex-1 overflow-y-auto p-4">
-        {loading ? (
+        {loading && activeTab !== 'custom' ? (
           <div className="text-center text-slate-400 py-8">Loading scenarios...</div>
         ) : filteredScenarios.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
-            {activeTab === 'custom'
-              ? 'No saved scenarios yet. Save a game state or import a JSON file to see it here.'
-              : activeTab === 'curated'
-                ? 'No curated scenarios available yet.'
-                : 'No scenarios match your filters.'}
+            {currentScenarios.length > 0
+              ? 'No scenarios match your filters.'
+              : activeTab === 'custom'
+                ? 'No saved scenarios yet. Save a game state or import a JSON file to see it here.'
+                : activeTab === 'curated'
+                  ? 'No curated scenarios available yet.'
+                  : 'No scenarios match your filters.'}
           </div>
         ) : (
           <div className="space-y-4">
@@ -284,7 +320,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
             <div className="grid gap-3">
               {nonOnboardingScenarios.map((scenario) => (
                 <ScenarioCard
-                  key={scenario.id}
+                  key={`${previews.includes(scenario) ? 'file' : activeTab}-${scenario.id}`}
+                  temporary={previews.includes(scenario)}
                   scenario={scenario}
                   onSelect={() => {
                     try {
@@ -295,7 +332,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                   }}
                   onDelete={
                     activeTab === 'custom' && developerToolsEnabled
-                      ? () => handleDelete(scenario.id)
+                      ? () => handleDelete(scenario)
                       : undefined
                   }
                   onExport={
@@ -315,6 +352,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 };
 
 interface ScenarioCardProps {
+  temporary?: boolean;
   scenario: LoadableScenario;
   onSelect: () => void;
   onDelete?: (() => void) | undefined;
@@ -331,7 +369,9 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
   onExport,
   developerToolsEnabled = false,
   showRulesSnippet = false,
+  temporary = false,
 }) => {
+  const [failedExport, setFailedExport] = useState<LoadableScenario | null>(null);
   const rulesTags = developerToolsEnabled
     ? scenario.tags.filter((tag) => tag.startsWith('Rules_'))
     : [];
@@ -343,7 +383,30 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
     <div className="p-3 rounded-xl border border-slate-700 bg-slate-800/50 flex justify-between items-start gap-3 hover:border-slate-600 transition-colors">
       <div className="flex-1 min-w-0">
         <h3 className="font-medium text-white truncate">{scenario.name}</h3>
+        {temporary && (
+          <p className="text-xs text-amber-300">
+            Not saved · available until you close this picker
+          </p>
+        )}
         <p className="text-sm text-slate-400 line-clamp-2 mt-1">{scenario.description}</p>
+        {failedExport === scenario && (
+          <StatusBanner
+            variant="error"
+            actions={
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-label="Dismiss export error"
+                onClick={() => setFailedExport(null)}
+              >
+                Dismiss
+              </Button>
+            }
+          >
+            Could not export this scenario. Try Export again.
+          </StatusBanner>
+        )}
         {showRulesSnippet && scenario.rulesSnippet && (
           <div className="mt-2 px-3 py-2 rounded-lg bg-emerald-900/40 border border-emerald-700/60 text-[11px] text-emerald-100">
             <span className="font-semibold">Rules context:</span>{' '}
@@ -392,7 +455,12 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onExport();
+              try {
+                onExport();
+                setFailedExport(null);
+              } catch {
+                setFailedExport(scenario);
+              }
             }}
             className="px-2 py-1 text-xs rounded border border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-white transition-colors"
             title="Export as JSON"
@@ -407,9 +475,9 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
               onDelete();
             }}
             className="px-2 py-1 text-xs rounded border border-red-600 text-red-400 hover:bg-red-900/30 transition-colors"
-            title="Delete scenario"
+            title={temporary ? 'Remove imported preview' : 'Delete scenario'}
           >
-            Delete
+            {temporary ? 'Remove' : 'Delete'}
           </button>
         )}
         <button
