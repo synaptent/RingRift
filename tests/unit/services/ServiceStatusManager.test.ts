@@ -358,6 +358,44 @@ describe('ServiceStatusManager', () => {
   });
 
   describe('getSystemStatus', () => {
+    it('keeps a completed refresh unchanged when fallback switches later', async () => {
+      manager.registerHealthCheck('aiService', async () => ({ status: 'healthy' }));
+      const snapshot = await manager.refresh();
+      const prior = manager.getServiceStatus('aiService');
+      manager.setFallbackActive('aiService', true);
+
+      expect(manager.getSystemStatus().services.aiService.fallbackActive).toBe(true);
+      expect(snapshot.services.aiService.fallbackActive).toBe(false);
+      expect(prior?.fallbackActive).toBe(false);
+    });
+
+    it('does not let a report consumer change the next degradation header', () => {
+      manager.updateServiceStatus('database', 'healthy');
+      manager.updateServiceStatus('redis', 'degraded', 'unavailable');
+      manager.updateServiceStatus('aiService', 'healthy');
+      const snapshot = manager.getSystemStatus();
+      snapshot.services.redis.status = 'healthy';
+      snapshot.services.redis.error = undefined;
+
+      expect(manager.getDegradationHeaders()['X-Degraded-Services']).toBe('redis');
+      expect(manager.getServiceStatus('redis')?.error).toBe('unavailable');
+    });
+
+    it('isolates mutable dates from the manager and other observations', () => {
+      manager.updateServiceStatus('database', 'healthy');
+      const { database, redis, aiService } = manager.getSystemStatus().services;
+      const checked = database.lastChecked.getTime();
+      const initial = aiService.lastChecked.getTime();
+
+      database.lastHealthy?.setTime(0);
+      redis.lastChecked.setTime(1);
+
+      expect(database.lastChecked.getTime()).toBe(checked);
+      expect(aiService.lastChecked.getTime()).toBe(initial);
+      expect(manager.getServiceStatus('database')?.lastHealthy?.getTime()).toBe(checked);
+      expect(manager.getSystemStatus().services.redis.lastChecked.getTime()).toBe(initial);
+    });
+
     it('should return comprehensive system status', () => {
       manager.updateServiceStatus('database', 'healthy');
       manager.updateServiceStatus('redis', 'unhealthy');

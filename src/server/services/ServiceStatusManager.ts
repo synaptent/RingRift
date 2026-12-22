@@ -266,9 +266,8 @@ export class ServiceStatusManager extends EventEmitter {
    */
   setFallbackActive(service: ServiceName, active: boolean): void {
     const current = this.services.get(service);
-    if (current) {
-      current.fallbackActive = active;
-      this.services.set(service, current);
+    if (current && current.fallbackActive !== active) {
+      this.services.set(service, { ...current, fallbackActive: active });
     }
   }
 
@@ -283,18 +282,21 @@ export class ServiceStatusManager extends EventEmitter {
    * Get comprehensive system status including all services and degradation level.
    */
   getSystemStatus(): SystemStatus {
-    const degradedServices: ServiceName[] = [];
-
+    // Reports can outlive this observation. Copy dates too, including when
+    // the successful check used one timestamp for both fields.
+    const services = {} as Record<ServiceName, ServiceStatus>;
     for (const [name, status] of this.services) {
-      if (status.status !== 'healthy') {
-        degradedServices.push(name);
-      }
+      services[name] = {
+        ...status,
+        lastChecked: new Date(status.lastChecked),
+        ...(status.lastHealthy && { lastHealthy: new Date(status.lastHealthy) }),
+      };
     }
 
     return {
       degradationLevel: this.currentDegradationLevel,
-      services: Object.fromEntries(this.services) as Record<ServiceName, ServiceStatus>,
-      degradedServices,
+      services,
+      degradedServices: this.getDegradedServices(),
       timestamp: new Date(),
     };
   }
@@ -406,18 +408,17 @@ export class ServiceStatusManager extends EventEmitter {
    * Get HTTP headers to indicate service degradation status.
    */
   getDegradationHeaders(): Record<string, string> {
-    const status = this.getSystemStatus();
-
-    if (status.degradationLevel === DegradationLevel.FULL) {
+    if (this.currentDegradationLevel === DegradationLevel.FULL) {
       return {};
     }
 
     const headers: Record<string, string> = {
-      'X-Service-Status': status.degradationLevel.toLowerCase(),
+      'X-Service-Status': this.currentDegradationLevel.toLowerCase(),
     };
 
-    if (status.degradedServices.length > 0) {
-      headers['X-Degraded-Services'] = status.degradedServices.join(',');
+    const degradedServices = this.getDegradedServices();
+    if (degradedServices.length > 0) {
+      headers['X-Degraded-Services'] = degradedServices.join(',');
     }
 
     return headers;
