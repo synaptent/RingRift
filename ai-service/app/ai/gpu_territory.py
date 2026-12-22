@@ -16,6 +16,7 @@ Territory processing per RR-CANON-R140-R146:
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -448,6 +449,29 @@ def _is_color_disconnected(
     return is_strict_subset
 
 
+def _initial_territory_view(state: BatchGameState) -> BatchGameState:
+    """Read inputs once per MPS batch instead of synchronizing per game/region.
+
+    Only the initial read-only scan uses this view. Games are independent, but
+    claims can change eligibility within a game. Writes, cap selection, and
+    every cascade scan continue to operate on the live state.
+    """
+    if state.stack_height.device.type != "mps" or state.batch_size < 2:
+        return state
+    return replace(
+        state,
+        current_player=state.current_player.cpu(),
+        stack_height=state.stack_height.cpu(),
+        stack_owner=state.stack_owner.cpu(),
+        is_collapsed=state.is_collapsed.cpu(),
+        marker_owner=state.marker_owner.cpu(),
+        ring_under_cap=state.ring_under_cap.cpu(),
+        buried_at=state.buried_at.cpu(),
+        territory_count=state.territory_count.cpu(),
+        ring_stack=state.ring_stack.cpu(),
+    )
+
+
 def compute_territory_batch(
     state: BatchGameState,
     game_mask: torch.Tensor | None = None,
@@ -492,32 +516,38 @@ def compute_territory_batch(
     if game_mask is None:
         game_mask = state.get_active_mask()
 
+    initial = _initial_territory_view(state)
+    if initial is not state:
+        game_mask = game_mask.cpu()
+
     for g in range(batch_size):
         if not game_mask[g]:
             continue
 
         # Determine which players to process for
         if current_player_only:
-            target_players = [int(state.current_player[g].cpu().numpy())]
+            target_players = [int(initial.current_player[g].cpu().numpy())]
         else:
-            target_players = list(range(1, state.num_players + 1))
+            target_players = list(range(1, initial.num_players + 1))
 
         # Pre-extract game arrays as numpy to avoid .item() calls in loops
         # Optimized Dec 2025: Added ring_under_cap_np, buried_at_np, territory_count_np
-        stack_height_np = state.stack_height[g].cpu().numpy()
-        stack_owner_np = state.stack_owner[g].cpu().numpy()
-        is_collapsed_np = state.is_collapsed[g].cpu().numpy()
-        marker_owner_np = state.marker_owner[g].cpu().numpy() if hasattr(state, 'marker_owner') else None
-        ring_under_cap_np = state.ring_under_cap[g].cpu().numpy() if hasattr(state, 'ring_under_cap') else None
-        buried_at_np = state.buried_at[g].cpu().numpy() if hasattr(state, 'buried_at') else None
-        territory_count_np = state.territory_count[g].cpu().numpy()
+        stack_height_np = initial.stack_height[g].cpu().numpy()
+        stack_owner_np = initial.stack_owner[g].cpu().numpy()
+        is_collapsed_np = initial.is_collapsed[g].cpu().numpy()
+        marker_owner_np = initial.marker_owner[g].cpu().numpy() if hasattr(initial, 'marker_owner') else None
+        ring_under_cap_np = initial.ring_under_cap[g].cpu().numpy() if hasattr(initial, 'ring_under_cap') else None
+        buried_at_np = initial.buried_at[g].cpu().numpy() if hasattr(initial, 'buried_at') else None
+        # Copy territory_count_np so CPU zero-copy tensor views never alias
+        # state.territory_count during in-place += updates below.
+        territory_count_np = initial.territory_count[g].cpu().numpy().copy()
 
         # RR-CANON-R142: ActiveColors = ALL players with ANY ring on board (including buried)
         # Only skip if no rings exist on board at all
         # NOTE: We do NOT skip when only 1 active color - empty regions can still be processed
         active_colors = set()
-        if hasattr(state, 'ring_stack'):
-            ring_stack_np = state.ring_stack[g].cpu().numpy()
+        if hasattr(initial, 'ring_stack'):
+            ring_stack_np = initial.ring_stack[g].cpu().numpy()
             board_size = stack_height_np.shape[0]
             for y in range(board_size):
                 for x in range(board_size):
@@ -551,14 +581,14 @@ def compute_territory_batch(
         # Each region is (cells, border_color, start_pos) where start_pos is the region representative
         candidate_regions: list[tuple[set[tuple[int, int]], int, tuple[int, int]]] = []
         for border_color in marker_colors:
-            regions_with_border = _find_regions_with_border_color(state, g, border_color)
+            regions_with_border = _find_regions_with_border_color(initial, g, border_color)
             candidate_regions.extend(regions_with_border)
 
         # Filter to color-disconnected regions
         # A region is color-disconnected if RegionColors < ActiveColors (strict subset)
         eligible_regions: list[tuple[set[tuple[int, int]], int, tuple[int, int]]] = []
         for region, border_player, start_pos in candidate_regions:
-            if _is_color_disconnected(state, g, region):
+            if _is_color_disconnected(initial, g, region):
                 eligible_regions.append((region, border_player, start_pos))
 
         # If no eligible regions, no territory processing

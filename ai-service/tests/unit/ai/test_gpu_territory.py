@@ -548,3 +548,58 @@ class TestBorderOnlyMarkerCollapse:
             assert int(state.marker_owner[0, 0, x]) == 2
             assert not bool(state.is_collapsed[0, 0, x])
         assert int(state.marker_owner[0, 1, 2]) == 3
+
+
+class TestInitialTerritoryViewMPSBatching:
+    """Verify _initial_territory_view snapshots MPS batches once without touching CPU path."""
+
+    def test_cpu_and_single_game_return_state_directly(self):
+        from app.ai.gpu_territory import _initial_territory_view
+
+        cpu_state = create_test_state(2, 8, 2, torch.device("cpu"))
+        assert _initial_territory_view(cpu_state) is cpu_state
+
+    def test_cpu_compute_territory_batch_does_not_double_count_territory(self):
+        """Regression: CPU numpy view of state.territory_count must not double-increment."""
+        cpu = torch.device("cpu")
+        state = create_test_state(1, 8, 2, cpu)
+        place_marker(state, 0, 0, 1, owner=2)
+        place_marker(state, 0, 1, 0, owner=2)
+        place_stack(state, 0, 6, 6, owner=1, height=2)
+        place_stack(state, 0, 4, 4, owner=2, height=1)
+
+        compute_territory_batch(state, current_player_only=True)
+        # Corner cell (0,0) + 2 border markers (0,1) & (1,0) = 3, never 6.
+        assert int(state.territory_count[0, 1]) == 3
+
+    def test_mps_multi_game_view_and_parity_with_cpu(self):
+        if not torch.backends.mps.is_available():
+            pytest.skip("MPS not available")
+        from app.ai.gpu_territory import _initial_territory_view
+
+        mps = torch.device("mps")
+        cpu = torch.device("cpu")
+
+        single = create_test_state(1, 8, 2, mps)
+        assert _initial_territory_view(single) is single
+
+        mps_state = create_test_state(2, 8, 2, mps)
+        cpu_state = create_test_state(2, 8, 2, cpu)
+        for st in (mps_state, cpu_state):
+            for g in range(2):
+                place_marker(st, g, 0, 1, owner=2)
+                place_marker(st, g, 1, 0, owner=2)
+                place_stack(st, g, 6, 6, owner=1, height=2)
+                place_stack(st, g, 4, 4, owner=2, height=1)
+
+        view = _initial_territory_view(mps_state)
+        assert view is not mps_state
+        assert view.stack_height.device.type == "cpu"
+
+        mps_moves, mps_pos = compute_territory_batch(mps_state, current_player_only=True)
+        cpu_moves, cpu_pos = compute_territory_batch(cpu_state, current_player_only=True)
+        assert mps_moves == cpu_moves
+        assert mps_pos == cpu_pos
+        assert torch.equal(mps_state.is_collapsed.cpu(), cpu_state.is_collapsed)
+        assert torch.equal(mps_state.territory_count.cpu(), cpu_state.territory_count)
+
