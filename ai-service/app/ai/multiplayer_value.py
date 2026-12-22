@@ -44,6 +44,7 @@ of the 24 games.)
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .inference_evidence import checked_values, record_fallback
@@ -61,8 +62,12 @@ def root_value_from_mover_value(
     ignored), so 2-player search is unchanged. 3-4 player results are in
     [-1, 1], the scale of a finished game's +1 / -1.
     """
+    if not math.isfinite(value):
+        return 0.0
     if num_players <= 2:
         return value if mover_is_root else -value
+    if not math.isfinite(reference):
+        reference = 0.0
     centered = max(-1.0, min(1.0, (value - reference) / 2.0))
     return centered if mover_is_root else -centered
 

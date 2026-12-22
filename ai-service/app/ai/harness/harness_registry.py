@@ -9,6 +9,7 @@ This module provides:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -267,11 +268,18 @@ def create_harness(
         ValueError: If model type is incompatible with harness, or if
             validate_model_config=True and model doesn't match config.
     """
+    # Normalize empty/whitespace model_path to None
+    normalized_model_path: str | None = None
+    if model_path is not None:
+        stripped_path = str(model_path).strip()
+        if stripped_path:
+            normalized_model_path = stripped_path
+
     # Determine model type
     if model_type is None:
-        if model_path is None:
+        if normalized_model_path is None:
             model_type = ModelType.HEURISTIC
-        elif "nnue" in str(model_path).lower():
+        elif "nnue" in normalized_model_path.lower():
             model_type = ModelType.NNUE
         else:
             model_type = ModelType.NEURAL_NET
@@ -288,22 +296,22 @@ def create_harness(
         )
 
     # January 2026: Validate model matches config (defense in depth)
-    if validate_model_config and model_path and board_type:
-        _validate_model_config(str(model_path), board_type, num_players)
+    if validate_model_config and normalized_model_path and board_type:
+        _validate_model_config(normalized_model_path, board_type, num_players)
 
-    # Create config
+    # Create config (copy caller's extra dict to avoid mutable aliasing)
     config = HarnessConfig(
         harness_type=harness_type,
         model_type=model_type,
-        model_path=str(model_path) if model_path else None,
-        model_id=model_id or _generate_model_id(model_path, board_type, num_players),
+        model_path=normalized_model_path,
+        model_id=model_id or _generate_model_id(normalized_model_path, board_type, num_players),
         board_type=board_type,
         num_players=num_players,
         difficulty=difficulty,
         think_time_ms=think_time_ms,
         simulations=simulations,
         depth=depth,
-        extra=extra or {},
+        extra=dict(extra) if extra else {},
     )
 
     # Create harness
@@ -359,7 +367,7 @@ def _generate_model_id(
     num_players: int,
 ) -> str:
     """Generate a model ID from path and config."""
-    if model_path is None:
+    if model_path is None or not str(model_path).strip():
         if board_type:
             return f"heuristic_{board_type.value}_{num_players}p"
         return f"heuristic_{num_players}p"
@@ -426,8 +434,12 @@ def create_harness_with_difficulty(
             num_players=2,
         )
     """
+    # Reject non-finite difficulty (in Python min(1.0, nan) silently returns 1.0)
+    if isinstance(difficulty, bool) or not math.isfinite(difficulty):
+        raise ValueError(f"difficulty must be a finite number in [0.0, 1.0], got {difficulty!r}")
+
     # Clamp difficulty to valid range
-    difficulty = max(0.0, min(1.0, difficulty))
+    difficulty = max(0.0, min(1.0, float(difficulty)))
 
     # Calculate harness-specific parameters
     simulations = 200  # Default

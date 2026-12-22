@@ -253,6 +253,10 @@ class NoveltyTracker:
     """
 
     def __init__(self, memory_size: int = 1000, embed_dim: int = 128):
+        if memory_size < 0:
+            raise ValueError(f"memory_size must be non-negative, got {memory_size}")
+        if embed_dim <= 0:
+            raise ValueError(f"embed_dim must be positive, got {embed_dim}")
         self.memory_size = memory_size
         self.embed_dim = embed_dim
         self.embeddings: deque[np.ndarray] = deque(maxlen=memory_size)
@@ -282,7 +286,7 @@ class NoveltyTracker:
         min_distance = np.min(distances)
 
         # Normalize by embedding dimension for scale-invariance
-        return min_distance / math.sqrt(self.embed_dim)
+        return float(min_distance / math.sqrt(self.embed_dim))
 
     def clear(self) -> None:
         """Clear all stored embeddings."""
@@ -317,29 +321,38 @@ def estimate_uncertainty(
     Returns:
         Tuple of (mean_value, uncertainty)
     """
+    if n_samples < 1:
+        raise ValueError(f"n_samples must be >= 1, got {n_samples}")
+
     was_training = value_net.training
     value_net.train()  # Enable dropout
 
     values = []
-    for _ in range(n_samples):
-        with torch.no_grad():
-            value, log_var = value_net(state_embed, move_embed)
-            values.append(value)
-
-    value_net.train(was_training)
+    log_var = None
+    try:
+        for _ in range(n_samples):
+            with torch.no_grad():
+                value, log_var = value_net(state_embed, move_embed)
+                values.append(value)
+    finally:
+        value_net.train(was_training)
 
     values_stack = torch.stack(values, dim=0)  # (n_samples, batch)
     mean_value = values_stack.mean(dim=0)
-    epistemic_var = values_stack.var(dim=0)
+    if n_samples == 1:
+        epistemic_var = torch.zeros_like(mean_value)
+    else:
+        epistemic_var = values_stack.var(dim=0, unbiased=True).clamp(min=0.0)
 
     if mode == "mutual_info":
         # Aleatoric variance from the model's log_var output
+        assert log_var is not None
         aleatoric_var = torch.exp(log_var).clamp(min=1e-8)
         # Mutual information approximation
         uncertainty = 0.5 * torch.log(1 + epistemic_var / aleatoric_var)
     else:
         # Simple variance-based uncertainty
-        uncertainty = torch.sqrt(epistemic_var)
+        uncertainty = torch.sqrt(epistemic_var.clamp(min=0.0))
 
     # Apply calibration temperature
     uncertainty = uncertainty * calibration_temperature
@@ -362,6 +375,9 @@ def project_to_legal_move(
     Returns:
         Index of nearest legal move
     """
+    if legal_move_embeds.numel() == 0 or legal_move_embeds.shape[0] == 0:
+        raise ValueError("legal_move_embeds must not be empty")
+
     if method == "cosine":
         # Cosine similarity (higher = closer)
         opt_norm = F.normalize(optimized_embed.unsqueeze(0), p=2, dim=-1)
@@ -413,7 +429,16 @@ def create_position_index(position, board_size: int) -> int:
     """
     if position is None:
         return board_size * board_size  # Special index for None
-    return position.y * board_size + position.x
+    if getattr(position, "z", None) is not None:
+        radius = board_size // 2
+        cx = position.x + radius
+        cy = position.y + radius
+    else:
+        cx = position.x
+        cy = position.y
+    if not (0 <= cx < board_size and 0 <= cy < board_size):
+        return board_size * board_size
+    return cy * board_size + cx
 
 
 # =============================================================================

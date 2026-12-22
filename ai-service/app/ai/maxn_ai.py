@@ -27,6 +27,7 @@ from __future__ import annotations
 
 
 import logging
+import math
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,19 @@ logger = logging.getLogger(__name__)
 # Most consecutive single-move positions searched without spending depth;
 # chains of forced moves can cycle and recursed until RecursionError.
 MAX_FORCED_EXTENSIONS = 8
+# Most consecutive same-player moves searched without spending depth when
+# turn_based_depth=True; prevents RecursionError on cyclic multi-move chains.
+MAX_SAME_PLAYER_EXTENSIONS = 16
+
+
+def _is_non_scalar_sequence(val: Any) -> bool:
+    """Return True if val is a 1D+ sequence/tensor (not a 0-d tensor or scalar)."""
+    if isinstance(val, (int, float, bool, str, bytes)):
+        return False
+    ndim = getattr(val, "ndim", None)
+    if ndim is not None:
+        return int(ndim) > 0
+    return hasattr(val, "__iter__") and hasattr(val, "__len__")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -507,8 +521,11 @@ class MaxNAI(HeuristicAI):
                 scores = {}
                 for p in range(1, num_players + 1):
                     if p - 1 < len(per_player_values):
+                        v = float(per_player_values[p - 1])
+                        if not math.isfinite(v):
+                            return None
                         # Scale from [-1, 1] to heuristic range [-100, 100]
-                        scores[p] = float(per_player_values[p - 1]) * 100.0
+                        scores[p] = v * 100.0
                     else:
                         scores[p] = 0.0
                 return scores
@@ -526,25 +543,31 @@ class MaxNAI(HeuristicAI):
                 )
                 if values is not None and len(values) > 0:
                     val = values[0]
-                    # If val is a vector (multiplayer), extract per-player
-                    if hasattr(val, '__iter__') and not isinstance(val, (int, float)):
+                    # If val is a 1D+ vector (multiplayer), extract per-player
+                    if _is_non_scalar_sequence(val):
                         scores = {}
                         for p in range(1, num_players + 1):
                             if p - 1 < len(val):
-                                scores[p] = float(val[p - 1]) * 100.0  # Scale to heuristic range
+                                v = float(val[p - 1])
+                                if not math.isfinite(v):
+                                    return None
+                                scores[p] = v * 100.0  # Scale to heuristic range
                             else:
                                 scores[p] = 0.0
                         return scores
                     else:
-                        # Scalar value - convert to per-player
-                        v = float(val)
+                        # Scalar value (including 0-d tensor) - convert to per-player
+                        v = float(val.item() if hasattr(val, "item") else val)
+                        if not math.isfinite(v):
+                            return None
                         scores = {}
                         current_player = state.current_player
+                        denom = max(1, num_players - 1)
                         for p in range(1, num_players + 1):
                             if p == current_player:
                                 scores[p] = v * 100.0
                             else:
-                                scores[p] = -v * 100.0 / (num_players - 1)
+                                scores[p] = -v * 100.0 / denom
                         return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"MaxNAI: NN evaluation failed: {e}")
@@ -555,14 +578,19 @@ class MaxNAI(HeuristicAI):
             try:
                 # NNUE evaluates from current player's perspective
                 val = self._nnue_evaluator.evaluate(immutable)
-                v = float(val) if val is not None else 0.0
+                if val is None:
+                    return None
+                v = float(val.item() if hasattr(val, "item") else val)
+                if not math.isfinite(v):
+                    return None
                 scores = {}
                 current_player = state.current_player
+                denom = max(1, num_players - 1)
                 for p in range(1, num_players + 1):
                     if p == current_player:
                         scores[p] = v * 100.0
                     else:
-                        scores[p] = -v * 100.0 / (num_players - 1)
+                        scores[p] = -v * 100.0 / denom
                 return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"MaxNAI: NNUE evaluation failed: {e}")
@@ -609,7 +637,6 @@ class MaxNAI(HeuristicAI):
         mutable_state = RulesSearchState.from_immutable(game_state, self.rules_engine)
 
         best_move = valid_moves[0]
-        float('-inf')
 
         completed_only = self.completed_depth_only
         if completed_only:
@@ -637,7 +664,11 @@ class MaxNAI(HeuristicAI):
             root_order = list(range(len(valid_moves)))
             if completed_only and prev_scores is not None:
                 # Stable sort: best previous score first, ties keep original order.
-                root_order.sort(key=lambda i: -prev_scores.get(i, float('-inf')))
+                def _sort_key(i: int) -> float:
+                    sc = prev_scores.get(i, float('-inf'))
+                    return -sc if math.isfinite(sc) else float('inf')
+
+                root_order.sort(key=_sort_key)
                 if depth >= 3:
                     root_order = root_order[: max(1, self.ply_root_r)]
                 elif depth == 2 and self.ply_root_r2 > 0:
@@ -654,11 +685,13 @@ class MaxNAI(HeuristicAI):
                 move = valid_moves[idx]
 
                 undo = mutable_state.make_move(move)
-                score_vector = self._maxn_search(mutable_state, depth - 1)
-                mutable_state.unmake_move(undo)
+                try:
+                    score_vector = self._maxn_search(mutable_state, depth - 1)
+                finally:
+                    mutable_state.unmake_move(undo)
 
                 # Extract our score from the vector
-                my_score = score_vector[self.player_number]
+                my_score = score_vector.get(self.player_number, 0.0)
                 searched += 1
                 depth_scores[idx] = my_score
                 if self._root_trace is not None:
@@ -666,7 +699,7 @@ class MaxNAI(HeuristicAI):
                         (depth, idx, my_score, self.nodes_visited, self._time_aborted)
                     )
 
-                if my_score > current_best_score:
+                if math.isfinite(my_score) and my_score > current_best_score:
                     current_best_score = my_score
                     current_best_move = move
                     if completed_only:
@@ -749,7 +782,7 @@ class MaxNAI(HeuristicAI):
             return self._evaluate_all_players(state)
 
         # Terminal conditions
-        if state.is_game_over() or depth == 0:
+        if state.is_game_over() or depth <= 0:
             return self._evaluate_all_players(state)
 
         # Transposition table lookup
@@ -779,13 +812,17 @@ class MaxNAI(HeuristicAI):
                 result = self._maxn_search(state, depth)  # Don't decrement depth
             finally:
                 self._forced_ext_chain -= 1
-            state.unmake_move(undo)
+                state.unmake_move(undo)
             return result
 
         # Apply max branching factor limit (Dec 2025)
         # On large boards with chain captures, there can be 100,000+ moves.
         # Use heuristic ordering to sample the most promising moves.
-        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+        if (
+            self.max_branching_factor is not None
+            and self.max_branching_factor > 0
+            and len(valid_moves) > self.max_branching_factor
+        ):
             valid_moves = self._order_moves_for_branching(valid_moves, self.max_branching_factor)
 
         # Current player picks move that maximizes their own score
@@ -801,17 +838,29 @@ class MaxNAI(HeuristicAI):
             undo = state.make_move(move)
             player_after = state.current_player
 
-            # Turn-based depth (Dec 2025): Only decrement when player changes
-            if self.turn_based_depth:
-                next_depth = depth if player_after == player_before else depth - 1
+            # Turn-based depth (Dec 2025): Only decrement when player changes,
+            # with a bounded cap so cyclic same-player multi-move chains cannot RecursionError.
+            same_player_extended = False
+            if (
+                self.turn_based_depth
+                and player_after == player_before
+                and getattr(self, "_same_player_ext_chain", 0) < MAX_SAME_PLAYER_EXTENSIONS
+            ):
+                next_depth = depth
+                same_player_extended = True
+                self._same_player_ext_chain = getattr(self, "_same_player_ext_chain", 0) + 1
             else:
                 next_depth = depth - 1
 
-            child_scores = self._maxn_search(state, next_depth)
-            state.unmake_move(undo)
+            try:
+                child_scores = self._maxn_search(state, next_depth)
+            finally:
+                if same_player_extended:
+                    self._same_player_ext_chain -= 1
+                state.unmake_move(undo)
 
             my_score = child_scores.get(current_player, 0.0)
-            if my_score > best_my_score:
+            if math.isfinite(my_score) and my_score > best_my_score:
                 best_my_score = my_score
                 best_scores = child_scores
 
@@ -863,7 +912,7 @@ class MaxNAI(HeuristicAI):
             self._time_aborted = True
             return self._ply_eval(state)
 
-        if state.is_game_over() or depth == 0:
+        if state.is_game_over() or depth <= 0:
             return self._ply_eval(state)
 
         state_hash = tt_key(state, state.zobrist_hash)
@@ -899,11 +948,15 @@ class MaxNAI(HeuristicAI):
                 result = self._maxn_search_ply(state, depth)
             finally:
                 self._forced_ext_chain -= 1
-            state.unmake_move(undo)
+                state.unmake_move(undo)
             self._ply_line = ((forced_mover, True),) + self._ply_line
             return result
 
-        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+        if (
+            self.max_branching_factor is not None
+            and self.max_branching_factor > 0
+            and len(valid_moves) > self.max_branching_factor
+        ):
             valid_moves = self._order_moves_for_branching(valid_moves, self.max_branching_factor)
 
         k = self.ply_interior_k
@@ -914,9 +967,11 @@ class MaxNAI(HeuristicAI):
                     self._time_aborted = True
                     break
                 u = state.make_move(mv)
-                sc = self._ply_static_eval(state).get(current_player, 0.0)
-                state.unmake_move(u)
-                ranked.append((-sc, i))
+                try:
+                    sc = self._ply_static_eval(state).get(current_player, 0.0)
+                finally:
+                    state.unmake_move(u)
+                ranked.append((-sc if math.isfinite(sc) else float('inf'), i))
             if self._time_aborted:
                 self._ply_line = ()
                 return self._ply_eval(state)
@@ -932,10 +987,12 @@ class MaxNAI(HeuristicAI):
                 self._time_aborted = True
                 break
             undo = state.make_move(move)
-            child_scores = self._maxn_search_ply(state, depth - 1)
-            state.unmake_move(undo)
+            try:
+                child_scores = self._maxn_search_ply(state, depth - 1)
+            finally:
+                state.unmake_move(undo)
             my_score = child_scores.get(current_player, 0.0)
-            if my_score > best_my_score:
+            if math.isfinite(my_score) and my_score > best_my_score:
                 best_my_score = my_score
                 best_scores = child_scores
                 best_move = move
@@ -1234,7 +1291,9 @@ class BRSAI(HeuristicAI):
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 # Use evaluate_for_player to get this player's score directly
-                score = self._multi_player_nnue.evaluate_for_player(features, self.player_number)
+                score = float(self._multi_player_nnue.evaluate_for_player(features, self.player_number))
+                if not math.isfinite(score):
+                    return None
                 # Scale from [-1, 1] to heuristic range [-100, 100]
                 return score * 100.0
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
@@ -1246,12 +1305,19 @@ class BRSAI(HeuristicAI):
                 values, _ = self._neural_net.evaluate_batch([immutable])
                 if values is not None and len(values) > 0:
                     val = values[0]
-                    # For multiplayer, extract this player's value
-                    if hasattr(val, '__iter__') and not isinstance(val, (int, float)):
-                        if self.player_number - 1 < len(val):
-                            return float(val[self.player_number - 1]) * 100.0
-                    # Scalar value is from state.current_player's perspective
-                    v = float(val)
+                    # For multiplayer 1D+ vectors, extract this player's value
+                    if _is_non_scalar_sequence(val):
+                        idx = self.player_number - 1
+                        if 0 <= idx < len(val):
+                            v = float(val[idx])
+                            if not math.isfinite(v):
+                                return None
+                            return v * 100.0
+                        return None
+                    # Scalar value (including 0-d tensor) is from state.current_player's perspective
+                    v = float(val.item() if hasattr(val, "item") else val)
+                    if not math.isfinite(v):
+                        return None
                     if state.current_player == self.player_number:
                         return v * 100.0
                     num_players = self._num_players or 2
@@ -1266,7 +1332,9 @@ class BRSAI(HeuristicAI):
                 if val is None:
                     return None
                 # NNUE evaluates from state.current_player's perspective
-                v = float(val)
+                v = float(val.item() if hasattr(val, "item") else val)
+                if not math.isfinite(v):
+                    return None
                 if state.current_player == self.player_number:
                     return v * 100.0
                 num_players = self._num_players or 2
@@ -1318,13 +1386,13 @@ class BRSAI(HeuristicAI):
 
             # Apply my move
             undo = mutable_state.make_move(move)
+            try:
+                # Simulate future rounds with greedy best replies
+                final_score = self._simulate_brs_rounds(mutable_state, rounds - 1)
+            finally:
+                mutable_state.unmake_move(undo)
 
-            # Simulate future rounds with greedy best replies
-            final_score = self._simulate_brs_rounds(mutable_state, rounds - 1)
-
-            mutable_state.unmake_move(undo)
-
-            if final_score > best_score:
+            if math.isfinite(final_score) and final_score > best_score:
                 best_score = final_score
                 best_move = move
 
@@ -1351,7 +1419,7 @@ class BRSAI(HeuristicAI):
         """
         self.nodes_visited += 1
 
-        if remaining_rounds == 0 or state.is_game_over():
+        if remaining_rounds <= 0 or state.is_game_over():
             return self._evaluate_for_me(state)
 
         # Each player plays their best reply in turn order
@@ -1379,14 +1447,18 @@ class BRSAI(HeuristicAI):
                 result = self._simulate_brs_rounds(state, next_rounds)
             finally:
                 self._forced_ext_chain -= 1
-            state.unmake_move(undo)
+                state.unmake_move(undo)
             return result
 
         # Apply max branching factor limit (Dec 2025)
         # On large boards with chain captures, there can be 100,000+ moves.
         # We sample the most promising moves based on quick heuristic ordering.
         moves_to_evaluate = valid_moves
-        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+        if (
+            self.max_branching_factor is not None
+            and self.max_branching_factor > 0
+            and len(valid_moves) > self.max_branching_factor
+        ):
             # Order moves by quick heuristic (captures first, then by type)
             moves_to_evaluate = self._order_moves_for_sampling(
                 valid_moves, state, self.max_branching_factor
@@ -1411,20 +1483,32 @@ class BRSAI(HeuristicAI):
                 self.player_number = temp_player
                 state.unmake_move(undo)
 
-            if score > best_score:
+            if math.isfinite(score) and score > best_score:
                 best_score = score
                 best_move = move
 
         if best_move is None:
             return self._evaluate_for_me(state)
 
-        # Apply best reply and continue
+        # Apply best reply and continue (cap same-player extensions against RecursionError)
         undo = state.make_move(best_move)
         player_after = state.current_player
-        # Turn-based round counting: only decrement when player changes
-        next_rounds = remaining_rounds if player_after == current_player else remaining_rounds - 1
-        result = self._simulate_brs_rounds(state, next_rounds)
-        state.unmake_move(undo)
+        same_player_extended = False
+        if (
+            player_after == current_player
+            and getattr(self, "_same_player_ext_chain", 0) < MAX_SAME_PLAYER_EXTENSIONS
+        ):
+            next_rounds = remaining_rounds
+            same_player_extended = True
+            self._same_player_ext_chain = getattr(self, "_same_player_ext_chain", 0) + 1
+        else:
+            next_rounds = remaining_rounds - 1
+        try:
+            result = self._simulate_brs_rounds(state, next_rounds)
+        finally:
+            if same_player_extended:
+                self._same_player_ext_chain -= 1
+            state.unmake_move(undo)
 
         return result
 

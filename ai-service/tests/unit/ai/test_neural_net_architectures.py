@@ -920,5 +920,73 @@ class TestEdgeCases:
         assert policy.shape == (4, custom_policy_size)
 
 
+class TestHexRadiusAndV5HeavyRegressions:
+    """Regression tests for hex_radius inference, vectorized policy indices, and v5_heavy factory."""
+
+    def test_all_hex_architectures_infer_hex_radius_from_board_size(self):
+        """All HexNeuralNet v2..v4 classes infer radius=4 (61 valid cells) for board_size=9."""
+        for cls in (
+            HexNeuralNet_v2,
+            HexNeuralNet_v2_Lite,
+            HexNeuralNet_v3,
+            HexNeuralNet_v3_Lite,
+            HexNeuralNet_v3_Flat,
+            HexNeuralNet_v4,
+        ):
+            model_hex8 = cls(board_size=9, num_res_blocks=1, num_filters=16)
+            assert int(model_hex8.hex_mask.sum().item()) == 61, cls.__name__
+            model_hex25 = cls(board_size=25, num_res_blocks=1, num_filters=16)
+            assert int(model_hex25.hex_mask.sum().item()) == 469, cls.__name__
+
+    def test_vectorized_hex_policy_indices_match_reference_layout(self):
+        """Vectorized placement_idx & movement_idx are bit-exact with nested-loop layout."""
+        for cls in (HexNeuralNet_v3, HexNeuralNet_v3_Lite, HexNeuralNet_v4):
+            model = cls(board_size=9, num_res_blocks=1, num_filters=16)
+            H = W = 9
+            R = model.num_ring_counts
+            D = model.num_directions
+            M = model.max_distance
+            for y in range(H):
+                for x in range(W):
+                    for r in range(R):
+                        assert int(model.placement_idx[r, y, x]) == y * W * R + x * R + r
+                    for d in range(D):
+                        for dist_m1 in range(M):
+                            c = d * M + dist_m1
+                            expected = model.placement_span + (y * W + x) * (D * M) + c
+                            assert int(model.movement_idx[c, y, x]) == expected
+
+    def test_v5_heavy_hex_radius_gnn_mask_and_factory_validation(self):
+        """HexNeuralNet_v5_Heavy infers radius=12 for board_size=25, masks GNN edges, and validates board_type."""
+        from app.ai.neural_net.v5_heavy import HexNeuralNet_v5_Heavy, create_v5_heavy_model
+        from app.models import BoardType
+
+        m25 = HexNeuralNet_v5_Heavy(
+            board_size=25, num_filters=16, num_se_blocks=1, num_attention_blocks=1
+        )
+        assert m25.hex_radius == 12
+        assert int(m25.hex_mask.sum().item()) == 469
+
+        m9_gnn = HexNeuralNet_v5_Heavy(
+            board_size=9, num_filters=16, num_se_blocks=1, num_attention_blocks=1, use_gnn=True
+        )
+        assert m9_gnn._edge_index is not None
+        # Corner (0, 0) is outside radius-4 hex mask and must have no GNN edges
+        assert 0 not in m9_gnn._edge_index[0].tolist()
+        assert 0 not in m9_gnn._edge_index[1].tolist()
+
+        # Factory normalizes case/whitespace/BoardType and rejects unknown strings
+        assert isinstance(
+            create_v5_heavy_model("  HEX8  ", num_filters=16, num_se_blocks=1, num_attention_blocks=1),
+            HexNeuralNet_v5_Heavy,
+        )
+        assert isinstance(
+            create_v5_heavy_model(BoardType.HEXAGONAL, num_filters=16, num_se_blocks=1, num_attention_blocks=1),
+            HexNeuralNet_v5_Heavy,
+        )
+        with pytest.raises(ValueError, match="Unknown board_type"):
+            create_v5_heavy_model("not_a_board")
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
