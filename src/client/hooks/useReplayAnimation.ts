@@ -38,11 +38,16 @@ function extractPosition(data: unknown): Position | null {
   if (!data || typeof data !== 'object') return null;
   const obj = data as Record<string, unknown>;
 
-  if (typeof obj.x === 'number' && typeof obj.y === 'number') {
+  if (
+    typeof obj.x === 'number' &&
+    Number.isFinite(obj.x) &&
+    typeof obj.y === 'number' &&
+    Number.isFinite(obj.y)
+  ) {
     return {
       x: obj.x,
       y: obj.y,
-      ...(typeof obj.z === 'number' ? { z: obj.z } : {}),
+      ...(typeof obj.z === 'number' && Number.isFinite(obj.z) ? { z: obj.z } : {}),
     };
   }
   return null;
@@ -90,6 +95,7 @@ export function useReplayAnimation({
   const triggerAnimation = useCallback((move: ReplayMoveRecord) => {
     if (positionlessMoveLabel(move.moveType as MoveType)) return;
     const moveData = move.move;
+    if (!moveData || typeof moveData !== 'object') return;
 
     // Extract from/to positions from move data
     const from = extractPosition(moveData.from);
@@ -116,9 +122,11 @@ export function useReplayAnimation({
    * Watch for move number changes and trigger animations.
    */
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !Number.isInteger(currentMoveNumber)) {
       setPendingAnimation(null);
-      prevMoveNumberRef.current = currentMoveNumber;
+      if (Number.isInteger(currentMoveNumber)) {
+        prevMoveNumberRef.current = currentMoveNumber;
+      }
       return;
     }
 

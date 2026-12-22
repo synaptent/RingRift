@@ -9,6 +9,7 @@
  *   const { data: state } = useReplayState(gameId, moveNumber);
  */
 
+import { useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient, UseQueryResult } from '@tanstack/react-query';
 import { getReplayService } from '../services/ReplayService';
 import { fetchAllReplayMoves, REPLAY_MOVES_MAX_PAGE_SIZE } from './replayMovesPaging';
@@ -24,6 +25,18 @@ import type {
   StoreGameResponse,
 } from '../types/replay';
 
+function isValidGameId(gameId: string | null | undefined): gameId is string {
+  return typeof gameId === 'string' && gameId.trim().length > 0;
+}
+
+function isValidNonNegativeInt(value: number): boolean {
+  return Number.isInteger(value) && value >= 0;
+}
+
+function isValidPositiveInt(value: number): boolean {
+  return Number.isInteger(value) && value > 0;
+}
+
 // Query key factory for consistent cache keys
 const replayKeys = {
   all: ['replay'] as const,
@@ -34,6 +47,8 @@ const replayKeys = {
     [...replayKeys.game(gameId), 'state', moveNumber] as const,
   moves: (gameId: string, start?: number, end?: number) =>
     [...replayKeys.game(gameId), 'moves', { start, end }] as const,
+  allMoves: (gameId: string, totalMoves: number) =>
+    [...replayKeys.game(gameId), 'allMoves', totalMoves] as const,
   choices: (gameId: string, moveNumber: number) =>
     [...replayKeys.game(gameId), 'choices', moveNumber] as const,
   stats: () => [...replayKeys.all, 'stats'] as const,
@@ -92,14 +107,15 @@ export function useGame(
   enabled = true
 ): UseQueryResult<ReplayGameMetadata, Error> {
   const service = getReplayService();
+  const validGameId = isValidGameId(gameId);
 
   return useQuery({
     queryKey: replayKeys.game(gameId ?? ''),
     queryFn: () => {
-      if (!gameId) throw new Error('Game ID required');
+      if (!isValidGameId(gameId)) throw new Error('Game ID required');
       return service.getGame(gameId);
     },
-    enabled: enabled && gameId !== null,
+    enabled: enabled && validGameId,
     staleTime: 60_000, // Game metadata doesn't change after completion
   });
 }
@@ -113,14 +129,15 @@ export function useReplayStateAt(
   enabled = true
 ): UseQueryResult<ReplayStateResponse, Error> {
   const service = getReplayService();
+  const validQuery = isValidGameId(gameId) && isValidNonNegativeInt(moveNumber);
 
   return useQuery({
     queryKey: replayKeys.state(gameId ?? '', moveNumber),
     queryFn: () => {
-      if (!gameId) throw new Error('Game ID required');
+      if (!isValidGameId(gameId)) throw new Error('Game ID required');
       return service.getStateAtMove(gameId, moveNumber);
     },
-    enabled: enabled && gameId !== null,
+    enabled: enabled && validQuery,
     staleTime: Infinity, // State at a specific move never changes
   });
 }
@@ -135,14 +152,17 @@ export function useMoves(
   enabled = true
 ): UseQueryResult<ReplayMovesResponse, Error> {
   const service = getReplayService();
+  const validRange =
+    isValidNonNegativeInt(start) &&
+    (end === undefined || (isValidNonNegativeInt(end) && end >= start));
 
   return useQuery({
     queryKey: replayKeys.moves(gameId ?? '', start, end),
     queryFn: () => {
-      if (!gameId) throw new Error('Game ID required');
+      if (!isValidGameId(gameId)) throw new Error('Game ID required');
       return service.getMoves(gameId, start, end);
     },
-    enabled: enabled && gameId !== null,
+    enabled: enabled && isValidGameId(gameId) && validRange,
     staleTime: Infinity, // Move history never changes for completed games
   });
 }
@@ -159,16 +179,16 @@ export function useAllMoves(
   const service = getReplayService();
 
   return useQuery({
-    queryKey: [...replayKeys.game(gameId ?? ''), 'allMoves'],
+    queryKey: replayKeys.allMoves(gameId ?? '', totalMoves),
     queryFn: async () => {
-      if (!gameId) throw new Error('No game ID');
+      if (!isValidGameId(gameId)) throw new Error('No game ID');
 
       // Fetch all moves in server-sized pages (the server caps `limit` at 1000)
       return fetchAllReplayMoves(service, gameId, totalMoves, {
         minLimit: REPLAY_MOVES_MAX_PAGE_SIZE,
       });
     },
-    enabled: enabled && gameId !== null && totalMoves > 0,
+    enabled: enabled && isValidGameId(gameId) && isValidPositiveInt(totalMoves),
     staleTime: Infinity,
   });
 }
@@ -182,14 +202,15 @@ export function useChoices(
   enabled = true
 ): UseQueryResult<ReplayChoicesResponse, Error> {
   const service = getReplayService();
+  const validQuery = isValidGameId(gameId) && isValidNonNegativeInt(moveNumber);
 
   return useQuery({
     queryKey: replayKeys.choices(gameId ?? '', moveNumber),
     queryFn: () => {
-      if (!gameId) throw new Error('Game ID required');
+      if (!isValidGameId(gameId)) throw new Error('Game ID required');
       return service.getChoices(gameId, moveNumber);
     },
-    enabled: enabled && gameId !== null,
+    enabled: enabled && validQuery,
     staleTime: Infinity,
   });
 }
@@ -216,16 +237,20 @@ export function useStoreGame() {
  * Useful for prefetching when hovering over a game in the list.
  */
 export function usePrefetchGame() {
-  const service = getReplayService();
   const queryClient = useQueryClient();
 
-  return (gameId: string) => {
-    queryClient.prefetchQuery({
-      queryKey: replayKeys.game(gameId),
-      queryFn: () => service.getGame(gameId),
-      staleTime: 60_000,
-    });
-  };
+  return useCallback(
+    (gameId: string) => {
+      if (!isValidGameId(gameId)) return;
+      const service = getReplayService();
+      void queryClient.prefetchQuery({
+        queryKey: replayKeys.game(gameId),
+        queryFn: () => service.getGame(gameId),
+        staleTime: 60_000,
+      });
+    },
+    [queryClient]
+  );
 }
 
 /**
@@ -233,14 +258,18 @@ export function usePrefetchGame() {
  * Useful for prefetching adjacent moves during playback.
  */
 export function usePrefetchState() {
-  const service = getReplayService();
   const queryClient = useQueryClient();
 
-  return (gameId: string, moveNumber: number) => {
-    queryClient.prefetchQuery({
-      queryKey: replayKeys.state(gameId, moveNumber),
-      queryFn: () => service.getStateAtMove(gameId, moveNumber),
-      staleTime: Infinity,
-    });
-  };
+  return useCallback(
+    (gameId: string, moveNumber: number) => {
+      if (!isValidGameId(gameId) || !isValidNonNegativeInt(moveNumber)) return;
+      const service = getReplayService();
+      void queryClient.prefetchQuery({
+        queryKey: replayKeys.state(gameId, moveNumber),
+        queryFn: () => service.getStateAtMove(gameId, moveNumber),
+        staleTime: Infinity,
+      });
+    },
+    [queryClient]
+  );
 }
