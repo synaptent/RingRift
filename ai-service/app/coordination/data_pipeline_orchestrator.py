@@ -100,24 +100,27 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import math
+import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from app.config.coordination_defaults import CircuitBreakerDefaults
 from app.config.ports import get_local_p2p_status_url
 from app.coordination.coordinator_persistence import StatePersistenceMixin
-from app.coordination.protocols import (
-    CoordinatorStatus,
-    HealthCheckResult,
-    register_coordinator,
-    unregister_coordinator,
-)
 from app.coordination.event_utils import parse_config_key
+
+# December 2025: Import mixin classes for DataPipelineOrchestrator decomposition
+from app.coordination.pipeline_event_handler_mixin import PipelineEventHandlerMixin
+from app.coordination.pipeline_metrics_mixin import PipelineMetricsMixin
 from app.coordination.pipeline_shared import (
     IterationRecord,
     OperationMode,
@@ -125,12 +128,15 @@ from app.coordination.pipeline_shared import (
     PipelineStats,
     StageTransition,
 )
-
-# December 2025: Import mixin classes for DataPipelineOrchestrator decomposition
-from app.coordination.pipeline_event_handler_mixin import PipelineEventHandlerMixin
-from app.coordination.pipeline_metrics_mixin import PipelineMetricsMixin
 from app.coordination.pipeline_stage_mixin import PipelineStageMixin
+from app.coordination.pipeline_stages import PipelineStagesMixin
 from app.coordination.pipeline_trigger_mixin import PipelineTriggerMixin
+from app.coordination.protocols import (
+    CoordinatorStatus,
+    HealthCheckResult,
+    register_coordinator,
+    unregister_coordinator,
+)
 from app.utils.sqlite_utils import connect_safe
 
 logger = logging.getLogger(__name__)
@@ -139,12 +145,47 @@ if TYPE_CHECKING:
     from app.coordination.coordinator_config import PipelineConfig
 
 
+def _coerce_finite_float(value: Any, default: float = 0.0) -> float:
+    """Coerce numeric value to finite float, returning default on None/bool/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _coerce_positive_int(value: Any, default: int) -> int:
+    """Coerce value to a positive int (>= 1), returning default if invalid."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 1 else default
+
+
+def _coerce_positive_float(value: Any, default: float) -> float:
+    """Coerce value to a finite positive float (> 0), returning default if invalid."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) and parsed > 0.0 else default
+
+
 # =============================================================================
 # Circuit Breaker for Pipeline Fault Tolerance (December 2025)
 # =============================================================================
 
 # January 3, 2026: Use unified circuit breaker from circuit_breaker_base
 # Sprint 13.2 migration from app.distributed.circuit_breaker
+OperationCircuitBreaker: Any
+CircuitConfig: Any
 try:
     from app.coordination.circuit_breaker_base import (
         CircuitConfig,
@@ -155,8 +196,8 @@ try:
 except ImportError:
     # Fallback if module unavailable
     _HAS_CANONICAL_CIRCUIT_BREAKER = False
-    OperationCircuitBreaker = None  # type: ignore
-    CircuitConfig = None  # type: ignore
+    OperationCircuitBreaker = None
+    CircuitConfig = None
 
     class CircuitBreakerState(Enum):
         """Circuit breaker states (fallback)."""
@@ -207,16 +248,19 @@ class PipelineCircuitBreaker:
 
         Jan 2, 2026: Consolidated to use CircuitBreakerDefaults for consistency.
         """
-        if failure_threshold is None:
-            failure_threshold = CircuitBreakerDefaults.FAILURE_THRESHOLD
-        if recovery_timeout is None:
-            recovery_timeout = CircuitBreakerDefaults.RECOVERY_TIMEOUT
-        if half_open_max_calls is None:
-            half_open_max_calls = CircuitBreakerDefaults.HALF_OPEN_MAX_CALLS
+        resolved_threshold = _coerce_positive_int(
+            failure_threshold, CircuitBreakerDefaults.FAILURE_THRESHOLD
+        )
+        resolved_timeout = _coerce_positive_float(
+            recovery_timeout, float(CircuitBreakerDefaults.RECOVERY_TIMEOUT)
+        )
+        resolved_half_open = _coerce_positive_int(
+            half_open_max_calls, CircuitBreakerDefaults.HALF_OPEN_MAX_CALLS
+        )
         self._failures_by_stage: dict[str, int] = {}
         self._success_count: int = 0
-        self._failure_threshold = failure_threshold
-        self._recovery_timeout = recovery_timeout
+        self._failure_threshold = resolved_threshold
+        self._recovery_timeout = resolved_timeout
 
         # Set up persistence
         self._db_path = Path(db_path) if db_path else self.DEFAULT_DB_PATH
@@ -225,9 +269,9 @@ class PipelineCircuitBreaker:
         # January 3, 2026: Use OperationCircuitBreaker from circuit_breaker_base
         if _HAS_CANONICAL_CIRCUIT_BREAKER and OperationCircuitBreaker:
             config = CircuitConfig(
-                failure_threshold=failure_threshold,
-                recovery_timeout=recovery_timeout,
-                half_open_max_calls=half_open_max_calls,
+                failure_threshold=resolved_threshold,
+                recovery_timeout=resolved_timeout,
+                half_open_max_calls=resolved_half_open,
                 success_threshold=1,
                 operation_type="pipeline",
                 emit_events=True,  # Emit events for pipeline monitoring
@@ -289,10 +333,14 @@ class PipelineCircuitBreaker:
         else:
             last_failure_time = self._fallback_last_failure_time
 
-        if last_failure_time <= 0:
+        if last_failure_time <= 0 or not math.isfinite(last_failure_time):
             return False
 
-        hours_since_failure = (time.time() - last_failure_time) / 3600
+        elapsed = time.time() - last_failure_time
+        if elapsed < 0.0:
+            return False
+
+        hours_since_failure = elapsed / 3600
         if hours_since_failure >= self.AUTO_RECOVERY_HOURS:
             logger.info(
                 f"[PipelineCircuitBreaker] Auto-recovering after {hours_since_failure:.1f} hours "
@@ -355,6 +403,7 @@ class PipelineCircuitBreaker:
         else:
             self._fallback_state = CircuitBreakerState.CLOSED
             self._fallback_failure_count = 0
+            self._fallback_last_failure_time = 0.0
         logger.info("[PipelineCircuitBreaker] Manually reset")
         # Persist state change
         self._save_state()
@@ -390,6 +439,7 @@ class PipelineCircuitBreaker:
 
     def _init_persistence_db(self) -> None:
         """Initialize SQLite database for state persistence."""
+        conn = None
         try:
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
             conn = connect_safe(self._db_path, row_factory=None)
@@ -406,13 +456,17 @@ class PipelineCircuitBreaker:
                 )
             """)
             conn.commit()
-            conn.close()
             logger.debug(f"[PipelineCircuitBreaker] Initialized persistence DB: {self._db_path}")
-        except Exception as e:
+        except (OSError, sqlite3.Error, RuntimeError) as e:
             logger.warning(f"[PipelineCircuitBreaker] Failed to init persistence DB: {e}")
+        finally:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error, OSError):
+                    conn.close()
 
     def _save_state(self) -> None:
         """Persist current circuit breaker state to SQLite."""
+        conn = None
         try:
             state_value = self._fallback_state.value if not self._breaker else (
                 self._breaker.get_state(self.PIPELINE_TARGET).value
@@ -445,13 +499,17 @@ class PipelineCircuitBreaker:
                 time.time(),
             ))
             conn.commit()
-            conn.close()
             logger.debug(f"[PipelineCircuitBreaker] Saved state: {state_value}, failures={failure_count}")
-        except Exception as e:
+        except (OSError, sqlite3.Error, RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"[PipelineCircuitBreaker] Failed to save state: {e}")
+        finally:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error, OSError):
+                    conn.close()
 
     def _load_state(self) -> None:
         """Load persisted circuit breaker state from SQLite."""
+        conn = None
         try:
             if not self._db_path.exists():
                 logger.debug("[PipelineCircuitBreaker] No persisted state found")
@@ -464,7 +522,6 @@ class PipelineCircuitBreaker:
                 FROM circuit_breaker_state WHERE id = 1
             """)
             row = cursor.fetchone()
-            conn.close()
 
             if not row:
                 logger.debug("[PipelineCircuitBreaker] No persisted state row found")
@@ -472,46 +529,71 @@ class PipelineCircuitBreaker:
 
             state_str, failure_count, success_count, last_failure_time, failures_json, updated_at = row
 
-            # Check if state is stale (older than recovery_timeout)
-            age = time.time() - updated_at
-            if age > self._recovery_timeout:
-                logger.info(f"[PipelineCircuitBreaker] Persisted state too old ({age:.0f}s), starting fresh")
+            # Guard NULL/non-finite or future-skewed updated_at
+            if updated_at is None or isinstance(updated_at, bool) or not math.isfinite(float(updated_at)):
+                logger.info("[PipelineCircuitBreaker] Persisted state has invalid timestamp, starting fresh")
                 return
 
-            # Restore state
-            self._success_count = success_count
-            self._failures_by_stage = json.loads(failures_json) if failures_json else {}
+            age = time.time() - float(updated_at)
+            if age < 0.0 or age > self._recovery_timeout:
+                logger.info(f"[PipelineCircuitBreaker] Persisted state stale/skewed ({age:.0f}s), starting fresh")
+                return
+
+            # Validate state string safely
+            try:
+                parsed_state = CircuitBreakerState(state_str)
+            except ValueError:
+                logger.warning(f"[PipelineCircuitBreaker] Unknown persisted state '{state_str}', starting fresh")
+                return
+
+            # Restore counters and stage failures safely (tolerating corrupt JSON / NULL)
+            safe_success = int(success_count) if isinstance(success_count, (int, float)) and not isinstance(success_count, bool) else 0
+            safe_failures = int(failure_count) if isinstance(failure_count, (int, float)) and not isinstance(failure_count, bool) else 0
+            self._success_count = max(0, safe_success)
+            parsed_stage_failures: dict[str, int] = {}
+            if isinstance(failures_json, str) and failures_json:
+                try:
+                    loaded = json.loads(failures_json)
+                    if isinstance(loaded, dict):
+                        parsed_stage_failures = {
+                            str(k): int(v) for k, v in loaded.items()
+                            if isinstance(v, (int, float)) and not isinstance(v, bool)
+                        }
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    parsed_stage_failures = {}
+            self._failures_by_stage = parsed_stage_failures
 
             if not self._breaker:
                 # Restore fallback state
-                self._fallback_state = CircuitBreakerState(state_str)
-                self._fallback_failure_count = failure_count
-                self._fallback_last_failure_time = last_failure_time or 0.0
+                self._fallback_state = parsed_state
+                self._fallback_failure_count = max(0, safe_failures)
+                self._fallback_last_failure_time = _coerce_finite_float(last_failure_time, default=0.0)
                 logger.info(
                     f"[PipelineCircuitBreaker] Restored fallback state: {state_str}, "
-                    f"failures={failure_count}, age={age:.0f}s"
+                    f"failures={safe_failures}, age={age:.0f}s"
                 )
             else:
                 # For canonical breaker, replay failures to restore state
-                # Note: This approximates the state since canonical breaker
-                # tracks per-target state internally
-                if state_str == CircuitBreakerState.OPEN.value:
-                    for _ in range(failure_count):
+                if parsed_state == CircuitBreakerState.OPEN:
+                    replay_count = max(safe_failures, self._failure_threshold)
+                    for _ in range(replay_count):
                         self._breaker.record_failure(self.PIPELINE_TARGET, None)
                 logger.info(
-                    f"[PipelineCircuitBreaker] Restored canonical state: replayed {failure_count} failures, "
+                    f"[PipelineCircuitBreaker] Restored canonical state: replayed {safe_failures} failures, "
                     f"age={age:.0f}s"
                 )
 
-        except Exception as e:
+        except (OSError, sqlite3.Error, RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"[PipelineCircuitBreaker] Failed to load state: {e}")
+        finally:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error, OSError):
+                    conn.close()
 
 
 # Backward-compat alias (deprecated - use PipelineCircuitBreaker)
 CircuitBreaker = PipelineCircuitBreaker
 
-
-from app.coordination.pipeline_stages import PipelineStagesMixin
 
 class DataPipelineOrchestrator(
     PipelineStagesMixin,
@@ -539,7 +621,7 @@ class DataPipelineOrchestrator(
         self,
         max_history: int = 100,
         auto_trigger: bool = True,  # Automatically trigger downstream stages
-        config: "PipelineConfig | None" = None,  # Use coordinator_config if None
+        config: PipelineConfig | None = None,  # Use coordinator_config if None
     ):
         """Initialize DataPipelineOrchestrator.
 
@@ -556,7 +638,7 @@ class DataPipelineOrchestrator(
             except ImportError:
                 config = None
 
-        self.max_history = max_history
+        self.max_history = max(0, int(max_history))
         self.auto_trigger = auto_trigger
         self._config = config
 
@@ -621,6 +703,7 @@ class DataPipelineOrchestrator(
 
         # Subscription state
         self._subscribed = False
+        self._data_events_subscribed = False
         self._prefer_stage_events = False
         self._data_event_iteration = 0
 
@@ -714,15 +797,20 @@ class DataPipelineOrchestrator(
                 num_players = result.num_players
 
         # Try to get from metadata dict
-        if metadata:
-            if not board_type and "board_type" in metadata:
-                board_type = metadata["board_type"]
-            if not num_players and "num_players" in metadata:
-                num_players = metadata["num_players"]
+        if isinstance(metadata, dict):
+            if not board_type and metadata.get("board_type"):
+                board_type = str(metadata["board_type"])
+            if not num_players and metadata.get("num_players") is not None:
+                raw_players = metadata["num_players"]
+                if not isinstance(raw_players, bool):
+                    with contextlib.suppress(TypeError, ValueError):
+                        parsed_players = int(raw_players)
+                        if parsed_players > 0:
+                            num_players = parsed_players
 
             # Try to parse from config_key using canonical utility
-            if (not board_type or not num_players) and "config_key" in metadata:
-                config_key = metadata["config_key"]
+            config_key = metadata.get("config_key")
+            if (not board_type or not num_players) and isinstance(config_key, str) and config_key:
                 parsed = parse_config_key(config_key)
                 if parsed:
                     if not board_type:
@@ -778,7 +866,7 @@ class DataPipelineOrchestrator(
         """Time since orchestrator started, in seconds."""
         if self._start_time <= 0:
             return 0.0
-        return time.time() - self._start_time
+        return max(0.0, time.time() - self._start_time)
 
     async def start(self) -> None:
         """Start the orchestrator.
@@ -800,7 +888,7 @@ class DataPipelineOrchestrator(
             restored = await self.restore_from_snapshot()
             if restored:
                 logger.info(f"[{self.name}] Restored state from previous snapshot")
-        except Exception as e:
+        except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError) as e:
             logger.warning(f"[{self.name}] Failed to restore snapshot: {e}")
 
         # Jan 2, 2026: Detect operation mode based on available dependencies
@@ -842,13 +930,26 @@ class DataPipelineOrchestrator(
 
         self._coordinator_status = CoordinatorStatus.STOPPING
 
+        # Cancel any pending cascade retry tasks to prevent orphan leaks
+        pending_tasks = list(self._pending_retries.values())
+        self._pending_retries.clear()
+        for task in pending_tasks:
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
         # Jan 2, 2026: Stop auto-snapshots and save final state
         try:
             await self.stop_auto_snapshots()
             await self.save_snapshot(reason="shutdown")
             logger.debug(f"[{self.name}] Saved final snapshot on shutdown")
-        except Exception as e:
+        except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError) as e:
             logger.warning(f"[{self.name}] Failed to save final snapshot: {e}")
+
+        # Reset subscription flags so subsequent start() re-wires cleanly
+        self._subscribed = False
+        self._data_events_subscribed = False
 
         # Unregister from coordinator registry
         unregister_coordinator(self.name)
@@ -906,11 +1007,11 @@ class DataPipelineOrchestrator(
             return False
 
         try:
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=timeout)
-            ) as session:
-                async with session.get(get_local_p2p_status_url()) as response:
-                    return response.status == 200
+            async with (
+                aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session,
+                session.get(get_local_p2p_status_url()) as response,
+            ):
+                return response.status == 200
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
             return False
 
@@ -944,10 +1045,11 @@ class DataPipelineOrchestrator(
         Args:
             event: Event data (RouterEvent or dict)
         """
-        # Jan 14, 2026: Handle both RouterEvent and dict types
+        # Jan 14, 2026: Handle both RouterEvent and dict types safely
         from app.coordination.event_router import get_event_payload
-        payload = get_event_payload(event)
-        event_type = payload.get("type", "unknown")
+        raw_payload = get_event_payload(event)
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        event_type = payload.get("type") or getattr(event, "event_type", None) or "unknown"
         logger.debug(f"[{self.name}] Received local event: {event_type}")
 
         # Trigger local pipeline stages based on event type
@@ -994,9 +1096,14 @@ class DataPipelineOrchestrator(
 
         # Check if paused due to resource constraints
         if self._paused:
+            pause_duration = (
+                max(0.0, time.time() - self._pause_time)
+                if self._pause_time > 0.0
+                else 0.0
+            )
             return HealthCheckResult.degraded(
                 f"Pipeline paused: {self._pause_reason or 'unknown'}",
-                pause_duration=time.time() - self._pause_time,
+                pause_duration=pause_duration,
                 constraints=dict(self._resource_constraints),
             )
 
@@ -1038,9 +1145,14 @@ class DataPipelineOrchestrator(
         Returns:
             Dict of state to persist (JSON-serializable)
         """
-        # Convert iteration records to serializable format
+        # Convert iteration records to serializable format (handle max_history == 0 cleanly)
         completed_records = []
-        for record in self._completed_iterations[-self.max_history:]:
+        recent_iterations = (
+            self._completed_iterations[-self.max_history:]
+            if self.max_history > 0
+            else []
+        )
+        for record in recent_iterations:
             completed_records.append({
                 "iteration": record.iteration,
                 "start_time": record.start_time,
@@ -1120,40 +1232,61 @@ class DataPipelineOrchestrator(
         self._events_processed = state.get("events_processed", 0)
         self._errors_count = state.get("errors_count", 0)
 
-        # Restore quality tracking
-        self._last_quality_score = state.get("last_quality_score", 0.0)
-        self._quality_check_history = state.get("quality_check_history", [])
+        # Restore quality tracking (tolerating None / NaN)
+        self._last_quality_score = _coerce_finite_float(state.get("last_quality_score"), default=0.0)
+        raw_quality_history = state.get("quality_check_history")
+        self._quality_check_history = (
+            [
+                _coerce_finite_float(q, default=0.0)
+                for q in raw_quality_history
+                if q is not None and not isinstance(q, bool) and math.isfinite(float(q))
+            ]
+            if isinstance(raw_quality_history, list)
+            else []
+        )
 
-        # Restore completed iterations
-        for record_dict in state.get("completed_iterations", []):
-            record = IterationRecord(
-                iteration=record_dict.get("iteration", 0),
-                start_time=record_dict.get("start_time", 0.0),
-                end_time=record_dict.get("end_time", 0.0),
-                success=record_dict.get("success", False),
-                stages_completed=record_dict.get("stages_completed", []),
-                games_generated=record_dict.get("games_generated", 0),
-                model_id=record_dict.get("model_id"),
-                elo_delta=record_dict.get("elo_delta", 0.0),
-                promoted=record_dict.get("promoted", False),
-                error=record_dict.get("error"),
-            )
-            self._completed_iterations.append(record)
-
-        # Restore transitions
-        for trans_dict in state.get("transitions", []):
-            try:
-                trans = StageTransition(
-                    from_stage=PipelineStage(trans_dict.get("from_stage", "IDLE")),
-                    to_stage=PipelineStage(trans_dict.get("to_stage", "IDLE")),
-                    iteration=trans_dict.get("iteration", 0),
-                    timestamp=trans_dict.get("timestamp", 0.0),
-                    success=trans_dict.get("success", True),
-                    duration_seconds=trans_dict.get("duration_seconds", 0.0),
+        # Restore completed iterations (replace rather than append-duplicating)
+        restored_iterations: list[IterationRecord] = []
+        raw_completed = state.get("completed_iterations")
+        if isinstance(raw_completed, list):
+            for record_dict in raw_completed:
+                if not isinstance(record_dict, dict):
+                    continue
+                record = IterationRecord(
+                    iteration=record_dict.get("iteration", 0),
+                    start_time=record_dict.get("start_time", 0.0),
+                    end_time=record_dict.get("end_time", 0.0),
+                    success=record_dict.get("success", False),
+                    stages_completed=record_dict.get("stages_completed", []),
+                    games_generated=record_dict.get("games_generated", 0),
+                    model_id=record_dict.get("model_id"),
+                    elo_delta=record_dict.get("elo_delta", 0.0),
+                    promoted=record_dict.get("promoted", False),
+                    error=record_dict.get("error"),
                 )
-                self._transitions.append(trans)
-            except (ValueError, KeyError) as e:
-                logger.debug(f"[{self.name}] Skipping invalid transition: {e}")
+                restored_iterations.append(record)
+        self._completed_iterations = restored_iterations
+
+        # Restore transitions (replace rather than append-duplicating)
+        restored_transitions: list[StageTransition] = []
+        raw_transitions = state.get("transitions")
+        if isinstance(raw_transitions, list):
+            for trans_dict in raw_transitions:
+                if not isinstance(trans_dict, dict):
+                    continue
+                try:
+                    trans = StageTransition(
+                        from_stage=PipelineStage(trans_dict.get("from_stage", "IDLE")),
+                        to_stage=PipelineStage(trans_dict.get("to_stage", "IDLE")),
+                        iteration=trans_dict.get("iteration", 0),
+                        timestamp=trans_dict.get("timestamp", 0.0),
+                        success=trans_dict.get("success", True),
+                        duration_seconds=trans_dict.get("duration_seconds", 0.0),
+                    )
+                    restored_transitions.append(trans)
+                except (ValueError, KeyError, TypeError) as e:
+                    logger.debug(f"[{self.name}] Skipping invalid transition: {e}")
+        self._transitions = restored_transitions
 
         # Restore operation mode
         mode_value = state.get("operation_mode", "full")
@@ -1292,6 +1425,9 @@ class DataPipelineOrchestrator(
         Returns:
             True if successfully subscribed
         """
+        if self._data_events_subscribed:
+            return True
+
         try:
             from app.coordination.event_router import DataEventType, subscribe
 
@@ -1514,6 +1650,7 @@ class DataPipelineOrchestrator(
                 self._on_partition_healed,
             )
 
+            self._data_events_subscribed = True
             logger.info("[DataPipelineOrchestrator] Subscribed to data events")
             return True
 
@@ -1668,8 +1805,8 @@ class DataPipelineOrchestrator(
 # =============================================================================
 
 try:
-    from app.coordination.handler_base import HandlerBase
     from app.coordination.contracts import HealthCheckResult as HBHealthCheckResult
+    from app.coordination.handler_base import HandlerBase
 
     HAS_HANDLER_BASE = True
 except ImportError:
@@ -1719,10 +1856,10 @@ if HAS_HANDLER_BASE:
                         try:
                             stage = PipelineStage(stage_name)
                             await self._orchestrator._trigger_stage(stage)
-                        except (ValueError, Exception) as e:
+                        except (ValueError, KeyError, RuntimeError, OSError, TypeError) as e:
                             logger.debug(f"Could not trigger {stage_name}: {e}")
 
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError, TypeError, AttributeError) as e:
                 logger.error(f"[DataPipelineHandler] Cycle error: {e}")
 
         def _get_event_subscriptions(self) -> dict:
@@ -1744,21 +1881,26 @@ if HAS_HANDLER_BASE:
 
         def health_check(self) -> HBHealthCheckResult:
             """Health check for DaemonManager integration."""
-            from app.coordination.protocols import CoordinatorStatus
-
             health = self._orchestrator.health_check()
-            is_healthy = health.get("healthy", False)
+            if isinstance(health, dict):
+                is_healthy = bool(health.get("healthy", False))
+                current_stage = health.get("current_stage", "unknown")
+                details = dict(health)
+            else:
+                is_healthy = bool(getattr(health, "healthy", False))
+                raw_details = getattr(health, "details", None)
+                details = dict(raw_details) if isinstance(raw_details, dict) else {}
+                current_stage = details.get(
+                    "current_stage",
+                    self._orchestrator._current_stage.value,
+                )
 
             return HBHealthCheckResult(
                 healthy=is_healthy,
                 status=CoordinatorStatus.RUNNING if is_healthy else CoordinatorStatus.DEGRADED,
-                message=f"DataPipelineHandler: {health.get('current_stage', 'unknown')}",
-                details=health,
+                message=f"DataPipelineHandler: {current_stage}",
+                details=details,
             )
-
-
-
-
 
 
 # =============================================================================
@@ -1766,14 +1908,23 @@ if HAS_HANDLER_BASE:
 # =============================================================================
 
 _pipeline_orchestrator: DataPipelineOrchestrator | None = None
+_orchestrator_lock = threading.Lock()
 
 
 def get_pipeline_orchestrator() -> DataPipelineOrchestrator:
     """Get the global DataPipelineOrchestrator singleton."""
     global _pipeline_orchestrator
-    if _pipeline_orchestrator is None:
-        _pipeline_orchestrator = DataPipelineOrchestrator()
-    return _pipeline_orchestrator
+    with _orchestrator_lock:
+        if _pipeline_orchestrator is None:
+            _pipeline_orchestrator = DataPipelineOrchestrator()
+        return _pipeline_orchestrator
+
+
+def reset_pipeline_orchestrator() -> None:
+    """Reset the global DataPipelineOrchestrator singleton (for tests/shutdown)."""
+    global _pipeline_orchestrator
+    with _orchestrator_lock:
+        _pipeline_orchestrator = None
 
 
 def wire_pipeline_events(
@@ -1798,23 +1949,27 @@ def wire_pipeline_events(
         The wired DataPipelineOrchestrator instance
     """
     global _pipeline_orchestrator
-    _pipeline_orchestrator = DataPipelineOrchestrator(auto_trigger=auto_trigger)
+    with _orchestrator_lock:
+        _pipeline_orchestrator = DataPipelineOrchestrator(auto_trigger=auto_trigger)
 
-    # Apply training config overrides (December 2025 - CLI connection)
-    if training_epochs is not None:
-        _pipeline_orchestrator._config.training_epochs = training_epochs
-    if training_batch_size is not None:
-        _pipeline_orchestrator._config.training_batch_size = training_batch_size
-    if training_model_version is not None:
-        _pipeline_orchestrator._config.training_model_version = training_model_version
+        # Ensure _config exists when applying CLI training overrides
+        if any(v is not None for v in (training_epochs, training_batch_size, training_model_version)):
+            if _pipeline_orchestrator._config is None:
+                _pipeline_orchestrator._config = SimpleNamespace()
+            if training_epochs is not None:
+                _pipeline_orchestrator._config.training_epochs = training_epochs
+            if training_batch_size is not None:
+                _pipeline_orchestrator._config.training_batch_size = training_batch_size
+            if training_model_version is not None:
+                _pipeline_orchestrator._config.training_model_version = training_model_version
 
-    # Jan 2026: Store data selection config on orchestrator instance
-    _pipeline_orchestrator.training_use_best_data = training_use_best_data
-    _pipeline_orchestrator.training_data_path = training_data_path
+        # Jan 2026: Store data selection config on orchestrator instance
+        _pipeline_orchestrator.training_use_best_data = training_use_best_data
+        _pipeline_orchestrator.training_data_path = training_data_path
 
-    _pipeline_orchestrator.subscribe_to_events()
-    _pipeline_orchestrator.subscribe_to_data_events()  # December 2025
-    return _pipeline_orchestrator
+        _pipeline_orchestrator.subscribe_to_events()
+        _pipeline_orchestrator.subscribe_to_data_events()  # December 2025
+        return _pipeline_orchestrator
 
 
 def get_pipeline_status() -> dict[str, Any]:
@@ -1860,5 +2015,6 @@ __all__ = [
     "get_pipeline_orchestrator",
     "get_pipeline_status",
     "is_pipeline_healthy",
+    "reset_pipeline_orchestrator",
     "wire_pipeline_events",
 ]
