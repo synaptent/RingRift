@@ -102,8 +102,86 @@ class UniversalAI(BaseAI):
         # Fallback heuristic AI (always available)
         self._fallback_ai = HeuristicAI(player_number, config)
 
-        # Feature encoder (lazy initialized)
+        # Feature & action encoders (lazy initialized)
         self._encoder = None
+        self._action_encoder = None
+
+    def _get_action_encoder(self):
+        """Get the canonical action encoder for this board type."""
+        if self._action_encoder is not None:
+            return self._action_encoder
+
+        if self.board_type == BoardType.SQUARE8:
+            from app.ai.neural_net.square_encoding import ActionEncoderSquare8
+
+            self._action_encoder = ActionEncoderSquare8()
+        elif self.board_type == BoardType.SQUARE19:
+            from app.ai.neural_net.square_encoding import ActionEncoderSquare19
+
+            self._action_encoder = ActionEncoderSquare19()
+        elif self.board_type == BoardType.HEX8:
+            from app.ai.neural_net.hex_encoding import ActionEncoderHex
+
+            self._action_encoder = ActionEncoderHex(board_size=9)
+        elif self.board_type == BoardType.HEXAGONAL:
+            from app.ai.neural_net.hex_encoding import ActionEncoderHex
+
+            self._action_encoder = ActionEncoderHex(board_size=25)
+        return self._action_encoder
+
+    def _get_board_grid_size(self) -> int:
+        """Return canonical spatial grid size for NNUE flat position indexing."""
+        if self.board_type == BoardType.SQUARE8:
+            return 8
+        if self.board_type == BoardType.SQUARE19:
+            return 19
+        if self.board_type == BoardType.HEX8:
+            return 9
+        if self.board_type == BoardType.HEXAGONAL:
+            return 25
+        return 8
+
+    def _call_cnn_model(
+        self,
+        model: torch.nn.Module,
+        x: torch.Tensor,
+        g: torch.Tensor,
+        game_state: GameState,
+    ):
+        """Invoke a CNN/Hex model with the arguments its forward() expects."""
+        import inspect
+
+        device = x.device
+        sig = inspect.signature(model.forward)
+        params = list(sig.parameters.keys())
+
+        heuristics_tensor = None
+        if hasattr(model, "num_heuristics") and getattr(model, "num_heuristics", 0) > 0:
+            try:
+                num_h = model.num_heuristics
+                player = game_state.current_player if hasattr(game_state, "current_player") else 1
+                if num_h >= 21:
+                    from app.training.fast_heuristic_features import (
+                        extract_full_heuristic_features,
+                    )
+
+                    h = extract_full_heuristic_features(game_state, player, normalize=True)
+                    h = h[:num_h]
+                else:
+                    from app.training.fast_heuristic_features import (
+                        extract_heuristic_features,
+                    )
+
+                    h = extract_heuristic_features(game_state, player, normalize=True)
+                heuristics_tensor = torch.tensor(h, dtype=torch.float32, device=device).unsqueeze(0)
+            except (RuntimeError, ValueError, TypeError, ImportError) as e:
+                logger.debug(f"Failed to extract heuristics: {e}")
+
+        if len(params) >= 2 and params[1] in ("globals", "globals_vec", "g", "globals_"):
+            if heuristics_tensor is not None and "heuristics" in params:
+                return model(x, g, heuristics_tensor)
+            return model(x, g)
+        return model(x)
 
     def _get_encoder(self):
         """Get the appropriate feature encoder for this board type and model architecture.
@@ -194,11 +272,10 @@ class UniversalAI(BaseAI):
         # Inject custom NNUE evaluation
         model = self.loaded_model.model
         device = self.loaded_model.device
-        board_type = self.board_type
 
         original_evaluate = minimax._evaluate_mutable
 
-        def custom_evaluate(state: "MutableGameState") -> float:
+        def custom_evaluate(state: MutableGameState) -> float:
             try:
                 from app.ai.nnue import extract_features_from_mutable
 
@@ -208,9 +285,15 @@ class UniversalAI(BaseAI):
                 ).unsqueeze(0)
 
                 with torch.no_grad():
-                    value = model(features_tensor)
+                    output = model(features_tensor)
+                    value = output[0] if isinstance(output, tuple) else output
+                    if value.ndim >= 2 and value.shape[-1] > 1:
+                        player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
+                        scalar = float(value[0, player_idx].item())
+                    else:
+                        scalar = float(value.reshape(-1)[0].item())
                     # Scale to centipawn range
-                    return float(value.item()) * 10000
+                    return scalar * 10000
             except (RuntimeError, ValueError, TypeError, ImportError) as e:
                 logger.debug(f"UniversalAI: NNUE evaluation failed, using heuristic fallback: {e}")
                 return original_evaluate(state)
@@ -231,15 +314,15 @@ class UniversalAI(BaseAI):
         device = self.loaded_model.device
 
         try:
-            from app.ai.nnue_policy import extract_features_for_policy
+            from app.ai.nnue import extract_features_from_gamestate
 
-            features = extract_features_for_policy(game_state, self.board_type)
+            features = extract_features_from_gamestate(game_state, self.player_number)
             features_tensor = torch.tensor(
                 features, dtype=torch.float32, device=device
             ).unsqueeze(0)
 
             with torch.no_grad():
-                value, from_logits, to_logits = model(features_tensor)
+                _value, from_logits, to_logits = model(features_tensor)
 
             # Score valid moves based on from/to positions
             from_logits = from_logits.cpu().numpy()[0]
@@ -249,10 +332,14 @@ class UniversalAI(BaseAI):
             for move in valid_moves:
                 # Extract from/to positions from move
                 from_idx, to_idx = self._get_move_positions(move)
-                if from_idx >= 0 and to_idx >= 0:
-                    score = from_logits[from_idx] + to_logits[to_idx]
-                else:
-                    score = 0.0
+                score = 0.0
+                if 0 <= from_idx < len(from_logits) and 0 <= to_idx < len(to_logits):
+                    score = float(from_logits[from_idx] + to_logits[to_idx])
+                elif 0 <= to_idx < len(to_logits):
+                    # Placement moves have only `to` (no `from_pos`)
+                    score = float(to_logits[to_idx])
+                elif 0 <= from_idx < len(from_logits):
+                    score = float(from_logits[from_idx])
                 move_scores.append(score)
 
             # Temperature-scaled selection
@@ -295,42 +382,10 @@ class UniversalAI(BaseAI):
 
                 # Handle different model signatures
                 if hasattr(model, "forward"):
-                    # Check if model expects globals (Hex/CNN v2+ models)
-                    import inspect
-                    sig = inspect.signature(model.forward)
-                    params = list(sig.parameters.keys())
-
-                    # Feb 2026: Check for v5_heavy models that expect heuristics
-                    heuristics_tensor = None
-                    if hasattr(model, 'num_heuristics') and getattr(model, 'num_heuristics', 0) > 0:
-                        try:
-                            num_h = model.num_heuristics
-                            player = game_state.current_player if hasattr(game_state, 'current_player') else 1
-                            # Use full extraction and truncate to model's expected dimension
-                            # (HEURISTIC_WEIGHT_KEYS may have grown since model was trained)
-                            if num_h >= 21:
-                                from app.training.fast_heuristic_features import extract_full_heuristic_features
-                                h = extract_full_heuristic_features(game_state, player, normalize=True)
-                                h = h[:num_h]  # Truncate to model's expected dimension
-                            else:
-                                from app.training.fast_heuristic_features import extract_heuristic_features
-                                h = extract_heuristic_features(game_state, player, normalize=True)
-                            heuristics_tensor = torch.tensor(h, dtype=torch.float32, device=device).unsqueeze(0)
-                        except Exception as e:
-                            logger.debug(f"Failed to extract heuristics: {e}")
-
-                    if len(params) >= 2 and params[1] in ('globals', 'globals_vec', 'g', 'globals_'):
-                        # Model expects globals as second argument
-                        if heuristics_tensor is not None and 'heuristics' in params:
-                            output = model(x, g, heuristics_tensor)
-                        else:
-                            output = model(x, g)
-                    else:
-                        # Legacy model without globals
-                        output = model(x)
+                    output = self._call_cnn_model(model, x, g, game_state)
 
                     if isinstance(output, tuple) and len(output) >= 2:
-                        value, policy = output[0], output[1]
+                        _value, policy = output[0], output[1]
                     else:
                         # Model only returns value
                         return self._fallback_ai.select_move(game_state)
@@ -342,7 +397,7 @@ class UniversalAI(BaseAI):
             # Score valid moves
             move_scores = []
             for move in valid_moves:
-                idx = self._encode_move(move, encoder)
+                idx = self._encode_move(move, encoder, game_state.board)
                 if 0 <= idx < len(policy):
                     move_scores.append(policy[idx])
                 else:
@@ -371,44 +426,70 @@ class UniversalAI(BaseAI):
             exp_scores = np.exp(scores)
             probs = exp_scores / np.sum(exp_scores)
 
-            # Handle NaN
-            if np.any(np.isnan(probs)):
+            # Handle NaN or non-positive total
+            if np.any(np.isnan(probs)) or float(np.sum(probs)) <= 0.0:
                 probs = np.ones(len(moves)) / len(moves)
 
-            best_idx = np.random.choice(len(moves), p=probs)
+            # Use BaseAI seeded self.rng for deterministic reproducibility
+            r = self.rng.random()
+            cumulative = 0.0
+            best_idx = len(moves) - 1
+            for i, p in enumerate(probs):
+                cumulative += float(p)
+                if r <= cumulative:
+                    best_idx = i
+                    break
 
         return moves[best_idx]
 
     def _get_move_positions(self, move: Move) -> tuple[int, int]:
         """Extract from/to board indices from a move."""
-        # This depends on move type - simplified version
         try:
-            if hasattr(move, "from_pos") and hasattr(move, "to_pos"):
-                from_idx = self._pos_to_idx(move.from_pos)
-                to_idx = self._pos_to_idx(move.to_pos)
-                return from_idx, to_idx
-            elif hasattr(move, "position"):
-                idx = self._pos_to_idx(move.position)
-                return idx, idx
+            from_pos = getattr(move, "from_pos", None)
+            to_pos = getattr(move, "to", None)
+            if to_pos is None:
+                to_pos = getattr(move, "to_pos", None)
+            if from_pos is None and to_pos is None:
+                pos = getattr(move, "position", None)
+                if pos is not None:
+                    idx = self._pos_to_idx(pos)
+                    return idx, idx
+            from_idx = self._pos_to_idx(from_pos) if from_pos is not None else -1
+            to_idx = self._pos_to_idx(to_pos) if to_pos is not None else -1
+            return from_idx, to_idx
         except AttributeError as e:
             logger.debug(f"UniversalAI: Failed to extract move positions: {e}")
         return -1, -1
 
     def _pos_to_idx(self, pos) -> int:
-        """Convert position to board index."""
+        """Convert position to flat NNUE board index across square and hex boards."""
+        if pos is None:
+            return -1
+        board_size = self._get_board_grid_size()
+        if hasattr(pos, "x") and hasattr(pos, "y"):
+            from app.ai.nnue_policy import pos_to_flat_index
+
+            return pos_to_flat_index(pos, board_size, self.board_type)
         if hasattr(pos, "row") and hasattr(pos, "col"):
-            board_size = 8 if self.board_type == BoardType.SQUARE8 else 19
-            return pos.row * board_size + pos.col
+            return int(pos.row) * board_size + int(pos.col)
         return -1
 
-    def _encode_move(self, move: Move, encoder) -> int:
+    def _encode_move(self, move: Move, encoder, board=None) -> int:
         """Encode a move to policy index."""
         try:
             if hasattr(encoder, "encode_move"):
+                if board is not None:
+                    try:
+                        return encoder.encode_move(move, board)
+                    except TypeError:
+                        return encoder.encode_move(move)
                 return encoder.encode_move(move)
-            elif hasattr(encoder, "move_to_index"):
+            if hasattr(encoder, "move_to_index"):
                 return encoder.move_to_index(move)
-        except AttributeError as e:
+            action_encoder = self._get_action_encoder()
+            if action_encoder is not None and board is not None:
+                return action_encoder.encode_move(move, board)
+        except (AttributeError, TypeError, ValueError) as e:
             logger.debug(f"UniversalAI: Failed to encode move: {e}")
         return -1
 
@@ -429,7 +510,7 @@ class UniversalAI(BaseAI):
                 from app.ai.nnue import extract_features_from_gamestate
 
                 features = extract_features_from_gamestate(
-                    game_state, self.board_type
+                    game_state, self.player_number
                 )
                 features_tensor = torch.tensor(
                     features, dtype=torch.float32, device=device
@@ -439,32 +520,40 @@ class UniversalAI(BaseAI):
                     if arch == ModelArchitecture.NNUE_WITH_POLICY:
                         value, _, _ = model(features_tensor)
                     else:
-                        value = model(features_tensor)
-                    return float(value.item())
+                        output = model(features_tensor)
+                        value = output[0] if isinstance(output, tuple) else output
+                    if value.ndim >= 2 and value.shape[-1] > 1:
+                        player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
+                        return float(value[0, player_idx].item())
+                    return float(value.reshape(-1)[0].item())
             else:
                 # CNN models
                 encoder = self._get_encoder()
                 if hasattr(encoder, "encode"):
-                    features, _ = encoder.encode(game_state)
+                    features, globals_vec = encoder.encode(game_state)
                 else:
                     features = encoder.extract(game_state)
+                    globals_vec = np.zeros(20)
 
                 x = torch.tensor(
                     features, dtype=torch.float32, device=device
                 ).unsqueeze(0)
+                g = torch.tensor(
+                    globals_vec, dtype=torch.float32, device=device
+                ).unsqueeze(0)
 
                 with torch.no_grad():
-                    output = model(x)
+                    output = self._call_cnn_model(model, x, g, game_state)
                     if isinstance(output, tuple):
                         value = output[0]
                     else:
                         value = output
 
                     # Handle multiplayer value
-                    if value.shape[-1] > 1:
-                        player_idx = self.player_number - 1
+                    if value.ndim >= 2 and value.shape[-1] > 1:
+                        player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
                         return float(value[0, player_idx].item())
-                    return float(value[0, 0].item())
+                    return float(value.reshape(-1)[0].item())
 
         except Exception as e:
             logger.debug(f"Evaluation failed: {e}")

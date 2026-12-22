@@ -292,12 +292,12 @@ class MCTSNodeLite:
     """Lightweight MCTS tree node for incremental (mutable) search."""
 
     __slots__ = [
+        "_policy_map",
         "amaf_visits",
         "amaf_wins",
         "children",
         "move",
         "parent",
-        "policy_map",
         "prior",
         "to_move_is_root",
         "untried_moves",
@@ -320,8 +320,34 @@ class MCTSNodeLite:
         self.amaf_visits = 0
         self.untried_moves: list[Move] = []
         self.prior = 0.0
-        self.policy_map: dict[str, float] = {}
+        self._policy_map: dict[str, float] | tuple[list[Move], list[float]] = {}
         self.to_move_is_root: bool = bool(to_move_is_root)
+
+    @property
+    def policy_map(self) -> dict[str, float]:
+        # Most evaluated leaves never expand. Materialize full string move
+        # keys only on first dict access (e.g. expansion or tree reuse as root).
+        if isinstance(self._policy_map, tuple):
+            moves, priors = self._policy_map
+            self._policy_map = {str(m): p for m, p in zip(moves, priors, strict=True)}
+        return self._policy_map
+
+    @policy_map.setter
+    def policy_map(self, value: dict[str, float]) -> None:
+        self._policy_map = value
+
+    def defer_priors(self, moves: list[Move], priors: list[float]) -> None:
+        """Store ordered moves and aligned priors without building string keys."""
+        ordered_moves = list(moves)
+        ordered_priors = [float(p) for p in priors]
+        self._policy_map = (ordered_moves, ordered_priors)
+        # Preserve exact stable descending-prior order without calling str(m).
+        order = sorted(
+            range(len(ordered_moves)),
+            key=ordered_priors.__getitem__,
+            reverse=True,
+        )
+        self.untried_moves = [ordered_moves[i] for i in order]
 
     def is_leaf(self) -> bool:
         return len(self.children) == 0

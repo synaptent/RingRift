@@ -124,3 +124,140 @@ def test_legal_choice_ignores_ids_but_never_substitutes_a_random_move():
     assert gauntlet._matched_action(candidate.model_copy(update={"id":"other"}), [candidate]) is candidate
     with pytest.raises(ValueError, match="matching legal action"):
         gauntlet._matched_action(candidate.model_copy(update={"player":2}), [candidate])
+
+
+def test_elo_diff_from_score_multiplayer_baseline_and_monotonicity() -> None:
+    # Equal strength in N-player 1-vs-(N-1) play wins 1/N of games -> 0 Elo.
+    assert gauntlet._elo_diff_from_score(1.0 / 3.0, num_players=3) == pytest.approx(0.0, abs=1e-6)
+    assert gauntlet._elo_diff_from_score(0.25, num_players=4) == pytest.approx(0.0, abs=1e-6)
+
+    # Generalized Bradley-Terry: s_A / (s_A + (N - 1) * s_B) = p
+    # For N=4 and +400 Elo (s_A = 10 * s_B): p = 10 / 13.
+    assert gauntlet._elo_diff_from_score(10.0 / 13.0, num_players=4) == pytest.approx(400.0, abs=1e-4)
+    # For N=4 and p=0.5: (4 - 1) * (0.5 / 0.5) = 3 -> 400 * log10(3).
+    assert gauntlet._elo_diff_from_score(0.5, num_players=4) == pytest.approx(
+        400.0 * math.log10(3.0), rel=1e-6
+    )
+    # Monotonic around 1/N.
+    assert gauntlet._elo_diff_from_score(0.15, num_players=4) < 0.0
+    assert gauntlet._elo_diff_from_score(0.35, num_players=4) > 0.0
+    assert gauntlet._elo_diff_from_score(0.2, num_players=3) < 0.0
+    assert gauntlet._elo_diff_from_score(0.5, num_players=3) > 0.0
+
+    with pytest.raises(ValueError, match="num_players"):
+        gauntlet._elo_diff_from_score(0.5, num_players=1)
+
+
+def test_score_from_counts_multiplayer_draw_credit() -> None:
+    assert gauntlet._score_from_counts(0, 0, 0, num_players=4) == pytest.approx(0.25)
+    assert gauntlet._score_from_counts(0, 0, 4, num_players=4) == pytest.approx(0.25)
+    assert gauntlet._score_from_counts(1, 2, 1, num_players=4) == pytest.approx(1.25 / 4.0)
+    # 2-player default unchanged.
+    assert gauntlet._score_from_counts(0, 0, 0) == pytest.approx(0.5)
+    assert gauntlet._score_from_counts(1, 0, 1) == pytest.approx(0.75)
+
+
+def test_run_pair_uses_multiplayer_elo_baseline(monkeypatch) -> None:
+    class FakeEnv:
+        num_players = 4
+
+    outcomes = iter([(1, 1), (1, 2), (1, 3), (1, 4)])  # a wins 1 of 4 games (equal strength)
+    monkeypatch.setattr(gauntlet.loop, "_make_env", lambda: FakeEnv())
+    monkeypatch.setattr(gauntlet, "_play_pair_game", lambda *args, **kwargs: next(outcomes))
+
+    result = gauntlet.run_pair(
+        gauntlet.Participant("a", "heuristic"),
+        gauntlet.Participant("b", "heuristic"),
+        games=4,
+        budget=1,
+        seed_base=100,
+    )
+
+    assert result["score"] == pytest.approx(0.25)
+    assert result["elo_diff_a_minus_b"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_make_ai_forwards_seed_and_num_players(monkeypatch) -> None:
+    captured: dict = {}
+
+    class FakeGumbelMCTSAI:
+        def __init__(self, player, cfg, board_type):
+            captured["player"] = player
+            captured["cfg"] = cfg
+            captured["board_type"] = board_type
+
+    monkeypatch.setattr(gauntlet.loop, "GumbelMCTSAI", FakeGumbelMCTSAI)
+    monkeypatch.setattr(gauntlet.loop, "NUM_PLAYERS", 3)
+
+    gauntlet._make_ai(
+        gauntlet.Participant("m", "model", "models/m.pth"),
+        2,
+        budget=32,
+        seed=12345,
+        num_players=4,
+    )
+    assert captured["player"] == 2
+    assert captured["cfg"].rng_seed == 12345
+    assert captured["cfg"].num_players == 4
+    assert captured["cfg"].gumbel_simulation_budget == 32
+
+    # Existing 3-arg minimal_alphazero_loop._make_ai caller also gets loop.NUM_PLAYERS.
+    captured.clear()
+    gauntlet.loop._make_ai(1, "models/m.pth", 16)
+    assert captured["cfg"].num_players == 3
+    assert captured["cfg"].rng_seed is None
+
+    rand_ai = gauntlet._make_ai(
+        gauntlet.Participant("r", "random"),
+        1,
+        budget=1,
+        seed=777,
+        num_players=4,
+    )
+    assert rand_ai.config.rng_seed == 777
+    assert rand_ai.config.num_players == 4
+
+    heur_ai = gauntlet._make_ai(
+        gauntlet.Participant("h", "heuristic"),
+        1,
+        budget=1,
+        seed=888,
+        num_players=3,
+    )
+    assert heur_ai.config.rng_seed == 888
+    assert heur_ai.config.num_players == 3
+
+
+def test_build_pairs_rejects_self_pair() -> None:
+    participants = {
+        "a": gauntlet.Participant("a", "model", "a.pth"),
+        "b": gauntlet.Participant("b", "heuristic"),
+    }
+    with pytest.raises(ValueError, match="self-pair"):
+        gauntlet._build_pairs(participants, [gauntlet.PairSpec("a", "a")])
+
+
+def test_dry_run_rejects_unknown_fixed_rating_early(tmp_path) -> None:
+    output = tmp_path / "plan.json"
+    with pytest.raises(ValueError, match="unknown participant"):
+        gauntlet.main(
+            [
+                "--model",
+                "frontier=/tmp/frontier.pth",
+                "--baseline",
+                "heuristic=heuristic",
+                "--pair",
+                "frontier:heuristic",
+                "--fixed-rating",
+                "typo=1500",
+                "--games",
+                "2",
+                "--budget",
+                "1",
+                "--output",
+                str(output),
+                "--dry-run",
+            ]
+        )
+    assert not output.exists()
+

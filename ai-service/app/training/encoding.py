@@ -9,6 +9,8 @@ to feature tensors suitable for the HexNeuralNet model.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 from app.ai.game_state_utils import (
@@ -77,6 +79,20 @@ def encode_hex_legal_moves(
         if idx != INVALID_MOVE_INDEX:
             encoded_moves.append(idx)
     return encoded_moves
+
+
+@lru_cache(maxsize=2048)
+def _hex_feature_cell(
+    key: str, board_type: BoardType, size: int
+) -> tuple[Position, tuple[str, ...]]:
+    """Cache frozen coordinates and in-bounds neighbor keys, never board contents."""
+    pos = _pos_from_key(key)
+    neighbors = tuple(
+        n.to_key()
+        for n in BoardGeometry.get_adjacent_positions(pos, board_type, size)
+        if BoardGeometry.is_within_bounds(n, board_type, size)
+    )
+    return pos, neighbors
 
 
 class HexStateEncoder:
@@ -304,10 +320,11 @@ class HexStateEncoder:
 
         current_player = state.current_player
 
-        # Channel 0/1: Stacks (height normalized)
+        # Read each cell once for both its piece and neighborhood channels.
+        # Hex tensors use [channel, row, column], including on hex8.
         for pos_key, stack in board.stacks.items():
             try:
-                pos = _pos_from_key(pos_key)
+                pos, neighbors = _hex_feature_cell(pos_key, board.type, board.size)
             except ValueError:
                 continue
 
@@ -315,17 +332,19 @@ class HexStateEncoder:
             if coords is None:
                 continue
             cx, cy = coords
+            side = 0 if stack.controlling_player == current_player else 1
+            features[side, cy, cx] = min(stack.stack_height / 5.0, 1.0)
 
-            val = min(stack.stack_height / 5.0, 1.0)
-            if stack.controlling_player == current_player:
-                features[0, cy, cx] = val
-            else:
-                features[1, cy, cx] = val
+            # Channel 6/7: Liberties (normalized empty/marker neighbor count, max 6)
+            liberties = 0
+            for n_key in neighbors:
+                if n_key not in board.stacks and n_key not in board.collapsed_spaces:
+                    liberties += 1
+            features[6 + side, cy, cx] = min(liberties / 6.0, 1.0)
 
-        # Channel 2/3: Markers
         for pos_key, marker in board.markers.items():
             try:
-                pos = _pos_from_key(pos_key)
+                pos, neighbors = _hex_feature_cell(pos_key, board.type, board.size)
             except ValueError:
                 continue
 
@@ -333,16 +352,21 @@ class HexStateEncoder:
             if coords is None:
                 continue
             cx, cy = coords
+            side = 0 if marker.player == current_player else 1
+            features[2 + side, cy, cx] = 1.0
 
-            if marker.player == current_player:
-                features[2, cy, cx] = 1.0
-            else:
-                features[3, cy, cx] = 1.0
+            # Channel 8/9: Line potential (same-color marker neighbors, capped at 3)
+            neighbor_count = 0
+            for n_key in neighbors:
+                neighbor_marker = board.markers.get(n_key)
+                if neighbor_marker is not None and neighbor_marker.player == marker.player:
+                    neighbor_count += 1
+            features[8 + side, cy, cx] = min(neighbor_count / 3.0, 1.0)
 
         # Channel 4/5: Collapsed spaces (territory)
         for pos_key, owner in board.collapsed_spaces.items():
             try:
-                pos = _pos_from_key(pos_key)
+                pos, _ = _hex_feature_cell(pos_key, board.type, board.size)
             except ValueError:
                 continue
 
@@ -355,76 +379,6 @@ class HexStateEncoder:
                 features[4, cy, cx] = 1.0
             else:
                 features[5, cy, cx] = 1.0
-
-        # Channel 6/7: Liberties (normalized empty neighbor count)
-        for pos_key, stack in board.stacks.items():
-            try:
-                pos = _pos_from_key(pos_key)
-            except ValueError:
-                continue
-
-            coords = self.encode_position(pos, board)
-            if coords is None:
-                continue
-            cx, cy = coords
-
-            neighbors = BoardGeometry.get_adjacent_positions(
-                pos, board.type, board.size
-            )
-            liberties = 0
-            for npos in neighbors:
-                if not BoardGeometry.is_within_bounds(
-                    npos, board.type, board.size
-                ):
-                    continue
-                n_key = npos.to_key()
-                not_stack = n_key not in board.stacks
-                not_collapsed = n_key not in board.collapsed_spaces
-                if not_stack and not_collapsed:
-                    liberties += 1
-
-            # Hex has max 6 neighbors
-            val = min(liberties / 6.0, 1.0)
-            if stack.controlling_player == current_player:
-                features[6, cy, cx] = val
-            else:
-                features[7, cy, cx] = val
-
-        # Channel 8/9: Line potential (same-color marker neighbors)
-        for pos_key, marker in board.markers.items():
-            try:
-                pos = _pos_from_key(pos_key)
-            except ValueError:
-                continue
-
-            coords = self.encode_position(pos, board)
-            if coords is None:
-                continue
-            cx, cy = coords
-
-            neighbors = BoardGeometry.get_adjacent_positions(
-                pos, board.type, board.size
-            )
-            neighbor_count = 0
-            for npos in neighbors:
-                if not BoardGeometry.is_within_bounds(
-                    npos, board.type, board.size
-                ):
-                    continue
-                n_key = npos.to_key()
-                neighbor_marker = board.markers.get(n_key)
-                if (
-                    neighbor_marker is not None
-                    and neighbor_marker.player == marker.player
-                ):
-                    neighbor_count += 1
-
-            # Normalize by half of max neighbors (3 typical for line building)
-            val = min(neighbor_count / 3.0, 1.0)
-            if marker.player == current_player:
-                features[8, cy, cx] = val
-            else:
-                features[9, cy, cx] = val
 
         # Global features
         globals_vec = np.zeros(self.NUM_GLOBAL_FEATURES, dtype=np.float32)

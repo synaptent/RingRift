@@ -63,10 +63,16 @@ BOARD_TYPE_MAP = {
 
 
 def _make_ai(player: int, model_path: str, budget: int,
-             randomness: float = 0.0) -> GumbelMCTSAI:
+             randomness: float = 0.0,
+             *,
+             rng_seed: int | None = None,
+             num_players: int | None = None) -> GumbelMCTSAI:
+    effective_num_players = NUM_PLAYERS if num_players is None else int(num_players)
     cfg = AIConfig(difficulty=9, randomness=randomness, use_neural_net=True,
                    gumbel_simulation_budget=budget, nn_model_id=model_path,
                    allow_fresh_weights=False, use_gpu_tree=True,
+                   num_players=effective_num_players,
+                   rng_seed=rng_seed,
                    nn_model_version=MODEL_VERSION if MODEL_VERSION != "v2" else None,
                    feature_version=FEATURE_VERSION)
     return GumbelMCTSAI(player, cfg, BOARD_ENUM)

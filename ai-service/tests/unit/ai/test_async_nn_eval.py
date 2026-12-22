@@ -625,3 +625,122 @@ class TestEdgeCases:
             future.result(timeout=1.0)
 
         batcher.shutdown()
+
+    def test_microbatcher_survives_uninitialized_model_runtime_error(self):
+        """_request_key RuntimeError must fail only that request and keep worker alive."""
+        batcher = _GlobalNNMicroBatcher(max_batch_states=16, batch_timeout_ms=1)
+        try:
+            bad_nn = MagicMock()
+            bad_nn.model = None
+            bad_nn._ensure_model_initialized = MagicMock()
+            s_bad = MagicMock()
+            s_bad.board.type = "square8"
+            s_bad.board.size = 8
+
+            fut_bad = batcher.submit(bad_nn, [s_bad])
+            with pytest.raises(RuntimeError, match="not initialized"):
+                fut_bad.result(timeout=1.0)
+
+            assert batcher._thread.is_alive()
+
+            # Subsequent valid request must still complete on the same worker
+            good_nn = MagicMock()
+            good_nn.model = object()
+            good_nn.device = "cuda"
+            good_nn.history_length = 0
+            good_nn.game_history = {}
+            good_nn._ensure_model_initialized = MagicMock()
+            good_nn.evaluate_batch.return_value = ([0.75], np.array([[1.0]]))
+
+            fut_good = batcher.submit(good_nn, [s_bad])
+            vals, _ = fut_good.result(timeout=1.0)
+            assert vals == [0.75]
+        finally:
+            batcher.shutdown()
+
+    def test_microbatcher_survives_cancelled_future_mid_batch(self):
+        """A future cancelled before or during evaluation must not kill the worker."""
+        started = threading.Event()
+        release = threading.Event()
+
+        good_nn = MagicMock()
+        good_nn.model = object()
+        good_nn.device = "cuda"
+        good_nn.history_length = 0
+        good_nn.game_history = {}
+        good_nn._ensure_model_initialized = MagicMock()
+
+        def slow_eval(states, value_head=None):
+            started.set()
+            release.wait(timeout=1.0)
+            return [0.25] * len(states), np.zeros((len(states), 2), dtype=np.float32)
+
+        good_nn.evaluate_batch = slow_eval
+        state = MagicMock()
+        state.board.type = "square8"
+        state.board.size = 8
+
+        batcher = _GlobalNNMicroBatcher(max_batch_states=16, batch_timeout_ms=15)
+        try:
+            f_cancel = batcher.submit(good_nn, [state])
+            f_keep = batcher.submit(good_nn, [state])
+            assert started.wait(timeout=1.0)
+            # Cancel while evaluate_batch is running (before set_result)
+            f_cancel.cancel()
+            release.set()
+
+            vals, pols = f_keep.result(timeout=1.0)
+            assert vals == [0.25]
+            assert pols.shape == (1, 2)
+            assert batcher._thread.is_alive()
+        finally:
+            release.set()
+            batcher.shutdown()
+
+    def test_microbatcher_propagates_unexpected_eval_exception_and_length_mismatch(self):
+        """Unexpected evaluate_batch exceptions and length mismatches must not kill worker."""
+        batcher = _GlobalNNMicroBatcher(max_batch_states=16, batch_timeout_ms=1)
+        state = MagicMock()
+        state.board.type = "square8"
+        state.board.size = 8
+        try:
+            nn = MagicMock()
+            nn.model = object()
+            nn.device = "cuda"
+            nn.history_length = 0
+            nn.game_history = {}
+            nn._ensure_model_initialized = MagicMock()
+            nn.evaluate_batch.side_effect = KeyError("unexpected key")
+
+            fut1 = batcher.submit(nn, [state])
+            with pytest.raises(KeyError, match="unexpected key"):
+                fut1.result(timeout=1.0)
+            assert batcher._thread.is_alive()
+
+            # Truncated output must raise RuntimeError rather than returning empty slices
+            nn.evaluate_batch.side_effect = None
+            nn.evaluate_batch.return_value = ([0.1], np.zeros((1, 2)))
+            fut2 = batcher.submit(nn, [state, state])
+            with pytest.raises(RuntimeError, match="mismatched batch size"):
+                fut2.result(timeout=1.0)
+            assert batcher._thread.is_alive()
+        finally:
+            batcher.shutdown()
+
+    def test_microbatcher_shutdown_drains_and_rejects_new_submits(self):
+        """Submit after shutdown and AsyncNeuralBatcher.evaluate after shutdown must not hang."""
+        batcher = _GlobalNNMicroBatcher(max_batch_states=16, batch_timeout_ms=50)
+        batcher.shutdown()
+        fut = batcher.submit(MagicMock(), [MagicMock()])
+        with pytest.raises(RuntimeError, match="shut down"):
+            fut.result(timeout=1.0)
+
+        mock_nn = MagicMock()
+        mock_nn.device = "cuda:0"
+        with patch.dict(os.environ, {"RINGRIFT_NN_EVAL_QUEUE": "1"}):
+            ab = AsyncNeuralBatcher(mock_nn)
+        ab.shutdown()
+        with pytest.raises(RuntimeError, match="shut down"):
+            ab.evaluate([MagicMock()])
+        with pytest.raises(RuntimeError, match="shut down"):
+            ab.submit([MagicMock()])

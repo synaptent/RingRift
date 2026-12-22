@@ -88,32 +88,63 @@ def game_state_to_gpu_arrays(
     marker_owner = np.zeros(num_positions, dtype=np.int8)
     is_collapsed = np.zeros(num_positions, dtype=np.bool_)
 
-    # Build position index mapping
-    def pos_to_idx(x: int, y: int) -> int:
-        return y * board_size + x
+    # Detect hex boards so negative cube/axial coordinates (-radius..+radius)
+    # map into [0, board_size) via center offset instead of wrapping negatively.
+    board_type = getattr(game_state.board, "type", None)
+    board_type_str = (
+        board_type.value.lower()
+        if hasattr(board_type, "value")
+        else str(board_type or "").lower()
+    )
+    is_hex = board_type_str in {"hex8", "hexagonal", "hex"}
+    if not is_hex:
+        for coll in (
+            game_state.board.stacks,
+            game_state.board.markers,
+            game_state.board.collapsed_spaces,
+        ):
+            for pos_key in coll:
+                if isinstance(pos_key, str) and (pos_key.count(",") >= 2 or "-" in pos_key):
+                    is_hex = True
+                    break
+            if is_hex:
+                break
+
+    offset = board_size // 2 if is_hex else 0
+
+    # Build position index mapping (returns None if out of bounds)
+    def pos_to_idx(x: int, y: int) -> int | None:
+        gx = x + offset
+        gy = y + offset
+        if 0 <= gx < board_size and 0 <= gy < board_size:
+            return gy * board_size + gx
+        return None
 
     # Fill stack arrays
     for pos_key, stack in game_state.board.stacks.items():
         parts = pos_key.split(',')
         x, y = int(parts[0]), int(parts[1])
         idx = pos_to_idx(x, y)
-        stack_owner[idx] = stack.controlling_player
-        stack_height[idx] = stack.stack_height
-        cap_height[idx] = stack.cap_height
+        if idx is not None:
+            stack_owner[idx] = stack.controlling_player
+            stack_height[idx] = stack.stack_height
+            cap_height[idx] = stack.cap_height
 
     # Fill marker arrays
     for pos_key, marker in game_state.board.markers.items():
         parts = pos_key.split(',')
         x, y = int(parts[0]), int(parts[1])
         idx = pos_to_idx(x, y)
-        marker_owner[idx] = marker.player
+        if idx is not None:
+            marker_owner[idx] = marker.player
 
     # Fill collapsed spaces
     for pos_key in game_state.board.collapsed_spaces:
         parts = pos_key.split(',')
         x, y = int(parts[0]), int(parts[1])
         idx = pos_to_idx(x, y)
-        is_collapsed[idx] = True
+        if idx is not None:
+            is_collapsed[idx] = True
 
     # Player state arrays (support up to 5 players, index 0 unused)
     rings_in_hand = np.zeros(5, dtype=np.int16)
@@ -229,7 +260,11 @@ class HybridGPUEvaluator:
 
         # Load weights
         if weights is not None:
-            self.heuristic_evaluator.set_weights(weights)
+            if any(k.startswith("WEIGHT_") for k in weights):
+                gpu_weights = self._convert_weights(weights)
+                self.heuristic_evaluator.set_weights(gpu_weights)
+            else:
+                self.heuristic_evaluator.set_weights(weights)
         else:
             # Auto-load based on player count
             auto_weights = get_weights_for_player_count(num_players)
@@ -563,12 +598,25 @@ class AsyncPipelineEvaluator:
         if not states:
             return
 
-        # All requests in this batch should have same player_number
-        # (in practice, might want to group by player)
-        player_number = meta_list[0][0]
+        # Group states by player_number so each request is evaluated from its
+        # own player's perspective even when mixed players share a GPU batch.
+        player_to_state_indices: dict[int, list[int]] = {}
+        state_cursor = 0
+        for indices, meta in zip(indices_list, meta_list, strict=False):
+            pn = meta[0]
+            count = len(indices)
+            if count > 0:
+                player_to_state_indices.setdefault(pn, []).extend(
+                    range(state_cursor, state_cursor + count)
+                )
+                state_cursor += count
 
-        # GPU evaluate all states
-        scores = self.evaluator.evaluate_positions(states, player_number)
+        scores = np.zeros(len(states), dtype=np.float32)
+        for pn, state_idxs in player_to_state_indices.items():
+            pn_states = [states[idx] for idx in state_idxs]
+            pn_scores = self.evaluator.evaluate_positions(pn_states, pn)
+            for out_idx, val in zip(state_idxs, pn_scores, strict=False):
+                scores[out_idx] = float(val)
 
         # Dispatch results to callbacks
         score_idx = 0
@@ -1012,9 +1060,21 @@ class HybridNNValuePlayer:
             else:
                 # Subsample: prioritize captures and placements over movements
                 # This is a fast heuristic that doesn't require apply_move
-                captures = [m for m in valid_moves if hasattr(m, 'type') and m.type.value == 'capture']
-                placements = [m for m in valid_moves if hasattr(m, 'type') and m.type.value == 'placement']
-                movements = [m for m in valid_moves if hasattr(m, 'type') and m.type.value == 'movement']
+                capture_types = {"overtaking_capture", "continue_capture_segment", "capture"}
+                placement_types = {"place_ring", "placement"}
+                movement_types = {"move_stack", "recovery_slide", "movement"}
+                captures = [
+                    m for m in valid_moves
+                    if hasattr(m, 'type') and m.type.value in capture_types
+                ]
+                placements = [
+                    m for m in valid_moves
+                    if hasattr(m, 'type') and m.type.value in placement_types
+                ]
+                movements = [
+                    m for m in valid_moves
+                    if hasattr(m, 'type') and m.type.value in movement_types
+                ]
 
                 # Prioritize: captures > placements > random movements
                 moves_to_score = []
@@ -1095,9 +1155,10 @@ class HybridNNValuePlayer:
                         # Greedy selection
                         best_move = nn_values[0][0]
                     else:
-                        # Temperature-based sampling
-                        vals = np.array([v for _, v in nn_values])
-                        probs = np.exp(vals / self.temperature)
+                        # Numerically stable temperature-based sampling
+                        vals = np.array([v for _, v in nn_values], dtype=np.float64)
+                        scaled = (vals - np.max(vals)) / self.temperature
+                        probs = np.exp(scaled)
                         probs = probs / probs.sum()
                         idx = int(self._np_rng.choice(len(nn_values), p=probs))
                         best_move = nn_values[idx][0]

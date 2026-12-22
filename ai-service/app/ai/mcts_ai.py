@@ -1961,6 +1961,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         )
         node.policy_map = {}
 
+        can_defer_leaf = (
+            isinstance(node, MCTSNodeLite)
+            and node.parent is not None
+            and not node.children
+        )
+
         prior = None
         if use_hex_nn or self.neural_net is not None:
             prior = project_policy(
@@ -1969,6 +1975,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 hex_encoder=use_hex_nn,
             )
         if prior is not None and prior.source == "network":
+            if can_defer_leaf:
+                node.defer_priors(
+                    valid_moves_state,
+                    [float(p) for p in prior.probabilities],
+                )
+                return
             node.policy_map = {
                 str(move): float(prob)
                 for move, prob in zip(valid_moves_state, prior.probabilities, strict=True)
@@ -1978,10 +1990,18 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             nnue_policy = self._compute_nnue_policy(valid_moves_state, state)
             if nnue_policy:
                 node.policy_map = nnue_policy
+            elif can_defer_leaf:
+                uniform = 1.0 / len(valid_moves_state)
+                node.defer_priors(valid_moves_state, [uniform] * len(valid_moves_state))
+                return
             else:
                 uniform = 1.0 / len(valid_moves_state)
                 for move in valid_moves_state:
                     node.policy_map[str(move)] = uniform
+        elif can_defer_leaf:
+            uniform = 1.0 / len(valid_moves_state)
+            node.defer_priors(valid_moves_state, [uniform] * len(valid_moves_state))
+            return
         else:
             uniform = 1.0 / len(valid_moves_state)
             for move in valid_moves_state:
