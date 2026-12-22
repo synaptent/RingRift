@@ -6,10 +6,12 @@ performance, quality, and position-specific metrics.
 """
 from __future__ import annotations
 
-
 import json
 import logging
+import math
+import os
 import statistics
+import tempfile
 import time
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
@@ -19,6 +21,23 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _state_to_batch_tensor(state: Any, torch_mod: Any) -> Any:
+    """Convert a state object, Tensor, or array into a 1-batch float32 tensor without copy warnings."""
+    if hasattr(state, "to_tensor"):
+        tensor = state.to_tensor()
+        if isinstance(tensor, torch_mod.Tensor):
+            return tensor.detach().float().unsqueeze(0)
+        return torch_mod.as_tensor(tensor, dtype=torch_mod.float32).unsqueeze(0)
+    if isinstance(state, torch_mod.Tensor):
+        return state.detach().clone().float().unsqueeze(0)
+    return torch_mod.as_tensor(state, dtype=torch_mod.float32).unsqueeze(0)
+
+
+def _is_valid_result(result: BenchmarkResult) -> bool:
+    """Return True if a benchmark result is non-error and has a finite score."""
+    return result.unit != "error" and math.isfinite(result.score)
 
 
 class BenchmarkCategory(Enum):
@@ -80,16 +99,17 @@ class BenchmarkSuiteResult:
         if not self.results:
             return 0.0
 
-        # Normalize scores and compute mean
+        # Normalize finite, non-error scores and compute mean
         normalized_scores = []
         for r in self.results:
-            # Assume score is already normalized 0-1 or handle appropriately
-            score = r.score
+            if not _is_valid_result(r):
+                continue
+            score = float(r.score)
             if not r.higher_is_better:
-                score = 1.0 / (1.0 + score)  # Invert for lower-is-better
+                score = 1.0 / (1.0 + max(0.0, score))  # Invert for lower-is-better
             normalized_scores.append(score)
 
-        return statistics.mean(normalized_scores)
+        return statistics.mean(normalized_scores) if normalized_scores else 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,8 +146,14 @@ class InferenceBenchmark(Benchmark):
     ):
         if batch_sizes is None:
             batch_sizes = [1, 8, 32, 64]
+        if not batch_sizes or any(b <= 0 for b in batch_sizes):
+            raise ValueError(f"batch_sizes must be non-empty positive integers, got {batch_sizes}")
+        if warmup_iterations < 0:
+            raise ValueError(f"warmup_iterations must be >= 0, got {warmup_iterations}")
+        if benchmark_iterations < 1:
+            raise ValueError(f"benchmark_iterations must be >= 1, got {benchmark_iterations}")
         super().__init__("inference_speed", BenchmarkCategory.PERFORMANCE)
-        self.batch_sizes = batch_sizes
+        self.batch_sizes = list(batch_sizes)
         self.warmup_iterations = warmup_iterations
         self.benchmark_iterations = benchmark_iterations
 
@@ -175,15 +201,16 @@ class InferenceBenchmark(Benchmark):
             if torch.cuda.is_available() and device != 'cpu':
                 torch.cuda.synchronize()
 
-            elapsed = time.perf_counter() - start_time
+            elapsed = max(time.perf_counter() - start_time, 1e-12)
             throughput = (batch_size * self.benchmark_iterations) / elapsed
             results[f'batch_{batch_size}'] = {
                 'throughput': throughput,
                 'latency_ms': (elapsed / self.benchmark_iterations) * 1000
             }
 
-        # Use batch_size=1 throughput as main score
-        main_score = results.get('batch_1', {}).get('throughput', 0.0)
+        # Use batch_size=1 throughput if present, otherwise fall back to first measured batch
+        fallback_entry = next(iter(results.values()), {})
+        main_score = results.get('batch_1', fallback_entry).get('throughput', 0.0)
 
         return BenchmarkResult(
             benchmark_name=self.name,
@@ -223,9 +250,14 @@ class MemoryBenchmark(Benchmark):
         device = kwargs.get('device', 'cpu')
         results = {}
 
-        # Model parameter count
-        param_count = sum(p.numel() for p in model.parameters())
-        param_memory_mb = param_count * 4 / (1024 * 1024)  # Assume float32
+        # Model parameter count & actual dtype-aware memory footprint
+        params = list(model.parameters())
+        param_count = sum(p.numel() for p in params)
+        param_bytes = sum(
+            p.numel() * (p.element_size() if hasattr(p, "element_size") else 4)
+            for p in params
+        )
+        param_memory_mb = param_bytes / (1024 * 1024)
         results['param_count'] = param_count
         results['param_memory_mb'] = param_memory_mb
 
@@ -277,6 +309,7 @@ class PolicyAccuracyBenchmark(Benchmark):
             )
 
         correct = 0
+        good_correct = 0
         total = 0
         top3_correct = 0
         details = {}
@@ -284,7 +317,9 @@ class PolicyAccuracyBenchmark(Benchmark):
         for pos in self.test_positions:
             state = pos.get('state')
             best_move = pos.get('best_move')
-            pos.get('good_moves', [best_move])
+            good_moves = pos.get('good_moves')
+            if good_moves is None:
+                good_moves = [best_move]
 
             if state is None or best_move is None:
                 continue
@@ -292,6 +327,8 @@ class PolicyAccuracyBenchmark(Benchmark):
             try:
                 # Get model prediction
                 policy = self._get_policy(model, state, **kwargs)
+                if not policy or not all(math.isfinite(v) for v in policy):
+                    continue
 
                 # Find top moves
                 top_moves = sorted(enumerate(policy), key=lambda x: x[1], reverse=True)[:3]
@@ -300,18 +337,23 @@ class PolicyAccuracyBenchmark(Benchmark):
                 if predicted_move == best_move:
                     correct += 1
 
+                if predicted_move in good_moves:
+                    good_correct += 1
+
                 if best_move in [m[0] for m in top_moves]:
                     top3_correct += 1
 
                 total += 1
 
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as e:
                 logger.debug(f"Error evaluating position: {e}")
 
         accuracy = correct / total if total > 0 else 0.0
+        good_move_accuracy = good_correct / total if total > 0 else 0.0
         top3_accuracy = top3_correct / total if total > 0 else 0.0
 
         details['accuracy'] = accuracy
+        details['good_move_accuracy'] = good_move_accuracy
         details['top3_accuracy'] = top3_accuracy
         details['correct'] = correct
         details['total'] = total
@@ -334,10 +376,7 @@ class PolicyAccuracyBenchmark(Benchmark):
 
         model.eval()
         with torch.no_grad():
-            if hasattr(state, 'to_tensor'):
-                x = state.to_tensor().unsqueeze(0)
-            else:
-                x = torch.tensor(state).unsqueeze(0).float()
+            x = _state_to_batch_tensor(state, torch)
 
             device = kwargs.get('device', 'cpu')
             x = x.to(device)
@@ -348,7 +387,7 @@ class PolicyAccuracyBenchmark(Benchmark):
             else:
                 policy = output
 
-            return policy.squeeze().cpu().numpy().tolist()
+            return policy.reshape(-1).detach().cpu().float().tolist()
 
 
 class ValueAccuracyBenchmark(Benchmark):
@@ -383,15 +422,23 @@ class ValueAccuracyBenchmark(Benchmark):
 
             try:
                 predicted_value = self._get_value(model, state, **kwargs)
+                if not (math.isfinite(predicted_value) and math.isfinite(true_value)):
+                    continue
                 error = (predicted_value - true_value) ** 2
                 errors.append(error)
 
-                if (predicted_value > 0) == (true_value > 0):
+                if true_value > 0:
+                    if predicted_value > 0:
+                        correct_sign += 1
+                elif true_value < 0:
+                    if predicted_value < 0:
+                        correct_sign += 1
+                elif abs(predicted_value) < 0.5:
                     correct_sign += 1
 
                 total += 1
 
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as e:
                 logger.debug(f"Error evaluating position: {e}")
 
         mse = statistics.mean(errors) if errors else 0.0
@@ -420,10 +467,7 @@ class ValueAccuracyBenchmark(Benchmark):
 
         model.eval()
         with torch.no_grad():
-            if hasattr(state, 'to_tensor'):
-                x = state.to_tensor().unsqueeze(0)
-            else:
-                x = torch.tensor(state).unsqueeze(0).float()
+            x = _state_to_batch_tensor(state, torch)
 
             device = kwargs.get('device', 'cpu')
             x = x.to(device)
@@ -434,7 +478,7 @@ class ValueAccuracyBenchmark(Benchmark):
             else:
                 value = output
 
-            return float(value.squeeze().cpu().item())
+            return float(value.reshape(-1)[0].detach().cpu().item())
 
 
 class TacticalBenchmark(Benchmark):
@@ -483,7 +527,7 @@ class TacticalBenchmark(Benchmark):
 
                 total_puzzles += 1
 
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as e:
                 logger.debug(f"Error on tactical puzzle: {e}")
 
         accuracy = total_correct / total_puzzles if total_puzzles > 0 else 0.0
@@ -517,10 +561,7 @@ class TacticalBenchmark(Benchmark):
 
         model.eval()
         with torch.no_grad():
-            if hasattr(state, 'to_tensor'):
-                x = state.to_tensor().unsqueeze(0)
-            else:
-                x = torch.tensor(state).unsqueeze(0).float()
+            x = _state_to_batch_tensor(state, torch)
 
             device = kwargs.get('device', 'cpu')
             x = x.to(device)
@@ -544,8 +585,10 @@ class MCTSBenchmark(Benchmark):
     ):
         if search_iterations is None:
             search_iterations = [100, 400, 800]
+        if any(n <= 0 for n in search_iterations):
+            raise ValueError(f"search_iterations values must be > 0, got {search_iterations}")
         super().__init__("mcts_quality", BenchmarkCategory.QUALITY)
-        self.search_iterations = search_iterations
+        self.search_iterations = list(search_iterations)
         self.test_positions = test_positions or []
 
     def run(self, model: Any, **kwargs) -> BenchmarkResult:
@@ -588,7 +631,7 @@ class MCTSBenchmark(Benchmark):
                         correct += 1
                     total += 1
 
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as e:
                     logger.debug(f"MCTS error: {e}")
 
             accuracy = correct / total if total > 0 else 0.0
@@ -601,10 +644,12 @@ class MCTSBenchmark(Benchmark):
                 'total': total
             }
 
-        # Use highest iteration count for main score
-        main_score = results_by_iterations.get(
-            max(self.search_iterations), {}
-        ).get('accuracy', 0.0)
+        # Use highest iteration count for main score (handle empty search_iterations cleanly)
+        main_score = (
+            results_by_iterations.get(max(self.search_iterations), {}).get('accuracy', 0.0)
+            if self.search_iterations
+            else 0.0
+        )
 
         return BenchmarkResult(
             benchmark_name=self.name,
@@ -626,9 +671,11 @@ class RobustnessBenchmark(Benchmark):
     ):
         if noise_levels is None:
             noise_levels = [0.01, 0.05, 0.1]
+        if any(not math.isfinite(n) or n < 0.0 for n in noise_levels):
+            raise ValueError(f"noise_levels must be finite and >= 0, got {noise_levels}")
         super().__init__("robustness", BenchmarkCategory.ROBUSTNESS)
         self.test_positions = test_positions or []
-        self.noise_levels = noise_levels
+        self.noise_levels = list(noise_levels)
 
     def run(self, model: Any, **kwargs) -> BenchmarkResult:
         """Run robustness benchmark."""
@@ -683,7 +730,7 @@ class RobustnessBenchmark(Benchmark):
                         consistent += 1
                     total += 1
 
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as e:
                     logger.debug(f"Robustness error: {e}")
 
             stability = consistent / total if total > 0 else 0.0
@@ -715,10 +762,7 @@ class RobustnessBenchmark(Benchmark):
 
         model.eval()
         with torch.no_grad():
-            if hasattr(state, 'to_tensor'):
-                x = state.to_tensor().unsqueeze(0)
-            else:
-                x = torch.tensor(state).unsqueeze(0).float()
+            x = _state_to_batch_tensor(state, torch)
 
             device = kwargs.get('device', 'cpu')
             x = x.to(device)
@@ -740,9 +784,12 @@ class RobustnessBenchmark(Benchmark):
             return state
 
         if hasattr(state, 'to_tensor'):
-            tensor = state.to_tensor()
+            tensor = state.to_tensor().detach().float()
             noisy = tensor + torch.randn_like(tensor) * noise_level
             return noisy
+        elif isinstance(state, torch.Tensor):
+            tensor = state.detach().clone().float()
+            return tensor + torch.randn_like(tensor) * noise_level
         elif isinstance(state, np.ndarray):
             return state + np.random.randn(*state.shape) * noise_level
         else:
@@ -795,14 +842,14 @@ class BenchmarkSuite:
                 result = benchmark.run(model, **kwargs)
                 results.append(result)
                 logger.info(f"  Score: {result.score:.4f} {result.unit}")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Benchmark {benchmark.name} failed: {e}")
                 results.append(BenchmarkResult(
                     benchmark_name=benchmark.name,
                     category=benchmark.category,
                     score=0.0,
                     unit="error",
-                    higher_is_better=False,
+                    higher_is_better=True,
                     details={'error': str(e)}
                 ))
 
@@ -846,11 +893,23 @@ class BenchmarkSuite:
             )
 
             if result_b:
-                diff = result_a.score - result_b.score
-                if result_a.higher_is_better:
-                    winner = 'a' if diff > 0 else 'b' if diff < 0 else 'tie'
+                valid_a = _is_valid_result(result_a)
+                valid_b = _is_valid_result(result_b)
+                if valid_a and valid_b:
+                    diff = result_a.score - result_b.score
+                    if result_a.higher_is_better:
+                        winner = 'a' if diff > 0 else 'b' if diff < 0 else 'tie'
+                    else:
+                        winner = 'b' if diff > 0 else 'a' if diff < 0 else 'tie'
+                elif valid_a and not valid_b:
+                    diff = 0.0
+                    winner = 'a'
+                elif valid_b and not valid_a:
+                    diff = 0.0
+                    winner = 'b'
                 else:
-                    winner = 'b' if diff > 0 else 'a' if diff < 0 else 'tie'
+                    diff = 0.0
+                    winner = 'tie'
 
                 comparison['benchmark_comparisons'][result_a.benchmark_name] = {
                     'score_a': result_a.score,
@@ -864,31 +923,65 @@ class BenchmarkSuite:
         # Aggregate comparison
         agg_a = results_a.compute_aggregate_score()
         agg_b = results_b.compute_aggregate_score()
+        valid_agg_a = math.isfinite(agg_a) and any(_is_valid_result(r) for r in results_a.results)
+        valid_agg_b = math.isfinite(agg_b) and any(_is_valid_result(r) for r in results_b.results)
+        if valid_agg_a and valid_agg_b:
+            overall_winner = 'a' if agg_a > agg_b else 'b' if agg_b > agg_a else 'tie'
+        elif valid_agg_a and not valid_agg_b:
+            overall_winner = 'a'
+        elif valid_agg_b and not valid_agg_a:
+            overall_winner = 'b'
+        else:
+            overall_winner = 'tie'
         comparison['aggregate_comparison'] = {
             'aggregate_a': agg_a,
             'aggregate_b': agg_b,
-            'overall_winner': 'a' if agg_a > agg_b else 'b' if agg_b > agg_a else 'tie'
+            'overall_winner': overall_winner
         }
 
         return comparison
 
     def save_results(self, result: BenchmarkSuiteResult, path: Path):
-        """Save benchmark results to file."""
+        """Save benchmark results atomically with strict JSON validation."""
         path = Path(path)
+        payload = json.dumps(result.to_dict(), indent=2, allow_nan=False)
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(path, 'w') as f:
-            json.dump(result.to_dict(), f, indent=2)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp_path = Path(tmp.name)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
 
         logger.info(f"Saved benchmark results to {path}")
 
     def load_results(self, path: Path) -> BenchmarkSuiteResult:
         """Load benchmark results from file."""
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
 
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON dict in benchmark results file, got {type(data).__name__}")
+        raw_results = data.get("results")
+        if not isinstance(raw_results, list):
+            raise ValueError("Benchmark results file must contain a 'results' list")
+
         results = []
-        for r in data['results']:
+        for r in raw_results:
             results.append(BenchmarkResult(
                 benchmark_name=r['benchmark_name'],
                 category=BenchmarkCategory(r['category']),
