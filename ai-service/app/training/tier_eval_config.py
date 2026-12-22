@@ -116,9 +116,13 @@ class TierEvaluationConfig:
             raise ValueError(
                 f"candidate_difficulty must be a positive int, got {self.candidate_difficulty!r}"
             )
-        if self.time_budget_ms is not None and not _is_valid_positive_int(self.time_budget_ms):
+        if self.time_budget_ms is not None and (
+            isinstance(self.time_budget_ms, bool)
+            or not isinstance(self.time_budget_ms, int)
+            or self.time_budget_ms < 0
+        ):
             raise ValueError(
-                f"time_budget_ms must be None or a positive int, got {self.time_budget_ms!r}"
+                f"time_budget_ms must be None or a non-negative int, got {self.time_budget_ms!r}"
             )
         if self.min_win_rate_vs_baseline is not None:
             _validate_probability("min_win_rate_vs_baseline", self.min_win_rate_vs_baseline)
