@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..models import GameState, Position
+from ..models import BoardType, GameState, Position
 
 if TYPE_CHECKING:
     from .fast_geometry import FastGeometry
@@ -142,6 +142,23 @@ class SwapEvaluator:
             )
         return self._center_cache[board_type]
 
+    @staticmethod
+    def _is_hex_board(game_state: GameState) -> bool:
+        return game_state.board.type in (BoardType.HEX8, BoardType.HEXAGONAL)
+
+    @staticmethod
+    def _hex_cube_coords(position: Position) -> tuple[int, int, int]:
+        x = position.x
+        y = position.y
+        z = position.z if position.z is not None else -x - y
+        return x, y, z
+
+    def _position_key(self, position: Position, game_state: GameState) -> str:
+        if self._is_hex_board(game_state):
+            x, y, z = self._hex_cube_coords(position)
+            return f"{x},{y},{z}"
+        return position.to_key()
+
     def get_adjacent_positions(
         self,
         position: Position,
@@ -177,6 +194,12 @@ class SwapEvaluator:
             True if position is at a corner.
         """
         size = game_state.board.size
+        if self._is_hex_board(game_state):
+            radius = (size - 1) // 2
+            x, y, z = self._hex_cube_coords(position)
+            dist = max(abs(x), abs(y), abs(z))
+            # The 6 vertices of a radius-R hex have cube distance R and one coordinate == 0.
+            return radius > 0 and dist == radius and 0 in (x, y, z)
         x, y = position.x, position.y
         corners = {(0, 0), (0, size - 1), (size - 1, 0), (size - 1, size - 1)}
         return (x, y) in corners
@@ -204,6 +227,11 @@ class SwapEvaluator:
             True if position is on an edge (excluding corners).
         """
         size = game_state.board.size
+        if self._is_hex_board(game_state):
+            radius = (size - 1) // 2
+            x, y, z = self._hex_cube_coords(position)
+            dist = max(abs(x), abs(y), abs(z))
+            return radius > 0 and dist == radius and 0 not in (x, y, z)
         x, y = position.x, position.y
         on_edge = x == 0 or x == size - 1 or y == 0 or y == size - 1
         is_corner = self.is_corner_position(position, game_state)
@@ -234,11 +262,23 @@ class SwapEvaluator:
         """
         size = game_state.board.size
         center_positions = self.get_center_positions(game_state)
-        pos_key = position.to_key()
+        pos_key = self._position_key(position, game_state)
 
         # Already a center position - not a "diagonal" position
         if pos_key in center_positions:
             return False
+
+        if self._is_hex_board(game_state):
+            if self.is_corner_position(position, game_state) or self.is_edge_position(
+                position, game_state
+            ):
+                return False
+            x, y, z = self._hex_cube_coords(position)
+            # Hex diagonals have two equal cube coordinates (e.g. (1,1,-2));
+            # consider cells 1-2 steps outside the center ring.
+            center_radius = 1 if game_state.board.type == BoardType.HEX8 else 2
+            dist = max(abs(x), abs(y), abs(z))
+            return (x in (y, z) or y == z) and dist <= center_radius + 2
 
         # Check if diagonally adjacent to any center position
         x, y = position.x, position.y
@@ -280,7 +320,7 @@ class SwapEvaluator:
         float
             Opening strength score between 0.0 and 1.0.
         """
-        pos_key = position.to_key()
+        pos_key = self._position_key(position, game_state)
         center_positions = self.get_center_positions(game_state)
 
         # Center: highest value
@@ -290,7 +330,7 @@ class SwapEvaluator:
         # Adjacent to center: high value
         adjacent = self.get_adjacent_positions(position, game_state)
         for adj_pos in adjacent:
-            if adj_pos.to_key() in center_positions:
+            if self._position_key(adj_pos, game_state) in center_positions:
                 return 0.75
 
         # Strategic diagonal: medium-high value
@@ -353,7 +393,7 @@ class SwapEvaluator:
         bonus = 0.0
 
         for stack in p1_stacks:
-            pos_key = stack.position.to_key()
+            pos_key = self._position_key(stack.position, game_state)
 
             # High bonus for center stacks
             if pos_key in center_positions:
@@ -362,7 +402,7 @@ class SwapEvaluator:
             # Adjacency bonus - check if near center
             adjacent = self.get_adjacent_positions(stack.position, game_state)
             for adj_pos in adjacent:
-                if adj_pos.to_key() in center_positions:
+                if self._position_key(adj_pos, game_state) in center_positions:
                     bonus += self.weights.opening_adjacency
                     break  # Only count once per stack
 
