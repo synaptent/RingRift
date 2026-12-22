@@ -585,3 +585,85 @@ class TestEdgeCases:
         # Should handle empty board gracefully
         scores = evaluator.evaluate_batch(gpu_state, player_number=1)
         assert scores.shape == (1,)
+
+
+class TestGPUBatchCorrectnessRegressions:
+    """Regression tests for hex indexing, empty batches, chunked stats, and 3p/4p symmetry."""
+
+    def test_from_game_states_hex8_negative_coordinates(self):
+        """GPUBoardState.from_game_states must offset negative hex coords rather than drop/wrap."""
+        from app.models import BoardType
+
+        state = MagicMock()
+        state.board.size = 9
+        state.board.type = BoardType.HEX8
+        stack = MagicMock()
+        stack.controlling_player = 1
+        stack.stack_height = 3
+        marker = MagicMock()
+        marker.player = 2
+        state.board.stacks = {"-4,0,4": stack, "0,-4,4": stack}
+        state.board.markers = {"-2,-3,5": marker}
+        state.board.collapsed_spaces = {"4,-4,0": 1}
+        state.players = []
+
+        gpu_state = GPUBoardState.from_game_states([state], torch.device("cpu"))
+        # board_size=9 => offset=4
+        # (-4, 0) -> (0, 4) -> 4*9 + 0 = 36
+        assert gpu_state.stack_owner[0, 36].item() == 1
+        assert gpu_state.stack_height[0, 36].item() == 3
+        # (0, -4) -> (4, 0) -> 0*9 + 4 = 4
+        assert gpu_state.stack_owner[0, 4].item() == 1
+        # (-2, -3) -> (2, 1) -> 1*9 + 2 = 11
+        assert gpu_state.marker_owner[0, 11].item() == 2
+        # (4, -4) -> (8, 0) -> 0*9 + 8 = 8
+        assert gpu_state.is_collapsed[0, 8].item() is True
+        assert gpu_state.territory_owner[0, 8].item() == 1
+
+    def test_from_numpy_batch_empty_list(self):
+        """from_numpy_batch([]) must return an empty batch instead of raising ValueError."""
+        gpu_state = GPUBoardState.from_numpy_batch([], torch.device("cpu"), board_size=8)
+        assert gpu_state.batch_size == 0
+        assert gpu_state.stack_owner.shape == (0, 64)
+        assert gpu_state.rings_in_hand.shape == (0, 5)
+
+    def test_evaluate_batch_chunked_updates_performance_stats(self):
+        """Chunked evaluation (> max_batch_size) must still record inference_count and time."""
+        class SimpleNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fc = nn.Linear(16 * 8 * 8, 65)
+
+            def forward(self, x, globals_t=None):
+                out = self.fc(x.view(x.size(0), -1))
+                return out[:, 0], out[:, 1:]
+
+        evaluator = GPUBatchEvaluator(
+            device="cpu", model=SimpleNet(), use_mixed_precision=False, max_batch_size=8
+        )
+        features = np.random.randn(20, 16, 8, 8).astype(np.float32)
+        values, policies = evaluator.evaluate_batch(features)
+        assert values.shape == (20,)
+        assert policies.shape == (20, 64)
+        stats = evaluator.get_performance_stats()
+        assert stats["inference_count"] == 20
+        assert stats["total_time_seconds"] > 0
+
+    def test_heuristic_evaluator_3p_symmetric_stacks_score_zero(self):
+        """In a symmetric 3p position, my_stacks - max_opp_stacks must be 0.0 for every player."""
+        device = torch.device("cpu")
+        owners = np.zeros(64, dtype=np.int8)
+        # Symmetric corner stacks (all outside center mask): 2 stacks each for P1, P2, P3
+        owners[0] = owners[1] = 1
+        owners[6] = owners[7] = 2
+        owners[56] = owners[57] = 3
+        gpu_state = GPUBoardState.from_numpy_batch(
+            [{"stack_owner": owners}], device, board_size=8
+        )
+        evaluator = GPUHeuristicEvaluator(device=device, board_size=8, num_players=3)
+        evaluator.set_weights(
+            {"stack_count": 10.0, "ring_count": 0.0, "territory_count": 0.0, "center_control": 0.0}
+        )
+        for p in (1, 2, 3):
+            score = evaluator.evaluate_batch(gpu_state, player_number=p).item()
+            assert score == pytest.approx(0.0, abs=1e-4)
