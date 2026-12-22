@@ -62,12 +62,34 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
+import threading
 import time
 import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
+
+
+def _extract_event_payload(event: Any) -> dict[str, Any]:
+    """Extract payload dict from an event object or plain dict."""
+    if hasattr(event, "payload") and isinstance(event.payload, dict):
+        return event.payload
+    if isinstance(event, dict):
+        return event
+    return {}
+
+
+def _coerce_finite_float(value: Any) -> float | None:
+    """Return finite float or None for bool/None/non-numeric/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
 
 # Emit pending deprecation warning at import time
 warnings.warn(
@@ -112,6 +134,29 @@ class SyncOrchestratorConfig:
     # Quality-driven sync
     min_quality_for_priority_sync: float = 0.7
     max_games_per_sync: int = 500
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "data_sync_interval_seconds",
+            "model_sync_interval_seconds",
+            "elo_sync_interval_seconds",
+            "registry_sync_interval_seconds",
+        ):
+            val = getattr(self, field_name)
+            if isinstance(val, bool) or not math.isfinite(val) or val <= 0:
+                raise ValueError(f"{field_name} must be finite and > 0, got {val}")
+        if (
+            isinstance(self.min_quality_for_priority_sync, bool)
+            or not math.isfinite(self.min_quality_for_priority_sync)
+            or not (0.0 <= self.min_quality_for_priority_sync <= 1.0)
+        ):
+            raise ValueError(
+                f"min_quality_for_priority_sync must be in [0, 1], got {self.min_quality_for_priority_sync}"
+            )
+        if isinstance(self.max_games_per_sync, bool) or self.max_games_per_sync < 1:
+            raise ValueError(
+                f"max_games_per_sync must be >= 1, got {self.max_games_per_sync}"
+            )
 
 
 @dataclass
@@ -185,6 +230,11 @@ class SyncOrchestrator:
         self._quality_sync_watcher = None
         self._quality_orchestrator = None
 
+        # Track deprioritized configs & registered event subscriptions for clean shutdown
+        self._deprioritized_configs: set[str] = set()
+        self._trigger_subscriptions: list[tuple[Any, Any, Any]] = []
+        self._quality_subscriptions: list[tuple[Any, Any, Any]] = []
+
     async def initialize(self) -> bool:
         """Initialize all sync components.
 
@@ -195,7 +245,8 @@ class SyncOrchestrator:
             return True
 
         logger.info("[SyncOrchestrator] Initializing sync components...")
-        start_time = time.time()
+        start_time = time.perf_counter()
+        self.state.errors.clear()
         components_loaded = []
 
         # Load data sync coordinator (required for data and model sync)
@@ -268,7 +319,7 @@ class SyncOrchestrator:
         self.state.components_loaded = components_loaded
         self.state.initialized = True
 
-        duration_ms = (time.time() - start_time) * 1000
+        duration_ms = (time.perf_counter() - start_time) * 1000
         logger.info(
             f"[SyncOrchestrator] Initialized {len(components_loaded)} components "
             f"in {duration_ms:.1f}ms: {', '.join(components_loaded)}"
@@ -287,6 +338,17 @@ class SyncOrchestrator:
         if self._quality_sync_watcher:
             with contextlib.suppress(Exception):
                 self._quality_sync_watcher.unsubscribe()
+
+        # Unsubscribe sync trigger & quality event handlers
+        for target, event_type, handler in reversed(self._trigger_subscriptions):
+            with contextlib.suppress(Exception):
+                target.unsubscribe(event_type, handler)
+        self._trigger_subscriptions.clear()
+
+        for target, event_type, handler in reversed(self._quality_subscriptions):
+            with contextlib.suppress(Exception):
+                target.unsubscribe(event_type, handler)
+        self._quality_subscriptions.clear()
 
         self.state.initialized = False
         logger.info("[SyncOrchestrator] Shutdown complete")
@@ -307,7 +369,7 @@ class SyncOrchestrator:
                 error="Data sync coordinator not available",
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         try:
             from app.distributed.sync_coordinator import SyncCategory
@@ -332,7 +394,7 @@ class SyncOrchestrator:
                     if c in (SyncCategory.GAMES, SyncCategory.TRAINING)
                 ]
 
-            if category_list is None:
+            if not category_list:
                 category_list = [SyncCategory.GAMES, SyncCategory.TRAINING]
 
             stats = await self._data_sync_coordinator.full_cluster_sync(
@@ -345,22 +407,22 @@ class SyncOrchestrator:
             return SyncResult(
                 component="data_sync",
                 success=True,
-                items_synced=stats.total_files_synced,
-                duration_seconds=time.time() - start_time,
+                items_synced=getattr(stats, "total_files_synced", getattr(stats, "files_synced", 0)),
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 details={
-                    "bytes_transferred": stats.total_bytes_transferred,
-                    "high_quality_games": stats.total_high_quality_games,
-                    "categories": list(stats.categories.keys()) if stats.categories else [],
+                    "bytes_transferred": getattr(stats, "total_bytes_transferred", 0),
+                    "high_quality_games": getattr(stats, "total_high_quality_games", 0),
+                    "categories": list(stats.categories.keys()) if getattr(stats, "categories", None) else [],
                 },
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[SyncOrchestrator] Data sync failed: {e}")
             self.state.sync_errors += 1
             return SyncResult(
                 component="data_sync",
                 success=False,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 error=str(e),
             )
 
@@ -385,7 +447,7 @@ class SyncOrchestrator:
                 error="Data sync coordinator not available",
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         try:
             stats = await self._data_sync_coordinator.sync_models(
@@ -399,7 +461,7 @@ class SyncOrchestrator:
                 component="model_sync",
                 success=True,
                 items_synced=stats.files_synced,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 details={
                     "bytes_transferred": stats.bytes_transferred,
                     "transport_used": stats.transport_used,
@@ -408,13 +470,13 @@ class SyncOrchestrator:
                 },
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[SyncOrchestrator] Model sync failed: {e}")
             self.state.sync_errors += 1
             return SyncResult(
                 component="model_sync",
                 success=False,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 error=str(e),
             )
 
@@ -431,7 +493,7 @@ class SyncOrchestrator:
                 error="Elo sync manager not available",
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         try:
             # Elo sync manager may have different interfaces
@@ -449,16 +511,16 @@ class SyncOrchestrator:
                 component="elo_sync",
                 success=True,
                 items_synced=items,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[SyncOrchestrator] Elo sync failed: {e}")
             self.state.sync_errors += 1
             return SyncResult(
                 component="elo_sync",
                 success=False,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 error=str(e),
             )
 
@@ -475,7 +537,7 @@ class SyncOrchestrator:
                 error="Registry sync manager not available",
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         try:
             # Registry sync manager interface
@@ -493,16 +555,16 @@ class SyncOrchestrator:
                 component="registry_sync",
                 success=True,
                 items_synced=items,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[SyncOrchestrator] Registry sync failed: {e}")
             self.state.sync_errors += 1
             return SyncResult(
                 component="registry_sync",
                 success=False,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 error=str(e),
             )
 
@@ -515,7 +577,7 @@ class SyncOrchestrator:
         if not self.state.initialized:
             await self.initialize()
 
-        start_time = time.time()
+        start_time = time.perf_counter()
         result = FullSyncResult()
 
         # Sync data
@@ -562,7 +624,7 @@ class SyncOrchestrator:
                 if registry_result.error:
                     result.errors.append(f"registry_sync: {registry_result.error}")
 
-        result.duration_seconds = time.time() - start_time
+        result.duration_seconds = max(0.0, time.perf_counter() - start_time)
         self.state.total_syncs += 1
 
         logger.info(
@@ -609,7 +671,7 @@ class SyncOrchestrator:
         except ImportError:
             # event_emission_helpers not available (rare)
             logger.debug("[SyncOrchestrator] event_emission_helpers not available, skipping event")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[SyncOrchestrator] Failed to emit sync event: {e}")
 
     async def run_scheduler(self, run_once: bool = False) -> None:
@@ -647,25 +709,29 @@ class SyncOrchestrator:
                 if run_once:
                     break
 
-                # Sleep before next check (minimum of all intervals)
+                # Sleep before next check (minimum of all intervals, bounded safely)
                 min_interval = min(
                     self.config.data_sync_interval_seconds,
                     self.config.elo_sync_interval_seconds,
                     self.config.registry_sync_interval_seconds,
                     self.config.model_sync_interval_seconds,
                 )
-                await asyncio.sleep(min(min_interval / 4, 30.0))
+                await asyncio.sleep(max(0.1, min(min_interval / 4, 30.0)))
 
             except asyncio.CancelledError:
                 logger.info("[SyncOrchestrator] Scheduler cancelled")
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"[SyncOrchestrator] Scheduler error: {e}")
                 self.state.sync_errors += 1
+                if run_once:
+                    break
                 await asyncio.sleep(10.0)
 
     async def _subscribe_to_sync_triggers(self) -> None:
-        """Subscribe to events that should trigger syncs."""
+        """Subscribe to events that should trigger syncs (idempotent)."""
+        if self._trigger_subscriptions:
+            return
         try:
             # P0.5 (December 2025): Use get_router() instead of deprecated get_stage_event_bus()
             from app.coordination.event_router import (
@@ -684,8 +750,6 @@ class SyncOrchestrator:
                     )
                     await self.sync_data()
 
-            router.subscribe(StageEvent.SELFPLAY_COMPLETE, on_selfplay_complete)
-
             # Sync after training completes (new model to sync)
             async def on_training_complete(result):
                 if result.success and result.model_path:
@@ -695,8 +759,6 @@ class SyncOrchestrator:
                     await self.sync_models()
                     await self.sync_registry()
 
-            router.subscribe(StageEvent.TRAINING_COMPLETE, on_training_complete)
-
             # Sync after promotion (update registry)
             async def on_promotion_complete(result):
                 if result.success:
@@ -705,13 +767,20 @@ class SyncOrchestrator:
                     )
                     await self.sync_registry()
 
-            router.subscribe(StageEvent.PROMOTION_COMPLETE, on_promotion_complete)
+            pairs = [
+                (StageEvent.SELFPLAY_COMPLETE, on_selfplay_complete),
+                (StageEvent.TRAINING_COMPLETE, on_training_complete),
+                (StageEvent.PROMOTION_COMPLETE, on_promotion_complete),
+            ]
+            for event_type, handler in pairs:
+                router.subscribe(event_type, handler)
+                self._trigger_subscriptions.append((router, event_type, handler))
 
             logger.debug("[SyncOrchestrator] Subscribed to sync trigger events")
 
         except ImportError:
             logger.debug("[SyncOrchestrator] Event bus not available for triggers")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[SyncOrchestrator] Failed to subscribe to triggers: {e}")
 
     async def _subscribe_to_quality_events(self) -> None:
@@ -723,6 +792,8 @@ class SyncOrchestrator:
         - LOW_QUALITY_DATA_WARNING → Deprioritize affected configs
         - QUALITY_DISTRIBUTION_CHANGED → Adjust sync priority based on trends
         """
+        if self._quality_subscriptions:
+            return
         try:
             from app.coordination.event_router import (
                 DataEventType,
@@ -733,65 +804,69 @@ class SyncOrchestrator:
 
             # On high-quality data available, trigger immediate data sync
             async def on_high_quality_available(event):
-                payload = event.payload if hasattr(event, 'payload') else {}
+                payload = _extract_event_payload(event)
                 config_key = payload.get("config", "")
-                high_quality_count = payload.get("high_quality_count", 0)
+                high_quality_count = _coerce_finite_float(payload.get("high_quality_count", 0)) or 0.0
 
                 if config_key and high_quality_count >= 100:  # Minimum threshold
                     logger.info(
                         f"[SyncOrchestrator] High-quality data available for {config_key} "
-                        f"({high_quality_count} games), triggering priority sync"
+                        f"({int(high_quality_count)} games), triggering priority sync"
                     )
                     await self.sync_data_for_config(config_key, priority=True)
 
-            bus.subscribe(DataEventType.HIGH_QUALITY_DATA_AVAILABLE, on_high_quality_available)
-
             # On low quality data warning, deprioritize affected configs (December 2025)
             async def on_low_quality_warning(event):
-                payload = event.payload if hasattr(event, 'payload') else {}
+                payload = _extract_event_payload(event)
                 config_key = payload.get("config", "")
-                quality_ratio = payload.get("quality_ratio", 0.0)
+                raw_ratio = payload.get("low_quality_ratio", payload.get("quality_ratio", 0.0))
+                quality_ratio = _coerce_finite_float(raw_ratio)
                 low_count = payload.get("low_quality_count", 0)
 
-                if config_key and quality_ratio > 0.3:  # More than 30% low quality
+                if config_key and quality_ratio is not None and quality_ratio > 0.3:  # More than 30% low quality
                     logger.info(
                         f"[SyncOrchestrator] Low quality data warning for {config_key} "
                         f"({low_count} games, {quality_ratio:.1%} low quality), "
                         f"deprioritizing sync"
                     )
-                    # Track deprioritized configs to skip in priority sync
-                    if not hasattr(self, '_deprioritized_configs'):
-                        self._deprioritized_configs = set()
                     self._deprioritized_configs.add(config_key)
-
-            bus.subscribe(DataEventType.LOW_QUALITY_DATA_WARNING, on_low_quality_warning)
 
             # On quality distribution change, log and potentially adjust
             async def on_distribution_changed(event):
-                payload = event.payload if hasattr(event, 'payload') else {}
+                payload = _extract_event_payload(event)
                 config_key = payload.get("config", "")
-                avg_quality = payload.get("avg_quality", 0.5)
+                avg_quality = _coerce_finite_float(payload.get("avg_quality", 0.5))
 
                 # If quality improved significantly, prioritize this config
-                if avg_quality >= self.config.min_quality_for_priority_sync:
+                if (
+                    config_key
+                    and avg_quality is not None
+                    and avg_quality >= self.config.min_quality_for_priority_sync
+                ):
                     logger.debug(
                         f"[SyncOrchestrator] Quality improved for {config_key}: {avg_quality:.2f}"
                     )
-                    # Remove from deprioritized if quality recovered (December 2025)
-                    if hasattr(self, '_deprioritized_configs') and config_key in self._deprioritized_configs:
+                    if config_key in self._deprioritized_configs:
                         self._deprioritized_configs.discard(config_key)
                         logger.info(
                             f"[SyncOrchestrator] Config {config_key} quality recovered, "
                             f"removing from deprioritized set"
                         )
 
-            bus.subscribe(DataEventType.QUALITY_DISTRIBUTION_CHANGED, on_distribution_changed)
+            pairs = [
+                (DataEventType.HIGH_QUALITY_DATA_AVAILABLE, on_high_quality_available),
+                (DataEventType.LOW_QUALITY_DATA_WARNING, on_low_quality_warning),
+                (DataEventType.QUALITY_DISTRIBUTION_CHANGED, on_distribution_changed),
+            ]
+            for event_type, handler in pairs:
+                bus.subscribe(event_type, handler)
+                self._quality_subscriptions.append((bus, event_type, handler))
 
             logger.debug("[SyncOrchestrator] Subscribed to quality events for sync prioritization")
 
         except ImportError:
             logger.debug("[SyncOrchestrator] Data event bus not available")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[SyncOrchestrator] Failed to subscribe to quality events: {e}")
 
     async def sync_data_for_config(
@@ -815,7 +890,7 @@ class SyncOrchestrator:
                 error="Data sync coordinator not available",
             )
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         try:
             from app.distributed.sync_coordinator import SyncCategory
@@ -826,31 +901,36 @@ class SyncOrchestrator:
             )
 
             self.state.last_data_sync = time.time()
+            items_synced = getattr(
+                stats,
+                "total_files_synced",
+                getattr(stats, "files_synced", 0),
+            )
 
             logger.info(
                 f"[SyncOrchestrator] Config sync complete for {config_key}: "
-                f"{stats.files_synced} files"
+                f"{items_synced} files"
             )
 
             return SyncResult(
                 component="data_sync",
                 success=True,
-                items_synced=stats.files_synced,
-                duration_seconds=time.time() - start_time,
+                items_synced=items_synced,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 details={
                     "config_key": config_key,
                     "priority": priority,
-                    "categories": list(stats.categories.keys()) if stats.categories else [],
+                    "categories": list(stats.categories.keys()) if getattr(stats, "categories", None) else [],
                 },
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[SyncOrchestrator] Config sync failed for {config_key}: {e}")
             self.state.sync_errors += 1
             return SyncResult(
                 component="data_sync",
                 success=False,
-                duration_seconds=time.time() - start_time,
+                duration_seconds=max(0.0, time.perf_counter() - start_time),
                 error=str(e),
             )
 
@@ -859,9 +939,11 @@ class SyncOrchestrator:
 
         Uses DataQualityOrchestrator state to determine which configs
         should be synced first based on:
-        1. Configs ready for training (highest priority)
-        2. Configs with high average quality
-        3. Configs with recent activity
+        1. Not deprioritized by low-quality warnings
+        2. Configs ready for training (highest priority)
+        3. Configs without active warnings
+        4. Configs with high average quality
+        5. Configs with recent activity
 
         Returns:
             List of config keys ordered by sync priority
@@ -873,24 +955,29 @@ class SyncOrchestrator:
             # Get configs ready for training (for potential future filtering)
             _ = self._quality_orchestrator.get_configs_ready_for_training()
 
-            # Get all config states for sorting
+            # Get all config states for sorting (sanitizing non-finite scores)
             all_configs = []
             for config in self._quality_orchestrator._configs.values():
+                avg_q = _coerce_finite_float(getattr(config, "avg_quality_score", 0.0))
+                last_u = _coerce_finite_float(getattr(config, "last_update_time", 0.0))
                 all_configs.append({
                     "key": config.config_key,
-                    "ready": config.is_ready_for_training,
-                    "avg_quality": config.avg_quality_score,
-                    "last_update": config.last_update_time,
-                    "has_warning": config.has_active_warning,
+                    "deprioritized": config.config_key in self._deprioritized_configs,
+                    "ready": bool(config.is_ready_for_training),
+                    "avg_quality": avg_q if avg_q is not None else -1.0,
+                    "last_update": last_u if last_u is not None else -1.0,
+                    "has_warning": bool(config.has_active_warning),
                 })
 
             # Sort by priority:
-            # 1. Ready for training (descending)
-            # 2. No warnings (descending)
-            # 3. Higher quality (descending)
-            # 4. More recent updates (descending)
+            # 1. Not deprioritized (descending)
+            # 2. Ready for training (descending)
+            # 3. No warnings (descending)
+            # 4. Higher quality (descending)
+            # 5. More recent updates (descending)
             all_configs.sort(
                 key=lambda c: (
+                    not c["deprioritized"],
                     c["ready"],
                     not c["has_warning"],
                     c["avg_quality"],
@@ -901,7 +988,7 @@ class SyncOrchestrator:
 
             return [c["key"] for c in all_configs]
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[SyncOrchestrator] Failed to get quality priority: {e}")
             return []
 
@@ -983,15 +1070,15 @@ class SyncOrchestrator:
         now = time.time()
         status = self.get_status()
 
-        # Calculate error rate
-        total = status.get("total_syncs", 0)
-        errors = status.get("sync_errors", 0)
-        error_rate = errors / max(total, 1)
+        # Calculate bounded error rate
+        total = max(0, status.get("total_syncs", 0))
+        errors = max(0, status.get("sync_errors", 0))
+        error_rate = min(1.0, errors / max(total, 1))
 
-        # Find last sync time (most recent across all components)
+        # Find last sync time (most recent across all components, clamped >= 0 against clock skew)
         last_syncs = status.get("last_syncs", {})
         last_sync_times = [v for v in last_syncs.values() if v > 0]
-        last_sync_age = now - max(last_sync_times) if last_sync_times else float("inf")
+        last_sync_age = max(0.0, now - max(last_sync_times)) if last_sync_times else float("inf")
 
         # Component health checks
         component_health = {}
@@ -1004,11 +1091,12 @@ class SyncOrchestrator:
             config = status.get("config", {})
             is_enabled = config.get(enabled_key, False)
             last_time = last_syncs.get(component, 0)
+            age = max(0.0, now - last_time) if last_time > 0 else None
             component_health[component] = {
                 "enabled": is_enabled,
                 "last_sync": last_time,
-                "age_seconds": now - last_time if last_time > 0 else None,
-                "healthy": not is_enabled or (now - last_time < 3600 if last_time > 0 else False),
+                "age_seconds": age,
+                "healthy": not is_enabled or (age is not None and age < 3600),
             }
 
         # Overall health: initialized, low error rate, recent sync
@@ -1051,6 +1139,7 @@ class SyncOrchestrator:
 
 # Singleton instance
 _sync_orchestrator: SyncOrchestrator | None = None
+_sync_orchestrator_lock = threading.Lock()
 
 
 def get_sync_orchestrator(
@@ -1066,14 +1155,17 @@ def get_sync_orchestrator(
     """
     global _sync_orchestrator
     if _sync_orchestrator is None:
-        _sync_orchestrator = SyncOrchestrator(config)
+        with _sync_orchestrator_lock:
+            if _sync_orchestrator is None:
+                _sync_orchestrator = SyncOrchestrator(config)
     return _sync_orchestrator
 
 
 def reset_sync_orchestrator() -> None:
     """Reset the sync orchestrator singleton (for testing)."""
     global _sync_orchestrator
-    _sync_orchestrator = None
+    with _sync_orchestrator_lock:
+        _sync_orchestrator = None
 
 
 __all__ = [
