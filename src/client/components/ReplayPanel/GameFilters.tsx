@@ -62,7 +62,8 @@ export function GameFilters({
   className = '',
 }: GameFiltersProps) {
   const sourceLabels = new Map(SOURCE_LABELS);
-  for (const source of sources) {
+  const candidateSources = filters.source ? [...sources, filters.source] : sources;
+  for (const source of candidateSources) {
     if (typeof source === 'string' && source.trim() && !sourceLabels.has(source)) {
       sourceLabels.set(source, `Other (${source})`);
     }
@@ -73,7 +74,12 @@ export function GameFilters({
     if (value === '') {
       delete newFilters[key];
     } else if (key === 'num_players') {
-      newFilters[key] = parseInt(value, 10);
+      const parsed = parseInt(value, 10);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        newFilters[key] = parsed;
+      } else {
+        delete newFilters[key];
+      }
     } else {
       (newFilters as Record<string, string | number | undefined>)[key] = value;
     }
