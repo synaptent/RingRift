@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from .gpu_game_types import GamePhase, MoveType, MAX_RING_STACK_DEPTH
+from .gpu_game_types import MAX_RING_STACK_DEPTH, GamePhase, MoveType
 from .gpu_move_generation import compute_cap_from_ring_stack
 
 if TYPE_CHECKING:
@@ -155,17 +155,23 @@ def apply_capture_moves_vectorized(
 
         if target_y is None or target_x is None:
             # Defensive fallback: treat this as a movement to landing.
-            # Use numpy array
             attacker_ring_under = int(ring_under_cap_np[g, from_y, from_x])
             state.stack_height[g, to_y, to_x] = attacker_height
             state.stack_owner[g, to_y, to_x] = player
             state.cap_height[g, to_y, to_x] = min(attacker_cap_height, attacker_height)
             state.ring_under_cap[g, to_y, to_x] = attacker_ring_under
+            state.ring_stack[g, to_y, to_x, :] = state.ring_stack[g, from_y, from_x, :]
             state.stack_height[g, from_y, from_x] = 0
             state.stack_owner[g, from_y, from_x] = 0
             state.cap_height[g, from_y, from_x] = 0
             state.ring_under_cap[g, from_y, from_x] = 0
+            state.ring_stack[g, from_y, from_x, :] = 0
             state.marker_owner[g, from_y, from_x] = player
+            for p in range(1, state.num_players + 1):
+                count = int(buried_at_np[g, p, from_y, from_x])
+                if count > 0:
+                    state.buried_at[g, p, to_y, to_x] += count
+                    state.buried_at[g, p, from_y, from_x] = 0
             continue
 
         # Process markers along the full path (RR-CANON-R102 delegates to R092),
@@ -224,28 +230,59 @@ def apply_capture_moves_vectorized(
         # Use == 1: only transfer when cap_height is exactly 1 (RR-CANON-R022)
         target_cap_fully_captured = target_cap_height == 1
 
+        # Pop top ring from target's ring_stack
+        if 0 < target_height <= MAX_RING_STACK_DEPTH:
+            state.ring_stack[g, target_y, target_x, target_height - 1] = 0
+
         if new_target_height <= 0:
             state.stack_owner[g, target_y, target_x] = 0
             state.cap_height[g, target_y, target_x] = 0
             state.ring_under_cap[g, target_y, target_x] = 0
-        elif target_cap_fully_captured:
-            # Cap captured, ownership transfers to ring_under_cap owner
-            # December 2025: Use ring_under_cap instead of hardcoded opponent
-            new_owner = target_ring_under if target_ring_under > 0 else (1 if target_owner == 2 else 2)
-            state.stack_owner[g, target_y, target_x] = new_owner
-            state.cap_height[g, target_y, target_x] = new_target_height  # All remaining rings are new owner's cap
-            # Compute new ring_under_cap from remaining buried rings
-            # Use numpy array
-            new_ring_under = 0
+            state.ring_stack[g, target_y, target_x, :] = 0
             for p in range(1, state.num_players + 1):
-                if p != new_owner and buried_at_np[g, p, target_y, target_x] > 0:
-                    new_ring_under = p
-                    break
+                buried_count = int(buried_at_np[g, p, target_y, target_x])
+                if buried_count > 0:
+                    state.buried_at[g, p, target_y, target_x] = 0
+                    state.buried_rings[g, p] -= buried_count
+        elif target_cap_fully_captured:
+            # Cap captured, ownership transfers to exposed ring (ring_stack / ring_under_cap)
+            top_remaining = (
+                int(state.ring_stack[g, target_y, target_x, new_target_height - 1].cpu().numpy())
+                if new_target_height <= MAX_RING_STACK_DEPTH
+                else 0
+            )
+            new_owner = (
+                top_remaining
+                if top_remaining > 0
+                else (target_ring_under if target_ring_under > 0 else (1 if target_owner == 2 else 2))
+            )
+            state.stack_owner[g, target_y, target_x] = new_owner
+            computed_target_cap = compute_cap_from_ring_stack(state, g, target_y, target_x)
+            new_target_cap = computed_target_cap if computed_target_cap > 0 else new_target_height
+            state.cap_height[g, target_y, target_x] = new_target_cap
+            # Compute new ring_under_cap from ring_stack first, fallback buried_at_np
+            new_ring_under = 0
+            if new_target_height <= MAX_RING_STACK_DEPTH and new_target_height > new_target_cap:
+                under_val = int(
+                    state.ring_stack[g, target_y, target_x, new_target_height - new_target_cap - 1]
+                    .cpu()
+                    .numpy()
+                )
+                if under_val > 0 and under_val != new_owner:
+                    new_ring_under = under_val
+            if new_ring_under == 0:
+                for p in range(1, state.num_players + 1):
+                    if p != new_owner and buried_at_np[g, p, target_y, target_x] > 0:
+                        new_ring_under = p
+                        break
             state.ring_under_cap[g, target_y, target_x] = new_ring_under
-            # Decrement buried_at for the newly exposed ring
-            if target_ring_under > 0:
-                state.buried_at[g, target_ring_under, target_y, target_x] -= 1
-                state.buried_rings[g, target_ring_under] -= 1
+            # Decrement buried_at for the newly exposed ring(s)
+            if new_owner > 0:
+                buried_count = int(buried_at_np[g, new_owner, target_y, target_x])
+                if buried_count > 0:
+                    exposed = min(buried_count, new_target_cap)
+                    state.buried_at[g, new_owner, target_y, target_x] -= exposed
+                    state.buried_rings[g, new_owner] -= exposed
         else:
             # Cap not fully captured, defender keeps ownership
             # new_target_cap can be 0 as transient state (RR-CANON-R022)
@@ -270,65 +307,101 @@ def apply_capture_moves_vectorized(
 
         # Move attacker to landing and apply net height change:
         # +1 captured ring (to bottom) - landing marker elimination cost.
-        # December 2025: BUG FIX - When landing marker eliminates the attacker's entire cap,
-        # ownership transfers to the target's original owner.
-        # Note: attacker_ring_under extracted at line 92 with other attacker info
         new_height = attacker_height + 1 - landing_ring_cost
         state.stack_height[g, to_y, to_x] = new_height
 
+        # Build landing ring_stack from attacker + captured ring BEFORE computing transferred owner/cap
+        state.ring_stack[g, to_y, to_x, :] = state.ring_stack[g, from_y, from_x, :]
+        if landing_ring_cost > 0 and 0 < attacker_height <= MAX_RING_STACK_DEPTH:
+            state.ring_stack[g, to_y, to_x, attacker_height - 1] = 0
+        if attacker_height > 0 and 0 < new_height <= MAX_RING_STACK_DEPTH:
+            keep_attacker = min(MAX_RING_STACK_DEPTH - 1, max(0, attacker_height - landing_ring_cost))
+            for idx_r in range(keep_attacker - 1, -1, -1):
+                state.ring_stack[g, to_y, to_x, idx_r + 1] = state.ring_stack[g, to_y, to_x, idx_r]
+            state.ring_stack[g, to_y, to_x, 0] = target_owner
+            if new_height < MAX_RING_STACK_DEPTH:
+                state.ring_stack[g, to_y, to_x, new_height:] = 0
+
+        # Move buried_at tracking from origin to landing BEFORE clearing exposed rings
+        for p in range(1, state.num_players + 1):
+            count = int(buried_at_np[g, p, from_y, from_x])
+            if count > 0:
+                state.buried_at[g, p, to_y, to_x] += count
+                state.buried_at[g, p, from_y, from_x] = 0
+
         # Check if landing cost eliminated entire cap
         cap_fully_eliminated = landing_ring_cost >= attacker_cap_height
-        # December 2025: Check if attacker has buried rings (opponent's rings under their cap)
         attacker_has_buried = attacker_cap_height < attacker_height
         buried_count = attacker_height - attacker_cap_height
 
-        if state.num_players == 2 and cap_fully_eliminated and attacker_has_buried:
-            # December 2025: BUG FIX - When cap is eliminated AND attacker has buried
-            # rings, ownership transfers to the ring_under_cap owner.
-            # Use ring_under_cap instead of hardcoded opponent for correct ordering.
-            new_owner = attacker_ring_under if attacker_ring_under > 0 else (1 if player == 2 else 2)
-            new_cap = buried_count
+        if cap_fully_eliminated and attacker_has_buried:
+            # Ownership transfers to exposed top ring (ring_stack / ring_under_cap) in 2p, 3p, and 4p
+            top_landing = (
+                int(state.ring_stack[g, to_y, to_x, new_height - 1].cpu().numpy())
+                if 0 < new_height <= MAX_RING_STACK_DEPTH
+                else 0
+            )
+            new_owner = (
+                top_landing
+                if top_landing > 0
+                else (attacker_ring_under if attacker_ring_under > 0 else (1 if player == 2 else 2))
+            )
+            state.stack_owner[g, to_y, to_x] = new_owner
+            computed_cap = compute_cap_from_ring_stack(state, g, to_y, to_x)
+            if computed_cap > 0:
+                new_cap = computed_cap
+            elif target_owner == new_owner:
+                new_cap = new_height
+            else:
+                new_cap = buried_count
+
             # The buried rings are now exposed - clear buried tracking for new owner.
-            # Include any buried ring just recorded at (to_y, to_x) above so CPU and
-            # MPS/CUDA behave identically without relying on CPU-only numpy aliasing.
-            buried_count_at_pos = int(buried_at_np[g, new_owner, to_y, to_x]) + (
-                1 if added_buried_to_owner == new_owner else 0
+            buried_count_at_pos = (
+                int(buried_at_np[g, new_owner, to_y, to_x])
+                + int(buried_at_np[g, new_owner, from_y, from_x])
+                + (1 if added_buried_to_owner == new_owner else 0)
             )
             if buried_count_at_pos > 0:
                 state.buried_at[g, new_owner, to_y, to_x] = 0
                 state.buried_rings[g, new_owner] -= buried_count_at_pos
-            # Compute new ring_under_cap for landing
-            # Use numpy array
+
+            # Compute new ring_under_cap for landing from ring_stack / remaining buried / target
             new_ring_under = 0
-            for p in range(1, state.num_players + 1):
-                if p != new_owner and buried_at_np[g, p, from_y, from_x] > 0:
-                    new_ring_under = p
-                    break
+            if 0 < new_height <= MAX_RING_STACK_DEPTH and new_height > new_cap:
+                under_val = int(
+                    state.ring_stack[g, to_y, to_x, new_height - new_cap - 1].cpu().numpy()
+                )
+                if under_val > 0 and under_val != new_owner:
+                    new_ring_under = under_val
+            if new_ring_under == 0 and new_height > new_cap:
+                for p in range(1, state.num_players + 1):
+                    if p != new_owner and buried_at_np[g, p, from_y, from_x] > 0:
+                        new_ring_under = p
+                        break
+                if new_ring_under == 0 and target_owner != new_owner:
+                    new_ring_under = target_owner
         elif cap_fully_eliminated:
             # Ownership transfers to target owner, new cap is all remaining rings
             new_owner = target_owner
             new_cap = new_height
-            # No buried rings from attacker, so ring_under_cap is 0 or comes from captured
             new_ring_under = 0
         elif target_owner == player and attacker_cap_height == attacker_height:
-            # SELF-CAPTURE without buried rings:
-            # Per RR-CANON-R101/R102, captured ring goes to bottom of stack.
-            # If attacker has no buried rings (cap == height), and target is same color,
-            # the entire resulting stack is same color, so cap = new_height.
+            # SELF-CAPTURE without buried rings
             new_owner = player
             new_cap = new_height
-            # No buried rings, ring_under_cap is 0
             new_ring_under = 0
         else:
-            # ENEMY CAPTURE or SELF-CAPTURE with buried rings:
-            # Captured ring goes to bottom, doesn't extend the cap sequence from top.
+            # ENEMY CAPTURE or SELF-CAPTURE with buried rings
             new_owner = player
-            # new_cap can be 0 as transient state (RR-CANON-R022)
             new_cap = max(0, attacker_cap_height - landing_ring_cost)
             if new_cap > new_height:
                 new_cap = new_height
-            # ring_under_cap is preserved from attacker (captured ring goes to bottom)
-            new_ring_under = attacker_ring_under
+            if attacker_ring_under > 0:
+                new_ring_under = attacker_ring_under
+            elif target_owner != player:
+                new_ring_under = target_owner
+            else:
+                new_ring_under = attacker_ring_under
 
         state.stack_owner[g, to_y, to_x] = new_owner
         state.cap_height[g, to_y, to_x] = new_cap
@@ -339,16 +412,8 @@ def apply_capture_moves_vectorized(
         state.stack_owner[g, from_y, from_x] = 0
         state.cap_height[g, from_y, from_x] = 0
         state.ring_under_cap[g, from_y, from_x] = 0
+        state.ring_stack[g, from_y, from_x, :] = 0
         state.marker_owner[g, from_y, from_x] = player
-
-        # December 2025: Move buried_at tracking from origin to landing
-        # Any buried rings under the attacker move with it
-        # Use numpy array
-        for p in range(1, state.num_players + 1):
-            count = int(buried_at_np[g, p, from_y, from_x])
-            if count > 0:
-                state.buried_at[g, p, to_y, to_x] += count
-                state.buried_at[g, p, from_y, from_x] = 0
 
 
 def apply_movement_moves_vectorized(
@@ -471,43 +536,93 @@ def apply_movement_moves_vectorized(
 
         # Update destination
         final_height = max(0, new_height)
-        # Use numpy array
         moving_ring_under = int(ring_under_cap_np[g, from_y, from_x])
+
+        # Transfer ring_stack from origin to destination (keeping final_height bottom rings)
         if final_height <= 0:
-            # Landing cost can eliminate the final ring; the destination remains
-            # empty (but may still become collapsed if the move landed on a marker).
+            state.ring_stack[g, to_y, to_x, :] = 0
+        else:
+            state.ring_stack[g, to_y, to_x, :] = state.ring_stack[g, from_y, from_x, :]
+            if final_height < MAX_RING_STACK_DEPTH:
+                state.ring_stack[g, to_y, to_x, final_height:] = 0
+
+        if final_height <= 0:
+            # Landing cost eliminated the final ring; clear destination and any buried rings
             state.stack_height[g, to_y, to_x] = 0
             state.stack_owner[g, to_y, to_x] = 0
             state.cap_height[g, to_y, to_x] = 0
             state.ring_under_cap[g, to_y, to_x] = 0
+            for p in range(1, state.num_players + 1):
+                count = int(buried_at_np[g, p, from_y, from_x])
+                if count > 0:
+                    state.buried_at[g, p, from_y, from_x] = 0
+                    state.buried_rings[g, p] -= count
         else:
+            # Move buried_at tracking from origin to destination first
+            for p in range(1, state.num_players + 1):
+                count = int(buried_at_np[g, p, from_y, from_x])
+                if count > 0:
+                    state.buried_at[g, p, to_y, to_x] += count
+                    state.buried_at[g, p, from_y, from_x] = 0
+
             state.stack_height[g, to_y, to_x] = final_height
-            state.stack_owner[g, to_y, to_x] = player
-            # Best-effort cap update (GPU does not track ring colors beyond capHeight metadata).
-            # new_cap can be 0 as transient state (RR-CANON-R022)
             new_cap = max(0, moving_cap_height - landing_ring_cost)
             if new_cap > final_height:
                 new_cap = final_height
-            state.cap_height[g, to_y, to_x] = new_cap
-            # December 2025: Transfer ring_under_cap from origin to destination
-            state.ring_under_cap[g, to_y, to_x] = moving_ring_under
+
+            if new_cap == 0:
+                # Entire cap eliminated by landing marker while buried rings remain: transfer ownership
+                top_remaining = (
+                    int(state.ring_stack[g, to_y, to_x, final_height - 1].cpu().numpy())
+                    if final_height <= MAX_RING_STACK_DEPTH
+                    else 0
+                )
+                new_owner = top_remaining if top_remaining > 0 else moving_ring_under
+                if new_owner > 0:
+                    state.stack_owner[g, to_y, to_x] = new_owner
+                    computed_cap = compute_cap_from_ring_stack(state, g, to_y, to_x)
+                    final_cap = computed_cap if computed_cap > 0 else final_height
+                    state.cap_height[g, to_y, to_x] = final_cap
+
+                    exposed_buried = int(buried_at_np[g, new_owner, from_y, from_x]) + int(
+                        buried_at_np[g, new_owner, to_y, to_x]
+                    )
+                    state.buried_at[g, new_owner, to_y, to_x] = 0
+                    if exposed_buried > 0:
+                        state.buried_rings[g, new_owner] -= exposed_buried
+
+                    next_ring_under = 0
+                    if final_height <= MAX_RING_STACK_DEPTH and final_height > final_cap:
+                        under_val = int(
+                            state.ring_stack[g, to_y, to_x, final_height - final_cap - 1]
+                            .cpu()
+                            .numpy()
+                        )
+                        if under_val > 0 and under_val != new_owner:
+                            next_ring_under = under_val
+                    if next_ring_under == 0 and final_height > final_cap:
+                        for p in range(1, state.num_players + 1):
+                            if p != new_owner and buried_at_np[g, p, from_y, from_x] > 0:
+                                next_ring_under = p
+                                break
+                    state.ring_under_cap[g, to_y, to_x] = next_ring_under
+                else:
+                    state.stack_owner[g, to_y, to_x] = player
+                    state.cap_height[g, to_y, to_x] = new_cap
+                    state.ring_under_cap[g, to_y, to_x] = moving_ring_under
+            else:
+                state.stack_owner[g, to_y, to_x] = player
+                state.cap_height[g, to_y, to_x] = new_cap
+                state.ring_under_cap[g, to_y, to_x] = moving_ring_under
 
         # Clear origin
         state.stack_height[g, from_y, from_x] = 0
         state.stack_owner[g, from_y, from_x] = 0
         state.cap_height[g, from_y, from_x] = 0
         state.ring_under_cap[g, from_y, from_x] = 0
+        state.ring_stack[g, from_y, from_x, :] = 0
         # Leave a marker on the departure space (RR-CANON-R092).
         state.marker_owner[g, from_y, from_x] = player
-
-        # December 2025: Move buried_at tracking from origin to destination
-        # Any buried rings under the stack move with it
-        # Use numpy array
-        for p in range(1, state.num_players + 1):
-            count = int(buried_at_np[g, p, from_y, from_x])
-            if count > 0:
-                state.buried_at[g, p, to_y, to_x] += count
-                state.buried_at[g, p, from_y, from_x] = 0
 
 
 def apply_recovery_moves_vectorized(
@@ -616,46 +731,65 @@ def apply_recovery_moves_vectorized(
             y_pos = int(ss_to_y_np[i])
             x_pos = int(ss_to_x_np[i])
             old_h = int(ss_dest_height_np[i])
-            if old_h > 0:
+            if 0 < old_h <= MAX_RING_STACK_DEPTH:
                 state.ring_stack[g, y_pos, x_pos, old_h - 1] = 0
-                if is_cleared_np[i]:
-                    state.ring_stack[g, y_pos, x_pos, :] = 0
+            if is_cleared_np[i]:
+                state.ring_stack[g, y_pos, x_pos, :] = 0
 
         # December 2025 BUG FIX: When cap becomes 0 but height > 0, the entire
         # cap was eliminated and a buried ring is now on top. Recalculate ownership
-        # by finding who has buried rings at this position.
+        # from ring_stack / ring_under_cap first (accurate in 3p/4p and when buried_at==0).
         needs_ownership_recalc = (new_cap == 0) & (new_height > 0)
         if needs_ownership_recalc.any():
-            # Extract fresh detached buried_at slice for recalc games only
+            # Extract fresh detached slices for recalc games only
             recalc_indices_t = torch.where(needs_ownership_recalc)[0]
             recalc_indices = recalc_indices_t.cpu().numpy()
             recalc_games_t = ss_games[recalc_indices_t]
             buried_at_recalc_np = state.buried_at[recalc_games_t].cpu().numpy().copy()
+            ring_under_recalc_np = state.ring_under_cap[recalc_games_t].cpu().numpy().copy()
+            ring_stack_recalc_np = state.ring_stack[recalc_games_t].cpu().numpy().copy()
+            new_height_recalc_np = new_height[recalc_indices_t].cpu().numpy()
             for r_idx, i in enumerate(recalc_indices):
                 g = int(ss_games_np[i])
                 y_pos = int(ss_to_y_np[i])
                 x_pos = int(ss_to_x_np[i])
+                new_h = int(new_height_recalc_np[r_idx])
 
-                # Find new owner: check buried_at for each player (use detached snapshot)
-                new_owner = 0
-                for p in range(1, state.num_players + 1):
-                    if buried_at_recalc_np[r_idx, p, y_pos, x_pos] > 0:
-                        new_owner = p
-                        break
+                # Find new owner: prefer authoritative ring_stack top, then ring_under_cap, then buried_at
+                top_ring = (
+                    int(ring_stack_recalc_np[r_idx, y_pos, x_pos, new_h - 1])
+                    if 0 < new_h <= MAX_RING_STACK_DEPTH
+                    else 0
+                )
+                ruc = int(ring_under_recalc_np[r_idx, y_pos, x_pos])
+                new_owner = top_ring if top_ring > 0 else ruc
+                if new_owner == 0:
+                    for p in range(1, state.num_players + 1):
+                        if buried_at_recalc_np[r_idx, p, y_pos, x_pos] > 0:
+                            new_owner = p
+                            break
 
                 if new_owner > 0:
                     state.stack_owner[g, y_pos, x_pos] = new_owner
-                    # December 2025: Update ring_under_cap for new ownership
-                    # Find if there are other players' rings buried under the new cap
-                    new_ring_under = 0
-                    for pp in range(1, state.num_players + 1):
-                        if pp != new_owner and buried_at_recalc_np[r_idx, pp, y_pos, x_pos] > 0:
-                            new_ring_under = pp
-                            break
-                    state.ring_under_cap[g, y_pos, x_pos] = new_ring_under
-                    # December 2025: Use ring_stack for authoritative cap computation
+                    # Use ring_stack for authoritative cap computation (fallback to new_h if unpopulated)
                     new_owner_cap = compute_cap_from_ring_stack(state, g, y_pos, x_pos)
+                    if new_owner_cap == 0:
+                        new_owner_cap = new_h
                     state.cap_height[g, y_pos, x_pos] = new_owner_cap
+                    # Compute new ring_under_cap from ring_stack first, fallback to buried_at
+                    new_ring_under = 0
+                    if 0 < new_h <= MAX_RING_STACK_DEPTH and new_h > new_owner_cap:
+                        under_val = int(
+                            ring_stack_recalc_np[r_idx, y_pos, x_pos, new_h - new_owner_cap - 1]
+                        )
+                        if under_val > 0 and under_val != new_owner:
+                            new_ring_under = under_val
+                    if new_ring_under == 0:
+                        for pp in range(1, state.num_players + 1):
+                            if pp != new_owner and buried_at_recalc_np[r_idx, pp, y_pos, x_pos] > 0:
+                                new_ring_under = pp
+                                break
+                    state.ring_under_cap[g, y_pos, x_pos] = new_ring_under
                     # Decrement the exposed buried ring count for new owner
                     if buried_at_recalc_np[r_idx, new_owner, y_pos, x_pos] > 0:
                         state.buried_at[g, new_owner, y_pos, x_pos] -= 1
@@ -776,21 +910,26 @@ def apply_recovery_moves_vectorized(
 
                             # December 2025: Update ring_stack - remove extracted ring and shift
                             # Find the bottommost ring of extracting player and remove it
+                            max_ring_depth = ring_stack_np.shape[-1]
+                            scan_height = min(old_height, max_ring_depth)
                             extraction_idx = -1
-                            for ring_i in range(old_height):
+                            for ring_i in range(scan_height):
                                 if int(ring_stack_np[i, extraction_y, extraction_x, ring_i]) == p:
                                     extraction_idx = ring_i
                                     break
                             if extraction_idx >= 0:
-                                # Shift remaining rings down
-                                for ring_i in range(extraction_idx, new_height):
-                                    state.ring_stack[g, extraction_y, extraction_x, ring_i] = \
+                                shift_end = min(new_height, max_ring_depth - 1)
+                                for ring_i in range(extraction_idx, shift_end):
+                                    state.ring_stack[g, extraction_y, extraction_x, ring_i] = (
                                         state.ring_stack[g, extraction_y, extraction_x, ring_i + 1]
-                                state.ring_stack[g, extraction_y, extraction_x, new_height] = 0
+                                    )
+                                if new_height < max_ring_depth:
+                                    state.ring_stack[g, extraction_y, extraction_x, new_height] = 0
 
                             # December 2025: Use ring_stack for authoritative cap computation
                             computed_cap = compute_cap_from_ring_stack(state, g, extraction_y, extraction_x)
-                            state.cap_height[g, extraction_y, extraction_x] = computed_cap
+                            if computed_cap > 0:
+                                state.cap_height[g, extraction_y, extraction_x] = computed_cap
 
                             # Decrement buried_at count for the extracted position.
                             # Update detached cache separately (no CPU aliasing double-decrement).
@@ -930,22 +1069,21 @@ def check_and_apply_forced_elimination_batch(
     target_positions_x_np = np.full(n_triggered, -1, dtype=np.int32)
     eliminated_counts_np = np.zeros(n_triggered, dtype=np.int32)
 
-    # Batch pre-extract ONLY triggered games to numpy (not the full batch)
+    # Batch pre-extract ONLY triggered games to numpy (detached copies for CPU/MPS parity)
     triggered_games_np = triggered_games.cpu().numpy()
     triggered_players_np = triggered_players.cpu().numpy()
-    stack_owner_np = state.stack_owner[triggered_games].cpu().numpy()
-    cap_height_np = state.cap_height[triggered_games].cpu().numpy()
-    stack_height_np = state.stack_height[triggered_games].cpu().numpy()
-
-    # Track updates to apply in batch later
-    cap_updates = []  # List of (g, y, x, new_cap)
-    height_updates = []  # List of (g, y, x, new_height)
-    owner_clears = []  # List of (g, y, x) to clear ownership
-    elimination_updates = []  # List of (g, player, rings)
+    stack_owner_np = state.stack_owner[triggered_games].cpu().numpy().copy()
+    cap_height_np = state.cap_height[triggered_games].cpu().numpy().copy()
+    stack_height_np = state.stack_height[triggered_games].cpu().numpy().copy()
+    ring_under_cap_np = state.ring_under_cap[triggered_games].cpu().numpy().copy()
+    ring_stack_np = state.ring_stack[triggered_games].cpu().numpy().copy()
+    buried_at_np = state.buried_at[triggered_games].cpu().numpy().copy()
 
     for i, (g, player) in enumerate(zip(triggered_games_np, triggered_players_np, strict=True)):
+        g_int = int(g)
+        player_int = int(player)
         # Find all stacks owned by this player using numpy
-        player_mask = stack_owner_np[i] == player
+        player_mask = stack_owner_np[i] == player_int
         if not player_mask.any():
             continue
 
@@ -957,60 +1095,101 @@ def check_and_apply_forced_elimination_batch(
         # If all caps are 0, select first stack
         positive_caps = cap_heights > 0
         if positive_caps.any():
-            # Find minimum positive cap height
             positive_cap_values = cap_heights[positive_caps]
             min_cap = positive_cap_values.min()
-            # Get indices where cap == min_cap among positive caps
             candidate_mask = (cap_heights == min_cap) & positive_caps
         else:
-            # All caps are 0, select first stack (fallback per TS behavior)
             candidate_mask = np.ones_like(cap_heights, dtype=bool)
 
-        # Take the first candidate (deterministic ordering)
         candidate_indices = np.where(candidate_mask)[0]
         if len(candidate_indices) == 0:
             continue
 
         target_idx = candidate_indices[0]
-        target_y = ys[target_idx]
-        target_x = xs[target_idx]
-        target_cap = int(cap_height_np[i, target_y, target_x])
+        target_y = int(ys[target_idx])
+        target_x = int(xs[target_idx])
+        current_cap = int(cap_height_np[i, target_y, target_x])
+        current_height = int(stack_height_np[i, target_y, target_x])
 
-        # Per TS parity: eliminate max(1, cap_height) rings
-        rings_to_eliminate = max(1, target_cap)
+        # Per TS parity: eliminate entire cap (at least 1 ring, clamped to stack height)
+        rings_to_eliminate = min(current_height, max(1, current_cap)) if current_height > 0 else 0
 
         target_positions_y_np[i] = target_y
         target_positions_x_np[i] = target_x
         eliminated_counts_np[i] = rings_to_eliminate
 
-        # Compute new values
-        current_cap = int(cap_height_np[i, target_y, target_x])
-        current_height = int(stack_height_np[i, target_y, target_x])
         new_cap = max(0, current_cap - rings_to_eliminate)
         new_height = max(0, current_height - rings_to_eliminate)
 
-        # Queue updates for batch application
-        cap_updates.append((g, target_y, target_x, new_cap))
-        height_updates.append((g, target_y, target_x, new_height))
-        if new_height == 0:
-            owner_clears.append((g, target_y, target_x))
-        elimination_updates.append((g, player, rings_to_eliminate))
+        state.stack_height[g_int, target_y, target_x] = new_height
+        state.eliminated_rings[g_int, player_int] += rings_to_eliminate
+        state.rings_caused_eliminated[g_int, player_int] += rings_to_eliminate
 
-    # Apply all updates in batch (minimizes CPU-GPU sync)
-    for g, y, x, val in cap_updates:
-        state.cap_height[g, y, x] = val
-    for g, y, x, val in height_updates:
-        state.stack_height[g, y, x] = val
-    for g, y, x in owner_clears:
-        state.stack_owner[g, y, x] = 0
-    for g, player, rings in elimination_updates:
-        state.eliminated_rings[g, player] += rings
-        state.rings_caused_eliminated[g, player] += rings
+        # Pop eliminated top rings from ring_stack
+        if new_height == 0:
+            state.stack_owner[g_int, target_y, target_x] = 0
+            state.cap_height[g_int, target_y, target_x] = 0
+            state.ring_under_cap[g_int, target_y, target_x] = 0
+            state.ring_stack[g_int, target_y, target_x, :] = 0
+            for p in range(1, state.num_players + 1):
+                b_cnt = int(buried_at_np[i, p, target_y, target_x])
+                if b_cnt > 0:
+                    state.buried_at[g_int, p, target_y, target_x] = 0
+                    state.buried_rings[g_int, p] -= b_cnt
+        else:
+            if new_height < MAX_RING_STACK_DEPTH:
+                state.ring_stack[g_int, target_y, target_x, new_height:] = 0
+                ring_stack_np[i, target_y, target_x, new_height:] = 0
+
+            if new_cap == 0:
+                # Entire cap eliminated while buried rings remain: transfer ownership
+                top_remaining = (
+                    int(ring_stack_np[i, target_y, target_x, new_height - 1])
+                    if new_height <= MAX_RING_STACK_DEPTH
+                    else 0
+                )
+                ruc = int(ring_under_cap_np[i, target_y, target_x])
+                new_owner = top_remaining if top_remaining > 0 else ruc
+                if new_owner == 0:
+                    for p in range(1, state.num_players + 1):
+                        if p != player_int and buried_at_np[i, p, target_y, target_x] > 0:
+                            new_owner = p
+                            break
+
+                if new_owner > 0:
+                    state.stack_owner[g_int, target_y, target_x] = new_owner
+                    computed_cap = compute_cap_from_ring_stack(state, g_int, target_y, target_x)
+                    exposed_cap = computed_cap if computed_cap > 0 else new_height
+                    state.cap_height[g_int, target_y, target_x] = exposed_cap
+
+                    # Compute next ring_under_cap below the newly exposed cap
+                    next_ring_under = 0
+                    if new_height <= MAX_RING_STACK_DEPTH and new_height > exposed_cap:
+                        under_val = int(
+                            ring_stack_np[i, target_y, target_x, new_height - exposed_cap - 1]
+                        )
+                        if under_val > 0 and under_val != new_owner:
+                            next_ring_under = under_val
+                    if next_ring_under == 0:
+                        for p in range(1, state.num_players + 1):
+                            if p != new_owner and buried_at_np[i, p, target_y, target_x] > 0:
+                                next_ring_under = p
+                                break
+                    state.ring_under_cap[g_int, target_y, target_x] = next_ring_under
+
+                    # Clear exposed buried rings for new_owner
+                    exposed_buried = int(buried_at_np[i, new_owner, target_y, target_x])
+                    if exposed_buried > 0:
+                        state.buried_at[g_int, new_owner, target_y, target_x] = 0
+                        state.buried_rings[g_int, new_owner] -= exposed_buried
+                else:
+                    state.cap_height[g_int, target_y, target_x] = new_cap
+            else:
+                state.cap_height[g_int, target_y, target_x] = new_cap
 
     # Convert numpy results to tensors
     target_positions_y = torch.from_numpy(target_positions_y_np).to(device=state.device)
     target_positions_x = torch.from_numpy(target_positions_x_np).to(device=state.device)
-    eliminated_counts = torch.from_numpy(eliminated_counts_np).to(device=state.device)
 
     # Record FORCED_ELIMINATION move with target position
     move_idx = state.move_count[triggered_games]
@@ -1683,10 +1862,11 @@ def apply_capture_moves_batch_vectorized(
     # will check for more captures and either continue the chain or advance phase.
     state.current_phase[game_indices] = GamePhase.CHAIN_CAPTURE
 
-    # Get attacker stack info
+    # Get attacker stack info (snapshot src_rings BEFORE any mutations to origin/target/landing)
     attacker_height = state.stack_height[game_indices, from_y, from_x]
     attacker_cap_height = state.cap_height[game_indices, from_y, from_x]
     attacker_ring_under = state.ring_under_cap[game_indices, from_y, from_x]
+    src_rings = state.ring_stack[game_indices, from_y, from_x].clone()
 
     # Get defender info from TARGET position (not landing)
     defender_owner = state.stack_owner[game_indices, target_y, target_x]
@@ -1694,12 +1874,16 @@ def apply_capture_moves_batch_vectorized(
     defender_cap_height = state.cap_height[game_indices, target_y, target_x]
     defender_ring_under = state.ring_under_cap[game_indices, target_y, target_x]
 
-    # Process markers along path (flip opposing markers) reusing the ray tensors above
+    # Process markers along path excluding target cell (RR-CANON-R102 delegates to R092):
+    # - Flip opponent markers to player
+    # - Collapse own markers to player's territory
     if n_games > 0:
         path_marker_owners = state.marker_owner[game_indices_exp, ray_y_safe, ray_x_safe]
         players_exp = players.unsqueeze(1).expand(-1, board_size - 1)
-        is_opponent_marker = (path_marker_owners != 0) & (path_marker_owners != players_exp) & within_landing
+        is_not_target = ~has_valid_target.unsqueeze(1) | (steps != (target_step_idx + 1).unsqueeze(1))
+        valid_path_step = within_landing & is_not_target
 
+        is_opponent_marker = (path_marker_owners != 0) & (path_marker_owners != players_exp) & valid_path_step
         opp_r, opp_c = is_opponent_marker.nonzero(as_tuple=True)
         if opp_r.numel() > 0:
             flip_games = game_indices_exp[opp_r, opp_c]
@@ -1708,37 +1892,63 @@ def apply_capture_moves_batch_vectorized(
             flip_players = players_exp[opp_r, opp_c]
             state.marker_owner[flip_games, flip_y, flip_x] = flip_players.to(state.marker_owner.dtype)
 
+        is_own_marker = (path_marker_owners == players_exp) & valid_path_step
+        own_r, own_c = is_own_marker.nonzero(as_tuple=True)
+        if own_r.numel() > 0:
+            collapse_games = game_indices_exp[own_r, own_c]
+            collapse_y = ray_y_safe[own_r, own_c]
+            collapse_x = ray_x_safe[own_r, own_c]
+            collapse_players = players_exp[own_r, own_c]
+            was_uncollapsed = ~state.is_collapsed[collapse_games, collapse_y, collapse_x]
+            state.marker_owner[collapse_games, collapse_y, collapse_x] = 0
+            state.is_collapsed[collapse_games, collapse_y, collapse_x] = True
+            state.territory_owner[collapse_games, collapse_y, collapse_x] = collapse_players.to(
+                state.territory_owner.dtype
+            )
+            state.territory_count.index_put_(
+                (collapse_games, collapse_players.long()),
+                was_uncollapsed.to(state.territory_count.dtype),
+                accumulate=True,
+            )
+
     # Note: Captured rings are BURIED, not ELIMINATED. They go under the attacker's stack
     # and can be liberated if the attacker's stack is later captured.
     # We track buried_rings below, not eliminated_rings here.
 
     # === Update TARGET stack (reduce height by 1, capturing the top ring) ===
-    # December 2025: BUG FIX - When capturing the target's entire cap, ownership
-    # transfers to the opponent. The captured ring was the top of the cap, so if
-    # cap_height was 1 (only 1 ring of defender's color), all remaining rings
-    # belong to the opponent.
     new_target_height = torch.clamp(defender_height - 1, min=0)
     state.stack_height[game_indices, target_y, target_x] = new_target_height.to(state.stack_height.dtype)
 
+    # Pop target's top ring in ring_stack completely on-device (zero GPU→CPU sync)
+    target_ring_depth = torch.arange(MAX_RING_STACK_DEPTH, device=device).view(1, -1)
+    target_rings = state.ring_stack[game_indices, target_y, target_x]
+    state.ring_stack[game_indices, target_y, target_x] = torch.where(
+        target_ring_depth < new_target_height.long().unsqueeze(1),
+        target_rings,
+        torch.zeros_like(target_rings),
+    )
+
     # Check if target's cap was fully captured (capturing the LAST cap ring)
-    # Use == 1 not <= 1: only transfer when cap_height is exactly 1 (the last cap ring)
-    # cap_height of 0 means no cap to capture (transient state per RR-CANON-R022)
     target_cap_fully_captured = defender_cap_height == 1
     target_is_empty = new_target_height == 0
 
-    # Determine new owner: if cap fully captured and stack not empty, ownership transfers
-    # In 2-player game, if defender was player P, opponent is 3-P (player 1 or 2)
+    # Determine new owner: prefer defender_ring_under (accurate in 3p/4p), fallback 2p opponent
     opponent = torch.where(
         defender_owner == 1,
         torch.full_like(defender_owner, 2),
         torch.ones_like(defender_owner)
+    )
+    transferred_target_owner = torch.where(
+        defender_ring_under > 0,
+        defender_ring_under,
+        opponent,
     )
     new_target_owner = torch.where(
         target_is_empty,
         torch.zeros_like(defender_owner),  # Empty stack has no owner
         torch.where(
             target_cap_fully_captured,
-            opponent,  # Cap captured, ownership transfers
+            transferred_target_owner,  # Cap captured, ownership transfers
             defender_owner  # Cap not fully captured, defender keeps ownership
         )
     )
@@ -1790,8 +2000,9 @@ def apply_capture_moves_batch_vectorized(
     # Clear target marker
     state.marker_owner[game_indices, target_y, target_x] = 0
 
-    # Track captured ring as buried for target owner (single nonzero() per mask)
-    tnz_idx = torch.where(defender_owner != 0)[0]
+    # Track captured ring as buried for target owner (only on enemy capture, not self-capture)
+    is_enemy_target = (defender_owner != 0) & (defender_owner != players)
+    tnz_idx = torch.where(is_enemy_target)[0]
     if tnz_idx.numel() > 0:
         tnz_game_indices = game_indices[tnz_idx]
         tnz_defender_owners = defender_owner[tnz_idx].long()
@@ -1800,7 +2011,7 @@ def apply_capture_moves_batch_vectorized(
             torch.ones(tnz_idx.shape[0], dtype=state.buried_rings.dtype, device=device),
             accumulate=True
         )
-        should_bury_idx = torch.where((defender_owner != 0) & (attacker_ring_under > 0))[0]
+        should_bury_idx = torch.where(is_enemy_target & (attacker_ring_under > 0))[0]
         if should_bury_idx.numel() > 0:
             tnz_games = game_indices[should_bury_idx]
             tnz_owners = defender_owner[should_bury_idx].long()
@@ -1876,6 +2087,7 @@ def apply_capture_moves_batch_vectorized(
     state.stack_height[game_indices, from_y, from_x] = 0
     state.cap_height[game_indices, from_y, from_x] = 0
     state.ring_under_cap[game_indices, from_y, from_x] = 0
+    state.ring_stack[game_indices, from_y, from_x, :] = 0
 
     # Move buried_at tracking from attacker origin to landing (December 2025 - recovery fix)
     # Any buried rings in the attacker's stack move with it
@@ -1913,11 +2125,21 @@ def apply_capture_moves_batch_vectorized(
     )
 
     # Attacker gains captured ring (+1) minus landing marker cost
-    # December 2025: BUG FIX - When landing marker eliminates the attacker's entire cap,
-    # ownership transfers to the target's original owner. The captured ring goes to the
-    # bottom, so after cap elimination, all remaining rings are from the target's owner.
-    # RR-CANON-R022: stack height can be 0 if landing cost eliminates entire stack
     new_height = torch.clamp(attacker_height + 1 - landing_ring_cost, min=0)
+
+    # Update landing ring_stack completely on-device: captured ring at index 0,
+    # surviving attacker rings shifted up by 1, slots >= new_height zeroed.
+    depth_idx = torch.arange(MAX_RING_STACK_DEPTH, device=device).view(1, -1)
+    shifted_idx = torch.clamp(depth_idx - 1, min=0).expand(n_games, -1)
+    shifted_src = torch.gather(src_rings, 1, shifted_idx)
+    bottom_ring = defender_owner.unsqueeze(1).to(src_rings.dtype)
+    landing_rings = torch.where(depth_idx == 0, bottom_ring, shifted_src)
+    landing_rings = torch.where(
+        depth_idx < new_height.long().unsqueeze(1),
+        landing_rings,
+        torch.zeros_like(landing_rings),
+    )
+    state.ring_stack[game_indices, to_y, to_x] = landing_rings
 
     # Check if cap is fully eliminated by landing cost
     cap_fully_eliminated = landing_ring_cost >= attacker_cap_height
@@ -1926,25 +2148,15 @@ def apply_capture_moves_batch_vectorized(
     attacker_has_buried = attacker_cap_height < attacker_height
 
     # SELF-CAPTURE without buried rings:
-    # If attacker has no buried rings (cap == height) and target is same owner,
-    # the entire resulting stack is same color, so cap = new_height.
     is_self_capture_no_buried = (defender_owner == players) & ~attacker_has_buried
 
-    # December 2025: BUG FIX - When cap is eliminated by landing cost AND attacker
-    # has buried rings, ownership transfers to the opponent (who owns those buried
-    # rings), NOT to the defender_owner. The remaining stack after cap elimination:
-    # - Captured ring (target's color) at bottom
-    # - Buried opponent rings become the new cap
+    # When cap is eliminated by landing cost AND attacker has buried rings,
+    # ownership transfers to ring_under_cap (works for 2p, 3p, and 4p when ruc > 0).
     cap_elim_with_buried = cap_fully_eliminated & attacker_has_buried
     if state.num_players != 2:
-        # For 3-4 players, buried ring ordering is not tracked on GPU; keep legacy owner.
-        cap_elim_with_buried = torch.zeros_like(cap_elim_with_buried, dtype=torch.bool)
+        cap_elim_with_buried = cap_elim_with_buried & (attacker_ring_under > 0)
 
-    # Calculate new cap height based on:
-    # 1. Cap eliminated with buried: new_cap = buried_count = attacker_height - attacker_cap
-    # 2. Cap eliminated no buried: new_cap = new_height (all target's color)
-    # 3. Self-capture without buried rings: new_cap = new_height
-    # 4. Otherwise: new_cap = attacker_cap - landing_cost
+    # Calculate new cap height
     buried_count = attacker_height - attacker_cap_height
     new_cap_height = torch.where(
         cap_elim_with_buried,
@@ -1962,15 +2174,11 @@ def apply_capture_moves_batch_vectorized(
     new_cap_height = torch.minimum(new_cap_height, new_height)
 
     # Determine new owner
-    # BUG FIX 2025-12-21: When cap eliminated with buried rings, use ring_under_cap
-    # to determine new owner, not hardcoded opponent. The ring_under_cap tells us
-    # who owns the ring directly below the cap (per RR-CANON-R022).
     opponent = torch.where(
         players == 1,
         torch.full_like(players, 2),
         torch.ones_like(players)
     )
-    # Use attacker_ring_under if > 0, otherwise fallback to opponent
     buried_owner = torch.where(
         attacker_ring_under > 0,
         attacker_ring_under,
@@ -1986,25 +2194,27 @@ def apply_capture_moves_batch_vectorized(
         )
     )
 
-    # Compute ring_under_cap for landing position (December 2025 - ownership transfer fix)
-    # - Cap eliminated with buried: ring_under_cap = 0 (computed from buried_at later)
-    # - Cap fully eliminated (no buried): ring_under_cap = 0 (captured ring is at bottom)
-    # - Self-capture no buried: ring_under_cap = 0 (all same color)
-    # - Attacker has ruc: ring_under_cap = attacker_ring_under (captured ring goes below)
-    # - Enemy capture with no ruc: ring_under_cap = defender_owner (captured ring becomes ruc)
-    # BUG FIX 2025-12-22: When attacker has no ring_under_cap (cap == height) and captures
-    # an opponent's ring, the captured ring BECOMES the new ring_under_cap, not buried.
+    # Compute ring_under_cap for landing position
     attacker_no_ruc = attacker_ring_under == 0
     is_enemy_capture = defender_owner != players
     captured_becomes_ruc = attacker_no_ruc & is_enemy_capture & ~cap_fully_eliminated & ~is_self_capture_no_buried
 
-    new_ring_under = torch.where(
-        cap_elim_with_buried | cap_fully_eliminated | is_self_capture_no_buried,
+    cap_elim_buried_ruc = torch.where(
+        defender_owner != buried_owner,
+        defender_owner,
         torch.zeros_like(attacker_ring_under),
+    )
+    new_ring_under = torch.where(
+        cap_elim_with_buried,
+        cap_elim_buried_ruc,
         torch.where(
-            captured_becomes_ruc,
-            defender_owner,  # Captured ring becomes ring_under_cap
-            attacker_ring_under  # Preserved from attacker (captured ring goes below existing ruc)
+            cap_fully_eliminated | is_self_capture_no_buried,
+            torch.zeros_like(attacker_ring_under),
+            torch.where(
+                captured_becomes_ruc,
+                defender_owner,  # Captured ring becomes ring_under_cap
+                attacker_ring_under  # Preserved from attacker (captured ring goes below existing ruc)
+            )
         )
     )
 
@@ -2024,32 +2234,29 @@ def apply_capture_moves_batch_vectorized(
         is_eliminated, zero_ruc, new_ring_under
     ).to(state.ring_under_cap.dtype)
 
-    # December 2025: When cap is eliminated with buried rings, those rings are now
-    # exposed (they became the cap). Clear buried_at and decrement buried_rings.
-    # BUG FIX (2025-12-21): Clear ALL buried rings for the exposed player, not just 1.
+    # When cap is eliminated with buried rings, those rings are now exposed (the cap).
+    # Clear buried_at and decrement buried_rings for the ACTUAL new_owner (works in 2p/3p/4p).
     if cap_elim_with_buried.any():
         elim_games = game_indices[cap_elim_with_buried]
         elim_to_y = to_y[cap_elim_with_buried]
         elim_to_x = to_x[cap_elim_with_buried]
-        elim_opponent = opponent[cap_elim_with_buried]
-        # =========================================================================
-        # Phase 1 Optimization: Batch pre-extraction to numpy for cap elimination
-        # =========================================================================
+        elim_new_owner = new_owner[cap_elim_with_buried]
         elim_games_np = elim_games.cpu().numpy()
         elim_to_y_np = elim_to_y.cpu().numpy()
         elim_to_x_np = elim_to_x.cpu().numpy()
-        elim_opponent_np = elim_opponent.cpu().numpy()
+        elim_new_owner_np = elim_new_owner.cpu().numpy()
         buried_at_np = state.buried_at[elim_games].cpu().numpy().copy()
 
         for i in range(len(elim_games_np)):
             g = int(elim_games_np[i])
             y = int(elim_to_y_np[i])
             x = int(elim_to_x_np[i])
-            opp = int(elim_opponent_np[i])
-            buried_count = int(buried_at_np[i, opp, y, x])
-            if buried_count > 0:
-                state.buried_at[g, opp, y, x] = 0  # Clear all buried rings at this position
-                state.buried_rings[g, opp] -= buried_count  # Decrement by full count
+            exposed_owner = int(elim_new_owner_np[i])
+            if exposed_owner > 0:
+                buried_count_val = int(buried_at_np[i, exposed_owner, y, x])
+                if buried_count_val > 0:
+                    state.buried_at[g, exposed_owner, y, x] = 0
+                    state.buried_rings[g, exposed_owner] -= buried_count_val
 
     # Note: No marker at landing - there's a stack there. marker_owner should remain 0.
     # (Already cleared on line 1134-1138 if there was a landing marker)
