@@ -86,10 +86,9 @@ def detect_lines_vectorized(
         window_sums_h = padded_cumsum_h[:, :, required_length:] - padded_cumsum_h[:, :, :-required_length]
         complete_windows_h = (window_sums_h == required_length)
         for offset in range(required_length):
-            if offset < complete_windows_h.shape[2]:
-                start = offset
-                end = board_size - required_length + offset + 1
-                in_line_mask[:, :, start:end] = in_line_mask[:, :, start:end] | complete_windows_h
+            start = offset
+            end = board_size - required_length + offset + 1
+            in_line_mask[:, :, start:end] = in_line_mask[:, :, start:end] | complete_windows_h
 
         # Vertical: sum along y-axis
         cumsum_v = markers_float.cumsum(dim=1)
@@ -100,10 +99,9 @@ def detect_lines_vectorized(
         window_sums_v = padded_cumsum_v[:, required_length:, :] - padded_cumsum_v[:, :-required_length, :]
         complete_windows_v = (window_sums_v == required_length)
         for offset in range(required_length):
-            if offset < complete_windows_v.shape[1]:
-                start = offset
-                end = board_size - required_length + offset + 1
-                in_line_mask[:, start:end, :] = in_line_mask[:, start:end, :] | complete_windows_v
+            start = offset
+            end = board_size - required_length + offset + 1
+            in_line_mask[:, start:end, :] = in_line_mask[:, start:end, :] | complete_windows_v
 
         # Diagonal (dy=1, dx=1)
         diag_mask = torch.ones(batch_size, board_size, board_size, dtype=torch.bool, device=device)
@@ -219,11 +217,13 @@ def detect_lines_with_metadata(
     # 4 directions to check for lines
     directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
 
-    # Only process games that have lines
-    games_to_check = games_with_lines.nonzero(as_tuple=True)[0].tolist()
+    # Only process games that have lines, transferring all matching boards in one batch
+    games_to_check_t = games_with_lines.nonzero(as_tuple=True)[0]
+    games_to_check = games_to_check_t.tolist()
+    markers_subset_np = player_markers_batch[games_to_check_t].cpu().numpy()
 
-    for g in games_to_check:
-        player_markers = player_markers_batch[g].cpu().numpy()
+    for idx, g in enumerate(games_to_check):
+        player_markers = markers_subset_np[idx]
         assigned = np.zeros((board_size, board_size), dtype=np.bool_)
 
         for dy, dx in directions:
@@ -369,10 +369,11 @@ def _eliminate_one_ring_from_any_stack(
         new_cap = compute_cap_from_ring_stack(state, game_idx, y, x)
         state.cap_height[game_idx, y, x] = new_cap
 
-        # Find the new ring_under_cap from ring_stack (more reliable than buried_at)
+        # Find the new ring_under_cap from ring_stack (single CPU transfer)
+        ring_stack_slice = state.ring_stack[game_idx, y, x, :new_height].cpu().tolist()
         new_ring_under = 0
         for i in range(new_height - 1, -1, -1):  # Walk from top to bottom
-            ring_owner = int(state.ring_stack[game_idx, y, x, i].item())
+            ring_owner = int(ring_stack_slice[i])
             if ring_owner != new_owner and ring_owner > 0:
                 new_ring_under = ring_owner
                 break
@@ -429,18 +430,21 @@ def process_lines_batch(
     random_vals = torch.rand(max_lines_estimate, device=device).cpu().numpy()
     random_idx = 0
 
+    game_mask_list = game_mask.cpu().tolist()
+
     for p in range(1, state.num_players + 1):
         lines_with_meta = detect_lines_with_metadata(state, p, game_mask)
+        games_with_p_lines = [
+            g for g in range(batch_size) if game_mask_list[g] and lines_with_meta[g]
+        ]
+        if not games_with_p_lines:
+            continue
 
-        for g in range(batch_size):
-            if not game_mask[g]:
-                continue
+        stack_owners_np = state.stack_owner[games_with_p_lines].cpu().numpy()
 
+        for idx, g in enumerate(games_with_p_lines):
             game_lines = lines_with_meta[g]
-            if not game_lines:
-                continue
-
-            stack_owner_np = state.stack_owner[g].cpu().numpy()
+            stack_owner_np = stack_owners_np[idx]
 
             for line in game_lines:
                 positions_to_collapse = line.positions
@@ -523,10 +527,12 @@ def apply_line_elimination_batch(
     if not pending_mask.any():
         return elimination_positions
 
-    # Process each pending game
-    for g in pending_mask.nonzero(as_tuple=True)[0].tolist():
-        player = int(state.current_player[g].item())
-        success, y, x = _eliminate_one_ring_from_any_stack(state, g, player)
+    # Process each pending game (batch-extract current_player once)
+    pending_indices_t = pending_mask.nonzero(as_tuple=True)[0]
+    pending_games = pending_indices_t.tolist()
+    pending_players = state.current_player[pending_indices_t].cpu().tolist()
+    for g, player in zip(pending_games, pending_players, strict=True):
+        success, y, x = _eliminate_one_ring_from_any_stack(state, g, int(player))
         if success:
             elimination_positions[g] = (y, x)
         state.pending_line_elimination[g] = False
