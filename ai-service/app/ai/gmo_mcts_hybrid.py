@@ -33,9 +33,9 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from app.models import AIConfig, GameState, Move
 from app.ai.base import BaseAI
 from app.ai.gmo_ai import GMOAI, GMOConfig, estimate_uncertainty
+from app.models import AIConfig, GameState, Move
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +137,9 @@ class GMOMCTSHybrid(BaseAI):
 
         Returns dict mapping move strings to prior probabilities.
         """
+        if not legal_moves:
+            return {}
+
         if not self.hybrid_config.use_gmo_prior:
             # Uniform prior
             uniform = 1.0 / len(legal_moves)
@@ -166,23 +169,36 @@ class GMOMCTSHybrid(BaseAI):
                 )
                 scores.append(score.item())
 
-        # Convert to probabilities via softmax
-        scores = np.array(scores)
-        exp_scores = np.exp(scores - scores.max())  # Numerical stability
-        probs = exp_scores / exp_scores.sum()
+        # Convert to probabilities via softmax (sanitizing non-finite scores)
+        scores_arr = np.array(scores, dtype=np.float64)
+        scores_arr = np.where(np.isfinite(scores_arr), scores_arr, 0.0)
+        exp_scores = np.exp(scores_arr - scores_arr.max())  # Numerical stability
+        exp_sum = float(exp_scores.sum())
+        uniform = 1.0 / len(legal_moves)
+        if exp_sum > 0.0 and math.isfinite(exp_sum):
+            probs = exp_scores / exp_sum
+        else:
+            probs = np.full(len(legal_moves), uniform, dtype=np.float64)
 
         # Blend with uniform prior for robustness
-        uniform = 1.0 / len(legal_moves)
         w = self.hybrid_config.gmo_prior_weight
         blended_probs = w * probs + (1 - w) * uniform
 
-        return {self._move_key(m): p for m, p in zip(legal_moves, blended_probs, strict=False)}
+        return {self._move_key(m): float(p) for m, p in zip(legal_moves, blended_probs, strict=False)}
 
     def _move_key(self, move: Move) -> str:
         """Create unique string key for a move."""
         from_key = move.from_pos.to_key() if move.from_pos else "none"
         to_key = move.to.to_key() if move.to else "none"
-        return f"{move.type.value}_{from_key}_{to_key}"
+        count = getattr(move, "placement_count", None)
+        target = getattr(move, "capture_target", None)
+        target_key = target.to_key() if target else ""
+        parts = [move.type.value, from_key, to_key]
+        if count is not None:
+            parts.append(f"c{count}")
+        if target_key:
+            parts.append(f"t{target_key}")
+        return "_".join(parts)
 
     def _select_child(self, node: MCTSNode) -> MCTSNode:
         """Select child with highest UCB score."""
@@ -240,12 +256,12 @@ class GMOMCTSHybrid(BaseAI):
             if not legal_moves:
                 break
 
-            # Use GMO for rollout policy if enabled, otherwise random
+            # Use GMO for rollout policy if enabled, otherwise seeded RNG
             if self.hybrid_config.use_gmo_rollout:
                 self.gmo.player_number = current_player
                 move = self.gmo.select_move(current_state)
             else:
-                move = np.random.choice(legal_moves)
+                move = self.rng.choice(legal_moves)
 
             if move is None:
                 break
@@ -260,14 +276,34 @@ class GMOMCTSHybrid(BaseAI):
                 return -1.0
         return 0.0  # Draw or timeout
 
-    def _backpropagate(self, node: MCTSNode, value: float) -> None:
-        """Backpropagate value up the tree."""
-        current = node
+    def _backpropagate(
+        self,
+        node: MCTSNode,
+        value: float,
+        perspective_player: int | None = None,
+    ) -> None:
+        """Backpropagate value up the tree respecting multi-phase same-player turns.
+
+        Each child node stores values from the perspective of the player who
+        chose that move (`current.parent.state.current_player`), so parent UCB
+        selection always maximizes Q for the acting player even across
+        same-player phase transitions.
+        """
+        ref_player = (
+            perspective_player
+            if perspective_player is not None
+            else node.state.current_player
+        )
+        current: MCTSNode | None = node
         while current is not None:
             current.visit_count += 1
-            # Flip value for opponent's perspective
-            current.value_sum += value
-            value = -value
+            acting_player = (
+                current.parent.state.current_player
+                if current.parent is not None
+                else current.state.current_player
+            )
+            signed = value if acting_player == ref_player else -value
+            current.value_sum += signed
             current = current.parent
 
     def select_move(self, game_state: GameState) -> Move | None:
@@ -302,13 +338,13 @@ class GMOMCTSHybrid(BaseAI):
 
             # Check if game ended
             if node.state.game_status != GameStatus.ACTIVE:
-                # Terminal node - evaluate directly
-                if node.state.winner == game_state.current_player:
+                # Terminal node - evaluate directly from winner's perspective
+                if node.state.winner is not None:
                     value = 1.0
-                elif node.state.winner:
-                    value = -1.0
+                    perspective = node.state.winner
                 else:
                     value = 0.0
+                    perspective = node.state.current_player
             else:
                 # Expand if not expanded
                 node_current_player = node.state.current_player
@@ -317,11 +353,12 @@ class GMOMCTSHybrid(BaseAI):
                     node_priors = self._get_gmo_priors(node.state, node_legal_moves)
                     self._expand(node, node_legal_moves, node_priors)
 
-                # Simulation
+                # Simulation (returns value from node.state.current_player's view)
                 value = self._simulate(node.state)
+                perspective = node.state.current_player
 
             # Backpropagation
-            self._backpropagate(node, value)
+            self._backpropagate(node, value, perspective_player=perspective)
 
         # Select move with most visits (or highest Q for low temperature)
         if self.hybrid_config.temperature < 0.01:
@@ -341,12 +378,18 @@ class GMOMCTSHybrid(BaseAI):
                 moves.append(child.move)
                 visit_counts.append(child.visit_count)
 
-            visit_counts = np.array(visit_counts, dtype=np.float32)
-            visit_counts = visit_counts ** (1.0 / self.hybrid_config.temperature)
-            probs = visit_counts / visit_counts.sum()
+            visit_arr = np.array(visit_counts, dtype=np.float64)
+            total_visits = float(visit_arr.sum())
+            if total_visits <= 0.0:
+                return self.rng.choice(moves)
 
-            idx = np.random.choice(len(moves), p=probs)
-            return moves[idx]
+            powered = visit_arr ** (1.0 / self.hybrid_config.temperature)
+            powered_sum = float(powered.sum())
+            if powered_sum <= 0.0 or not math.isfinite(powered_sum):
+                return self.rng.choice(moves)
+            probs = (powered / powered_sum).tolist()
+
+            return self.rng.choices(moves, weights=probs, k=1)[0]
 
     def evaluate_position(self, game_state: GameState) -> float:
         """Evaluate the current position from this AI's perspective.
@@ -359,16 +402,27 @@ class GMOMCTSHybrid(BaseAI):
         Returns:
             Position evaluation from -1.0 (losing) to 1.0 (winning)
         """
+        from ..models import GameStatus
+
+        if game_state.game_status == GameStatus.COMPLETED:
+            if game_state.winner == self.player_number:
+                return 1.0
+            if game_state.winner is not None:
+                return -1.0
+            return 0.0
+
         # Use GMO for evaluation
         with torch.no_grad():
             state_embed = self.gmo.state_encoder.encode_state(game_state)
 
-            # Get legal moves and evaluate best one
-            legal_moves = self.get_valid_moves(game_state)
+            # Get legal moves for side to move and evaluate best one
+            legal_moves = self.rules_engine.get_valid_moves(
+                game_state, game_state.current_player
+            )
             if not legal_moves:
                 return 0.0
 
-            best_value = float('-inf')
+            best_value = float("-inf")
             for move in legal_moves[:5]:  # Check top 5 moves for speed
                 move_embed = self.gmo.move_encoder.encode_move(move)
                 mean_val, _, _ = estimate_uncertainty(
@@ -377,10 +431,17 @@ class GMOMCTSHybrid(BaseAI):
                     self.gmo.value_net,
                     self.gmo.gmo_config.mc_samples,
                 )
-                if mean_val.item() > best_value:
-                    best_value = mean_val.item()
+                val = mean_val.item()
+                if math.isfinite(val) and val > best_value:
+                    best_value = val
 
-            return best_value
+            if best_value == float("-inf"):
+                return 0.0
+            return (
+                -best_value
+                if game_state.current_player != self.player_number
+                else best_value
+            )
 
 
 def create_gmo_mcts_hybrid(
