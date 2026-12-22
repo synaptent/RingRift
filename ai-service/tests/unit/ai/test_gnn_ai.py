@@ -514,3 +514,121 @@ class TestBaseAIMethodAvailability:
         assert "GNNAI" in repr_str
         assert "player=2" in repr_str
         assert "difficulty=7" in repr_str
+
+
+class TestGNNAndHybridCorrectnessRegressions:
+    """Regression tests for GNNAI and HybridAI temperature, RNG, feature, and value bugs."""
+
+    def test_zero_temperature_selects_greedy_argmax_without_zero_division(self, monkeypatch):
+        """Both GNNAI and HybridAI must handle temperature=0.0 via greedy argmax (no ZeroDivisionError/NaN)."""
+        from app.ai.gnn_ai import GNNAI
+        from app.ai.hybrid_ai import HybridAI
+
+        state = create_initial_state(board_type=BoardType.HEX8, num_players=2)
+        legal_moves = GameEngine.get_valid_moves(state, 1)
+        target_move = legal_moves[3]
+        target_idx = encode_move_for_board(target_move, state)
+        policy_size = get_policy_size_for_board(BoardType.HEX8)
+
+        # GNNAI with temperature=0.0
+        gnn_ai = GNNAI(player_number=1, config=AIConfig(difficulty=6), temperature=0.0)
+        gnn_ai.model = _FakeGNNModel(policy_size, target_idx)
+        fake_graph = SimpleNamespace(
+            x=torch.zeros((4, 32), dtype=torch.float32),
+            edge_index=torch.zeros((2, 0), dtype=torch.long),
+        )
+        monkeypatch.setattr(gnn_ai, "_state_to_graph", lambda _s: fake_graph)
+        assert gnn_ai.select_move(state) == target_move
+
+        # HybridAI with temperature=0.0
+        hybrid_ai = HybridAI(player_number=1, config=AIConfig(difficulty=6), temperature=0.0)
+
+        def fake_hybrid_model(_f, _g):
+            logits = torch.full((1, policy_size), -10.0, dtype=torch.float32)
+            logits[0, target_idx] = 5.0
+            return logits, torch.zeros((1, 2), dtype=torch.float32)
+
+        hybrid_ai.model = fake_hybrid_model
+        monkeypatch.setattr(
+            hybrid_ai,
+            "_encode_state",
+            lambda _s: (np.zeros((40, 9, 9), dtype=np.float32), np.zeros(20, dtype=np.float32)),
+        )
+        assert hybrid_ai.select_move(state) == target_move
+
+    def test_seeded_rng_reproducibility_uses_instance_rng_not_global_numpy(self):
+        """reset_for_new_game(rng_seed=...) must make GNNAI & HybridAI reproducible independent of global np.random."""
+        from app.ai.gnn_ai import GNNAI
+        from app.ai.hybrid_ai import HybridAI
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+
+        for cls in (GNNAI, HybridAI):
+            ai = cls(player_number=1, config=AIConfig(difficulty=5))
+            ai.reset_for_new_game(rng_seed=999)
+            np.random.seed(1)
+            seq_a = [ai.select_move(state) for _ in range(8)]
+
+            ai.reset_for_new_game(rng_seed=999)
+            np.random.seed(77777)  # Different global numpy seed must not affect BaseAI instance RNG!
+            seq_b = [ai.select_move(state) for _ in range(8)]
+            assert seq_a == seq_b
+
+    def test_global_features_populate_rings_in_hand_instead_of_nonexistent_rings_remaining(self):
+        """GNNAI._get_global_features and HybridAI._encode_state fallback must read player.rings_in_hand."""
+        from app.ai.gnn_ai import GNNAI
+        from app.ai.hybrid_ai import HybridAI
+
+        state = create_initial_state(board_type=BoardType.HEX8, num_players=2)
+        expected_p1 = state.players[0].rings_in_hand / 10.0
+        assert expected_p1 > 0.0
+
+        gnn_ai = GNNAI(player_number=1, config=AIConfig(difficulty=5))
+        gnn_globals = gnn_ai._get_global_features(state)
+        assert gnn_globals[7] == pytest.approx(expected_p1, abs=1e-5)
+
+        # Test HybridAI fallback globals path when encoder returns None globals
+        hybrid_ai = HybridAI(player_number=1, config=AIConfig(difficulty=5))
+        fake_encoder = MagicMock()
+        fake_encoder.encode_state.return_value = (np.zeros((10, 9, 9), dtype=np.float32), None)
+        with patch("app.training.encoding.HexStateEncoder", return_value=fake_encoder):
+            _, hybrid_globals = hybrid_ai._encode_state(state)
+        assert hybrid_globals[7] == pytest.approx(expected_p1, abs=1e-5)
+
+    def test_gnnai_get_value_indexes_own_player_seat_on_multiplayer_value_head(self, monkeypatch):
+        """GNNAI.get_value must select value[0, player_number - 1] on multiplayer value heads."""
+        from app.ai.gnn_ai import GNNAI
+
+        state = create_initial_state(board_type=BoardType.HEX8, num_players=3)
+        gnn_ai = GNNAI(player_number=3, config=AIConfig(difficulty=6))
+        fake_graph = SimpleNamespace(
+            x=torch.zeros((4, 32), dtype=torch.float32),
+            edge_index=torch.zeros((2, 0), dtype=torch.long),
+        )
+        monkeypatch.setattr(gnn_ai, "_state_to_graph", lambda _s: fake_graph)
+        gnn_ai.model = lambda **_: (
+            torch.zeros((1, 16), dtype=torch.float32),
+            torch.tensor([[0.1, -0.4, 0.85]], dtype=torch.float32),
+        )
+        assert gnn_ai.get_value(state) == pytest.approx(0.85, abs=1e-5)
+
+    def test_gnnai_single_legal_move_skips_neural_forward_pass(self, monkeypatch):
+        """When only 1 legal move exists, GNNAI.select_move must return it without running model inference."""
+        from app.ai.gnn_ai import GNNAI
+
+        state = create_initial_state(board_type=BoardType.HEX8, num_players=2)
+        only_move = GameEngine.get_valid_moves(state, 1)[0]
+
+        gnn_ai = GNNAI(player_number=1, config=AIConfig(difficulty=6))
+        called = False
+
+        def fail_if_called(**_):
+            nonlocal called
+            called = True
+            raise AssertionError("Model should not be called on single legal move")
+
+        gnn_ai.model = fail_if_called
+        monkeypatch.setattr(GameEngine, "get_valid_moves", staticmethod(lambda _s, _p: [only_move]))
+
+        assert gnn_ai.select_move(state) == only_move
+        assert called is False
