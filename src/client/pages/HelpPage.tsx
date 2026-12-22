@@ -82,6 +82,7 @@ export default function HelpPage() {
           </svg>
           <input
             type="text"
+            aria-label="Search topics"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search topics..."

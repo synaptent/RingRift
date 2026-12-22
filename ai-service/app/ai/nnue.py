@@ -809,9 +809,19 @@ class MultiPlayerNNUE(RingRiftNNUE):
         )
 
         # Extract architecture params from checkpoint
-        hidden_dim = checkpoint.get("hidden_dim", 256)
-        num_hidden_layers = checkpoint.get("num_hidden_layers", 2)
-        stored_num_players = checkpoint.get("num_players", num_players)
+        hidden_dim = int(checkpoint.get("hidden_dim") or 256)
+        num_hidden_layers = int(checkpoint.get("num_hidden_layers") or 2)
+        state_dict = checkpoint.get("model_state_dict", checkpoint)
+
+        stored_num_players = checkpoint.get("num_players")
+        if stored_num_players is None:
+            out_w = state_dict.get("output.weight") if isinstance(state_dict, dict) else None
+            if out_w is not None and hasattr(out_w, "shape") and len(out_w.shape) == 2:
+                stored_num_players = int(out_w.shape[0])
+            else:
+                stored_num_players = num_players
+        else:
+            stored_num_players = int(stored_num_players)
 
         model = cls(
             num_players=stored_num_players,
@@ -821,10 +831,7 @@ class MultiPlayerNNUE(RingRiftNNUE):
         )
 
         # Load state dict
-        if "model_state_dict" in checkpoint:
-            model.load_state_dict(checkpoint["model_state_dict"])
-        else:
-            model.load_state_dict(checkpoint)
+        model.load_state_dict(state_dict)
 
         model.eval()
         return model

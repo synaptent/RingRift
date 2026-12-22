@@ -1,13 +1,14 @@
 #!/bin/bash
 # Prometheus-compatible metrics exporter
 # Run with: ./prometheus_metrics.sh | nc -l -p 9100
+set -euo pipefail
 
 METRICS_FILE="/tmp/ringrift_metrics.prom"
 
 generate_metrics() {
     # Get cluster health
-    HEALTH=$(curl -s http://localhost:8770/health 2>/dev/null)
-    STATUS=$(curl -s http://localhost:8770/status 2>/dev/null)
+    HEALTH=$(curl -s http://localhost:8770/health 2>/dev/null) || true
+    STATUS=$(curl -s http://localhost:8770/status 2>/dev/null) || true
     
     if [ -z "$HEALTH" ]; then
         echo "# P2P service not responding"
@@ -15,11 +16,11 @@ generate_metrics() {
     fi
     
     # Parse metrics
-    ACTIVE_PEERS=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"active_peers\", 0))" 2>/dev/null)
-    TOTAL_PEERS=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"total_peers\", 0))" 2>/dev/null)
-    DISK_PCT=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"disk_percent\", 0))" 2>/dev/null)
-    MEM_PCT=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"memory_percent\", 0))" 2>/dev/null)
-    CPU_PCT=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"cpu_percent\", 0))" 2>/dev/null)
+    ACTIVE_PEERS=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"active_peers\", 0))" 2>/dev/null) || true
+    TOTAL_PEERS=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"total_peers\", 0))" 2>/dev/null) || true
+    DISK_PCT=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"disk_percent\", 0))" 2>/dev/null) || true
+    MEM_PCT=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"memory_percent\", 0))" 2>/dev/null) || true
+    CPU_PCT=$(echo "$HEALTH" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\"cpu_percent\", 0))" 2>/dev/null) || true
     
     # Calculate total selfplay jobs
     SELFPLAY_JOBS=$(echo "$STATUS" | python3 -c "
@@ -28,7 +29,7 @@ d=json.load(sys.stdin)
 total=d.get(\"self\",{}).get(\"selfplay_jobs\",0)
 for p in d.get(\"peers\",{}).values(): total+=p.get(\"selfplay_jobs\",0)
 print(total)
-" 2>/dev/null)
+" 2>/dev/null) || true
     
     TRAINING_JOBS=$(echo "$STATUS" | python3 -c "
 import json,sys
@@ -36,7 +37,7 @@ d=json.load(sys.stdin)
 total=d.get(\"self\",{}).get(\"training_jobs\",0)
 for p in d.get(\"peers\",{}).values(): total+=p.get(\"training_jobs\",0)
 print(total)
-" 2>/dev/null)
+" 2>/dev/null) || true
     
     # Count tunnel status
     TUNNELS_UP=0

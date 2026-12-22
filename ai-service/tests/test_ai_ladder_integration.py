@@ -246,3 +246,41 @@ def test_ai_move_threads_ladder_neural_settings(monkeypatch) -> None:
     assert cfg.use_neural_net is True
     assert cfg.nn_model_id == sentinel_model_id
     assert captured["board_type"] == BoardType.SQUARE8
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(("difficulty", "expected"), [(5, None), (6, True)])
+def test_ai_move_threads_the_ladder_turn_win_search(monkeypatch, difficulty, expected) -> None:
+    """The real square8 2p ladder asks for the win search at level 6, not 5."""
+    client = TestClient(main_mod.app)
+    monkeypatch.setattr(main_mod, "_should_cache_ai", lambda *_args, **_kwargs: False)
+    captured: dict[str, Any] = {}
+
+    def _fake_create_ai_instance(ai_type, player_number, config, board_type=None):
+        captured["config"] = config
+
+        class DummyAI:
+            def __init__(self) -> None:
+                self.player_number = player_number
+                self.config = config
+
+            def select_move(self, game_state: GameState):
+                return main_mod.GameEngine.get_valid_moves(game_state, player_number)[0]
+
+            def evaluate_position(self, game_state: GameState) -> float:
+                return 0.0
+
+        return DummyAI()
+
+    monkeypatch.setattr(main_mod, "_create_ai_instance", _fake_create_ai_instance)
+    client.post(
+        "/ai/move",
+        json={
+            "game_state": jsonable_encoder(_make_square8_2p_state(), by_alias=True),
+            "player_number": 1,
+            "difficulty": difficulty,
+        },
+    )
+    # Only the settings handed to the player are checked: without the model
+    # files in the checkout the service may refuse the finished move.
+    assert captured["config"].turn_tactics is expected

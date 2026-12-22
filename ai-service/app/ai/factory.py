@@ -820,6 +820,7 @@ class AIFactory:
         config: AIConfig,
         *,
         allow_neural_demo: bool | None = None,
+        board_type: str | BoardType | None = None,
     ) -> BaseAI:
         """Create an AI instance with explicit type and configuration.
 
@@ -829,6 +830,10 @@ class AIFactory:
             config: AI configuration
             allow_neural_demo: Override env check for NEURAL_DEMO type.
                                If None, checks AI_ENGINE_NEURAL_DEMO_ENABLED env var.
+            board_type: Board type (string or BoardType). Forwarded to
+                        GUMBEL_MCTS and POLICY_ONLY only, which otherwise default
+                        to square8 and load the wrong model on other boards. None
+                        keeps the constructor default.
 
         Returns:
             Configured AI instance
@@ -850,6 +855,24 @@ class AIFactory:
                 ai_type = AIType.HEURISTIC
 
         ai_class = cls._get_ai_class(ai_type)
+        if ai_type == AIType.GUMBEL_MCTS and board_type is not None:
+            from app.models import BoardType as _BT
+
+            bt_enum = (
+                board_type if isinstance(board_type, _BT)
+                else _tournament_board_type(str(board_type))
+            )
+            return ai_class(player_number, config, board_type=bt_enum)
+        if ai_type == AIType.POLICY_ONLY and board_type is not None:
+            # PolicyOnlyAI defaults to SQUARE8; on other boards its network
+            # fails to load/evaluate and it degrades to a uniform policy.
+            from app.models import BoardType as _BT
+
+            bt_enum = (
+                board_type if isinstance(board_type, _BT)
+                else _tournament_board_type(str(board_type))
+            )
+            return ai_class(player_number, config, bt_enum)
         return ai_class(player_number, config)
 
     @classmethod
@@ -900,9 +923,16 @@ class AIFactory:
             heuristic_profile_id=heuristic_profile_id,
             nn_model_id=nn_model_id,
             use_neural_net=profile["use_neural_net"],
+            # The requested seat count must reach the AI: networks that load
+            # eagerly from this config (NeuralNetAI via Gumbel or PolicyOnly)
+            # look up a 2p checkpoint when it is absent. 2p requests keep the
+            # field default.
+            num_players=max(2, min(4, num_players)),
         )
 
-        return cls.create(profile["ai_type"], player_number, config)
+        return cls.create(
+            profile["ai_type"], player_number, config, board_type=board_type
+        )
 
     @classmethod
     def create_custom(
@@ -1033,6 +1063,7 @@ class AIFactory:
                 nn_model_id=nn_model_id,
                 policy_temperature=temperature,
                 allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
             from app.ai.policy_only_ai import PolicyOnlyAI
             return PolicyOnlyAI(player_number, config, bt)
@@ -1058,6 +1089,7 @@ class AIFactory:
                 nn_model_id=nn_model_id,
                 gumbel_simulation_budget=budget,
                 allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
             from app.ai.gumbel_mcts_ai import GumbelMCTSAI
             return GumbelMCTSAI(player_number, config, bt)
@@ -1255,6 +1287,17 @@ class AIFactory:
             # Parse difficulty level: difficulty_5, level_7, etc.
             try:
                 level = int(agent_key.split("_")[1])
+                if os.environ.get("RINGRIFT_TOURNAMENT_ALIAS_FORWARD") == "1":
+                    # Opt-in (default off): forward seats/board so level_N
+                    # aliases honour num_players and board_type.
+                    return cls.create_from_difficulty(
+                        level,
+                        player_number,
+                        num_players=num_players,
+                        board_type=_tournament_board_type(board_type).value,
+                        rng_seed=rng_seed,
+                        nn_model_id=nn_model_id,
+                    )
                 return cls.create_from_difficulty(level, player_number, rng_seed=rng_seed, nn_model_id=nn_model_id)
             except (ValueError, IndexError):
                 pass
@@ -1389,8 +1432,11 @@ class AIFactory:
                 gumbel_simulation_budget=simulation_budget,
                 use_neural_net=neural_net is not None,
                 allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
-            mcts = GumbelMCTSAI(player_number, config, board_type_enum)
+            mcts = GumbelMCTSAI(
+                player_number, config, board_type_enum, neural_net=neural_net
+            )
             if neural_net is not None:
                 mcts.neural_net = neural_net
             return mcts

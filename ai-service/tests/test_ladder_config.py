@@ -7,9 +7,12 @@ import pytest
 sys.path.append(os.path.join(os.path.dirname(__file__), "../"))
 
 from app.ai.heuristic_ai import HeuristicAI
+from app.config import ladder_config as ladder_config_mod
 from app.config.ladder_config import (
     LadderTierConfig,
+    get_effective_ladder_config,
     get_ladder_tier_config,
+    list_ladder_tiers,
 )
 from app.models import AIType, BoardType
 from app.training import tier_eval_runner as runner
@@ -249,3 +252,38 @@ def test_multiboard_ladder_aligns_with_tier_eval_configs() -> None:
         assert ladder_cfg.board_type == tier_cfg.board_type
         assert ladder_cfg.num_players == tier_cfg.num_players
         assert ladder_cfg.difficulty == tier_cfg.candidate_difficulty
+
+
+def test_turn_win_search_runs_on_exactly_the_approved_tiers() -> None:
+    """The whole-turn win search is on for square8/hex8 2p level 6 and
+    square19 2-3p levels 3-6 (user approved, 19 Dec 2026) and nowhere else."""
+    approved = {(6, BoardType.SQUARE8, 2), (6, BoardType.HEX8, 2)}
+    approved |= {(d, BoardType.SQUARE19, n) for d in (3, 4, 5, 6) for n in (2, 3)}
+
+    on = [c for c in list_ladder_tiers() if c.turn_tactics]
+
+    assert {(c.difficulty, c.board_type, c.num_players) for c in on} == approved
+    assert all(c.ai_type == AIType.DESCENT for c in on)
+
+
+def test_turn_win_search_refuses_a_tier_that_is_not_descent() -> None:
+    """If a listed tier stops being Descent, the ladder fails at import."""
+    configs = {
+        key: get_ladder_tier_config(*key)
+        for key in ladder_config_mod._TURN_WIN_SEARCH_TIERS
+    }
+    configs[(6, BoardType.SQUARE8, 2)] = get_ladder_tier_config(5, BoardType.SQUARE8, 2)
+    with pytest.raises(ValueError, match="not a Descent tier"):
+        ladder_config_mod._with_turn_win_search(configs)
+
+
+def test_runtime_model_override_keeps_the_turn_win_search(monkeypatch) -> None:
+    """Promoting a model for level 6 must not switch its win search off."""
+    monkeypatch.setattr(
+        ladder_config_mod,
+        "_RUNTIME_OVERRIDES",
+        {(6, BoardType.SQUARE8, 2): {"model_id": "promoted_sq8_2p"}},
+    )
+    cfg = get_effective_ladder_config(6, BoardType.SQUARE8, 2)
+    assert cfg.model_id == "promoted_sq8_2p"
+    assert cfg.turn_tactics is True

@@ -124,6 +124,52 @@ if TYPE_CHECKING:
     from ..heuristic_ai import HeuristicAI
 
 
+_RAY_TABLE: dict = {}
+
+def _init_canon():
+    from ...models import BoardType
+    from ..fast_geometry import FastGeometry
+
+    # Value copies: later mutation of FastGeometry's lists cannot alter these.
+    canon = {
+        False: [tuple(d) for d in FastGeometry.SQUARE_LOS_DIRECTIONS],
+        True: [tuple(d) for d in FastGeometry.HEX_DIRECTIONS],
+    }
+    limits = {
+        BoardType.SQUARE8: 8,
+        BoardType.SQUARE19: 19,
+        BoardType.HEX8: 8,  # size 9 -> limit size-1 (as _get_visible_stacks)
+        BoardType.HEXAGONAL: 24,  # size 25
+    }
+    radius = {BoardType.HEX8: 4, BoardType.HEXAGONAL: 12}
+    return canon, limits, radius
+
+
+_CANON_DIRS, _CANON_LIMIT, _HEX_RADIUS = _init_canon()
+
+
+def _build_rays(directions, is_hex, limit, curr_x, curr_y, curr_z):
+    """Position keys along each LoS direction (same walk/bounds as before)."""
+    rays = []
+    for dx, dy, dz in directions:
+        x, y, z = curr_x, curr_y, curr_z
+        ray = []
+        while True:
+            x += dx
+            y += dy
+            if is_hex:
+                z += dz
+                if abs(x) > limit or abs(y) > limit or abs(z) > limit:
+                    break
+                ray.append(f"{x},{y},{z}")
+            else:
+                if x < 0 or x >= limit or y < 0 or y >= limit:
+                    break
+                ray.append(f"{x},{y}")
+        rays.append(tuple(ray))
+    return tuple(rays)
+
+
 class TacticalEvaluator:
     """Evaluates tactical situations: threats, captures, vulnerabilities.
     
@@ -407,6 +453,37 @@ class TacticalEvaluator:
         
         return score * self.weights.overtake_potential
 
+    def evaluate_vulnerability_and_overtake(
+        self,
+        state: "GameState",
+        player_idx: int,
+    ) -> tuple[float, float]:
+        """Return ``(evaluate_vulnerability, evaluate_overtake_potential)``.
+
+        Walks each of our stacks and its line-of-sight list once instead of
+        twice. Each accumulator performs exactly the float operations, in the
+        same order, as ``_evaluate_vulnerability`` / ``_evaluate_overtake_
+        potential`` do on their own, so both results are bit-identical.
+        """
+        self._visible_stacks_cache.clear()
+        vuln = 0.0
+        over = 0.0
+        my_stacks = [
+            s for s in state.board.stacks.values()
+            if s.controlling_player == player_idx
+        ]
+        for stack in my_stacks:
+            visible_stacks = self._get_visible_stacks(stack.position, state)
+            my_cap = stack.cap_height
+            for adj_stack in visible_stacks:
+                if adj_stack.controlling_player != player_idx:
+                    adj_cap = adj_stack.cap_height
+                    if adj_cap > my_cap:
+                        vuln -= (adj_cap - my_cap) * 1.0
+                    if my_cap > adj_cap:
+                        over += (my_cap - adj_cap) * 1.0
+        return vuln * self.weights.vulnerability, over * self.weights.overtake_potential
+
     def _evaluate_chain_capture_risk(
         self,
         state: "GameState",
@@ -591,9 +668,6 @@ class TacticalEvaluator:
         board_type = board.type
         stacks = board.stacks
         
-        # Get directions from FastGeometry (cached)
-        directions = self.fast_geo.get_los_directions(board_type)
-        
         # Pre-compute bounds limits for inline checking
         is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
         if is_hex:
@@ -605,7 +679,7 @@ class TacticalEvaluator:
             limit = 8
         else:  # SQUARE19
             limit = 19
-        
+
         curr_x = position.x
         curr_y = position.y
         # For hex, compute z from x,y (constraint: x + y + z = 0)
@@ -617,31 +691,45 @@ class TacticalEvaluator:
             )
         else:
             curr_z = 0
-        
-        for dx, dy, dz in directions:
-            x, y, z = curr_x, curr_y, curr_z
-            
-            while True:
-                x += dx
-                y += dy
-                if is_hex:
-                    z += dz
-                    # Inline hex bounds check
-                    if abs(x) > limit or abs(y) > limit or abs(z) > limit:
-                        break
-                    # Hex keys include cube z coordinate.
-                    pos_key = f"{x},{y},{z}"
-                else:
-                    # Inline square bounds check
-                    if x < 0 or x >= limit or y < 0 or y >= limit:
-                        break
-                    pos_key = f"{x},{y}"
-                
-                stack = stacks.get(pos_key)
+
+        directions = self.fast_geo.get_los_directions(board_type)
+        rays = None
+        # Static ray table, only for canonical geometry: stock FastGeometry
+        # direction *values* (compared each call, so in-place edits or
+        # reordering of an injected list are never served stale rays), the
+        # canonical limit for this board type, and an on-board origin.
+        # Bound: one entry per canonical (board, origin) = 64 + 361 + 61 + 469
+        # = 955 entries; equal-but-fresh direction lists add nothing.
+        if limit == _CANON_LIMIT.get(board_type) and directions == _CANON_DIRS[is_hex]:
+            if is_hex:
+                on_board = (
+                    abs(curr_x) <= _HEX_RADIUS[board_type]
+                    and abs(curr_y) <= _HEX_RADIUS[board_type]
+                    and abs(curr_z) <= _HEX_RADIUS[board_type]
+                    and curr_x + curr_y + curr_z == 0
+                )
+            else:
+                on_board = 0 <= curr_x < limit and 0 <= curr_y < limit
+            if on_board:
+                table_key = (is_hex, limit, curr_x, curr_y, curr_z)
+                rays = _RAY_TABLE.get(table_key)
+                if rays is None:
+                    rays = _build_rays(
+                        _CANON_DIRS[is_hex], is_hex, limit, curr_x, curr_y, curr_z
+                    )
+                    _RAY_TABLE[table_key] = rays
+        if rays is None:
+            # Reference walk (pre-#140 path) for any non-canonical geometry.
+            rays = _build_rays(directions, is_hex, limit, curr_x, curr_y, curr_z)
+
+        stacks_get = stacks.get
+        for ray in rays:
+            for pos_key in ray:
+                stack = stacks_get(pos_key)
                 if stack is not None:
                     visible.append(stack)
                     break
-        
+
         # Cache result for this evaluation
         self._visible_stacks_cache[cache_key] = visible
         

@@ -20,6 +20,28 @@ from app.coordination.p2p_recovery_daemon import (
 from app.coordination.protocols import CoordinatorStatus
 
 
+@pytest.fixture
+def fake_daemon_sleep():
+    """Replace asyncio.sleep as seen by the daemon module only (not process-wide).
+
+    _restart_p2p waits 5s after pkill and 5s before quorum checks; the proxy
+    records requested delays instead of waiting. Everything else on the
+    module's ``asyncio`` is forwarded to the real one.
+    """
+    import app.coordination.p2p_recovery_daemon as daemon_module
+
+    sleep_mock = AsyncMock()
+
+    class _AsyncioProxy:
+        sleep = sleep_mock
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    with patch.object(daemon_module, "asyncio", _AsyncioProxy()):
+        yield sleep_mock
+
+
 class TestP2PRecoveryConfig:
     """Tests for P2PRecoveryConfig."""
 
@@ -365,7 +387,7 @@ class TestP2PRecoveryDaemonAsync:
             mock_health.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_restart_p2p(self, daemon):
+    async def test_restart_p2p(self, daemon, fake_daemon_sleep):
         """Test P2P restart process.
 
         December 2025: Updated to mock asyncio.create_subprocess_exec.
@@ -390,6 +412,8 @@ class TestP2PRecoveryDaemonAsync:
 
         assert daemon._total_restarts == 1
         assert daemon._last_restart_time > 0
+        # Post-pkill wait is still requested (5s), just not actually slept
+        assert fake_daemon_sleep.await_args_list[0].args == (5,)
 
     @pytest.mark.asyncio
     async def test_emit_restart_event(self, daemon):
@@ -816,7 +840,7 @@ class TestExponentialBackoff:
         assert 590 < remaining <= 600
 
     @pytest.mark.asyncio
-    async def test_restart_increments_attempt_count(self, daemon):
+    async def test_restart_increments_attempt_count(self, daemon, fake_daemon_sleep):
         """Test that restart increments attempt counter."""
         assert daemon._restart_attempt_count == 0
 

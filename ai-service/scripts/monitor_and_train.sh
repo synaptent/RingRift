@@ -1,6 +1,7 @@
 #!/bin/bash
 # Monitor for completed NPZ files and auto-start training
 # Usage: ./monitor_and_train.sh
+set -euo pipefail
 
 TRAINING_DIR=/lambda/nfs/RingRift/selfplay_data/training
 OUTPUT_DIR=/lambda/nfs/RingRift/models/v4_large
@@ -9,7 +10,9 @@ LOG_DIR=/tmp/training_logs
 mkdir -p $OUTPUT_DIR $LOG_DIR
 
 cd ~/ringrift/ai-service
+set +u  # venv activate scripts may read unset variables
 source venv/bin/activate
+set -u
 
 declare -A CONFIGS=(
     ["sq8_2p"]="square8:2"
@@ -31,7 +34,7 @@ while true; do
         model_file="${OUTPUT_DIR}/${config}_v4_large.pth"
         
         # Skip if already trained or training
-        if [[ -n "${TRAINED[$config]}" ]]; then
+        if [[ -n "${TRAINED[$config]:-}" ]]; then
             continue
         fi
         

@@ -96,7 +96,10 @@ class PolicyOnlyAI(BaseAI):
         nnue_env = os.environ.get("RINGRIFT_POLICY_ONLY_USE_NNUE", "").lower() in (
             "1", "true", "yes", "on"
         )
-        self.use_nnue_policy: bool = getattr(config, 'use_nnue_policy', False) or nnue_env
+        # An explicit config value (True/False) wins over the env; the env only
+        # decides when the attribute is absent (it is not an AIConfig field).
+        explicit = getattr(config, "use_nnue_policy", None)
+        self.use_nnue_policy: bool = bool(explicit) if explicit is not None else nnue_env
         self.nnue_policy: "RingRiftNNUEWithPolicy | None" = None  # type: ignore
 
         # Log expected encoder configuration for debugging

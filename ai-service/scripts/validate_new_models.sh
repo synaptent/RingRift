@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run Elo tournaments to validate new v4_large models against existing best models
 # Usage: ./validate_new_models.sh
+set -euo pipefail
 
 MODEL_DIR=/lambda/nfs/RingRift/models/v4_large
 BEST_MODEL_DIR=/home/ubuntu/ringrift/ai-service/models
@@ -10,7 +11,9 @@ GAMES_PER_MATCH=50
 mkdir -p $LOG_DIR
 
 cd ~/ringrift/ai-service
+set +u  # venv activate scripts may read unset variables
 source venv/bin/activate
+set -u
 
 declare -A BOARD_CONFIGS=(
     ["sq8"]="square8"
@@ -24,13 +27,13 @@ for model_file in $MODEL_DIR/*_v4_large.pth; do
     # Extract config from filename (e.g., sq8_2p from sq8_2p_v4_large.pth)
     filename=$(basename "$model_file" _v4_large.pth)
     board_short=$(echo "$filename" | cut -d_ -f1)
-    num_players=$(echo "$filename" | grep -oE "[234]p" | tr -d p)
-    board_type=${BOARD_CONFIGS[$board_short]}
+    num_players=$(echo "$filename" | grep -oE "[234]p" | tr -d p || true)
+    board_type=${BOARD_CONFIGS[$board_short]:-}
     
     # Find existing best model
     best_model="$BEST_MODEL_DIR/ringrift_best_${filename}.pth"
     if [ ! -f "$best_model" ]; then
-        best_model=$(ls $BEST_MODEL_DIR/*${board_short}*${num_players}p*.pth 2>/dev/null | head -1)
+        best_model=$(ls $BEST_MODEL_DIR/*${board_short}*${num_players}p*.pth 2>/dev/null | head -1 || true)
     fi
     
     if [ -z "$best_model" ] || [ ! -f "$best_model" ]; then
@@ -50,7 +53,7 @@ for model_file in $MODEL_DIR/*_v4_large.pth; do
         --players "$num_players" \
         --models "$best_model" "$model_file" \
         --games "$GAMES_PER_MATCH" \
-        2>&1 | tee "$log_file"
+        2>&1 | tee "$log_file" || echo "[$(date)] Tournament failed for $filename (continuing)"
     
     echo "[$(date)] Tournament complete for $filename"
     echo ""

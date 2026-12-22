@@ -1,5 +1,6 @@
 import { BoardType, Move } from '../../src/shared/types/game';
 import { runBackendVsSandboxBisect } from '../utils/bisectParity';
+import { backendAdapter, sandboxAdapter, replayPrefixOnEngine } from '../utils/traceReplayer';
 import { diffSnapshots, ComparableSnapshot } from '../utils/stateSnapshots';
 
 /**
@@ -7,25 +8,17 @@ import { diffSnapshots, ComparableSnapshot } from '../utils/stateSnapshots';
  *
  * This test:
  *   1) Generates a sandbox AI trace for square8 / 2p / seed=5.
- *   2) Uses the shared traceReplayer helpers to binary-search for the smallest
+ *   2) Uses the shared traceReplayer helpers to scan in lockstep for the smallest
  *      prefix length at which backend and sandbox snapshots diverge, replaying
  *      canonical moves via the common EngineAdapter model.
  *   3) Logs a concise snapshot/marker diff at the earliest mismatching prefix
  *      so targeted micro-tests can be added around the offending move.
  *
- * It is intentionally diagnostic and remains skipped; when investigating
- * parity issues you can temporarily enable it locally.
- *
- * NOTE: Skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because the orchestrator
- * produces intentionally different snapshot structure due to unified processing
- * (intentional divergence from legacy backend-vs-sandbox comparison).
+ * Replays move for move without auto-advancing phases (RULES_CANONICAL_SPEC R075/R076),
+ * so backend and sandbox snapshots must be equal at every prefix.
  */
 
-// Skip this test suite when orchestrator adapter is enabled - snapshot structure differs
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const maybeDescribe = skipWithOrchestrator ? describe.skip : describe;
-
-maybeDescribe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', () => {
+describe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)', () => {
   const boardType: BoardType = 'square8';
   const numPlayers = 2;
   const seed = 5;
@@ -91,10 +84,11 @@ maybeDescribe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)
     };
   }
 
-  test('binary search finds earliest backend vs sandbox snapshot divergence for seed=5', async () => {
+  test('lockstep scan finds earliest backend vs sandbox snapshot divergence for seed=5', async () => {
     const {
       moves,
       allEqual,
+      snapshotsCompared,
       firstMismatchIndex,
       backendSnapAtMismatch,
       sandboxSnapAtMismatch,
@@ -102,6 +96,7 @@ maybeDescribe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)
       sandboxSAtMismatch,
       backendHashAtMismatch,
       sandboxHashAtMismatch,
+      initialState,
     } = await runBackendVsSandboxBisect({
       boardType,
       numPlayers,
@@ -109,7 +104,15 @@ maybeDescribe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)
       maxSteps: MAX_STEPS,
     });
 
-    expect(moves.length).toBeGreaterThan(0);
+    // Fixed regression: the trace must reach the known seed-5 decisions, so a
+    // shortened or drifted trace cannot pass by comparing fewer moves.
+    const EXPECTED_MOVE_COUNT = 66;
+    expect(moves.length).toBe(EXPECTED_MOVE_COUNT);
+    expect(moves[38].type).toBe('choose_territory_option'); // p1 territory decision
+    expect(moves[39].type).toBe('eliminate_rings_from_stack');
+    expect(moves[45].type).toBe('choose_territory_option'); // p2 territory decision
+    expect(moves[46].type).toBe('eliminate_rings_from_stack');
+    expect(moves[EXPECTED_MOVE_COUNT - 1].type).toBe('overtaking_capture');
 
     if (!allEqual) {
       if (!backendSnapAtMismatch || !sandboxSnapAtMismatch) {
@@ -156,7 +159,19 @@ maybeDescribe('Backend vs Sandbox snapshot parity bisect (square8 / 2p / seed=5)
     // - Backend and sandbox must remain in full parity for the entire trace.
     // - We expect allEqual === true and firstMismatchIndex === moves.length.
     // - Any divergence at any point in the game is a failure.
+    // - Every snapshot (initial state plus one per move) was compared.
     expect(allEqual).toBe(true);
     expect(firstMismatchIndex).toBe(moves.length);
+    expect(snapshotsCompared).toBe(moves.length + 1);
+    expect(snapshotsCompared).toBe(EXPECTED_MOVE_COUNT + 1);
+
+    // Both engines end the full replay in the same live position: player 2 to
+    // process lines after the final capture, game still active.
+    for (const adapter of [backendAdapter, sandboxAdapter]) {
+      const { finalState } = await replayPrefixOnEngine(adapter, initialState, moves, moves.length);
+      expect(finalState.gameStatus).toBe('active');
+      expect(finalState.currentPhase).toBe('line_processing');
+      expect(finalState.currentPlayer).toBe(2);
+    }
   });
 });

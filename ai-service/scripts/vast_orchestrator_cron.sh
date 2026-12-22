@@ -27,23 +27,16 @@ echo "========================================" >> "$LOG_FILE"
 echo "$(date -Iseconds) Vast Orchestrator Starting" >> "$LOG_FILE"
 
 # 1. Keepalive (fast, prevents termination)
-echo "$(date -Iseconds) [1/5] Running keepalive..." >> "$LOG_FILE"
+echo "$(date -Iseconds) [1/3] Running keepalive..." >> "$LOG_FILE"
 timeout 60 python -B scripts/vast_keepalive.py --keepalive >> "$LOG_FILE" 2>&1 || true
 
-# 2. P2P Sync (update IPs, unretire nodes, ensure P2P running)
-echo "$(date -Iseconds) [2/5] Running P2P sync..." >> "$LOG_FILE"
-timeout 180 python -B scripts/vast_p2p_sync.py --full >> "$LOG_FILE" 2>&1 || true
-
+# (The P2P sync and lifecycle steps were removed with their deleted scripts.)
 # 3. P2P network maintenance (ensure mesh connectivity)
-echo "$(date -Iseconds) [3/5] Checking P2P network..." >> "$LOG_FILE"
+echo "$(date -Iseconds) [2/3] Checking P2P network..." >> "$LOG_FILE"
 timeout 120 python -B scripts/vast_p2p_setup.py --check-status >> "$LOG_FILE" 2>&1 || true
 
-# 4. Full lifecycle management (health check, restart, sync)
-echo "$(date -Iseconds) [4/5] Running lifecycle manager..." >> "$LOG_FILE"
-timeout 600 python -B scripts/vast_lifecycle.py --auto >> "$LOG_FILE" 2>&1 || true
-
 # 5. Deploy P2P to any new instances
-echo "$(date -Iseconds) [5/5] Deploying P2P to new instances..." >> "$LOG_FILE"
+echo "$(date -Iseconds) [3/3] Deploying P2P to new instances..." >> "$LOG_FILE"
 timeout 180 python -B scripts/vast_p2p_setup.py --deploy-to-vast --components p2p >> "$LOG_FILE" 2>&1 || true
 
 echo "$(date -Iseconds) Vast Orchestrator Complete" >> "$LOG_FILE"

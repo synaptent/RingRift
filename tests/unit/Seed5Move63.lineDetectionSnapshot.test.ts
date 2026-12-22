@@ -35,11 +35,9 @@ import { enumerateProcessLineMoves } from '../../src/shared/engine/lineDecisionH
  * hosts populate and consume line caches at that position.
  */
 
-// Skip with orchestrator adapter - this test relies on specific sandbox trace behavior
-// which may produce fewer moves with the orchestrator adapter's different processing.
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-
-(skipWithOrchestrator ? describe.skip : describe)(
+// Runs under the orchestrator adapter: the shared trace helpers replay the
+// trace on a replay-mode backend (see tests/utils/traces.ts).
+describe(
   'Seed5 move63 line-detection snapshot invariants (square8 / 2p / seed=5)',
   () => {
     const boardType: BoardType = 'square8';

@@ -23,21 +23,27 @@ import { chainCaptureRuleScenarios, ChainCaptureRuleScenario } from './rulesMatr
  * definitions from rulesMatrix.ts and asserts the same aggregate outcomes as
  * the backend GameEngine tests.
  *
- * Note: Some scenarios manipulate internal gameState fields (currentPhase,
- * board stacks) directly, which is incompatible with the orchestrator adapter.
- * These scenarios are skipped when ORCHESTRATOR_ADAPTER_ENABLED=true.
+ * The sandbox runs on the orchestrator: after the first capture it waits in
+ * chain_capture, and the test applies the offered continue_capture_segment moves.
  */
 
-const orchestratorEnabled = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-
-// Scenarios that manipulate internal state and don't work with orchestrator
-const orchestratorIncompatibleScenarios = [
-  'Rules_10_3_Q15_3_1_180_degree_reversal_basic',
-  'Rules_10_3_Q15_3_2_cyclic_pattern_triangle_loop',
-  'Rules_10_3_multi_directional_zigzag_chain_square8',
-];
-
 describe('RulesMatrix → ClientSandboxEngine chain-capture scenarios (FAQ 15.3.1–15.3.2)', () => {
+  // The sandbox stops in chain_capture after the first segment and waits for the
+  // player to pick a continuation; drive it by applying the offered
+  // continue_capture_segment moves (first offered, deterministic) until the chain ends.
+  async function resolveChain(engine: ClientSandboxEngine): Promise<void> {
+    for (let steps = 0; steps < 16; steps++) {
+      const st = engine.getGameState();
+      if (st.currentPhase !== 'chain_capture') return;
+      const next = engine
+        .getValidMoves(st.currentPlayer)
+        .find((m) => m.type === 'continue_capture_segment');
+      if (!next) return;
+      await engine.applyCanonicalMove(next);
+    }
+    throw new Error('resolveChain: exceeded maximum chain-capture steps');
+  }
+
   function createEngine(boardType: BoardType): ClientSandboxEngine {
     const config: SandboxConfig = {
       boardType,
@@ -66,7 +72,7 @@ describe('RulesMatrix → ClientSandboxEngine chain-capture scenarios (FAQ 15.3.
     return new ClientSandboxEngine({ config, interactionHandler: handler });
   }
 
-  const allScenarios: ChainCaptureRuleScenario[] = chainCaptureRuleScenarios.filter((s) =>
+  const scenarios: ChainCaptureRuleScenario[] = chainCaptureRuleScenarios.filter((s) =>
     [
       'Rules_10_3_Q15_3_1_180_degree_reversal_basic',
       'Rules_10_3_Q15_3_2_cyclic_pattern_triangle_loop',
@@ -75,11 +81,6 @@ describe('RulesMatrix → ClientSandboxEngine chain-capture scenarios (FAQ 15.3.
       'Rules_10_3_multi_directional_zigzag_chain_square8',
     ].includes(s.ref.id)
   );
-
-  // Filter out orchestrator-incompatible scenarios when orchestrator is enabled
-  const scenarios: ChainCaptureRuleScenario[] = orchestratorEnabled
-    ? allScenarios.filter((s) => !orchestratorIncompatibleScenarios.includes(s.ref.id))
-    : allScenarios;
 
   test.each<ChainCaptureRuleScenario>(scenarios)(
     '%s → sandbox chain capture matches backend FAQ aggregate effects',
@@ -119,6 +120,7 @@ describe('RulesMatrix → ClientSandboxEngine chain-capture scenarios (FAQ 15.3.
 
       await engine.handleHumanCellClick(fromPos);
       await engine.handleHumanCellClick(toPos);
+      await resolveChain(engine);
 
       // Allow any asynchronous chain-resolution work to complete.
       await Promise.resolve();

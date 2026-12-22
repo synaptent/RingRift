@@ -38,6 +38,8 @@ export interface BisectOutcome {
   moves: Move[];
   /** Whether backend and sandbox snapshots were equal for the full move list. */
   allEqual: boolean;
+  /** Snapshot pairs compared in the lockstep pass (moves.length + 1 when all equal). */
+  snapshotsCompared: number;
   /** Index of first mismatching prefix in [0, moves.length], or moves.length when none. */
   firstMismatchIndex: number;
   /**
@@ -68,7 +70,7 @@ export async function runBackendVsSandboxBisect(config: BisectConfig): Promise<B
   const trace = await runSandboxAITrace(boardType, numPlayers, seed, maxSteps);
   const moves: Move[] = trace.entries.map((e) => e.action as Move);
 
-  const { allEqual, firstMismatchIndex } = await findFirstMismatchIndex(
+  const { allEqual, firstMismatchIndex, snapshotsCompared } = await findFirstMismatchIndex(
     backendAdapter,
     sandboxAdapter,
     trace.initialState,
@@ -135,6 +137,7 @@ export async function runBackendVsSandboxBisect(config: BisectConfig): Promise<B
   return {
     moves,
     allEqual,
+    snapshotsCompared,
     firstMismatchIndex,
     backendSnapAtMismatch,
     sandboxSnapAtMismatch,

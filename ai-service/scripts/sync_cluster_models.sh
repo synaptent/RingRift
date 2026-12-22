@@ -1,13 +1,14 @@
 #!/bin/bash
 # Sync completed models from cluster nodes to coordinator
 # Run periodically via: while true; do ./scripts/sync_cluster_models.sh; sleep 300; done
+set -euo pipefail
 
 MODELS_DIR="/Users/armand/Development/RingRift/ai-service/models"
 SSH_KEY="$HOME/.ssh/id_cluster"
 LOG_FILE="/Users/armand/Development/RingRift/ai-service/logs/model_sync.log"
 
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE" || true
 }
 
 sync_from_node() {
@@ -18,12 +19,10 @@ sync_from_node() {
     local remote_path=$5
     
     log "Syncing models from $name..."
-    rsync -avz --progress \
+    if rsync -avz --progress \
         -e "ssh -i $SSH_KEY -p $port -o StrictHostKeyChecking=no -o ConnectTimeout=10" \
         "$user@$host:$remote_path/models/*_cluster.pth" \
-        "$MODELS_DIR/" 2>/dev/null
-    
-    if [ $? -eq 0 ]; then
+        "$MODELS_DIR/" 2>/dev/null; then
         log "  ✅ $name sync complete"
     else
         log "  ⚠️ $name sync failed or no new models"
@@ -39,7 +38,7 @@ sync_from_node "vultr-a100" "root" "208.167.249.164" "22" "/root/ringrift/ai-ser
 
 # List synced models
 log "=== Synced cluster models ==="
-ls -la "$MODELS_DIR"/*_cluster.pth 2>/dev/null | while read line; do
+{ ls -la "$MODELS_DIR"/*_cluster.pth 2>/dev/null || true; } | while read line; do
     log "  $line"
 done
 

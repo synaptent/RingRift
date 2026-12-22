@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -98,6 +99,28 @@ _GPU_GUMBEL_SHADOW_VALIDATE = os.environ.get("RINGRIFT_GPU_GUMBEL_SHADOW_VALIDAT
 )
 # GPU tree shadow validation rate (0.0 = disabled, 0.05 = 5% of searches validated)
 _GPU_TREE_SHADOW_RATE = float(os.environ.get("RINGRIFT_GPU_TREE_SHADOW_RATE", "0.0"))
+
+# Experimental (default OFF): key tree children by the move without its
+# wall-clock timestamp. Moves the engine stamps with datetime.now() otherwise
+# get a new str() key at every regeneration, so their tree node is never found
+# again and each simulation there expands a fresh child (see brief 007 b1).
+_STABLE_TREE_MOVE_KEY = os.environ.get(
+    "RINGRIFT_GUMBEL_STABLE_TREE_MOVE_KEY", ""
+).lower() in ("1", "true", "yes", "on")
+_TIMESTAMP_FIELD_RE = re.compile(r" timestamp=(?:None|datetime\.datetime\([^)]*\))")
+
+
+def _tree_move_key(move: Move) -> str:
+    """Key of a move among a tree node's children.
+
+    Flag off (default): ``str(move)``, byte-for-byte the historical key.
+    Flag on: the same string with the wall-clock timestamp removed.
+    """
+    key = str(move)
+    if _STABLE_TREE_MOVE_KEY:
+        return _TIMESTAMP_FIELD_RE.sub("", key)
+    return key
+
 
 # Normalization scale for heuristic scores to [-1, 1]
 # HeuristicAI returns scores in range [-100000, 100000] for terminal states
@@ -250,6 +273,7 @@ class GumbelMCTSAI(BaseAI):
         player_number: int,
         config: AIConfig,
         board_type: BoardType = BoardType.SQUARE8,
+        neural_net: NeuralNetAI | None = None,
     ) -> None:
         """Initialize Gumbel MCTS AI.
 
@@ -257,6 +281,9 @@ class GumbelMCTSAI(BaseAI):
             player_number: The player number this AI controls.
             config: AI configuration including nn_model_id and gumbel parameters.
             board_type: Board type for move encoding.
+            neural_net: Optional preloaded network. When given it becomes
+                ``self.neural_net`` and the eager load (which can raise for a
+                missing per-player-count checkpoint) is skipped.
 
         Raises:
             RuntimeError: If neural network cannot be loaded.
@@ -266,6 +293,12 @@ class GumbelMCTSAI(BaseAI):
         self.board_type = board_type
         # 3-4 player value reference for the CPU search (multiplayer_value.py)
         self._mp_value_ref: float = 0.0
+        self._leaf_memo: dict | None = None
+        self._leaf_memo_stats: list[int] = [0, 0]  # lookups, hits (cumulative)
+        # Per-decision memo of tree keys: id(move) -> (move, key). The move is
+        # held so its id cannot be reused while the memo lives. None outside
+        # select_move.
+        self._move_key_memo = None
 
         # Gumbel MCTS parameters
         self.num_sampled_actions = config.gumbel_num_sampled_actions or 16
@@ -323,23 +356,26 @@ class GumbelMCTSAI(BaseAI):
 
         # Load neural network (required for Gumbel MCTS)
         self.neural_net: NeuralNetAI | None = None
-        try:
-            # Jan 2026: Pass board_type to enable early model initialization
-            # This ensures the model is loaded with the correct board dimensions
-            # (e.g., hex8 uses board_size=9, hexagonal uses board_size=25)
-            self.neural_net = NeuralNetAI(player_number, config, board_type=board_type)
-            logger.info(
-                f"GumbelMCTSAI(player={player_number}): loaded neural network "
-                f"(model={config.nn_model_id}, m={self.num_sampled_actions}, "
-                f"budget={self.simulation_budget}, gpu_batch={self._gpu_batch_enabled})"
-            )
-        except (RuntimeError, FileNotFoundError, OSError, ValueError) as e:
-            if not config.allow_fresh_weights:
-                raise RuntimeError(
-                    f"GumbelMCTSAI requires a neural network but failed to load: {e}"
-                ) from e
-            logger.warning(f"GumbelMCTSAI: failed to load neural net ({e})")
-            self.neural_net = None
+        if neural_net is not None:
+            self.neural_net = neural_net
+        else:
+            try:
+                # Jan 2026: Pass board_type to enable early model initialization
+                # This ensures the model is loaded with the correct board dimensions
+                # (e.g., hex8 uses board_size=9, hexagonal uses board_size=25)
+                self.neural_net = NeuralNetAI(player_number, config, board_type=board_type)
+                logger.info(
+                    f"GumbelMCTSAI(player={player_number}): loaded neural network "
+                    f"(model={config.nn_model_id}, m={self.num_sampled_actions}, "
+                    f"budget={self.simulation_budget}, gpu_batch={self._gpu_batch_enabled})"
+                )
+            except (RuntimeError, FileNotFoundError, OSError, ValueError) as e:
+                if not config.allow_fresh_weights:
+                    raise RuntimeError(
+                        f"GumbelMCTSAI requires a neural network but failed to load: {e}"
+                    ) from e
+                logger.warning(f"GumbelMCTSAI: failed to load neural net ({e})")
+                self.neural_net = None
 
         # GPU Tree-based Gumbel MCTS (for 10-20x speedup)
         # When enabled, uses fully GPU-accelerated tree search instead of
@@ -608,6 +644,121 @@ class GumbelMCTSAI(BaseAI):
         heuristic_ai.player_number = self.player_number
         return self._normalize_heuristic_score(heuristic_ai.evaluate_position(state))
 
+    # Per-decision memo of single-state network evaluations (see _nn_eval_one).
+    _LEAF_MEMO_MAX_ENTRIES: ClassVar[int] = 50_000
+    # Byte cap on stored keys + values + policies per decision; past it new
+    # entries are simply not stored (a miss, same result).
+    _LEAF_MEMO_MAX_BYTES: ClassVar[int] = 64 * 1024 * 1024
+    _leaf_memo_bytes: int = 0  # instance value, reset with the memo
+    _MOVE_KEY_MEMO_MAX_ENTRIES: ClassVar[int] = 100_000
+    _move_key_memo: dict | None = None  # instance value set per decision
+
+    def _tree_key(self, move: Move) -> str:
+        """``_tree_move_key(move)``, computed once per move object per decision.
+
+        Move is a frozen pydantic model, so the key of an object cannot change
+        after it is first taken; the memo returns exactly what
+        ``_tree_move_key`` would. Outside a decision, or past the size cap, it
+        just calls ``_tree_move_key``.
+        """
+        memo = self._move_key_memo
+        if memo is None:
+            return _tree_move_key(move)
+        hit = memo.get(id(move))
+        if hit is not None:
+            return hit[1]
+        key = _tree_move_key(move)
+        if len(memo) < self._MOVE_KEY_MEMO_MAX_ENTRIES:
+            memo[id(move)] = (move, key)
+        return key
+
+    @staticmethod
+    def _leaf_entry_bytes(key: tuple, entry: tuple) -> int:
+        size = len(key[0]) + len(key[1]) + 8 * len(entry[0])
+        if entry[1] is not None:
+            size += entry[1].nbytes
+        return size
+
+    def _leaf_memo_store(self, memo: dict, key: tuple, entry: tuple) -> None:
+        """Insert unless the per-decision byte cap would be exceeded."""
+        old = memo.get(key)
+        delta = self._leaf_entry_bytes(key, entry)
+        if old is not None:
+            delta -= self._leaf_entry_bytes(key, old)
+        if self._leaf_memo_bytes + delta > self._LEAF_MEMO_MAX_BYTES:
+            return
+        memo[key] = entry
+        self._leaf_memo_bytes += delta
+
+    def _nn_eval_one(
+        self, state: GameState, value_head: int | None, need_policy: bool = True
+    ) -> tuple[list[float], np.ndarray]:
+        """``neural_net.evaluate_batch([state], value_head=...)`` with a memo.
+
+        Inside one ``select_move`` call a position whose network input tensors
+        are byte-identical to an earlier one reuses the stored (values, policy)
+        instead of running the network again. The key is the exact bytes of the
+        stacked feature tensor and the globals vector (plus the value head), so
+        a collision cannot change a result. The input is built exactly as
+        ``evaluate_batch`` builds it and handed over as ``tensor_input``, so a
+        miss runs the same forward on the same bytes. Models that take extra
+        heuristic inputs (derived from the state, not from these tensors) and
+        calls outside a decision bypass the memo.
+
+        Leaf calls (``need_policy=False``) read only the value, so the memo
+        stores ``(values, None)`` for them: policies (large arrays) stay out of
+        the memo. A root-prior call (``need_policy=True``) treats an entry
+        without a policy as a miss and reruns the same network on the same
+        input, so results are unchanged; it alone stores its policy (a few
+        entries per decision at most).
+        """
+        nn = self.neural_net
+        memo = self._leaf_memo
+        model = getattr(nn, "model", None)
+        if (
+            memo is None
+            or model is None
+            or getattr(model, "num_heuristics", 0) > 0
+            or not hasattr(nn, "game_history")
+        ):
+            return nn.evaluate_batch([state], value_head=value_head)
+
+        import torch
+
+        features, globals_vec = nn._extract_features(state)
+        history: list[np.ndarray] = []
+        if state.id in nn.game_history:
+            history = nn.game_history[state.id][::-1][: nn.history_length]
+        while len(history) < nn.history_length:
+            history.append(np.zeros_like(features))
+        stack = np.concatenate([features, *history], axis=0)
+
+        key = (stack.tobytes(), globals_vec.tobytes(), stack.shape, value_head)
+        stats = self._leaf_memo_stats
+        stats[0] += 1
+        hit = memo.get(key)
+        if hit is not None and (hit[1] is not None or not need_policy):
+            stats[1] += 1
+            return list(hit[0]), (None if hit[1] is None else hit[1].copy())
+
+        tensor_input = torch.FloatTensor(np.array([stack])).to(nn.device)
+        globals_input = torch.FloatTensor(np.array([globals_vec])).to(nn.device)
+        values, policy = nn.evaluate_batch(
+            [state],
+            tensor_input=tensor_input,
+            globals_input=globals_input,
+            value_head=value_head,
+        )
+        if need_policy:
+            if policy is not None and (
+                key in memo or len(memo) < self._LEAF_MEMO_MAX_ENTRIES
+            ):
+                entry = (list(values), np.array(policy, copy=True))
+                self._leaf_memo_store(memo, key, entry)
+        elif len(memo) < self._LEAF_MEMO_MAX_ENTRIES:
+            self._leaf_memo_store(memo, key, (list(values), None))
+        return values, policy
+
     def _evaluate_leaf_hybrid(
         self,
         mstate: RulesSearchState,
@@ -637,9 +788,7 @@ class GumbelMCTSAI(BaseAI):
         if self.neural_net is not None:
             try:
                 value_head = self._get_value_head(sim_state)
-                values, _ = self.neural_net.evaluate_batch(
-                    [sim_state], value_head=value_head
-                )
+                values, _ = self._nn_eval_one(sim_state, value_head, need_policy=False)
                 nn_value = checked_values(values, 1)[0]
                 if value_head is None:
                     nn_value = root_value_from_mover_value(
@@ -733,8 +882,14 @@ class GumbelMCTSAI(BaseAI):
             self.simulation_budget = budget
             if sims_this_move is None:
                 sims_this_move = self._get_adaptive_budget(game_state)
+            self._leaf_memo = {}
+            self._leaf_memo_bytes = 0
+            self._move_key_memo = {}
             best_move = self._gumbel_mcts_search(game_state, valid_moves)
         finally:
+            self._leaf_memo = None
+            self._leaf_memo_bytes = 0
+            self._move_key_memo = None
             self.simulation_budget = configured_budget
             self._hard_deadline_at = None
         if deadline_at is not None and not self._use_gpu_tree:
@@ -1005,9 +1160,7 @@ class GumbelMCTSAI(BaseAI):
 
         try:
             value_head = self._get_value_head(game_state)
-            _, policy = self.neural_net.evaluate_batch(
-                [game_state], value_head=value_head
-            )
+            _, policy = self._nn_eval_one(game_state, value_head)
 
             if policy is None or len(policy) != 1:
                 raise ValueError("missing or mismatched root policy")
@@ -1908,7 +2061,7 @@ class GumbelMCTSAI(BaseAI):
                 break
 
             # Check if node is fully expanded
-            unexpanded = [m for m in valid_moves if str(m) not in node.children]
+            unexpanded = [m for m in valid_moves if self._tree_key(m) not in node.children]
 
             if unexpanded:
                 # Expansion - add new child
@@ -1921,7 +2074,7 @@ class GumbelMCTSAI(BaseAI):
                     prior=1.0 / len(valid_moves),
                     to_move_is_root=(mstate.current_player == self.player_number),
                 )
-                node.children[str(move)] = child
+                node.children[self._tree_key(move)] = child
                 path.append((child, undo))
                 node = child
                 break
@@ -1930,7 +2083,7 @@ class GumbelMCTSAI(BaseAI):
                 best_move = self._select_puct_move(node, valid_moves, root_frame=True)
                 undo = mstate.make_move(best_move)
 
-                child = node.children.get(str(best_move))
+                child = node.children.get(self._tree_key(best_move))
                 if child is None:
                     # Shouldn't happen but handle gracefully
                     break
@@ -1987,7 +2140,7 @@ class GumbelMCTSAI(BaseAI):
         total_visits = node.visit_count + 1
 
         def puct_score(move: Move) -> float:
-            child = node.children.get(str(move))
+            child = node.children.get(self._tree_key(move))
             if child is None:
                 return float("inf")  # Prefer unexplored
 

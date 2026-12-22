@@ -1,6 +1,7 @@
 #!/bin/bash
 # Training Pipeline Optimizer
 # Monitors training backlog and triggers training on capable nodes
+set -euo pipefail
 
 LOG_FILE="/home/ubuntu/ringrift/logs/training_optimizer.log"
 mkdir -p "$(dirname $LOG_FILE)"
@@ -13,7 +14,7 @@ log "========================================="
 log "Training Optimizer Started"
 
 # Get training status
-STATUS=$(curl -s http://localhost:8770/status 2>/dev/null)
+STATUS=$(curl -s http://localhost:8770/status 2>/dev/null) || true
 
 if [ -z "$STATUS" ]; then
     log "ERROR: Could not get cluster status"
@@ -28,7 +29,7 @@ total = d.get(self, {}).get(training_jobs, 0)
 for p in d.get(peers, {}).values():
     total += p.get(training_jobs, 0)
 print(total)
-" 2>/dev/null)
+" 2>/dev/null) || true
 
 log "Current training jobs: $TRAINING_JOBS"
 
@@ -44,7 +45,7 @@ for board, data in cycles.items():
         since = data.get(games_since_training, 0)
         ready.append(f{board}:{since})
 print(,.join(ready) if ready else none)
-" 2>/dev/null)
+" 2>/dev/null) || true
 
 log "Boards ready for training: $READY_BOARDS"
 
@@ -60,7 +61,7 @@ for name, peer in d.get(peers, {}).items():
         if jobs < 2:  # Can take more training
             available.append(f{name}:{jobs})
 print(,.join(available) if available else none)
-" 2>/dev/null)
+" 2>/dev/null) || true
 
 log "Available training nodes: $AVAILABLE_NODES"
 
