@@ -44,6 +44,7 @@ MOVE_TYPE_POSITION_REQUIREMENTS: dict[MoveType, dict[str, bool]] = {
     MoveType.MOVE_STACK: {"from_pos": True, "to": True},
     MoveType.MOVE_RING: {"from_pos": True, "to": True},  # Legacy alias
     MoveType.BUILD_STACK: {"from_pos": True, "to": True},  # Legacy alias
+    MoveType.RECOVERY_SLIDE: {"from_pos": True, "to": True},
 
     # Capture moves - require positions for movement and capture target
     MoveType.OVERTAKING_CAPTURE: {"from_pos": True, "to": True, "capture_target": True},
@@ -170,6 +171,7 @@ POSITION_REQUIREMENTS_BY_STRING: dict[str, set[str]] = {
     "move_stack": {"from_pos", "to"},
     "move_ring": {"from_pos", "to"},
     "build_stack": {"from_pos", "to"},
+    "recovery_slide": {"from_pos", "to"},
     "overtaking_capture": {"from_pos", "to", "capture_target"},
     "continue_capture_segment": {"to"},
 }
@@ -193,11 +195,15 @@ def validate_move_json(move_type: str, move_data: dict) -> tuple[bool, str | Non
     if "to" in required and move_data.get("to") is None:
         return False, f"{move_type} requires 'to' position"
 
-    # Note: JSON uses "from" as the key, not "from_pos"
-    if "from_pos" in required and move_data.get("from") is None:
+    # Accept both camelCase JSON ("from") and snake_case ("from_pos")
+    if "from_pos" in required and move_data.get("from") is None and move_data.get("from_pos") is None:
         return False, f"{move_type} requires 'from' position"
 
-    if "capture_target" in required and move_data.get("captureTarget") is None:
+    if (
+        "capture_target" in required
+        and move_data.get("captureTarget") is None
+        and move_data.get("capture_target") is None
+    ):
         return False, f"{move_type} requires 'captureTarget' position"
 
     return True, None
