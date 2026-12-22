@@ -7,28 +7,29 @@ Epic tracking: [#107](https://github.com/synaptent/RingRift/issues/107) (§E8 in
 ## 1. File Structure
 
 An `.rgn` document (maximum import size: **1 MB**) consists of:
+
 1. **Header tags** — one `[Key "Value"]` tag per line (standard PGN-style escaping for `"` and `\`).
 2. A blank line separating headers from the movetext.
 3. **Movetext** — numbered canonical move entries (`1. <token> 2. <token> ...`), optional `{brace comments}` (single-line or multi-line, whitespace-delimited) or `; line comments`, and an optional trailing result token (`1-0`, `0-1`, `P1`, `P2`, `P3`, `P4`, `1/2-1/2`, or `*`).
 
 ### Required Header Tags
 
-| Tag | Values | Description |
-| :--- | :--- | :--- |
-| `Format` | `"RGN/1"` | Format identifier and schema version |
-| `Board` | `"hex8"` \| `"hexagonal"` \| `"square8"` \| `"square19"` | Canonical board geometry |
-| `Players` | `"2"` \| `"3"` \| `"4"` | Number of seats |
+| Tag       | Values                                                   | Description                          |
+| :-------- | :------------------------------------------------------- | :----------------------------------- |
+| `Format`  | `"RGN/1"`                                                | Format identifier and schema version |
+| `Board`   | `"hex8"` \| `"hexagonal"` \| `"square8"` \| `"square19"` | Canonical board geometry             |
+| `Players` | `"2"` \| `"3"` \| `"4"`                                  | Number of seats                      |
 
 ### Optional Header Tags
 
-| Tag | Example | Description |
-| :--- | :--- | :--- |
-| `SwapRule` | `"true"` \| `"false"` | Whether the 2-player pie/swap rule is enabled |
-| `Result` | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome |
-| `Winner` | `"1"` | Winning player number (1-indexed) |
-| `Event` | `"Hex8 Invited Test"` | Event or match label |
-| `Date` | `"2026-12-22"` | ISO date |
-| `Player1` .. `Player4` | `"Alice"` | Player display names |
+| Tag                    | Example                                      | Description                                   |
+| :--------------------- | :------------------------------------------- | :-------------------------------------------- |
+| `SwapRule`             | `"true"` \| `"false"`                        | Whether the 2-player pie/swap rule is enabled |
+| `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                 |
+| `Winner`               | `"1"`                                        | Winning player number (1-indexed)             |
+| `Event`                | `"Hex8 Invited Test"`                        | Event or match label                          |
+| `Date`                 | `"2026-12-22"`                               | ISO date                                      |
+| `Player1` .. `Player4` | `"Alice"`                                    | Player display names                          |
 
 ## 2. Coordinates
 
@@ -55,29 +56,29 @@ Each move entry has the form:
 <moveNumber>. P<player>:<OPCODE>[ <payload>]
 ```
 
-| Canonical `MoveType` | Opcode | Payload & Example |
-| :--- | :--- | :--- |
-| `place_ring` | `R` | `<to>[x<count>]` — `P1:R e5`, `P1:R d4x2` |
-| `move_stack` | `M` | `<from>-<to>` — `P1:M e5-e6` |
-| `overtaking_capture` | `C` | `<from>x<target>-<to>` — `P2:C h4xh6-h9` |
-| `continue_capture_segment` | `CC` | `<from>x<target>-<to>` — `P2:CC h9xf6-c4` |
-| `skip_placement` | `S` | *(none)* — `P1:S` |
-| `skip_capture` | `SC` | *(none)* — `P1:SC` |
-| `skip_recovery` | `SR` | *(none)* — `P1:SR` |
-| `skip_territory_processing` | `ST` | *(none)* — `P1:ST` |
-| `swap_sides` | `SWAP` | *(none)* — `P2:SWAP` (requires `[SwapRule "true"]`) |
-| `recovery_slide` | `RV` | `<from>-<to>[[opt1\|opt2]][[mode=line\|fallback\|stack_strike]][@(s1,...)][{c1,c2,...}]` — `P1:RV d4-e4[opt1][mode=line]@(b3){d4,e4,f4,g4}` |
-| `process_line` | `PL` | `<to>[{c1,c2,...}]` — `P1:PL e5{c5,d5,e5,f5}` |
-| `choose_line_option` | `CL` | `<to>[{c1,c2,...}]` — `P2:CL e9{e6,e7,e8,e9}` |
-| `choose_territory_option` | `CT` | `<to>[{c1,c2,...}]` — `P1:CT b3{a2,a3,b2,b3}` |
-| `eliminate_rings_from_stack` | `EL` | `<to>[x<count>][[<context>]]` — `P1:EL e5[line]` |
-| `forced_elimination` | `FE` | `<to>` — `P1:FE d4` |
-| `no_placement_action` | `NP` | *(none)* — `P1:NP` |
-| `no_movement_action` | `NM` | *(none)* — `P1:NM` |
-| `no_line_action` | `NL` | *(none)* — `P1:NL` |
-| `no_territory_action` | `NT` | *(none)* — `P1:NT` |
-| `resign` | `RESIGN` | *(none)* — `P2:RESIGN` |
-| `timeout` | `TIMEOUT` | *(none)* — `P2:TIMEOUT` |
+| Canonical `MoveType`         | Opcode    | Payload & Example                                                                                                                           |
+| :--------------------------- | :-------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
+| `place_ring`                 | `R`       | `<to>[x<count>]` — `P1:R e5`, `P1:R d4x2`                                                                                                   |
+| `move_stack`                 | `M`       | `<from>-<to>` — `P1:M e5-e6`                                                                                                                |
+| `overtaking_capture`         | `C`       | `<from>x<target>-<to>` — `P2:C h4xh6-h9`                                                                                                    |
+| `continue_capture_segment`   | `CC`      | `<from>x<target>-<to>` — `P2:CC h9xf6-c4`                                                                                                   |
+| `skip_placement`             | `S`       | _(none)_ — `P1:S`                                                                                                                           |
+| `skip_capture`               | `SC`      | _(none)_ — `P1:SC`                                                                                                                          |
+| `skip_recovery`              | `SR`      | _(none)_ — `P1:SR`                                                                                                                          |
+| `skip_territory_processing`  | `ST`      | _(none)_ — `P1:ST`                                                                                                                          |
+| `swap_sides`                 | `SWAP`    | _(none)_ — `P2:SWAP` (requires `[SwapRule "true"]`)                                                                                         |
+| `recovery_slide`             | `RV`      | `<from>-<to>[[opt1\|opt2]][[mode=line\|fallback\|stack_strike]][@(s1,...)][{c1,c2,...}]` — `P1:RV d4-e4[opt1][mode=line]@(b3){d4,e4,f4,g4}` |
+| `process_line`               | `PL`      | `<to>[{c1,c2,...}]` — `P1:PL e5{c5,d5,e5,f5}`                                                                                               |
+| `choose_line_option`         | `CL`      | `<to>[{c1,c2,...}]` — `P2:CL e9{e6,e7,e8,e9}`                                                                                               |
+| `choose_territory_option`    | `CT`      | `<to>[{c1,c2,...}]` — `P1:CT b3{a2,a3,b2,b3}`                                                                                               |
+| `eliminate_rings_from_stack` | `EL`      | `<to>[x<count>][[<context>]]` — `P1:EL e5[line]`                                                                                            |
+| `forced_elimination`         | `FE`      | `<to>` — `P1:FE d4`                                                                                                                         |
+| `no_placement_action`        | `NP`      | _(none)_ — `P1:NP`                                                                                                                          |
+| `no_movement_action`         | `NM`      | _(none)_ — `P1:NM`                                                                                                                          |
+| `no_line_action`             | `NL`      | _(none)_ — `P1:NL`                                                                                                                          |
+| `no_territory_action`        | `NT`      | _(none)_ — `P1:NT`                                                                                                                          |
+| `resign`                     | `RESIGN`  | _(none)_ — `P2:RESIGN`                                                                                                                      |
+| `timeout`                    | `TIMEOUT` | _(none)_ — `P2:TIMEOUT`                                                                                                                     |
 
 ## 4. Strict Lossless Round-Trip Contract
 
