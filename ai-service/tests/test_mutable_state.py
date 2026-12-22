@@ -1602,5 +1602,19 @@ class TestPlayerSkipping:
         assert mutable.get_winner() == 1
 
 
+def test_move_undo_uses_slots_and_defers_uncommon_collections():
+    mutable = MutableGameState.from_immutable(create_minimal_game_state())
+    before = mutable.to_immutable()
+    undo = mutable.make_move(create_place_ring_move(player=1, to_pos=Position(x=3, y=3), count=1))
+    assert not hasattr(undo, "__dict__")
+    assert undo.original_markers is None
+    assert undo.original_collapsed is None
+    assert undo._prev_eliminated_rings is None
+    assert undo._prev_territory_spaces is None
+    assert undo._prev_board_eliminated_rings is None
+    mutable.unmake_move(undo)
+    assert mutable.to_immutable() == before
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
