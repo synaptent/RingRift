@@ -36,14 +36,13 @@ export default function ForgotPasswordPage() {
         body: JSON.stringify({ email: trimmedEmail }),
       });
 
-      let data: { error?: { code?: string; message?: string } } = {};
-      try {
-        data = await response.json();
-      } catch {
-        data = {};
-      }
-
       if (!response.ok) {
+        let data: { error?: { code?: string; message?: string } } = {};
+        try {
+          data = await response.json();
+        } catch {
+          data = {};
+        }
         const errorCode = data.error?.code;
         const errorMessages: Record<string, string> = {
           RATE_LIMIT_EXCEEDED: 'Too many requests. Please wait before trying again.',
@@ -59,6 +58,7 @@ export default function ForgotPasswordPage() {
         return;
       }
 
+      await response.json();
       setSuccess(true);
     } catch {
       setError('Failed to send reset email. Please try again.');
