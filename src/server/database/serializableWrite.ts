@@ -17,6 +17,10 @@ function rolledBackForConflict(error: unknown): boolean {
   );
 }
 
+/** Clashes come in bursts when several games save at once, so allow about
+ * 0.6 to 1.3 seconds of growing, randomised waits before giving up. */
+const MAX_ATTEMPTS = 8;
+
 /** Only for callbacks whose effects are entirely in tx. Re-read every
  * precondition after a confirmed rollback. Never retry ambiguous failures. */
 export async function serializableWrite<T>(
@@ -27,8 +31,9 @@ export async function serializableWrite<T>(
     try {
       return await db.$transaction(write, { isolationLevel: 'Serializable' });
     } catch (error) {
-      if (attempt >= 3 || !rolledBackForConflict(error)) throw error;
-      await delay(10 * attempt);
+      if (attempt >= MAX_ATTEMPTS || !rolledBackForConflict(error)) throw error;
+      const wait = 10 * 2 ** (attempt - 1);
+      await delay(wait / 2 + Math.random() * (wait / 2));
     }
   }
 }

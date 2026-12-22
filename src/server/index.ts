@@ -22,6 +22,7 @@ import {
 } from './services/DataRetentionService';
 import client from 'prom-client';
 import { config, enforceAppTopology } from './config';
+import { parseTrustProxy } from './config/trustProxy';
 import { HealthCheckService, isServiceReady } from './services/HealthCheckService';
 import { getMetricsService } from './services/MetricsService';
 import { getServiceStatusManager } from './services/ServiceStatusManager';
@@ -110,10 +111,9 @@ function scheduleDataRetentionTask(): void {
   });
 }
 
-// Trust proxy headers for accurate client IP detection behind nginx/Cloudflare.
-// This allows rate limiters and logging to use the real client IP from
-// X-Forwarded-For instead of always seeing 127.0.0.1 (the proxy IP).
-app.set('trust proxy', true);
+// Use the real client address behind a proxy, for rate limits and logs.
+// Only known proxies are believed, so a client cannot forge its address.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 const metricsEnabled = config.metrics.enabled;
 const metricsExposeOnMain = config.metrics.exposeOnMain;

@@ -241,7 +241,9 @@ server {
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Overwrite what the visitor sent. Only behind Cloudflare, use
+        # $proxy_add_x_forwarded_for with TRUST_PROXY=2, and accept Cloudflare addresses only.
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
         # WebSocket timeout (important for game connections)
@@ -351,7 +353,8 @@ VITE_API_URL=https://ringrift.example.com/api
 # VITE_WS_URL is a bare origin (no path); optional, derived from VITE_API_URL's origin when unset
 VITE_WS_URL=wss://ringrift.example.com
 
-# Trust proxy (tells Express it's behind a reverse proxy)
+# Whose X-Forwarded-For to believe. `true` or unset: loopback and private networks.
+# Behind Cloudflare plus nginx, use 2 and have nginx append to X-Forwarded-For.
 TRUST_PROXY=true
 
 # ... other secrets via secrets manager
