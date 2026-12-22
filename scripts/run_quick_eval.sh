@@ -8,6 +8,8 @@ Usage:
   ./scripts/run_quick_eval.sh <hex8_2p|square8_2p> [options]
 
 Options:
+  --player1 TYPE  Player 1 AI type (default: policy_only; e.g. policy_only, gumbel_mcts,
+                  neural_network, minimax, baseline_heuristic, cmaes_heuristic, random)
   --games N       Number of games to run (default: 12)
   --output PATH   Output JSON path (default: ai-service/results/quick_eval_<config>.json)
   --python PATH   Python interpreter to use
@@ -16,6 +18,7 @@ Options:
 
 This is the fastest outsider-facing model check: a canonical neural policy
 checkpoint versus the built-in baseline heuristic, with color/seat rotation.
+Pass --player1 gumbel_mcts to evaluate the same checkpoint with Gumbel MCTS search.
 It is not a publication-grade Elo run; it is a reproducible smoke/eval path.
 EOF
 }
@@ -73,9 +76,15 @@ if [[ $# -lt 1 ]]; then
   exit 1
 fi
 
+if [[ "$1" == "--help" || "$1" == "-h" ]]; then
+  usage
+  exit 0
+fi
+
 CONFIG="$1"
 shift
 
+PLAYER1="policy_only"
 GAMES=12
 OUTPUT=""
 PRINT_ONLY=0
@@ -83,6 +92,15 @@ PYTHON_BIN="${PYTHON_BIN:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --player1)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Missing value for --player1" >&2
+        usage
+        exit 1
+      fi
+      PLAYER1="$2"
+      shift 2
+      ;;
     --games)
       GAMES="$2"
       shift 2
@@ -139,6 +157,16 @@ case "$CONFIG" in
     ;;
 esac
 
+case "$PLAYER1" in
+  policy_only|gumbel_mcts|neural_network|minimax|baseline_heuristic|cmaes_heuristic|random)
+    ;;
+  *)
+    echo "Unsupported --player1 AI type: $PLAYER1" >&2
+    usage
+    exit 1
+    ;;
+esac
+
 if [[ -z "$OUTPUT" ]]; then
   OUTPUT="results/quick_eval_${CONFIG}.json"
 fi
@@ -146,7 +174,7 @@ fi
 EVAL_CMD=(
   "$PYTHON_BIN"
   scripts/evaluate_ai_models.py
-  --player1 policy_only
+  --player1 "$PLAYER1"
   --player2 baseline_heuristic
   --games "$GAMES"
   --board "$BOARD"
@@ -159,6 +187,7 @@ EVAL_CMD=(
 
 echo "RingRift quick evaluation"
 echo "  config:   $CONFIG"
+echo "  player1:  $PLAYER1"
 echo "  python:   $PYTHON_BIN"
 echo "  model:    $MODEL_PATH"
 echo "  games:    $GAMES"
