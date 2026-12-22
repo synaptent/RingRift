@@ -18,7 +18,6 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
-from app.models import BoardType
 from app.ai.neural_net import (
     HEX8_BOARD_SIZE,
     HEX_BOARD_SIZE,
@@ -31,8 +30,8 @@ from app.ai.neural_net import (
     RingRiftCNN_v2,
     RingRiftCNN_v3,
     RingRiftCNN_v3_Flat,
-    get_policy_size_for_board,
 )
+from app.models import BoardType
 from app.training.checkpoint_unified import load_checkpoint
 from app.training.checkpointing import RNG_STATE_KEY
 from app.training.schedulers import create_lr_scheduler
@@ -90,6 +89,8 @@ def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.
     """
     use_hex_model = config.board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
     use_hex_v3 = use_hex_model and config.model_version == 'v3'
+    use_hex_v4 = use_hex_model and config.model_version == 'v4'
+    use_hex_v5 = use_hex_model and config.model_version in ('v5', 'v5-gnn', 'v5-heavy')
     # Compute hex_radius from board_type: HEX8 has radius 4, HEXAGONAL has radius 12
     hex_radius = 4 if config.board_type == BoardType.HEX8 else 12
 
@@ -99,7 +100,47 @@ def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.
     else:
         effective_num_players = config.num_players
 
-    if use_hex_v3:
+    if use_hex_v5:
+        per_frame_channels = max(1, config.in_channels // (config.history_length + 1))
+        se_blocks = max(1, config.num_res_blocks // 2)
+        attn_blocks = max(1, config.num_res_blocks - se_blocks)
+        model = HexNeuralNet_v5_Heavy(
+            board_size=config.board_size,
+            hex_radius=hex_radius,
+            in_channels=per_frame_channels,
+            global_features=config.global_features,
+            num_filters=config.num_filters,
+            num_se_blocks=se_blocks,
+            num_attention_blocks=attn_blocks,
+            history_length=config.history_length,
+            policy_size=config.policy_size,
+            num_players=effective_num_players,
+            dropout=config.dropout,
+            use_gnn=(config.model_version == 'v5-gnn'),
+        )
+        logger.info(
+            f"Created HexNeuralNet_v5_Heavy: board_size={config.board_size}, "
+            f"hex_radius={hex_radius}, policy_size={config.policy_size}, "
+            f"in_channels={per_frame_channels}x{config.history_length + 1}"
+        )
+    elif use_hex_v4:
+        model = HexNeuralNet_v4(
+            in_channels=config.in_channels,
+            global_features=config.global_features,
+            num_res_blocks=config.num_res_blocks,
+            num_filters=config.num_filters,
+            board_size=config.board_size,
+            hex_radius=hex_radius,
+            policy_size=config.policy_size,
+            num_players=effective_num_players,
+            dropout=config.dropout,
+        )
+        logger.info(
+            f"Created HexNeuralNet_v4: board_size={config.board_size}, "
+            f"hex_radius={hex_radius}, policy_size={config.policy_size}, "
+            f"in_channels={config.in_channels}"
+        )
+    elif use_hex_v3:
         # HexNeuralNet_v3 for hexagonal boards with spatial policy heads
         model = HexNeuralNet_v3(
             in_channels=config.in_channels,
@@ -180,7 +221,7 @@ def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.
             policy_size=config.policy_size,
             num_res_blocks=config.num_res_blocks,
             num_filters=config.num_filters,
-            num_players=effective_num_players if config.multi_player else 2,
+            num_players=effective_num_players,
         )
         logger.info(
             f"Created RingRiftCNN_v2: board_size={config.board_size}, "
@@ -226,10 +267,12 @@ def compute_in_channels(
         Number of input channels for the model
     """
     use_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
-    use_hex_v3 = use_hex and model_version == 'v3'
+    v = model_version.lower() if isinstance(model_version, str) else "v2"
 
-    if use_hex_v3:
+    if use_hex and v in ("v3", "v3-flat", "v4"):
         base_channels = 16
+    elif use_hex and v in ("v5", "v5-gnn", "v5-heavy", "v5-heavy-large", "v5-heavy-xl", "v6", "v6-xl"):
+        base_channels = 14
     elif use_hex:
         base_channels = 10
     else:
@@ -247,7 +290,7 @@ def get_effective_architecture(
     """Get effective architecture parameters.
 
     Args:
-        model_version: Model version (v2, v3, v4)
+        model_version: Model version (v2, v3, v4, v5-heavy, v5-heavy-large, ...)
         board_type: Board type (affects defaults for hex)
         num_res_blocks: Override for residual blocks
         num_filters: Override for filters
@@ -256,13 +299,20 @@ def get_effective_architecture(
         Tuple of (effective_blocks, effective_filters)
     """
     use_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
+    v = model_version.lower() if isinstance(model_version, str) else "v2"
 
-    if model_version == 'v3' or use_hex:
-        default_blocks = 12
-        default_filters = 192
-    elif model_version == 'v4':
+    if v in ("v5", "v5-gnn", "v5-heavy"):
+        default_blocks = 11
+        default_filters = 160
+    elif v in ("v5-heavy-large", "v5-heavy-xl", "v6", "v6-xl"):
+        default_blocks = 20
+        default_filters = 256
+    elif v == "v4":
         default_blocks = 13
         default_filters = 128
+    elif v == "v3" or use_hex:
+        default_blocks = 12
+        default_filters = 192
     else:
         default_blocks = 6
         default_filters = 96
@@ -314,7 +364,7 @@ def load_model_weights(
         logger.info(f"Loaded model weights from {checkpoint_path}")
         return True
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:
         logger.warning(f"Could not load weights from {checkpoint_path}: {e}")
         return False
 
@@ -405,14 +455,16 @@ def validate_model_value_head(
                     f"but training expects {expected_players} players."
                 )
         elif isinstance(value_head, nn.Sequential):
-            last_layer = list(value_head.modules())[-1]
-            if hasattr(last_layer, "out_features"):
-                out_features = last_layer.out_features
-                if out_features != expected_players:
-                    raise ValueError(
-                        f"value_head output mismatch{ctx}: last layer out_features={out_features} "
-                        f"but training expects {expected_players} players."
-                    )
+            # Walk backwards to find the final linear/output layer (skipping trailing activations like Tanh)
+            for layer in reversed(list(value_head.modules())):
+                if hasattr(layer, "out_features"):
+                    out_features = layer.out_features
+                    if out_features != expected_players:
+                        raise ValueError(
+                            f"value_head output mismatch{ctx}: last layer out_features={out_features} "
+                            f"but training expects {expected_players} players."
+                        )
+                    break
 
 
 def warn_if_resume_path_missing(resume_path: str | None) -> bool:
@@ -712,6 +764,7 @@ def prepare_training_model_artifacts(
             pass
 
     if init_weights_path is not None and os.path.exists(init_weights_path):
+        init_loaded = False
         try:
             from app.training.checkpointing import load_weights_only
 
@@ -721,6 +774,7 @@ def prepare_training_model_artifacts(
                 device=device,
                 strict=init_weights_strict,
             )
+            init_loaded = True
             if is_main:
                 logger.info("Loaded initial weights from %s", init_weights_path)
                 if load_result.get("missing_keys"):
@@ -733,7 +787,6 @@ def prepare_training_model_artifacts(
                         "  Unexpected keys (ignored): %d",
                         len(load_result["unexpected_keys"]),
                     )
-            validate_model_value_head(model, num_players, "after loading init_weights")
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             if is_main:
                 logger.warning(
@@ -741,8 +794,11 @@ def prepare_training_model_artifacts(
                     init_weights_path,
                     exc,
                 )
+        if init_loaded:
+            validate_model_value_head(model, num_players, "after loading init_weights")
 
     if os.path.exists(save_path) and init_weights_path is None:
+        save_loaded = False
         try:
             checkpoint = safe_load_checkpoint(
                 save_path,
@@ -753,11 +809,13 @@ def prepare_training_model_artifacts(
                 model.load_state_dict(checkpoint["model_state_dict"])
             else:
                 model.load_state_dict(checkpoint)
+            save_loaded = True
             if is_main:
                 logger.info("Loaded existing model weights from %s", save_path)
-            validate_model_value_head(model, num_players, "after loading checkpoint")
         except (OSError, RuntimeError, ValueError, KeyError):
             pass
+        if save_loaded:
+            validate_model_value_head(model, num_players, "after loading checkpoint")
     elif os.path.exists(save_path) and init_weights_path is not None and is_main:
         logger.info(
             "Skipping save_path resume (%s) - init_weights takes priority (AlphaZero pattern)",
@@ -824,9 +882,14 @@ def prepare_training_model_artifacts(
         else None
     )
 
+    board_type_name = (
+        config.board_type.value
+        if hasattr(config.board_type, "value")
+        else str(config.board_type)
+    )
     eval_feedback_handler = None
     if has_training_enhancements and evaluation_feedback_handler_cls is not None:
-        config_key = f"{config.board_type.value}_{num_players}p"
+        config_key = f"{board_type_name}_{num_players}p"
         eval_feedback_handler = evaluation_feedback_handler_cls(
             optimizer=optimizer,
             config_key=config_key,
@@ -849,7 +912,7 @@ def prepare_training_model_artifacts(
             min_delta=0.0001,
             elo_patience=elo_early_stopping_patience if elo_early_stopping_patience > 0 else None,
             elo_min_improvement=elo_min_improvement,
-            config_name=f"{config.board_type.value}_{num_players}p",
+            config_name=f"{board_type_name}_{num_players}p",
         )
 
     start_epoch = 0
