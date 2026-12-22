@@ -12,8 +12,9 @@ import {
 
 jest.mock('../../../src/client/services/LocalGameStorage', () => ({ getGuestGame: jest.fn() }));
 
-// One legal action left. Territory and elimination totals tie for the two
-// leaders, and neither is the last actor. The control reaches the ring target.
+// One legal action left. Territory and elimination totals tie for seats 1 and 4,
+// and seat 4 acts last, so RR-CANON-R173 decides it. There is no seat-number
+// fallback. The control reaches the ring target.
 async function finalAction(ringWin = false) {
   const eliminated = ringWin ? [13, 13, 13, 29] : [17, 17, 17, 17];
   const playerKinds: ('human' | 'ai')[] = ['human', 'human', 'human', 'human'];
@@ -22,7 +23,7 @@ async function finalAction(ringWin = false) {
       type: 'human',
       ringsInHand: n === 4 ? 0 : 1,
       eliminatedRings: eliminated[n - 1],
-      territorySpaces: n < 3 ? 31 : n === 3 ? 1 : 0,
+      territorySpaces: n === 1 || n === 4 ? 31 : n === 3 ? 1 : 0,
     })
   );
   const state = createTestGameState({
@@ -40,7 +41,7 @@ async function finalAction(ringWin = false) {
     players.map((p) => [p.playerNumber, p.eliminatedRings])
   );
   for (let i = 0; i < 63; i++)
-    addCollapsedSpace(state.board, { x: i % 8, y: Math.floor(i / 8) }, i < 31 ? 1 : i < 62 ? 2 : 3);
+    addCollapsedSpace(state.board, { x: i % 8, y: Math.floor(i / 8) }, i < 31 ? 1 : i < 62 ? 4 : 3);
   addStack(state.board, { x: 7, y: 7 }, 4);
   const interactionHandler = {
     requestChoice: async () => {
@@ -85,7 +86,7 @@ async function finalAction(ringWin = false) {
     },
   };
   expect(raw.nextState.winner).toBe(finalState.winner);
-  expect(finalState.winner).toBe(ringWin ? 4 : 1);
+  expect(finalState.winner).toBe(4);
   expect(finalState.moveHistory).toHaveLength(1);
   expect(finalState.board.stacks.size).toBe(0);
   return { saved, rawReason: raw.victoryResult?.reason };
@@ -93,15 +94,15 @@ async function finalAction(ringWin = false) {
 describe('guest stalemate', () => {
   it('replays the exact terminal board through the guest reader', async () => {
     const { saved, rawReason } = await finalAction();
-    expect(saved.metadata.victoryReason).toBe('game_completed');
+    expect(saved.metadata.victoryReason).toBe('last_player_standing');
     expect(saved.finalState.gameStatus).toBe('completed');
     jest.mocked(getGuestGame).mockResolvedValue(saved);
     const review = await loadGuestReview(saved.id);
     expect(review.boardAt(1)).toEqual(saved.finalState.board);
-    expect(rawReason).toBe('tiebreaker_by_player_number');
+    expect(rawReason).toBe('last_player_standing');
   });
 
-  it.each(['draw', 'ring_elimination'])(
+  it.each(['draw', 'ring_elimination', 'game_completed'])(
     'rejects a tiebreak mislabeled as %s',
     async (victoryReason) => {
       const { saved } = await finalAction();
