@@ -91,7 +91,11 @@ export function updatePerTurnStateAfterMove(turnState: PerTurnState, move: Move)
     // If mustMoveFromStackKey was set (from placement), only update if
     // this move originates from that stack. Otherwise, always set it to
     // the landing position to enforce capture eligibility per RR-CANON-R093.
-    if (!mustMoveFromStackKey || fromKey === mustMoveFromStackKey) {
+    if (
+      !mustMoveFromStackKey ||
+      fromKey === mustMoveFromStackKey ||
+      matchesHexEquivalentKey(move.from, mustMoveFromStackKey)
+    ) {
       mustMoveFromStackKey = positionToStringLocal(move.to);
     }
   }
@@ -136,6 +140,9 @@ export function advanceGameForCurrentPlayer(
       return state;
     },
     getNextPlayerNumber: (state, current) => {
+      if (state.players.length === 0) {
+        return current;
+      }
       const currentIndex = state.players.findIndex((p) => p.playerNumber === current);
       const nextIndex = (currentIndex + 1) % state.players.length;
       return state.players[nextIndex].playerNumber;
@@ -181,26 +188,31 @@ export function advanceGameForCurrentPlayer(
   // This matches ClientSandboxEngine.handleStartOfInteractiveTurn() which also
   // calls updateLpsRoundTrackingForCurrentPlayer() before maybeEndGameByLastPlayerStanding().
 
-  // Update LPS tracking state first
-  const lpsState = hooks.getLpsState();
-  updateLpsTracking(lpsState, {
-    currentPlayer: gameState.currentPlayer,
-    activePlayers: gameState.players.map((p) => p.playerNumber),
-    hasRealAction: hooks.hasAnyRealActionForPlayer(gameState.currentPlayer),
-  });
-  // State was mutated in place - persist it back
-  hooks.setLpsState(lpsState);
+  // Skip LPS tracking and victory checks when the game is no longer active
+  // (e.g., already completed via forced elimination or ring/territory victory)
+  // so we never mutate post-game LPS state or overwrite the original winner/reason.
+  if (gameState.gameStatus === 'active' && gameState.players.length > 0) {
+    // Update LPS tracking state first
+    const lpsState = hooks.getLpsState();
+    updateLpsTracking(lpsState, {
+      currentPlayer: gameState.currentPlayer,
+      activePlayers: gameState.players.map((p) => p.playerNumber),
+      hasRealAction: hooks.hasAnyRealActionForPlayer(gameState.currentPlayer),
+    });
+    // State was mutated in place - persist it back
+    hooks.setLpsState(lpsState);
 
-  // Now evaluate Last Player Standing (R172) using shared helpers.
-  const lpsResult = evaluateLpsVictory({
-    gameState,
-    lps: hooks.getLpsState(),
-    hasAnyRealAction: (pn) => hooks.hasAnyRealActionForPlayer(pn),
-    hasMaterial: (pn) => hooks.hasMaterialForPlayer(pn),
-  });
+    // Now evaluate Last Player Standing (R172) using shared helpers.
+    const lpsResult = evaluateLpsVictory({
+      gameState,
+      lps: hooks.getLpsState(),
+      hasAnyRealAction: (pn) => hooks.hasAnyRealActionForPlayer(pn),
+      hasMaterial: (pn) => hooks.hasMaterialForPlayer(pn),
+    });
 
-  if (lpsResult.isVictory) {
-    hooks.endGame(lpsResult.winner, 'last_player_standing');
+    if (lpsResult.isVictory) {
+      hooks.endGame(lpsResult.winner, 'last_player_standing');
+    }
   }
 
   return nextTurn as PerTurnState;
@@ -255,4 +267,16 @@ function processForcedElimination(
 // shared/types/game.positionToString for the coordinates used here.
 function positionToStringLocal(pos: Position): string {
   return pos.z !== undefined ? `${pos.x},${pos.y},${pos.z}` : `${pos.x},${pos.y}`;
+}
+
+function matchesHexEquivalentKey(pos: Position, expectedKey: string): boolean {
+  const parts = expectedKey.split(',');
+  if (parts.length === 3 && pos.z === undefined) {
+    const derivedZ = -(pos.x + pos.y);
+    return `${pos.x},${pos.y},${derivedZ}` === expectedKey;
+  }
+  if (parts.length === 2 && pos.z !== undefined) {
+    return `${pos.x},${pos.y}` === expectedKey;
+  }
+  return false;
 }
