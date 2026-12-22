@@ -29,6 +29,14 @@ function downloadFile(content: string, filename: string, mimeType: string) {
   }
 }
 
+function csvField(value: unknown): string {
+  const text = String(value ?? '');
+  // CSV quoting preserves delimiters but spreadsheets may still interpret a
+  // leading operator. Keep the original text (including spaces) after the prefix.
+  const literal = /^[=+@-]/.test(text.trimStart()) ? "'" + text : text;
+  return `"${literal.replace(/"/g, '""')}"`;
+}
+
 function exportGames(
   games: GameSummary[],
   userId: string,
@@ -52,11 +60,7 @@ function exportGames(
     const headers = Object.keys(rows[0] || {});
     const csv = [
       headers.join(','),
-      ...rows.map((r) =>
-        headers
-          .map((h) => `"${String((r as Record<string, unknown>)[h] ?? '').replace(/"/g, '""')}"`)
-          .join(',')
-      ),
+      ...rows.map((row) => Object.values(row).map(csvField).join(',')),
     ].join('\n');
     downloadFile(csv, `${filename}.csv`, 'text/csv');
   }

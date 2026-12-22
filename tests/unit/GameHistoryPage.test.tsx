@@ -159,6 +159,33 @@ describe('GameHistoryPage', () => {
   });
 
   describe('recoverable history downloads', () => {
+    it.each(['=1+2', '+1', '-3', '@text', '  =2', '\t+1', '\r\n-3', '\uFEFF@text'])(
+      'exports %j as a literal CSV field while keeping the exact JSON value',
+      async (value) => {
+        getUserGames.mockResolvedValueOnce(
+          reply([makeGame('new', { outcome: value }), makeGame('old', { resultReason: value })])
+        );
+        renderPage();
+        await screen.findByText('JSON');
+        const [json, csv] = await downloadBoth();
+        expect(JSON.parse(json)).toEqual([
+          expect.objectContaining({ gameId: 'new', outcome: value }),
+          expect.objectContaining({ gameId: 'old', outcome: value }),
+        ]);
+        expect(csv.split(`"'${value}"`)).toHaveLength(3);
+      }
+    );
+
+    it('protects a leading minus on the ID and still escapes ordinary CSV punctuation', async () => {
+      const outcome = 'Draw, "same"\npoints=4';
+      getUserGames.mockResolvedValueOnce(reply([makeGame('-123', { outcome })]));
+      renderPage();
+      await screen.findByText('CSV');
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([expect.objectContaining({ gameId: '-123', outcome })]);
+      expect(csv).toContain('"Draw, ""same""\npoints=4","42","No","\'-123"');
+    });
+
     it('exports valid rows with blank dates for unavailable timestamps', async () => {
       getUserGames.mockResolvedValueOnce(
         reply([
