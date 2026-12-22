@@ -7,7 +7,6 @@ Python contract tests to load test vectors and compare results.
 """
 from __future__ import annotations
 
-
 from datetime import datetime
 from typing import Any
 
@@ -142,33 +141,39 @@ def serialize_board_state(board: BoardState) -> SerializedDict:
 
 def deserialize_board_state(data: SerializedDict) -> BoardState:
     """Deserialize a BoardState from JSON dict."""
+    from app.rules.core import BOARD_CONFIGS
+
     # Parse board type
-    board_type_str = data.get("type", "square8")
+    board_type_str = data.get("type") or "square8"
     board_type = BoardType(board_type_str)
+    default_size = BOARD_CONFIGS[board_type].size if board_type in BOARD_CONFIGS else 8
 
     # Parse stacks
     stacks: dict[str, RingStack] = {}
-    for key, stack_data in data.get("stacks", {}).items():
+    for key, stack_data in (data.get("stacks") or {}).items():
         stacks[key] = deserialize_stack(stack_data)
 
     # Parse markers
     markers: dict[str, MarkerInfo] = {}
-    for key, marker_data in data.get("markers", {}).items():
+    for key, marker_data in (data.get("markers") or {}).items():
         markers[key] = deserialize_marker(marker_data)
 
     # Parse collapsed spaces
     collapsed_spaces: dict[str, int] = {}
-    for key, player in data.get("collapsedSpaces", {}).items():
+    for key, player in (data.get("collapsedSpaces") or {}).items():
         collapsed_spaces[key] = player
 
     # Parse eliminated rings
     eliminated_rings: dict[str, int] = {}
-    for key, count in data.get("eliminatedRings", {}).items():
-        eliminated_rings[key] = count
+    for key, count in (data.get("eliminatedRings") or {}).items():
+        eliminated_rings[str(key)] = count
+
+    raw_size = data.get("size")
+    size = int(raw_size) if raw_size is not None else default_size
 
     return BoardState(
         type=board_type,
-        size=data.get("size", 8),
+        size=size,
         stacks=stacks,
         markers=markers,
         collapsedSpaces=collapsed_spaces,
@@ -289,6 +294,8 @@ def deserialize_move(data: SerializedDict) -> Move | None:
     # Return None for empty move data (e.g., multi-phase vectors that use initialMove)
     if not data or ("type" not in data and "to" not in data):
         return None
+    if "type" in data and data["type"] is None:
+        return None
 
     # Parse move type
     move_type_str = data.get("type", "place_ring")
@@ -307,15 +314,36 @@ def deserialize_move(data: SerializedDict) -> Move | None:
 
     # Parse positions - 'to' is optional for some move types (e.g., process_line)
     to_pos = deserialize_position(data["to"]) if data.get("to") is not None else None
-    from_pos = (
-        deserialize_position(data["from"])
-        if data.get("from") is not None
-        else None
+    raw_from = data.get("from") if data.get("from") is not None else data.get("from_pos")
+    from_pos = deserialize_position(raw_from) if raw_from is not None else None
+    raw_capture_target = (
+        data.get("captureTarget")
+        if data.get("captureTarget") is not None
+        else data.get("capture_target")
     )
     capture_target = (
-        deserialize_position(data["captureTarget"])
-        if data.get("captureTarget") is not None
-        else None
+        deserialize_position(raw_capture_target) if raw_capture_target is not None else None
+    )
+
+    think_time_val = (
+        data["thinkTime"]
+        if data.get("thinkTime") is not None
+        else data.get("think_time", 0)
+    )
+    move_number_val = (
+        data["moveNumber"]
+        if data.get("moveNumber") is not None
+        else data.get("move_number", 1)
+    )
+    placement_count_val = (
+        data.get("placementCount")
+        if data.get("placementCount") is not None
+        else data.get("placement_count")
+    )
+    placed_on_stack_val = (
+        data.get("placedOnStack")
+        if data.get("placedOnStack") is not None
+        else data.get("placed_on_stack")
     )
 
     # Build move kwargs dict to allow "from" alias and preserve
@@ -323,15 +351,15 @@ def deserialize_move(data: SerializedDict) -> Move | None:
     # raw dict/list payloads into the appropriate typed models based
     # on field aliases (e.g. formedLines → LineInfo[], disconnectedRegions → Territory[]).
     move_kwargs: dict[str, Any] = {
-        "id": data.get("id", "test-move"),
+        "id": data.get("id") or "test-move",
         "type": move_type,
         "player": data.get("player", 1),
         "timestamp": timestamp,
-        "thinkTime": data.get("thinkTime", 0),
-        "moveNumber": data.get("moveNumber", 1),
+        "thinkTime": think_time_val,
+        "moveNumber": move_number_val,
         "captureTarget": capture_target,
-        "placementCount": data.get("placementCount"),
-        "placedOnStack": data.get("placedOnStack"),
+        "placementCount": placement_count_val,
+        "placedOnStack": placed_on_stack_val,
     }
 
     # Some move types (e.g., forced_elimination, swap_sides) don't have a 'to' position
@@ -340,10 +368,14 @@ def deserialize_move(data: SerializedDict) -> Move | None:
     if from_pos is not None:
         move_kwargs["from"] = from_pos
 
-    # Keep line, territory, chain and recovery choices through a wire round trip.
-    for key in _DECISION_ALIASES:
-        if data.get(key) is not None:
-            move_kwargs[key] = data[key]
+    # Keep line, territory, chain and recovery choices through a wire round trip
+    # (supports both camelCase TS aliases and snake_case Python field names).
+    for field_name in _DECISION_FIELDS:
+        alias = Move.model_fields[field_name].alias or field_name
+        if data.get(alias) is not None:
+            move_kwargs[alias] = data[alias]
+        elif data.get(field_name) is not None:
+            move_kwargs[alias] = data[field_name]
     # Legacy spelling: the TS orchestrator also accepts `option`.
     if (
         move_type == MoveType.RECOVERY_SLIDE
@@ -351,9 +383,14 @@ def deserialize_move(data: SerializedDict) -> Move | None:
         and data.get("option") in (1, 2)
     ):
         move_kwargs["recoveryOption"] = data["option"]
-    if data.get("collapsePositions") is not None:
+    raw_collapse_positions = (
+        data.get("collapsePositions")
+        if data.get("collapsePositions") is not None
+        else data.get("collapse_positions")
+    )
+    if raw_collapse_positions is not None:
         move_kwargs["collapsePositions"] = [
-            deserialize_position(p) for p in data["collapsePositions"]
+            deserialize_position(p) for p in raw_collapse_positions
         ]
 
     return Move(**move_kwargs)  # type: ignore[arg-type]
@@ -427,7 +464,7 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
     GameState compatible with the Python GameEngine.apply_move function.
     """
     # Parse board
-    board = deserialize_board_state(data.get("board", {}))
+    board = deserialize_board_state(data.get("board") or {})
     from app.rules.core import (
         get_rings_per_player,
         get_territory_victory_threshold,
@@ -437,7 +474,7 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
     rings_per_player = get_rings_per_player(board.type)
 
     # Parse players
-    players_data = data.get("players", [])
+    players_data = data.get("players") or []
     players: list[Player] = []
     for i, pdata in enumerate(players_data):
         players.append(deserialize_player(pdata, i))
@@ -462,20 +499,22 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
         )
 
     # Parse current phase
-    phase_str = data.get("currentPhase", "ring_placement")
+    phase_str = data.get("currentPhase") or "ring_placement"
     current_phase = GamePhase(phase_str)
 
     # Parse game status
-    status_str = data.get("gameStatus", "active")
+    status_str = data.get("gameStatus") or "active"
     game_status = GameStatus(status_str)
 
     # Parse timestamps
     now = datetime.now()
 
-    # Parse move history (usually empty in test vectors)
+    # Parse move history (skip empty/None entries gracefully)
     move_history: list[Move] = []
-    for mdata in data.get("moveHistory", []):
-        move_history.append(deserialize_move(mdata))
+    for mdata in data.get("moveHistory") or []:
+        parsed_move = deserialize_move(mdata)
+        if parsed_move is not None:
+            move_history.append(parsed_move)
 
     # Build default time control
     time_control = TimeControl(
@@ -484,20 +523,31 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
         type="none",
     )
 
+    def _positions_equivalent(a: Position, b: Position, btype: BoardType) -> bool:
+        if a.x != b.x or a.y != b.y:
+            return False
+        if btype in (BoardType.HEXAGONAL, BoardType.HEX8):
+            az = a.z if a.z is not None else -a.x - a.y
+            bz = b.z if b.z is not None else -b.x - b.y
+            return az == bz
+        return a.z == b.z
+
     # Parse chainCapturePosition to construct chain_capture_state if in chain_capture phase
     chain_capture_state: ChainCaptureState | None = None
     chain_capture_pos_data = data.get("chainCapturePosition")
     if data.get("chainCaptureState") is not None and current_phase == GamePhase.CHAIN_CAPTURE:
         chain_capture_state = ChainCaptureState.model_validate(data["chainCaptureState"])
-        if chain_capture_state.player_number != data.get("currentPlayer", 1):
+        if chain_capture_state.player_number != (data.get("currentPlayer") or 1):
             raise ValueError("chainCaptureState does not belong to the current player")
-        if chain_capture_pos_data and (
-            deserialize_position(chain_capture_pos_data) != chain_capture_state.current_position
+        if chain_capture_pos_data and not _positions_equivalent(
+            deserialize_position(chain_capture_pos_data),
+            chain_capture_state.current_position,
+            board.type,
         ):
             raise ValueError("chainCapturePosition disagrees with chainCaptureState")
     elif chain_capture_pos_data and current_phase == GamePhase.CHAIN_CAPTURE:
         chain_capture_pos = deserialize_position(chain_capture_pos_data)
-        current_player = data.get("currentPlayer", 1)
+        current_player = data.get("currentPlayer") or 1
         chain_capture_state = ChainCaptureState(
             playerNumber=current_player,
             startPosition=chain_capture_pos,
@@ -507,7 +557,7 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
             visitedPositions=[],
         )
 
-    max_players = int(data.get("maxPlayers", len(players)))
+    max_players = int(data.get("maxPlayers") or len(players))
     victory_threshold_default = get_victory_threshold(board.type, max_players)
     territory_threshold_default = get_territory_victory_threshold(board.type)
     inferred_total_rings_in_play = (
@@ -521,14 +571,29 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
     )
     total_rings_eliminated_default = int(sum(getattr(p, "eliminated_rings", 0) for p in players))
 
+    raw_rules_options = data.get("rulesOptions")
+    rules_options_copy = dict(raw_rules_options) if isinstance(raw_rules_options, dict) else None
+    raw_turn_evidence = data.get("turnEvidence")
+    turn_evidence_copy = (
+        [list(row) for row in raw_turn_evidence]
+        if isinstance(raw_turn_evidence, list)
+        else None
+    )
+    raw_lps_mask = data.get("lpsCurrentRoundActorMask")
+    lps_actor_mask = dict(raw_lps_mask) if isinstance(raw_lps_mask, dict) else {}
+
+    lps_rounds_required_val = data.get("lpsRoundsRequired")
+    if lps_rounds_required_val is None:
+        lps_rounds_required_val = (rules_options_copy or {}).get("lpsRoundsRequired", 3)
+
     return GameState(
-        id=data.get("gameId", "test-game"),
+        id=data.get("gameId") or "test-game",
         boardType=board.type,
         rngSeed=None,
         board=board,
         players=players,
         currentPhase=current_phase,
-        currentPlayer=data.get("currentPlayer", 1),
+        currentPlayer=data.get("currentPlayer") if data.get("currentPlayer") is not None else 1,
         moveHistory=move_history,
         timeControl=time_control,
         spectators=[],
@@ -540,24 +605,44 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
         maxPlayers=max_players,
         # Fallback defaults for contract vectors / legacy fixtures that predate
         # victory metadata fields.
-        totalRingsInPlay=data.get("totalRingsInPlay", total_rings_in_play_default),
-        totalRingsEliminated=data.get("totalRingsEliminated", total_rings_eliminated_default),
-        victoryThreshold=data.get("victoryThreshold", victory_threshold_default),
-        territoryVictoryThreshold=data.get("territoryVictoryThreshold", territory_threshold_default),
+        totalRingsInPlay=(
+            data["totalRingsInPlay"]
+            if data.get("totalRingsInPlay") is not None
+            else total_rings_in_play_default
+        ),
+        totalRingsEliminated=(
+            data["totalRingsEliminated"]
+            if data.get("totalRingsEliminated") is not None
+            else total_rings_eliminated_default
+        ),
+        victoryThreshold=(
+            data["victoryThreshold"]
+            if data.get("victoryThreshold") is not None
+            else victory_threshold_default
+        ),
+        territoryVictoryThreshold=(
+            data["territoryVictoryThreshold"]
+            if data.get("territoryVictoryThreshold") is not None
+            else territory_threshold_default
+        ),
         territoryVictoryMinimum=data.get("territoryVictoryMinimum"),  # Optional for backward compat
-        lpsRoundsRequired=data.get("lpsRoundsRequired", (data.get("rulesOptions") or {}).get("lpsRoundsRequired", 3)),
-        turnEvidence=data.get("turnEvidence"),
+        lpsRoundsRequired=lps_rounds_required_val,
+        turnEvidence=turn_evidence_copy,
         chainCaptureState=chain_capture_state,
         mustMoveFromStackKey=data.get("mustMoveFromStackKey"),
-        pendingLineRewardElimination=data.get("pendingLineRewardElimination", False),
+        pendingLineRewardElimination=bool(data.get("pendingLineRewardElimination", False)),
         zobristHash=None,
-        lpsRoundIndex=data.get("lpsRoundIndex", 0),
-        lpsCurrentRoundActorMask=data.get("lpsCurrentRoundActorMask", {}),
+        lpsRoundIndex=int(data["lpsRoundIndex"]) if data.get("lpsRoundIndex") is not None else 0,
+        lpsCurrentRoundActorMask=lps_actor_mask,
         lpsCurrentRoundFirstPlayer=data.get("lpsCurrentRoundFirstPlayer"),
         lpsExclusivePlayerForCompletedRound=data.get("lpsExclusivePlayerForCompletedRound"),
         lpsConsecutiveExclusivePlayer=data.get("lpsConsecutiveExclusivePlayer"),
-        lpsConsecutiveExclusiveRounds=data.get("lpsConsecutiveExclusiveRounds", 0),
-        rulesOptions=data.get("rulesOptions"),
+        lpsConsecutiveExclusiveRounds=(
+            int(data["lpsConsecutiveExclusiveRounds"])
+            if data.get("lpsConsecutiveExclusiveRounds") is not None
+            else 0
+        ),
+        rulesOptions=rules_options_copy,
     )
 
 

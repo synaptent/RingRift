@@ -92,6 +92,16 @@ def _count_rings_on_board_for_player(board: BoardState, player: int) -> int:
     return total
 
 
+def _position_lookup_keys(pos: Position, board_type: BoardType) -> tuple[str, ...]:
+    """Return canonical + alternate 2D/3D hex lookup keys for a position."""
+    primary = pos.to_key()
+    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
+        alt = f"{pos.x},{pos.y}" if pos.z is not None else f"{pos.x},{pos.y},{-pos.x - pos.y}"
+        if alt != primary:
+            return (primary, alt)
+    return (primary,)
+
+
 def validate_placement_on_board_py(
     board: BoardState,
     to: Position,
@@ -134,10 +144,10 @@ def validate_placement_on_board_py(
             message="Position off board",
         )
 
-    pos_key = to.to_key()
+    lookup_keys = _position_lookup_keys(to, ctx.board_type)
 
-    # 3. Collapsed spaces are never legal for placement.
-    if pos_key in board.collapsed_spaces:
+    # 3. Collapsed spaces are never legal for placement (supports 2D/3D hex keys).
+    if any(k in board.collapsed_spaces for k in lookup_keys):
         return PlacementValidationResultPy(
             valid=False,
             max_placement_count=0,
@@ -145,8 +155,8 @@ def validate_placement_on_board_py(
             message="Cannot place on collapsed space",
         )
 
-    # 4. Stack/marker exclusivity: cannot place on a marker.
-    if pos_key in board.markers:
+    # 4. Stack/marker exclusivity: cannot place on a marker (supports 2D/3D hex keys).
+    if any(k in board.markers for k in lookup_keys):
         return PlacementValidationResultPy(
             valid=False,
             max_placement_count=0,
@@ -154,7 +164,7 @@ def validate_placement_on_board_py(
             message="Cannot place on a marker",
         )
 
-    existing_stack = board.stacks.get(pos_key)
+    existing_stack = next((board.stacks[k] for k in lookup_keys if k in board.stacks), None)
     is_occupied = bool(existing_stack and existing_stack.stack_height > 0)
 
     # 5. Global capacity and supply.
@@ -327,7 +337,7 @@ def evaluate_skip_placement_eligibility_py(
     has_legal_action_from_stack = False
 
     for stack in board.stacks.values():
-        if stack.controlling_player != player or stack.stack_height <= 0:
+        if stack.controlling_player != player or stack.stack_height <= 0 or not stack.rings:
             continue
         has_controlled_stack = True
 
@@ -397,9 +407,12 @@ def apply_place_ring_py(
     )
     rings_before = player_before.rings_in_hand if player_before else 0
 
-    # Determine whether this placement lands on an existing stack.
-    pos_key = move.to.to_key()
-    existing_stack = state.board.stacks.get(pos_key)
+    # Determine whether this placement lands on an existing stack (supports 2D/3D hex keys).
+    lookup_keys = _position_lookup_keys(move.to, state.board.type)
+    existing_stack = next(
+        (state.board.stacks[k] for k in lookup_keys if k in state.board.stacks),
+        None,
+    )
     placed_on_stack = bool(existing_stack and existing_stack.stack_height > 0)
 
     next_state = GameEngine.apply_move(state, move)
