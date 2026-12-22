@@ -1,4 +1,5 @@
 import express from 'express';
+import { parseTrustProxy } from '../../src/server/config/trustProxy';
 import request from 'supertest';
 import client from 'prom-client';
 import setupRoutes from '../../src/server/routes';
@@ -108,6 +109,7 @@ jest.mock('../../src/server/middleware/auth', () => {
 
 function createTestApp(wsServer?: any) {
   const app = express();
+  app.set('trust proxy', parseTrustProxy(undefined));
   app.use(express.json());
   // Mirror the main server pipeline by attaching per-request context so that
   // downstream logging helpers (httpLogger / withRequestContext) can include
@@ -972,7 +974,8 @@ describe('Game creation quotas', () => {
     const res = await request(app)
       .post('/api/games')
       .set('Authorization', 'Bearer user-1')
-      .set('X-Forwarded-For', '203.0.113.1')
+      // The first entry is what a client could forge. The proxy adds the last.
+      .set('X-Forwarded-For', '198.51.100.9, 203.0.113.1')
       .send({
         boardType: 'square8',
         timeControl: { type: 'rapid', initialTime: 300, increment: 0 },

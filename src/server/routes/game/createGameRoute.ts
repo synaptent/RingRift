@@ -112,9 +112,8 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       const gameData: CreateGameInput = CreateGameSchema.parse(req.body);
       const userId = getAuthUserId(req);
 
-      const forwardedForHeader = req.headers['x-forwarded-for'] as string | undefined;
-      const forwardedFor = forwardedForHeader?.split(',')[0]?.trim();
-      const clientIp = forwardedFor || req.ip || 'unknown';
+      // req.ip already applies the trust proxy setting. Never read the header here.
+      const clientIp = req.ip || 'unknown';
 
       const userQuota = await consumeRateLimit('gameCreateUser', userId, req);
       if (!userQuota.allowed) {

@@ -982,6 +982,7 @@ def export_replay_dataset_multi(
     games_skipped = 0
     games_deduplicated = 0
     games_skipped_recovery = 0
+    games_winner_mismatch = 0  # Games whose replay disagrees with the stored winner
     games_partial = 0  # Games where replay failed but samples were extracted using DB winner
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
     soft_target_misses = 0  # Moves with move_probs where no keys could be matched
@@ -1514,23 +1515,43 @@ def export_replay_dataset_multi(
             # Now we have final_state = current_state from incremental replay
             final_state = current_state
 
-            # Determine winner: prefer replayed final_state, fallback to database winner
-            effective_winner = getattr(final_state, 'winner', None)
+            # Determine winner: reject games where replayed winner conflicts with DB winner
+            # (e.g. historical ruleset drift causing early completion for another seat)
+            replayed_winner = getattr(final_state, 'winner', None)
+            if (
+                replayed_winner is not None
+                and replayed_winner != 0
+                and db_winner is not None
+                and db_winner != 0
+                and replayed_winner != db_winner
+            ):
+                logger.warning(
+                    f"Game {game_id}: Replayed winner {replayed_winner} disagrees with DB winner "
+                    f"{db_winner} (ruleset drift); skipping to avoid poisoned value targets"
+                )
+                games_skipped += 1
+                games_winner_mismatch += 1
+                continue
+
+            effective_winner = replayed_winner
             if effective_winner is None or effective_winner == 0:
                 effective_winner = db_winner
 
-            # Skip games without a valid winner - these produce value=0 which corrupts training
-            if effective_winner is None or effective_winner == 0:
+            # Skip games without a winner in 1..N - these corrupt the value targets
+            if effective_winner not in range(1, num_players_in_game + 1):
                 games_skipped += 1
                 continue
 
-            # For partial games, patch the winner into final_state for value computation
-            if not replay_succeeded and effective_winner is not None:
-                # Create a mock final state with the correct winner for value computation
-                # This allows value_from_final_winner/ranking to work correctly
-                final_state = type(final_state)(
-                    **{**final_state.__dict__, 'winner': effective_winner}
-                )
+            # Patch effective_winner into final_state whenever replay left winner unset
+            # (both partial replays and completed replays of DB-adjudicated/bounded games)
+            if getattr(final_state, 'winner', None) != effective_winner:
+                if hasattr(final_state, "model_copy"):
+                    final_state = final_state.model_copy(update={'winner': effective_winner})
+                else:
+                    final_state = type(final_state)(
+                        **{**final_state.__dict__, 'winner': effective_winner}
+                    )
+            if not replay_succeeded:
                 games_partial += 1
                 logger.debug(
                     f"Game {game_id}: Partial replay ({len(game_samples)} samples) "
@@ -1971,6 +1992,8 @@ def export_replay_dataset_multi(
           f"({games_deduplicated} deduplicated, {games_partial} partial) into {output_path}")
     if games_partial > 0:
         print(f"  Partial games: {games_partial} games had replay errors but samples extracted using DB winner")
+    if games_winner_mismatch > 0:
+        print(f"  Winner mismatch: {games_winner_mismatch} games skipped because the replay disagrees with the stored winner")
     print(f"Engine modes: {dict(mode_counts)} | Gumbel/MCTS: {gumbel_pct:.1f}% (3x weight in training)")
     if soft_target_hits > 0 or soft_target_misses > 0:
         total_soft = soft_target_hits + soft_target_misses

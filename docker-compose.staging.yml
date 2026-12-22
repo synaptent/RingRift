@@ -41,6 +41,7 @@ services:
       - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-15m}
       - JWT_REFRESH_EXPIRES_IN=${JWT_REFRESH_EXPIRES_IN:-7d}
       - CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:3000}
+      - TRUST_PROXY=${TRUST_PROXY:-}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3000}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_FORMAT=json
@@ -80,7 +81,8 @@ services:
       ai-service:
         condition: service_healthy
     ports:
-      - '3000:3000'
+      # Local only. Everyone else comes through nginx, which records their address.
+      - '127.0.0.1:3000:3000'
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs

@@ -42,6 +42,7 @@ services:
       - JWT_REFRESH_EXPIRES_IN=${JWT_REFRESH_EXPIRES_IN:-7d}
       # CORS - Must be explicitly configured
       - CORS_ORIGIN=${CORS_ORIGIN:?CORS_ORIGIN is required}
+      - TRUST_PROXY=${TRUST_PROXY:-}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?ALLOWED_ORIGINS is required}
       # Logging
       - LOG_LEVEL=${LOG_LEVEL:-info}
