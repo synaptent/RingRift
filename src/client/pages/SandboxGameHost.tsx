@@ -850,6 +850,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // Game lifecycle: start, reset, rematch, and preset handlers via extracted hook
   const { actions: lifecycleActions } = useSandboxGameLifecycle({
+    hasBoard: !!sandboxEngine,
     launch,
     clockEnabled: sandboxClockEnabled,
     timeControl: sandboxTimeControl,
@@ -2608,6 +2609,7 @@ export const SandboxGameHost: React.FC = () => {
               onLoadScenario={() => setShowScenarioPicker(true)}
               onResetScenario={handleResetScenario}
               onChangeSetup={() => {
+                if (launchStage === 'checking') launch.cancel();
                 resetSandboxEngine();
                 resetGameUIState();
               }}

@@ -60,6 +60,7 @@ export interface GameLifecycleDeps {
   clockEnabled: boolean;
   timeControl: SandboxTimeControl;
 
+  hasBoard: boolean;
   /** Current sandbox configuration */
   config: LocalConfig;
   /** Update sandbox configuration */
@@ -185,6 +186,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
   const {
     launch,
+    hasBoard,
     clockEnabled,
     timeControl,
     config,
@@ -254,7 +256,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    * First attempts to create a backend game, falls back to local-only sandbox on failure.
    */
   const startGame = useCallback(
-    async (snapshot: LocalConfig) => {
+    async (snapshot: LocalConfig, prepareLocal?: () => void) => {
       await launch.run(async (signal) => {
         const seats = snapshot.playerTypes.slice(0, snapshot.numPlayers);
         const levels = seats.flatMap((type, i) =>
@@ -268,7 +270,13 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           signal
         );
         if (!mode || signal.aborted) return;
-        setLastLoadedScenario(null);
+        // Preset links can open over an existing board. Keep it playable
+        // until this launch actually replaces it with another local game.
+        const startLocal = () => {
+          prepareLocal?.();
+          setLastLoadedScenario(null);
+          startLocalGame(snapshot, mode === 'local_heuristic');
+        };
         // Hosted games place a single human first. Keep other sandbox layouts intact.
         if (
           !clockEnabled ||
@@ -276,7 +284,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           seats[0] !== 'human' ||
           seats.slice(1).some((type) => type !== 'ai')
         ) {
-          startLocalGame(snapshot, mode === 'local_heuristic');
+          startLocal();
           return;
         }
 
@@ -309,12 +317,11 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             'Failed to create backend sandbox game, falling back to local-only board',
             err
           );
+          startLocal();
           setBackendSandboxError(
             'Backend sandbox game could not be created; falling back to local-only board only.'
           );
         }
-
-        startLocalGame(snapshot, mode === 'local_heuristic');
       });
     },
     [
@@ -334,13 +341,6 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    */
   const applyQuickStartPreset = useCallback(
     (preset: QuickStartPreset) => {
-      if (preset.id === 'learn-basics' || preset.id === 'learn-basics-hex8') {
-        markWelcomeSeen();
-        setSandboxMode('beginner'); // Enable beginner mode for tutorial hints
-      }
-      clearScenarioContext();
-      resetGameUIState();
-
       // Build an explicit snapshot so we can both update config and launch a
       // game immediately without relying on async state updates.
       const baseTypes = [...config.playerTypes];
@@ -355,10 +355,21 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         aiDifficulties: [...config.aiDifficulties],
       };
 
-      setConfig(snapshot);
-      void startGame(snapshot);
+      const applyPreset = () => {
+        if (preset.id === 'learn-basics' || preset.id === 'learn-basics-hex8') {
+          markWelcomeSeen();
+          setSandboxMode('beginner'); // Enable beginner mode for tutorial hints
+        }
+        clearScenarioContext();
+        resetGameUIState();
+        setConfig(snapshot);
+      };
+      // On the setup screen keep the preset editable even if play is declined.
+      if (!hasBoard) applyPreset();
+      void startGame(snapshot, hasBoard ? applyPreset : undefined);
     },
     [
+      hasBoard,
       config.playerTypes,
       config.aiDifficulties,
       setConfig,
