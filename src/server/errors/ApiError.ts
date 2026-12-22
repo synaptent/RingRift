@@ -54,6 +54,20 @@ export interface ApiErrorOptions {
   cause?: Error;
   /** Whether this is an operational error (expected) vs programming error */
   isOperational?: boolean;
+  /** Optional request correlation ID */
+  requestId?: string;
+}
+
+function resolveStatusCode(statusCode: number | undefined, fallback: number): number {
+  if (
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 100 &&
+    statusCode <= 599
+  ) {
+    return statusCode;
+  }
+  return fallback || 500;
 }
 
 /**
@@ -105,6 +119,9 @@ export class ApiError extends Error {
   /** Timestamp when error was created */
   public readonly timestamp: Date;
 
+  /** Optional request correlation ID */
+  public readonly requestId: string | undefined;
+
   constructor(options: ApiErrorOptions) {
     // Normalize the error code (handles legacy codes)
     const normalizedCode = normalizeErrorCode(options.code);
@@ -116,11 +133,13 @@ export class ApiError extends Error {
 
     this.name = 'ApiError';
     this.code = normalizedCode;
-    this.statusCode = options.statusCode || ErrorCodeToStatus[normalizedCode];
+    this.statusCode = resolveStatusCode(options.statusCode, ErrorCodeToStatus[normalizedCode]);
     this.details = options.details;
     this.cause = options.cause;
     this.isOperational = options.isOperational ?? true;
+    this.requestId = options.requestId;
     this.timestamp = new Date();
+    Object.setPrototypeOf(this, new.target.prototype);
 
     // Maintain proper stack trace in V8 environments
     if (Error.captureStackTrace) {
@@ -136,13 +155,14 @@ export class ApiError extends Error {
    * @returns Standardized API error response
    */
   toResponse(requestId?: string): ApiErrorResponse {
+    const effectiveRequestId = requestId || this.requestId;
     return {
       success: false,
       error: {
         code: this.code,
         message: this.message,
         ...(this.details && { details: this.details }),
-        ...(requestId && { requestId }),
+        ...(effectiveRequestId && { requestId: effectiveRequestId }),
         timestamp: this.timestamp.toISOString(),
       },
     };
@@ -151,12 +171,13 @@ export class ApiError extends Error {
    * Create a copy of this error with an updated request ID.
    * Useful when the request ID becomes available after error creation.
    */
-  withRequestId(_requestId: string): ApiError {
+  withRequestId(requestId: string): ApiError {
     const opts: ApiErrorOptions = {
       code: this.code,
       message: this.message,
       statusCode: this.statusCode,
       isOperational: this.isOperational,
+      requestId,
     };
     if (this.details !== undefined) {
       opts.details = this.details;
@@ -202,7 +223,7 @@ export class ApiError extends Error {
         statusCode?: number;
         isOperational?: boolean;
       };
-      if (errorWithProps.code && errorWithProps.statusCode) {
+      if (errorWithProps.code && errorWithProps.statusCode !== undefined) {
         return new ApiError({
           code: errorWithProps.code,
           message: error.message,

@@ -4,7 +4,7 @@ import { getDatabaseClient } from '../../database/connection';
 import { getAuthUserId, type AuthenticatedRequest } from '../../middleware/auth';
 import { createError } from '../../middleware/errorHandler';
 import { readGameSnapshot } from '../../services/replayMetadata';
-import { httpLogger } from '../../utils/logger';
+import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
 import { refreshSeatsBestEffort } from './seatRefresh';
 
@@ -46,7 +46,11 @@ export async function joinGame(
 
   // AI seats are built by GameSession and have no player column in Prisma.
   const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
-  const reserved = ai?.count ?? 0;
+  const rawReserved = ai?.count;
+  const reserved =
+    typeof rawReserved === 'number' && Number.isFinite(rawReserved)
+      ? Math.max(0, Math.min(Math.floor(rawReserved), game.maxPlayers))
+      : 0;
   const playerSlot = slots.slice(1, game.maxPlayers).find((slot) => !game[slot]);
   if (!playerSlot || seated.length + reserved >= game.maxPlayers) {
     throw createError('Game is full', 400, 'GAME_FULL');
@@ -85,8 +89,17 @@ export async function joinGame(
   const gameId = game.id;
   if (server) {
     const playerCount = seated.length + 1 + reserved;
-    if (updatedGame.allowSpectators)
-      server.broadcastLobbyEvent('lobby:game_joined', { gameId, playerCount });
+    if (updatedGame.allowSpectators) {
+      try {
+        server.broadcastLobbyEvent('lobby:game_joined', { gameId, playerCount });
+      } catch (error) {
+        logger.warn('Lobby game_joined broadcast failed after committed join', {
+          gameId,
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     // Only the live session may start play, including private games. The seat
     // is already committed: a 500 here made clients retry into ALREADY_JOINED.
     const status = await refreshSeatsBestEffort(
@@ -96,15 +109,31 @@ export async function joinGame(
       userId
     );
     if (!updatedGame.allowSpectators && status !== 'active') {
-      server.notifyLobbyPlayers([...seated, userId]);
+      try {
+        server.notifyLobbyPlayers([...seated, userId]);
+      } catch (error) {
+        logger.warn('Lobby player notification failed after committed join', {
+          gameId,
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     if (status === 'active' && updatedGame.allowSpectators) {
-      server.broadcastLobbyEvent('lobby:game_started', {
-        gameId,
-        status,
-        startedAt: new Date(),
-        playerCount,
-      });
+      try {
+        server.broadcastLobbyEvent('lobby:game_started', {
+          gameId,
+          status,
+          startedAt: new Date(),
+          playerCount,
+        });
+      } catch (error) {
+        logger.warn('Lobby game_started broadcast failed after committed join', {
+          gameId,
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
   httpLogger.info(req, 'Player joined game', { gameId, userId, playerSlot, invited });
