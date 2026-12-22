@@ -18,6 +18,11 @@ export function getEffectiveLineLengthThreshold(
   numPlayers: number,
   _rulesOptions?: RulesOptions
 ): number {
+  const config = BOARD_CONFIGS[boardType];
+  if (!config) {
+    throw new Error(`Unknown boardType: ${String(boardType)}`);
+  }
+
   // Per RR-CANON-R120: square8 and hex8 2-player games require line length 4,
   // while 3-4 player games require line length 3.
   if (boardType === 'square8' || boardType === 'hex8') {
@@ -27,7 +32,7 @@ export function getEffectiveLineLengthThreshold(
   // For all other configurations, use the base line_length from BOARD_CONFIGS:
   // - square19: 4
   // - hexagonal: 4
-  return BOARD_CONFIGS[boardType].lineLength;
+  return config.lineLength;
 }
 
 /**
@@ -41,5 +46,16 @@ export function getEffectiveRingsPerPlayer(
   boardType: BoardType,
   rulesOptions?: RulesOptions
 ): number {
-  return rulesOptions?.ringsPerPlayer ?? BOARD_CONFIGS[boardType].ringsPerPlayer;
+  const config = BOARD_CONFIGS[boardType];
+  if (!config) {
+    throw new Error(`Unknown boardType: ${String(boardType)}`);
+  }
+  const override = rulesOptions?.ringsPerPlayer;
+  if (override !== undefined) {
+    if (!Number.isSafeInteger(override) || override < 1) {
+      throw new Error(`Invalid ringsPerPlayer override: ${String(override)}`);
+    }
+    return override;
+  }
+  return config.ringsPerPlayer;
 }

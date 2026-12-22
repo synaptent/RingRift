@@ -32,15 +32,17 @@ def matches_line_decision(state: GameState, move: Move) -> bool:
     """R121-123. Compare canonical payloads with live choices, never cached indices."""
     if state.current_phase != GamePhase.LINE_PROCESSING or move.player != state.current_player:
         return False
-    options = LineGenerator().generate(state, move.player)
     if state.pending_line_reward_elimination:
         if move.type != MoveType.ELIMINATE_RINGS_FROM_STACK or move.elimination_context != "line":
             return False
-        if move.eliminated_rings is not None and move.eliminated_rings != ({"player": move.player, "count": 1},):
+        if move.eliminated_rings is not None and move.eliminated_rings != (
+            {"player": move.player, "count": 1},
+        ):
             return False
+        options = LineGenerator().generate(state, move.player)
         return any(option.type == move.type and option.to == move.to for option in options)
     if move.type == MoveType.NO_LINE_ACTION:
-        return not options
+        return not LineGenerator().generate(state, move.player)
     if move.type not in (MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION):
         return False
     if not move.formed_lines or len(move.formed_lines) != 1:
@@ -58,6 +60,7 @@ def matches_line_decision(state: GameState, move: Move) -> bool:
     selection = sorted(p.to_key() for p in cells)
     if move.type == MoveType.PROCESS_LINE and selection != key:
         return False
+    options = LineGenerator().generate(state, move.player)
     for option in options:
         if not option.formed_lines:
             continue
@@ -81,8 +84,13 @@ class LineValidator(Validator):
 
     def validate(self, state: GameState, move: Move) -> bool:
         # Only standalone legacy tools use the stored line index. Live hosts
-        # and canonical payloads must bind the exact row and reward choice.
-        if not self.allow_legacy_index or move.formed_lines or state.pending_line_reward_elimination:
+        # and canonical payloads (including NO_LINE_ACTION) bind live decisions.
+        if (
+            not self.allow_legacy_index
+            or move.formed_lines
+            or state.pending_line_reward_elimination
+            or move.type == MoveType.NO_LINE_ACTION
+        ):
             return matches_line_decision(state, move)
         if state.current_phase != GamePhase.LINE_PROCESSING:
             return False
@@ -115,11 +123,12 @@ class LineValidator(Validator):
 
         # 6. Marker Existence Check (RR-CANON-R120)
         # Per RR-CANON-R120: "Each pi currently contains a marker of P"
-        # Verify that markers actually exist at the line positions on the board.
+        # Check canonical key first (supports 3D hex keys), falling back to legacy 2D x,y key.
+        markers = state.board.markers
         for pos in line.positions:
-            # Use x,y format for marker lookup (markers don't include z coord)
-            pos_key = _position_to_marker_key(pos)
-            marker = state.board.markers.get(pos_key)
+            marker = markers.get(_position_to_string(pos))
+            if marker is None and pos.z is not None:
+                marker = markers.get(_position_to_marker_key(pos))
             if marker is None:
                 return False
             # marker can be int (player number) or dict/MarkerInfo with .player
@@ -161,13 +170,13 @@ class LineValidator(Validator):
         collapsed = move.collapsed_markers
 
         # If collapsed_markers length == line length, it's Option 1 (all)
-        # This is valid for any overlength line.
+        # Verify all positions are distinct and exactly match the line positions.
         if len(collapsed) == target_line.length:
-            # Verify all positions are actually from the line
             line_pos_keys: set[str] = {
                 _position_to_string(p) for p in target_line.positions
             }
-            return all(_position_to_string(pos) in line_pos_keys for pos in collapsed)
+            collapsed_keys = {_position_to_string(pos) for pos in collapsed}
+            return len(collapsed_keys) == target_line.length and collapsed_keys == line_pos_keys
 
         # Otherwise it's Option 2 (minimum collapse)
         # Must have exactly required_length positions
