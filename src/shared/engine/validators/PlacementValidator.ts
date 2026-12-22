@@ -112,10 +112,18 @@ export function validatePlacementOnBoard(
     };
   }
 
+  const isHex = ctx.boardType === 'hexagonal' || ctx.boardType === 'hex8';
+  const hexAltKey = (pos: Position): string =>
+    typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
+
   const posKey = positionToString(to);
+  const posAltKey = isHex ? hexAltKey(to) : undefined;
 
   // Collapsed territory spaces are never legal for placement.
-  if (board.collapsedSpaces.has(posKey)) {
+  if (
+    board.collapsedSpaces.has(posKey) ||
+    (posAltKey !== undefined && board.collapsedSpaces.has(posAltKey))
+  ) {
     return {
       valid: false,
       reason: 'Cannot place on collapsed space',
@@ -125,7 +133,7 @@ export function validatePlacementOnBoard(
   }
 
   // Stack/marker exclusivity: never allow placement onto an existing marker.
-  if (board.markers.has(posKey)) {
+  if (board.markers.has(posKey) || (posAltKey !== undefined && board.markers.has(posAltKey))) {
     return {
       valid: false,
       reason: 'Cannot place on a marker',
@@ -134,7 +142,8 @@ export function validatePlacementOnBoard(
     };
   }
 
-  const existingStack = board.stacks.get(posKey);
+  const existingStack =
+    board.stacks.get(posKey) ?? (posAltKey !== undefined ? board.stacks.get(posAltKey) : undefined);
   const isOccupied = !!(existingStack && existingStack.rings.length > 0);
 
   const ringsOnBoard =
@@ -199,13 +208,16 @@ export function validatePlacementOnBoard(
 
   const movementView: MovementBoardView = {
     isValidPosition: (pos: Position) => isValidPosition(pos, ctx.boardType, board.size),
-    isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
+    isCollapsedSpace: (pos: Position) => {
+      const k = positionToString(pos);
+      return board.collapsedSpaces.has(k) || (isHex && board.collapsedSpaces.has(hexAltKey(pos)));
+    },
     getStackAt: (pos: Position) => {
       const key = positionToString(pos);
-      if (key === posKey) {
+      if (key === posKey || (posAltKey !== undefined && key === posAltKey)) {
         return hypotheticalStack;
       }
-      const stack = board.stacks.get(key);
+      const stack = board.stacks.get(key) ?? (isHex ? board.stacks.get(hexAltKey(pos)) : undefined);
       if (!stack) return undefined;
       return {
         controllingPlayer: stack.controllingPlayer,
@@ -214,7 +226,9 @@ export function validatePlacementOnBoard(
       };
     },
     getMarkerOwner: (pos: Position) => {
-      const marker = board.markers.get(positionToString(pos));
+      const key = positionToString(pos);
+      const marker =
+        board.markers.get(key) ?? (isHex ? board.markers.get(hexAltKey(pos)) : undefined);
       return marker?.player;
     },
   };
@@ -347,12 +361,24 @@ export function validateSkipPlacement(
     };
   }
 
+  const isHexBoard = state.board.type === 'hexagonal' || state.board.type === 'hex8';
+  const hexAlt = (pos: Position): string =>
+    typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
+
   const boardView: MovementBoardView = {
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
-    isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
+    isCollapsedSpace: (pos: Position) => {
+      const k = positionToString(pos);
+      return (
+        state.board.collapsedSpaces.has(k) ||
+        (isHexBoard && state.board.collapsedSpaces.has(hexAlt(pos)))
+      );
+    },
     getStackAt: (pos: Position) => {
       const key = positionToString(pos);
-      const stack = state.board.stacks.get(key);
+      const stack =
+        state.board.stacks.get(key) ??
+        (isHexBoard ? state.board.stacks.get(hexAlt(pos)) : undefined);
       if (!stack) return undefined;
       return {
         controllingPlayer: stack.controllingPlayer,
@@ -361,7 +387,10 @@ export function validateSkipPlacement(
       };
     },
     getMarkerOwner: (pos: Position) => {
-      const marker = state.board.markers.get(positionToString(pos));
+      const key = positionToString(pos);
+      const marker =
+        state.board.markers.get(key) ??
+        (isHexBoard ? state.board.markers.get(hexAlt(pos)) : undefined);
       return marker?.player;
     },
   };

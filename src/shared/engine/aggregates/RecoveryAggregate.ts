@@ -504,10 +504,8 @@ export function validateRecoverySlide(
     };
   }
 
-  // Check from position has player's marker
-  const fromKey = positionToString(from);
-  const marker = state.board.markers.get(fromKey);
-  if (!marker || marker.player !== player) {
+  // Check from position has player's marker (supports both 2D and 3D hex keys)
+  if (getMarker(from, state.board) !== player) {
     return {
       valid: false,
       reason: 'No marker at source position',
@@ -751,10 +749,14 @@ function validateCollapsePositions(
   destinationPos: Position,
   boardType: string
 ): RecoveryValidationResult {
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const canonKey = (p: Position) =>
+    isHex ? `${p.x},${p.y},${p.z ?? (-p.x - p.y || 0)}` : positionToString(p);
+
   // All collapse positions must be in the formed line
-  const lineKeys = new Set(linePositions.map(positionToString));
+  const lineKeys = new Set(linePositions.map(canonKey));
   for (const pos of collapsePositions) {
-    const key = positionToString(pos);
+    const key = canonKey(pos);
     if (!lineKeys.has(key)) {
       return {
         valid: false,
@@ -765,8 +767,8 @@ function validateCollapsePositions(
   }
 
   // Destination must be included in collapse positions
-  const destKey = positionToString(destinationPos);
-  if (!collapsePositions.some((p) => positionToString(p) === destKey)) {
+  const destKey = canonKey(destinationPos);
+  if (!collapsePositions.some((p) => canonKey(p) === destKey)) {
     return {
       valid: false,
       reason: 'Collapse positions must include the destination position',
@@ -830,8 +832,16 @@ export function applyRecoverySlide(
   const nextState = cloneGameState(state);
   const board = nextState.board;
 
-  const fromKey = positionToString(from);
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   const toKey = positionToString(to);
+  const toAltKey = isHex ? getHexAltKey(to) : undefined;
+
+  const deleteMarkerAt = (pos: Position): void => {
+    board.markers.delete(positionToString(pos));
+    if (isHex) {
+      board.markers.delete(getHexAltKey(pos));
+    }
+  };
 
   const playerState = nextState.players.find((p) => p.playerNumber === player);
 
@@ -872,10 +882,15 @@ export function applyRecoverySlide(
     }
 
     // 1. Remove the marker (sacrificed).
-    board.markers.delete(fromKey);
+    deleteMarkerAt(from);
 
     // 2. Eliminate top ring of the attacked stack and credit to recovering player.
-    const attackedStack = board.stacks.get(toKey);
+    const attackedStackKey = board.stacks.has(toKey)
+      ? toKey
+      : toAltKey !== undefined && board.stacks.has(toAltKey)
+        ? toAltKey
+        : toKey;
+    const attackedStack = board.stacks.get(attackedStackKey);
     if (!attackedStack || attackedStack.rings.length === 0) {
       throw new Error('Stack-strike recovery requires a destination stack');
     }
@@ -886,7 +901,7 @@ export function applyRecoverySlide(
     creditElimination();
 
     if (attackedStack.rings.length === 0) {
-      board.stacks.delete(toKey);
+      board.stacks.delete(attackedStackKey);
     } else {
       attackedStack.controllingPlayer = attackedStack.rings[0];
       attackedStack.capHeight = calculateCapHeight(attackedStack.rings);
@@ -904,8 +919,8 @@ export function applyRecoverySlide(
     };
   }
 
-  // 1. Move the marker from -> to
-  board.markers.delete(fromKey);
+  // 1. Move the marker from -> to (clearing both 2D/3D hex keys at `from`)
+  deleteMarkerAt(from);
   board.markers.set(toKey, {
     player,
     position: to,
@@ -954,15 +969,32 @@ export function applyRecoverySlide(
   }
 
   // 3. Collapse markers - selected markers become collapsed spaces (territory)
+  const collapsedKeys = new Set<string>();
+  let newlyCollapsedCount = 0;
   for (const pos of positionsToCollapse) {
     const posKey = positionToString(pos);
-    board.markers.delete(posKey);
+    const posAltKey = isHex ? getHexAltKey(pos) : undefined;
+    if (collapsedKeys.has(posKey) || (posAltKey !== undefined && collapsedKeys.has(posAltKey))) {
+      continue;
+    }
+    collapsedKeys.add(posKey);
+    if (posAltKey !== undefined) {
+      collapsedKeys.add(posAltKey);
+    }
+
+    deleteMarkerAt(pos);
+    const wasCollapsed =
+      board.collapsedSpaces.has(posKey) ||
+      (posAltKey !== undefined && board.collapsedSpaces.has(posAltKey));
     board.collapsedSpaces.set(posKey, player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
   // Update player's territory count
-  if (playerState) {
-    playerState.territorySpaces += positionsToCollapse.length;
+  if (playerState && newlyCollapsedCount > 0) {
+    playerState.territorySpaces += newlyCollapsedCount;
   }
 
   const extractionCount = effectiveOption === 1 ? payRecoveryCost() : 0;
@@ -973,8 +1005,14 @@ export function applyRecoverySlide(
     collapsedPositions: positionsToCollapse,
     optionUsed: effectiveOption,
     extractionCount,
-    territoryGained: positionsToCollapse.length,
+    territoryGained: newlyCollapsedCount,
   };
+}
+
+function getHexAltKey(pos: Position): string {
+  return typeof pos.z === 'number'
+    ? `${pos.x},${pos.y}`
+    : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
 }
 
 // ===============================================================================
@@ -1018,11 +1056,10 @@ function getAdjacencyDirections(boardType: string): Position[] {
 function isAdjacent(from: Position, to: Position, boardType: string): boolean {
   const directions = getAdjacencyDirections(boardType);
   const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const fromZ = isHex ? (from.z ?? (-from.x - from.y || 0)) : 0;
+  const toZ = isHex ? (to.z ?? (-to.x - to.y || 0)) : 0;
   return directions.some(
-    (d) =>
-      from.x + d.x === to.x &&
-      from.y + d.y === to.y &&
-      (!isHex || (from.z || 0) + (d.z || 0) === (to.z || 0))
+    (d) => from.x + d.x === to.x && from.y + d.y === to.y && (!isHex || fromZ + (d.z ?? 0) === toZ)
   );
 }
 
@@ -1051,7 +1088,7 @@ function isValidPosition(position: Position, board: BoardState): boolean {
     const radius = (size - 1) / 2;
     const q = position.x;
     const r = position.y;
-    const s = position.z || -q - r;
+    const s = position.z ?? (-q - r || 0);
     return (
       Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
     );
@@ -1171,10 +1208,14 @@ function getFormedLineInfo(
 ): FormedLineInfo {
   // Simulate the marker move on a temporary copy
   const tempMarkers = new Map(board.markers);
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   const fromKey = positionToString(from);
   const toKey = positionToString(to);
 
   tempMarkers.delete(fromKey);
+  if (isHex) {
+    tempMarkers.delete(getHexAltKey(from));
+  }
   tempMarkers.set(toKey, {
     player,
     position: to,
