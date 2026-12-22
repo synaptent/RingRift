@@ -3041,6 +3041,81 @@ describe('GameContext - Player disconnect/reconnect events', () => {
     mockConnect.mockResolvedValue(undefined);
   });
 
+  it('rebuilds three-seat presence after a reconnect without interrupting the active player', async () => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <GameProvider>{children}</GameProvider>
+    );
+    const { result } = renderHook(() => useGame(), { wrapper });
+    const gameId = 'game-123';
+    const timestamp = new Date().toISOString();
+    const players = [1, 2, 3].map((playerNumber) => ({
+      id: 'user-' + playerNumber,
+      username: 'Seat ' + playerNumber,
+      playerNumber,
+      type: 'human' as const,
+      isReady: true,
+      timeRemaining: 60000,
+      ringsInHand: 18,
+      eliminatedRings: 0,
+      territorySpaces: 0,
+    }));
+    const gameState = createMockGameState({ players, maxPlayers: 3, currentPlayer: 2 });
+    const snapshot = () =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp,
+        data: { gameId, gameState, validMoves: [] },
+      });
+    const away = (seat: number, ms: number) =>
+      capturedHandlers?.onPlayerDisconnected?.({
+        type: 'player_disconnected',
+        timestamp,
+        data: {
+          gameId,
+          player: { id: 'user-' + seat, username: 'Seat ' + seat },
+          reconnectionWindowMs: ms,
+        },
+      });
+    await act(async () => {
+      await result.current.connectToGame(gameId);
+    });
+    act(() => {
+      snapshot();
+      away(2, 30000);
+    });
+    expect(result.current.disconnectedOpponents.map((p) => p.id)).toEqual(['user-2']);
+    act(() => {
+      capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+    });
+    expect(result.current.disconnectedOpponents).toEqual([]);
+    // Seat two returned and seat three left while the viewer was offline.
+    act(() => {
+      snapshot();
+      away(3, 18000);
+    });
+    expect(result.current.disconnectedOpponents.map((p) => p.id)).toEqual(['user-3']);
+    expect(result.current.gameState?.currentPlayer).toBe(2);
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.stringContaining('18s to reconnect'),
+      expect.anything()
+    );
+    act(() => {
+      capturedHandlers?.onPlayerReconnected?.({
+        type: 'player_reconnected',
+        timestamp,
+        data: { gameId, player: { id: 'user-3', username: 'Seat 3' }, playerNumber: 3 },
+      });
+    });
+    expect(result.current.disconnectedOpponents).toEqual([]);
+    expect(result.current.gameState?.currentPlayer).toBe(2);
+    act(() => {
+      away(3, 30000);
+      capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+      snapshot();
+    });
+    expect(result.current.disconnectedOpponents).toEqual([]);
+  });
+
   it('should track disconnected players on player_disconnected event', async () => {
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <GameProvider>{children}</GameProvider>
