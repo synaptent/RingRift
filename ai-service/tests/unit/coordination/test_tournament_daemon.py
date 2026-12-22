@@ -11,11 +11,12 @@ December 2025: Added as part of coordination test coverage improvement.
 """
 
 import asyncio
-import pytest
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.coordination.tournament_daemon import (
     TournamentDaemon,
@@ -512,15 +513,17 @@ class TestTournamentDaemonEloUpdate:
         """Test graceful handling when EloService unavailable."""
         gauntlet_results = SimpleNamespace(estimated_elo=1500)
 
-        with patch.dict("sys.modules", {"app.training.elo_service": None}):
-            with patch("builtins.__import__", side_effect=ImportError):
-                # Should not raise
-                await daemon._update_elo(
-                    model_path="/path/to/model.pth",
-                    board_type="hex8",
-                    num_players=2,
-                    gauntlet_results=gauntlet_results,
-                )
+        with (
+            patch.dict("sys.modules", {"app.training.elo_service": None}),
+            patch("builtins.__import__", side_effect=ImportError),
+        ):
+            # Should not raise
+            await daemon._update_elo(
+                model_path="/path/to/model.pth",
+                board_type="hex8",
+                num_players=2,
+                gauntlet_results=gauntlet_results,
+            )
 
 
 class TestTournamentDaemonLadderTournament:
@@ -605,7 +608,12 @@ class TestTournamentDaemonCalibrationTournament:
     @pytest.mark.asyncio
     async def test_calibration_tournament_results_structure(self, daemon):
         """Test that calibration tournament returns expected result structure."""
-        results = await daemon._run_calibration_tournament()
+        fake_result = SimpleNamespace(winner=1, candidate_won=True)
+        with (
+            patch("app.training.game_gauntlet.create_baseline_ai", return_value=MagicMock()),
+            patch("app.training.game_gauntlet.play_single_game", return_value=fake_result),
+        ):
+            results = await daemon._run_calibration_tournament()
 
         # Results should always have these fields
         assert "tournament_id" in results
