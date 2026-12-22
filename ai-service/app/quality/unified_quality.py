@@ -248,6 +248,21 @@ class QualityWeights:
         )
 
 
+def _elo_sigmoid(opponent: float, player: float, scale: float) -> float:
+    if not (math.isfinite(opponent) and math.isfinite(player)):
+        return 0.5
+    scaled = (opponent - player) / scale
+    if scaled < -700.0:
+        return math.exp(scaled)  # The denominator 1 + exp(scaled) rounds to 1.
+    return 1.0 / (1.0 + math.exp(-scaled))
+
+
+def _normalized_elo(elo: float, low: float, high: float) -> float:
+    if high <= low or not math.isfinite(elo):
+        return 0.5
+    return max(0.0, min(1.0, (elo - low) / (high - low)))
+
+
 class UnifiedQualityScorer:
     """Unified quality scorer for all quality computations.
 
@@ -346,7 +361,7 @@ class UnifiedQualityScorer:
                 w.optimal_game_length - w.min_game_length,
                 w.max_game_length - w.optimal_game_length
             )
-            length_score = 1.0 - (distance / max_distance) * 0.5
+            length_score = 1.0 - (distance / max_distance) * 0.5 if max_distance > 0 else 1.0
 
         # Compute phase balance score (from game data if available)
         phase_balance_score = game_data.get("phase_balance_score", 0.7)
@@ -374,7 +389,7 @@ class UnifiedQualityScorer:
                 logger.debug(f"Elo lookup failed for {model_version}: {e}")
 
         # Compute Elo score (normalized)
-        elo_score = max(0.0, min(1.0, (avg_elo - w.min_elo) / (w.max_elo - w.min_elo)))
+        elo_score = _normalized_elo(avg_elo, w.min_elo, w.max_elo)
 
         # Compute weighted quality score
         quality_score = (
@@ -403,7 +418,13 @@ class UnifiedQualityScorer:
             is_decisive=is_decisive,
             termination_reason=termination_reason,
             model_version=model_version,
-            created_at=created_at if isinstance(created_at, float) else 0.0,
+            created_at=(
+                float(created_at)
+                if isinstance(created_at, (int, float))
+                and not isinstance(created_at, bool)
+                and math.isfinite(created_at)
+                else 0.0
+            ),
             quality_score=quality_score,
         )
 
@@ -477,7 +498,11 @@ class UnifiedQualityScorer:
 
         # Recency factor with exponential decay
         half_life = w.recency_half_life_hours
-        recency_factor = math.exp(-recency_hours * math.log(2) / half_life)
+        age = max(0.0, recency_hours)
+        recency_factor = (
+            math.exp(-age * math.log(2) / half_life)
+            if half_life > 0 else float(age == 0.0)
+        )
 
         # Combine factors
         weight = (
@@ -507,14 +532,12 @@ class UnifiedQualityScorer:
         w = self.weights
 
         # Normalize Elo
-        elo_normalized = max(0.0, min(1.0,
-            (quality.avg_player_elo - w.min_elo) / (w.max_elo - w.min_elo)
-        ))
+        elo_normalized = _normalized_elo(quality.avg_player_elo, w.min_elo, w.max_elo)
 
         # Normalize length
         if quality.game_length < w.min_game_length:
             length_normalized = 0.0
-        elif quality.game_length > w.max_game_length:
+        elif quality.game_length >= w.max_game_length:
             length_normalized = 1.0
         else:
             length_normalized = (
@@ -533,7 +556,7 @@ class UnifiedQualityScorer:
         )
 
         # Add urgency bonus (older unsynced games get priority)
-        urgency_bonus = min(0.2, urgency_hours / 24.0 * 0.2)
+        urgency_bonus = min(0.2, max(0.0, urgency_hours) / 24.0 * 0.2)
         priority += urgency_bonus
 
         return max(0.0, min(1.0, priority))
@@ -556,12 +579,7 @@ class UnifiedQualityScorer:
             Weight multiplier (typically 0.5 - 2.0)
         """
 
-        # Elo difference (positive = opponent is stronger)
-        elo_diff = opponent_elo - player_elo
-
-        # Sigmoid transformation
-        scale = 400.0  # Standard Elo scale
-        sigmoid = 1.0 / (1.0 + math.exp(-elo_diff / scale))
+        sigmoid = _elo_sigmoid(opponent_elo, player_elo, 400.0)
 
         # Map to weight range (0.5 - 2.0 by default)
         min_weight = 0.5
@@ -597,10 +615,14 @@ class UnifiedQualityScorer:
         if not opponent_elos:
             return []
 
+        if not math.isfinite(elo_scale) or elo_scale <= 0:
+            raise ValueError("elo_scale must be finite and positive")
+        if not (0 <= min_weight <= max_weight < math.inf):
+            raise ValueError("Require finite weights with 0 <= min_weight <= max_weight")
+
         weights = []
         for opp_elo in opponent_elos:
-            elo_diff = opp_elo - model_elo
-            sigmoid = 1.0 / (1.0 + math.exp(-elo_diff / elo_scale))
+            sigmoid = _elo_sigmoid(opp_elo, model_elo, elo_scale)
             weight = min_weight + sigmoid * (max_weight - min_weight)
             weights.append(weight)
 

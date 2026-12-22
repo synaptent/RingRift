@@ -14,6 +14,7 @@ from typing import Any
 
 from app.models import BoardType, GameStatus
 from app.training.composite_participant import extract_harness_type
+from app.utils.file_utils import atomic_write
 
 from .agents import AgentType, AIAgent, AIAgentRegistry
 from .elo import EloCalculator
@@ -119,6 +120,8 @@ def extract_model_metadata(model_path: str) -> dict[str, Any]:
                 result["board_type"] = "square8"
             elif "sq19" in path_lower or "square19" in path_lower:
                 result["board_type"] = "square19"
+            elif "hex8" in path_lower:
+                result["board_type"] = "hex8"
             elif "hex" in path_lower:
                 result["board_type"] = "hexagonal"
 
@@ -218,12 +221,12 @@ class TournamentResults:
                 stats["positions"].append(idx + 1)
 
                 num_players = len(result.rankings)
-                if idx == 0:
+                if result.is_draw:
+                    stats["draws"] += 1
+                elif idx == 0:
                     stats["wins"] += 1
                 elif idx == num_players - 1:
                     stats["losses"] += 1
-                elif result.is_draw:
-                    stats["draws"] += 1
 
         # Compute derived stats
         for _agent_id, stats in self.agent_stats.items():
@@ -1233,14 +1236,17 @@ class TournamentRunner:
         if not self.results:
             raise ValueError("No results to save")
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(self.results.to_dict(), f, indent=2)
+        if path.is_symlink():
+            raise FileExistsError(f"Refusing linked tournament destination {path}")
+        with atomic_write(path, sync=True) as f:
+            json.dump(self.results.to_dict(), f, indent=2, allow_nan=False)
 
     def load_results(self, path: Path) -> TournamentResults:
         """Load tournament results from JSON file."""
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("Tournament results must be a dict")
 
         results = TournamentResults(
             tournament_id=data["tournament_id"],
