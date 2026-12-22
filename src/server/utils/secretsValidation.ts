@@ -94,7 +94,15 @@ export const SECRET_DEFINITIONS: SecretDefinition[] = [
       if (!value.startsWith('postgresql://') && !value.startsWith('postgres://')) {
         return { valid: false, error: 'Must be a PostgreSQL connection URL' };
       }
-      return { valid: true };
+      try {
+        const parsed = new URL(value);
+        if (!parsed.hostname) {
+          return { valid: false, error: 'PostgreSQL connection URL must include a hostname' };
+        }
+        return { valid: true };
+      } catch {
+        return { valid: false, error: 'Must be a valid PostgreSQL connection URL' };
+      }
     },
   },
   {
@@ -107,7 +115,15 @@ export const SECRET_DEFINITIONS: SecretDefinition[] = [
       if (!value.startsWith('redis://') && !value.startsWith('rediss://')) {
         return { valid: false, error: 'Must be a Redis connection URL' };
       }
-      return { valid: true };
+      try {
+        const parsed = new URL(value);
+        if (!parsed.hostname) {
+          return { valid: false, error: 'Redis connection URL must include a hostname' };
+        }
+        return { valid: true };
+      } catch {
+        return { valid: false, error: 'Must be a valid Redis connection URL' };
+      }
     },
   },
   {
@@ -126,7 +142,13 @@ export const SECRET_DEFINITIONS: SecretDefinition[] = [
     checkPlaceholder: false,
     customValidator: (value: string) => {
       try {
-        new URL(value);
+        const parsed = new URL(value);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { valid: false, error: 'Must use http:// or https:// protocol' };
+        }
+        if (!parsed.hostname) {
+          return { valid: false, error: 'Must include a hostname' };
+        }
         return { valid: true };
       } catch {
         return { valid: false, error: 'Must be a valid URL' };
@@ -148,7 +170,7 @@ export interface SecretValidationResult {
  * Check if a value is a known placeholder secret.
  */
 export function isPlaceholderSecret(value: string | undefined | null): boolean {
-  if (!value) return false;
+  if (typeof value !== 'string' || !value) return false;
   const normalized = value.trim().toLowerCase();
   if (!normalized) return false;
 
@@ -251,6 +273,13 @@ export function validateAllSecrets(
     if (result.warning) {
       warnings.push(result.warning);
     }
+  }
+
+  const jwtSecret = typeof env.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
+  const jwtRefreshSecret =
+    typeof env.JWT_REFRESH_SECRET === 'string' ? env.JWT_REFRESH_SECRET.trim() : '';
+  if (isProduction && jwtSecret && jwtRefreshSecret && jwtSecret === jwtRefreshSecret) {
+    errors.push('JWT_REFRESH_SECRET must be distinct from JWT_SECRET in production');
   }
 
   return {
