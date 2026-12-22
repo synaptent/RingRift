@@ -11,7 +11,7 @@
  * @module facades/useCellInteractions
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import type { Move, Position, BoardState } from '../../shared/types/game';
 import { positionToString, positionsEqual } from '../../shared/types/game';
 import type { GameFacade, PartialMove } from './GameFacade';
@@ -88,12 +88,25 @@ export function useCellInteractions(
   // Selection state
   const [selected, setSelected] = useState<Position | undefined>();
   const [validTargets, setValidTargets] = useState<Position[]>([]);
+  const isMountedRef = useRef(true);
+  const facadeRef = useRef<GameFacade | null>(facade);
+  const placementRequestIdRef = useRef(0);
+
+  facadeRef.current = facade;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Effective selected position (includes must-move-from)
   const effectiveSelected = selected ?? facade?.mustMoveFrom;
 
   // Clear selection
   const clearSelection = useCallback(() => {
+    placementRequestIdRef.current += 1;
     setSelected(undefined);
     setValidTargets([]);
   }, []);
@@ -165,12 +178,23 @@ export function useCellInteractions(
       // Movement/Capture Phases
       // ─────────────────────────────────────────────────────────────────────
 
-      // No selection yet: try to select a stack with valid moves
+      // No selection yet: allow direct landing click from mustMoveFrom, else select a stack
       if (!selected) {
         if (!validMoves || validMoves.length === 0) {
           setSelected(position);
           setValidTargets([]);
           return;
+        }
+
+        if (mustMoveFrom) {
+          const matchingForced = validMoves.find(
+            (m) => m.from && positionsEqual(m.from, mustMoveFrom) && positionsEqual(m.to, position)
+          );
+          if (matchingForced) {
+            facade.submitMove(buildSubmittedMove(matchingForced));
+            clearSelection();
+            return;
+          }
         }
 
         const hasStack = !!board.stacks.get(posKey);
@@ -210,11 +234,7 @@ export function useCellInteractions(
         );
 
         if (matching) {
-          facade.submitMove({
-            type: matching.type,
-            from: matching.from,
-            to: matching.to,
-          } as PartialMove);
+          facade.submitMove(buildSubmittedMove(matching));
 
           clearSelection();
           return;
@@ -350,13 +370,13 @@ export function useCellInteractions(
       const maxCount = Math.max(...counts);
       const defaultCount = hasStack ? 1 : Math.min(2, maxCount);
 
-      const submitPlacement = (count: number) => {
+      const submitPlacement = (count: number, targetFacade: GameFacade = facade) => {
         const chosen = placeMovesAtPos.find((m) => (m.placementCount ?? 1) === count);
         if (!chosen) {
           return;
         }
 
-        facade.submitMove({
+        targetFacade.submitMove({
           type: 'place_ring',
           to: chosen.to,
           placementCount: chosen.placementCount,
@@ -372,12 +392,28 @@ export function useCellInteractions(
       }
 
       if (requestRingPlacementCount) {
-        void requestRingPlacementCount({ maxCount, hasStack, defaultCount }).then((count) => {
-          if (count === null || !Number.isFinite(count)) {
-            return;
-          }
-          submitPlacement(Math.max(1, Math.min(maxCount, Math.floor(count))));
-        });
+        const reqId = ++placementRequestIdRef.current;
+        void Promise.resolve(requestRingPlacementCount({ maxCount, hasStack, defaultCount }))
+          .then((count) => {
+            if (!isMountedRef.current || placementRequestIdRef.current !== reqId) {
+              return;
+            }
+            const latestFacade = facadeRef.current;
+            if (
+              !latestFacade?.gameState ||
+              latestFacade.gameState.currentPhase !== 'ring_placement' ||
+              !canInteract(latestFacade)
+            ) {
+              return;
+            }
+            if (count === null || !Number.isFinite(count) || count <= 0) {
+              return;
+            }
+            submitPlacement(Math.max(1, Math.min(maxCount, Math.floor(count))), latestFacade);
+          })
+          .catch(() => {
+            // Swallow rejected placement prompts to avoid unhandled promise rejections
+          });
         return;
       }
 
@@ -403,6 +439,19 @@ export function useCellInteractions(
 // ═══════════════════════════════════════════════════════════════════════════
 // HELPER FUNCTIONS
 // ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * Construct a PartialMove from a matched legal Move while preserving
+ * captureTarget for overtaking/chain captures.
+ */
+function buildSubmittedMove(matching: Move): PartialMove {
+  return {
+    type: matching.type,
+    from: matching.from,
+    to: matching.to,
+    ...(matching.captureTarget !== undefined ? { captureTarget: matching.captureTarget } : {}),
+  } as PartialMove;
+}
 
 /**
  * Analyze why a selection is invalid.

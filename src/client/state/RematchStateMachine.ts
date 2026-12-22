@@ -117,6 +117,10 @@ export function createRematchIdleState(): RematchIdleState {
   return { kind: 'idle' };
 }
 
+function resolveTimestamp(nowMs?: number): number {
+  return typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+}
+
 /**
  * Create pending request state (local user initiated).
  */
@@ -127,7 +131,7 @@ export function createPendingRequestState(
   return {
     kind: 'pending_request',
     gameId,
-    requestedAt: nowMs ?? Date.now(),
+    requestedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -145,7 +149,7 @@ export function createPendingResponseState(
     requestId,
     gameId,
     requesterUsername,
-    receivedAt: nowMs ?? Date.now(),
+    receivedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -161,7 +165,7 @@ export function createRematchAcceptedState(
     kind: 'accepted',
     newGameId,
     originalGameId,
-    acceptedAt: nowMs ?? Date.now(),
+    acceptedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -177,7 +181,7 @@ export function createRematchDeclinedState(
     kind: 'declined',
     declinedBy,
     gameId,
-    declinedAt: nowMs ?? Date.now(),
+    declinedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -188,7 +192,7 @@ export function createRematchExpiredState(gameId: string, nowMs?: number): Remat
   return {
     kind: 'expired',
     gameId,
-    expiredAt: nowMs ?? Date.now(),
+    expiredAt: resolveTimestamp(nowMs),
   };
 }
 
