@@ -676,7 +676,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
           onSkipRecovery={onSkipRecovery}
           onClearSelection={onClearSelection}
           showMovementGrid={showMovementGrid ?? false}
-          onToggleMovementGrid={(next) => {
+          onToggleMovementGrid={() => {
             if (onToggleMovementGrid) onToggleMovementGrid();
           }}
           showValidTargets={showValidTargets ?? true}
@@ -684,10 +684,10 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
             if (onToggleValidTargets) onToggleValidTargets(next);
           }}
           showLineOverlays={showLineOverlays}
-          onToggleLineOverlays={onToggleLineOverlays ? (next) => onToggleLineOverlays() : undefined}
+          onToggleLineOverlays={onToggleLineOverlays ? () => onToggleLineOverlays() : undefined}
           showTerritoryOverlays={showTerritoryRegionOverlays}
           onToggleTerritoryOverlays={
-            onToggleTerritoryOverlays ? (next) => onToggleTerritoryOverlays() : undefined
+            onToggleTerritoryOverlays ? () => onToggleTerritoryOverlays() : undefined
           }
         />
       )}
