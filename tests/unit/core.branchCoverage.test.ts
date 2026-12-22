@@ -321,8 +321,8 @@ describe('core.ts branch coverage', () => {
         expect(calculateDistance('hexagonal', pos(0, 0, 0), pos(1, 1, -2))).toBe(2);
       });
 
-      it('handles missing z (defaults to 0)', () => {
-        expect(calculateDistance('hexagonal', pos(0, 0), pos(2, 0))).toBe(1);
+      it('handles missing z (infers z = -x - y from cube constraint)', () => {
+        expect(calculateDistance('hexagonal', pos(0, 0), pos(2, 0))).toBe(2);
       });
     });
   });

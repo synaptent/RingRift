@@ -1,10 +1,5 @@
 import { BoardType, Position } from '../types/game';
-import {
-  getMovementDirectionsForBoardType,
-  getPathPositions,
-  calculateDistance,
-  MovementBoardView,
-} from './core';
+import { getMovementDirectionsForBoardType, MovementBoardView } from './core';
 
 /**
  * Shared helpers for non-capturing movement reachability.
@@ -62,76 +57,50 @@ export function enumerateSimpleMoveTargetsFromStack(
     return [];
   }
 
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const fromZ = isHex ? (typeof from.z === 'number' ? from.z : -from.x - from.y) : 0;
+  const minDistance = stack.stackHeight;
   const directions = getMovementDirectionsForBoardType(boardType);
   const results: SimpleMoveTarget[] = [];
 
   for (const dir of directions) {
-    let step = 1;
-    // Walk outward along this ray until we leave the board or hit an
-    // obstruction that blocks further movement.
-    while (true) {
-      const to: Position = {
-        x: from.x + dir.x * step,
-        y: from.y + dir.y * step,
-      };
-      if (dir.z !== undefined) {
-        to.z = (from.z || 0) + dir.z * step;
-      }
+    // Walk outward step-by-step along this ray in O(L). Because any invalid,
+    // collapsed, or stack-occupied cell terminates the ray immediately, every
+    // earlier cell 1..(step-1) is already proven unobstructed, and along every
+    // canonical direction the board distance equals `step`.
+    for (let step = 1; ; step += 1) {
+      const to: Position =
+        dir.z !== undefined
+          ? {
+              x: from.x + dir.x * step,
+              y: from.y + dir.y * step,
+              z: fromZ + dir.z * step,
+            }
+          : {
+              x: from.x + dir.x * step,
+              y: from.y + dir.y * step,
+            };
 
       if (!board.isValidPosition(to)) {
         break; // Off board along this ray.
       }
 
       if (board.isCollapsedSpace(to)) {
-        break; // Cannot move into collapsed territory.
-      }
-
-      // Path between from and to (excluding endpoints) must be clear of
-      // stacks and collapsed spaces. Markers are allowed and processed
-      // separately by marker mutators.
-      const path = getPathPositions(from, to).slice(1, -1);
-      let blocked = false;
-      for (const pos of path) {
-        if (!board.isValidPosition(pos)) {
-          blocked = true;
-          break;
-        }
-        if (board.isCollapsedSpace(pos)) {
-          blocked = true;
-          break;
-        }
-        const pathStack = board.getStackAt(pos);
-        if (pathStack && pathStack.stackHeight > 0) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) {
-        // Further positions along this ray are also blocked.
-        break;
+        break; // Cannot move into or pass through collapsed territory.
       }
 
       const landingStack = board.getStackAt(to);
-      const distance = calculateDistance(boardType, from, to);
-
-      if (!landingStack || landingStack.stackHeight === 0) {
-        // Empty space or marker-only cell.
-        // Per RR-CANON-R091/R092: landing on any marker (own or opponent) is legal.
-        // The marker is removed and a ring from the cap is eliminated.
-
-        if (distance >= stack.stackHeight) {
-          results.push({ from, to });
-        }
-
-        // Empty/marker cells do not block further exploration along this ray.
-        step += 1;
-        continue;
+      if (landingStack && landingStack.stackHeight > 0) {
+        // Landing on or passing through an existing stack is NOT allowed.
+        // Rule 8.1: "Cannot pass through other rings or stacks"
+        // Rule 8.2: "Landing on ... empty or occupied by a single marker"
+        break;
       }
 
-      // Landing on an existing stack is NOT allowed - stacks block the ray.
-      // Rule 8.1: "Cannot pass through other rings or stacks"
-      // Rule 8.2: "Landing on ... empty or occupied by a single marker"
-      break;
+      // Empty space or marker-only cell (RR-CANON-R091/R092).
+      if (step >= minDistance) {
+        results.push({ from, to });
+      }
     }
   }
 
