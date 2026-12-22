@@ -19,16 +19,14 @@ function move(moveNumber: number): ReplayMoveRecord {
 
 /** Fake server honouring start/limit like the real route, and refusing limit > 1000. */
 function makeService(total: number) {
-  const getMoves = jest.fn(
-    async (_id: string, start = 0, _end?: number, limit = 100) => {
-      if (limit < 1 || limit > 1000) throw new Error(`422 limit ${limit}`);
-      const count = Math.max(0, Math.min(limit, total - start));
-      return {
-        moves: Array.from({ length: count }, (_, i) => move(start + i)),
-        hasMore: start + limit < total,
-      };
-    }
-  );
+  const getMoves = jest.fn(async (_id: string, start = 0, _end?: number, limit = 100) => {
+    if (limit < 1 || limit > 1000) throw new Error(`422 limit ${limit}`);
+    const count = Math.max(0, Math.min(limit, total - start));
+    return {
+      moves: Array.from({ length: count }, (_, i) => move(start + i)),
+      hasMore: start + limit < total,
+    };
+  });
   return { getMoves };
 }
 
@@ -99,7 +97,9 @@ describe('fetchAllReplayMoves', () => {
       ['g', 1000, undefined, 1000],
       ['g', 2000, undefined, 500],
     ]);
-    expect(result.moves.map((m) => m.moveNumber)).toEqual(Array.from({ length: 2500 }, (_, i) => i));
+    expect(result.moves.map((m) => m.moveNumber)).toEqual(
+      Array.from({ length: 2500 }, (_, i) => i)
+    );
     expect(result.hasMore).toBe(false);
   });
 
@@ -157,7 +157,10 @@ describe('fetchAllReplayMoves', () => {
     const service = {
       getMoves: jest
         .fn()
-        .mockResolvedValueOnce({ moves: Array.from({ length: 1000 }, (_, i) => move(i)), hasMore: true })
+        .mockResolvedValueOnce({
+          moves: Array.from({ length: 1000 }, (_, i) => move(i)),
+          hasMore: true,
+        })
         .mockResolvedValue({ moves: [], hasMore: true }),
     };
     const result = await fetchAllReplayMoves(service, 'g', 3000);
@@ -176,7 +179,10 @@ describe('fetchAllReplayMoves', () => {
     const service = {
       getMoves: jest
         .fn()
-        .mockResolvedValueOnce({ moves: Array.from({ length: 1000 }, (_, i) => move(i)), hasMore: true })
+        .mockResolvedValueOnce({
+          moves: Array.from({ length: 1000 }, (_, i) => move(i)),
+          hasMore: true,
+        })
         .mockRejectedValueOnce(new Error('Failed to get moves: 500 Internal Server Error')),
     };
     await expect(fetchAllReplayMoves(service, 'g', 2500)).rejects.toThrow(/500/);
