@@ -1,5 +1,6 @@
 """The default, full-rules minimax path must use its advertised weights."""
 
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -102,6 +103,22 @@ def test_real_probe_executes_forward_passes(fixture_path, board, level, monkeypa
     response = TestClient(main.app).get("/internal/ladder/health", params=params)
     assert response.json()["tiers"][0]["availability"] == "available"
     assert count >= 2
+
+
+@pytest.mark.parametrize("level", [4, 5])
+def test_probe_allows_for_a_slow_server(fixture_path, level, monkeypatch):
+    """A small server needs over 0.2 seconds to finish the first search depth."""
+    fixture_path(BoardType.HEX8)
+    original = nnue.RingRiftNNUE.forward_single
+
+    def slow(self, features):
+        time.sleep(0.001)
+        return original(self, features)
+
+    monkeypatch.setattr(nnue.RingRiftNNUE, "forward_single", slow)
+    params = {"board_type": "hex8", "num_players": 2, "difficulty": level}
+    response = TestClient(main.app).get("/internal/ladder/health", params=params)
+    assert response.json()["tiers"][0]["availability"] == "available"
 
 
 def test_unexercised_evaluator_cannot_pass_opening_probe(fixture_path, monkeypatch):
