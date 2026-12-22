@@ -353,7 +353,11 @@ export const SandboxGameHost: React.FC = () => {
     playerTimes: sandboxPlayerTimes,
     resetPlayerTimes: resetSandboxPlayerTimes,
     flaggedPlayer: sandboxFlaggedPlayer,
-  } = useSandboxClock(sandboxGameState, !sandboxEngine || !untimedGames.has(sandboxEngine));
+  } = useSandboxClock(
+    sandboxGameState,
+    !sandboxEngine || !untimedGames.has(sandboxEngine),
+    sandboxEngine
+  );
 
   // A route change unmounts the clock, but the same board can resume.
   // Restore the choice on mount before the clock can charge the human.

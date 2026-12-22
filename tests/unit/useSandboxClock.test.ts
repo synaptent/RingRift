@@ -5,7 +5,7 @@
  * their turn started, adds the increment once when the turn passes, and
  * starts again on a new game.
  */
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { useSandboxClock } from '../../src/client/hooks/useSandboxClock';
 
@@ -39,6 +39,124 @@ describe('useSandboxClock', () => {
     act(() => result.current.setClockEnabled(true));
     act(() => jest.advanceTimersByTime(1000));
     expect(result.current.playerTimes[1]).toBe(result.current.timeControl.initialTimeMs - 1000);
+  });
+
+  describe('retained local clock', () => {
+    const mount = (engine: object, s = state(1, 4), enabled = true) => {
+      const first: number[] = [];
+      const hook = renderHook(
+        ({ board, key }) => {
+          const clock = useSandboxClock(board, enabled, key);
+          useEffect(() => {
+            first.push(clock.playerTimes[board.currentPlayer]);
+          });
+          return clock;
+        },
+        { initialProps: { board: s, key: engine }, wrapper: StrictMode }
+      );
+      return { ...hook, first };
+    };
+
+    it('keeps both balances, including partial seconds, and increments only on a real pass', () => {
+      const engine = {};
+      const first = mount(engine);
+      const { initialTimeMs: full, incrementMs } = first.result.current.timeControl;
+      act(() => jest.advanceTimersByTime(17500));
+      first.rerender({ board: state(2, 5), key: engine });
+      act(() => jest.advanceTimersByTime(4321));
+      first.unmount();
+      act(() => jest.advanceTimersByTime(full + 1000));
+      const second = mount(engine, state(2, 5));
+      expect(second.first[0]).toBe(full - 4321);
+      expect(second.result.current.flaggedPlayer).toBeNull();
+      expect(second.result.current.playerTimes).toEqual({
+        1: full - 17500 + incrementMs,
+        2: full - 4321,
+      });
+      act(() => jest.advanceTimersByTime(1213));
+      second.unmount();
+      const third = mount(engine, state(1, 6));
+      expect(third.result.current.playerTimes).toEqual({
+        1: full - 17500 + incrementMs,
+        2: full - 5534 + incrementMs,
+      });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(third.result.current.playerTimes[1]).toBe(full - 18500 + incrementMs);
+    });
+
+    it('keeps zero on return even when leaving between ticks', () => {
+      const engine = {};
+      const first = mount(engine);
+      jest.setSystemTime(Date.now() + first.result.current.timeControl.initialTimeMs);
+      first.unmount();
+      const restored = mount(engine);
+      expect(restored.first[0]).toBe(0);
+      expect(restored.result.current.flaggedPlayer).toBe(1);
+    });
+
+    it('keeps an ended board frozen without new flags or increments', () => {
+      const engine = {};
+      const first = mount(engine);
+      const end = { ...state(2, 5), gameStatus: 'completed' };
+      act(() => jest.advanceTimersByTime(2436));
+      first.rerender({ board: end, key: engine });
+      const recorded = first.result.current.playerTimes;
+      first.unmount();
+      act(() => jest.advanceTimersByTime(2000000));
+      const restored = mount(engine, end);
+      act(() => jest.advanceTimersByTime(4000));
+      expect(restored.result.current.playerTimes).toEqual(recorded);
+      expect(restored.result.current.flaggedPlayer).toBeNull();
+    });
+
+    it('exempts the AI even when its turn passes while away', () => {
+      const engine = {};
+      const board = state(1, 4);
+      board.players[1].type = 'ai';
+      const first = mount(engine, board);
+      const { initialTimeMs: full, incrementMs } = first.result.current.timeControl;
+      act(() => jest.advanceTimersByTime(15234));
+      first.rerender({ board: { ...board, currentPlayer: 2 }, key: engine });
+      jest.setSystemTime(Date.now() + full);
+      first.unmount();
+      jest.setSystemTime(Date.now() + full);
+      const restored = mount(engine, { ...board, moveHistory: state(1, 6).moveHistory });
+      expect(restored.first[0]).toBe(full - 15234 + incrementMs);
+      expect(restored.result.current.playerTimes[2]).toBe(full);
+      expect(restored.result.current.flaggedPlayer).toBeNull();
+    });
+
+    it.each(['another engine', 'other ID', 'rewind', 'disabled', 'same-page replacement'])(
+      'does not attach a stale flag to %s',
+      (kind) => {
+        const key = {};
+        const first = mount(key);
+        const full = first.result.current.timeControl.initialTimeMs;
+        jest.setSystemTime(Date.now() + full);
+        if (kind === 'same-page replacement') {
+          first.rerender({ board: state(1, 4), key: {} });
+          expect(first.result.current.playerTimes[1]).toBe(full);
+          expect(first.result.current.flaggedPlayer).toBeNull();
+          return;
+        }
+        first.unmount();
+        const next = mount(
+          kind === 'another engine' ? {} : key,
+          kind === 'rewind'
+            ? state(1, 0)
+            : kind === 'other ID'
+              ? state(1, 4, 'other')
+              : state(1, 4),
+          kind !== 'disabled'
+        );
+        if (kind === 'disabled') {
+          expect(next.result.current.playerTimes).toEqual({});
+          act(() => next.result.current.setClockEnabled(true));
+        }
+        expect(next.result.current.playerTimes[1]).toBe(full);
+        expect(next.result.current.flaggedPlayer).toBeNull();
+      }
+    );
   });
 
   it('counts down the mover, adds the increment once per turn, and resets on a new game', () => {

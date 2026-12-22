@@ -202,6 +202,31 @@ describe('sandbox choice lifetime across game boundaries', () => {
     jest.restoreAllMocks();
   });
 
+  it('resumes the timed local game at departure time on return from Help', async () => {
+    jest.useFakeTimers();
+    try {
+      const game = setup();
+      const original = game.engine();
+      const balance = () =>
+        jest.mocked(clock.useSandboxClock).mock.results.at(-1)?.value.playerTimes[1];
+      const full = balance();
+      expect(full).toBe(900000);
+      act(() => jest.advanceTimersByTime(4321));
+      await game.visit('/help');
+      act(() => jest.advanceTimersByTime(910000));
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(original);
+      expect(balance()).toBe(full - 4321);
+      act(() => jest.advanceTimersByTime(1000));
+      expect(balance()).toBe(full - 5321);
+      game.start();
+      expect(game.engine()).not.toBe(original);
+      expect(balance()).toBe(full);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each(['before', 'during', 'after'])(
     'answers a capture requested %s a visit to Help on the original engine',
     async (when) => {
