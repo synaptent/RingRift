@@ -73,9 +73,19 @@ interface SearchState {
  * than a deep structural copy of every stack/space.
  */
 function cloneBoard(board: BoardState): BoardState {
+  const clonedStacks = new Map(
+    Array.from(board.stacks.entries(), ([key, stack]) => [
+      key,
+      {
+        ...stack,
+        position: stack.position ? { ...stack.position } : stack.position,
+        rings: Array.isArray(stack.rings) ? [...stack.rings] : stack.rings,
+      },
+    ])
+  );
   return {
     ...board,
-    stacks: new Map(board.stacks),
+    stacks: clonedStacks,
     markers: new Map(board.markers),
     territories: new Map(board.territories),
     collapsedSpaces: new Map(board.collapsedSpaces),
@@ -116,7 +126,10 @@ export function findMaxCaptureChains(
   adapters: CaptureBoardAdapters & CaptureApplyAdapters,
   options: ChainSearchOptions = {}
 ): ChainSearchResult[] {
-  const maxDepth = options.maxDepth ?? 32; // defensive default
+  const maxDepth =
+    typeof options.maxDepth === 'number' && Number.isFinite(options.maxDepth)
+      ? Math.max(0, Math.floor(options.maxDepth))
+      : 32; // defensive default
 
   const results: ChainSearchResult[] = [];
   let bestLength = 0;
@@ -124,8 +137,12 @@ export function findMaxCaptureChains(
   const startKey = positionToString(startPos);
 
   const initialStack = initialBoard.stacks.get(startKey) as RingStack | undefined;
-  if (!initialStack || initialStack.stackHeight <= 0) {
-    // No attacker at the requested start position; no chains exist.
+  if (
+    !initialStack ||
+    initialStack.stackHeight <= 0 ||
+    initialStack.controllingPlayer !== playerNumber
+  ) {
+    // No attacker controlled by playerNumber at the requested start position; no chains exist.
     return [];
   }
 
