@@ -27,14 +27,29 @@ export type LocalAIRng = () => number;
  * Evaluate whether P2 should swap sides based on P1's opening position.
  * Returns a score where positive values favor swapping.
  */
-function evaluateSwapOpportunity(gameState: GameState, randomness: number = 0): number {
+function evaluateSwapOpportunity(
+  gameState: GameState,
+  randomness: number = 0,
+  rng: LocalAIRng = Math.random
+): number {
   // Only applies to 2-player games
   if (gameState.players.length !== 2) {
     return 0;
   }
 
-  // Find P1's stacks (the opponent's position at time of swap)
-  const p1Stacks = Object.values(gameState.board.stacks).filter((s) => s.controllingPlayer === 1);
+  // Find P1's stacks (the opponent's position at time of swap).
+  // Support both canonical Map<string, RingStack> and legacy plain-object test fixtures.
+  const rawStacks = gameState.board.stacks;
+  const allStacks =
+    rawStacks instanceof Map
+      ? Array.from(rawStacks.values())
+      : Object.values(
+          (rawStacks ?? {}) as Record<
+            string,
+            { controllingPlayer: number; position: Position; stackHeight: number }
+          >
+        );
+  const p1Stacks = allStacks.filter((s) => s.controllingPlayer === 1);
 
   if (p1Stacks.length === 0) {
     return 0;
@@ -62,9 +77,9 @@ function evaluateSwapOpportunity(gameState: GameState, randomness: number = 0): 
     swapValue += stack.stackHeight * 2.0;
   }
 
-  // Add optional randomness for training diversity
+  // Add optional randomness for training diversity using the injected RNG
   if (randomness > 0) {
-    const noise = (Math.random() - 0.5) * randomness * 20;
+    const noise = (rng() - 0.5) * randomness * 20;
     swapValue += noise;
   }
 
@@ -91,6 +106,9 @@ function getCenterPositions(gameState: GameState): Set<string> {
       // Odd size: 1 center position
       centers.add(`${mid},${mid}`);
     }
+  } else if (gameState.board.type === 'hex8' || gameState.board.type === 'hexagonal') {
+    // For hex boards in cube/axial coordinates, (0, 0, 0) is the center
+    centers.add('0,0');
   }
 
   return centers;
@@ -102,18 +120,28 @@ function getCenterPositions(gameState: GameState): Set<string> {
 function isAdjacentToCenter(
   pos: Position,
   centerPositions: Set<string>,
-  _gameState: GameState
+  gameState: GameState
 ): boolean {
-  const adjacentOffsets = [
-    [-1, -1],
-    [0, -1],
-    [1, -1],
-    [-1, 0],
-    [1, 0],
-    [-1, 1],
-    [0, 1],
-    [1, 1],
-  ];
+  const isHex = gameState.board.type === 'hex8' || gameState.board.type === 'hexagonal';
+  const adjacentOffsets: ReadonlyArray<readonly [number, number]> = isHex
+    ? [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+        [1, -1],
+        [-1, 1],
+      ]
+    : [
+        [-1, -1],
+        [0, -1],
+        [1, -1],
+        [-1, 0],
+        [1, 0],
+        [-1, 1],
+        [0, 1],
+        [1, 1],
+      ];
 
   for (const [dx, dy] of adjacentOffsets) {
     const adjX = pos.x + dx;
@@ -142,9 +170,10 @@ export function chooseLocalMoveFromCandidates(
   const swapMoves = candidates.filter((m) => m.type === 'swap_sides');
   const nonSwapMoves = candidates.filter((m) => m.type !== 'swap_sides');
 
+  let workingCandidates = candidates;
   if (swapMoves.length > 0 && playerNumber === 2) {
     // Evaluate swap opportunity
-    const swapValue = evaluateSwapOpportunity(gameState, randomness);
+    const swapValue = evaluateSwapOpportunity(gameState, randomness, rng);
 
     // Threshold: swap if opening is advantageous (positive value)
     // With randomness, this creates diversity in swap decisions
@@ -153,22 +182,25 @@ export function chooseLocalMoveFromCandidates(
       if (swapMove) return swapMove;
     }
     // Otherwise, continue with non-swap moves
-    candidates = nonSwapMoves;
+    workingCandidates = nonSwapMoves;
   }
 
-  if (!candidates.length) {
+  if (!workingCandidates.length) {
     return null;
   }
 
-  // Sort candidates deterministically to ensure RNG parity between engines
-  // that might generate moves in different orders (e.g. RuleEngine vs Sandbox).
-  candidates.sort((a, b) => {
+  // Sort a shallow copy deterministically to ensure RNG parity between engines
+  // without mutating the caller's candidates array.
+  const sortedCandidates = [...workingCandidates].sort((a, b) => {
     if (a.type !== b.type) return a.type.localeCompare(b.type);
 
     // Compare 'from'
     if (a.from && b.from) {
       if (a.from.x !== b.from.x) return a.from.x - b.from.x;
       if (a.from.y !== b.from.y) return a.from.y - b.from.y;
+      const az = a.from.z ?? 0;
+      const bz = b.from.z ?? 0;
+      if (az !== bz) return az - bz;
     } else if (a.from) return 1;
     else if (b.from) return -1;
 
@@ -176,6 +208,9 @@ export function chooseLocalMoveFromCandidates(
     if (a.to && b.to) {
       if (a.to.x !== b.to.x) return a.to.x - b.to.x;
       if (a.to.y !== b.to.y) return a.to.y - b.to.y;
+      const az = a.to.z ?? 0;
+      const bz = b.to.z ?? 0;
+      if (az !== bz) return az - bz;
     } else if (a.to) return 1;
     else if (b.to) return -1;
 
@@ -183,16 +218,24 @@ export function chooseLocalMoveFromCandidates(
     if (a.captureTarget && b.captureTarget) {
       if (a.captureTarget.x !== b.captureTarget.x) return a.captureTarget.x - b.captureTarget.x;
       if (a.captureTarget.y !== b.captureTarget.y) return a.captureTarget.y - b.captureTarget.y;
+      const az = a.captureTarget.z ?? 0;
+      const bz = b.captureTarget.z ?? 0;
+      if (az !== bz) return az - bz;
     } else if (a.captureTarget) return 1;
     else if (b.captureTarget) return -1;
+
+    // Tie-break multi-ring placements on the same square
+    const aCount = a.placementCount ?? 1;
+    const bCount = b.placementCount ?? 1;
+    if (aCount !== bCount) return aCount - bCount;
 
     return 0;
   });
 
   // Pre-bucket placement vs non-placement so we can reason about
   // placement decisions explicitly.
-  const placementMoves = candidates.filter((m) => m.type === 'place_ring');
-  const nonPlacementMoves = candidates.filter((m) => m.type !== 'place_ring');
+  const placementMoves = sortedCandidates.filter((m) => m.type === 'place_ring');
+  const nonPlacementMoves = sortedCandidates.filter((m) => m.type !== 'place_ring');
 
   // === Ring placement weighting (place vs "do something else") ===
   //
@@ -258,7 +301,7 @@ export function chooseLocalMoveFromCandidates(
   // with only skips or other special moves), use the full candidate set so
   // we always return a legal move.
   if (!pool.length) {
-    pool = candidates;
+    pool = sortedCandidates;
   }
 
   const randomIndex = Math.floor(rng() * pool.length);

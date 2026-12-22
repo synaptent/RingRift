@@ -168,7 +168,7 @@ describe('localAIMoveSelection swap behaviour', () => {
     expect(selected1?.id).toBe(selected2?.id);
   });
 
-  it('with randomness > 0 and borderline opening, sometimes swaps and sometimes declines', () => {
+  it('with randomness > 0 and borderline opening, sometimes swaps and sometimes declines using injected rng (never Math.random)', () => {
     const state = makeBaseGameState();
 
     // Construct a borderline opening: P1 stack with zero height in a
@@ -181,9 +181,7 @@ describe('localAIMoveSelection swap behaviour', () => {
       controllingPlayer: 1,
     };
 
-    (state.board as any).stacks = {
-      '0,0': borderlineStack,
-    };
+    state.board.stacks = new Map([['0,0', borderlineStack]]);
 
     const swapMove = makeSwapCandidate(2);
     const simpleMove = makeSimpleMoveCandidate();
@@ -191,20 +189,15 @@ describe('localAIMoveSelection swap behaviour', () => {
 
     const originalRandom = Math.random;
     try {
-      // Seeded Math.random so evaluateSwapOpportunity's noise term is
-      // reproducible and covers both positive and negative values over
-      // multiple trials.
-      let s = 123456789;
       Math.random = () => {
-        s = (1103515245 * s + 12345) & 0x7fffffff;
-        return s / 0x7fffffff;
+        throw new Error('Math.random must not be called when LocalAIRng is supplied');
       };
 
+      const rng = makeSeededRng(123456789);
       let swapCount = 0;
       let nonSwapCount = 0;
 
       for (let i = 0; i < 50; i++) {
-        const rng = makeSeededRng(100 + i);
         const selected = chooseLocalMoveFromCandidates(
           2,
           state as any,
@@ -225,6 +218,119 @@ describe('localAIMoveSelection swap behaviour', () => {
     } finally {
       Math.random = originalRandom;
     }
+  });
+
+  it('prefers swap_sides when board.stacks is a real Map<string, RingStack> (not plain object)', () => {
+    const state = makeBaseGameState();
+    const centerStack: RingStack = {
+      position: { x: 3, y: 3 },
+      rings: [1],
+      stackHeight: 1,
+      capHeight: 1,
+      controllingPlayer: 1,
+    };
+    state.board.stacks = new Map([['3,3', centerStack]]);
+
+    const swapMove = makeSwapCandidate(2);
+    const simpleMove = makeSimpleMoveCandidate();
+    const selected = chooseLocalMoveFromCandidates(
+      2,
+      state,
+      [swapMove, simpleMove],
+      makeSeededRng(1234),
+      0
+    );
+
+    expect(selected).toBe(swapMove);
+  });
+
+  it('evaluates hex8 and hexagonal center and axial adjacency for swap_sides', () => {
+    for (const boardType of ['hex8', 'hexagonal'] as const) {
+      const state = makeBaseGameState();
+      state.boardType = boardType;
+      state.board.type = boardType;
+      state.board.size = boardType === 'hex8' ? 9 : 25;
+
+      // Zero-height stack at hex center (0,0,0) gets +15 center bonus only if hex center is recognized
+      const hexCenterStack: RingStack = {
+        position: { x: 0, y: 0, z: 0 },
+        rings: [],
+        stackHeight: 0,
+        capHeight: 0,
+        controllingPlayer: 1,
+      };
+      state.board.stacks = new Map([['0,0,0', hexCenterStack]]);
+
+      const swapMove = makeSwapCandidate(2);
+      const simpleMove = makeSimpleMoveCandidate();
+      expect(
+        chooseLocalMoveFromCandidates(2, state, [swapMove, simpleMove], makeSeededRng(7), 0)
+      ).toBe(swapMove);
+
+      // Axial neighbor (1,-1,0) is adjacent to center (0,0,0) -> +3 bonus
+      const hexAdjStack: RingStack = {
+        position: { x: 1, y: -1, z: 0 },
+        rings: [],
+        stackHeight: 0,
+        capHeight: 0,
+        controllingPlayer: 1,
+      };
+      state.board.stacks = new Map([['1,-1,0', hexAdjStack]]);
+      expect(
+        chooseLocalMoveFromCandidates(2, state, [swapMove, simpleMove], makeSeededRng(7), 0)
+      ).toBe(swapMove);
+
+      // Non-adjacent diagonal (1,1,-2) is distance 2 in cube coords -> must NOT get center adjacency bonus
+      const hexFarStack: RingStack = {
+        position: { x: 1, y: 1, z: -2 },
+        rings: [],
+        stackHeight: 0,
+        capHeight: 0,
+        controllingPlayer: 1,
+      };
+      state.board.stacks = new Map([['1,1,-2', hexFarStack]]);
+      expect(
+        chooseLocalMoveFromCandidates(2, state, [swapMove, simpleMove], makeSeededRng(7), 0)
+      ).toBe(simpleMove);
+    }
+  });
+
+  it('does not mutate caller candidates array and deterministically tie-breaks z and placementCount', () => {
+    const state = makeBaseGameState();
+    state.currentPhase = 'ring_placement';
+    state.board.stacks = new Map();
+
+    const now = new Date();
+    const p3: Move = {
+      id: 'place-3',
+      type: 'place_ring',
+      player: 1,
+      to: { x: 2, y: 2, z: 0 },
+      placementCount: 3,
+      timestamp: now,
+      thinkTime: 0,
+      moveNumber: 1,
+    };
+    const p1: Move = {
+      id: 'place-1',
+      type: 'place_ring',
+      player: 1,
+      to: { x: 2, y: 2, z: 0 },
+      placementCount: 1,
+      timestamp: now,
+      thinkTime: 0,
+      moveNumber: 1,
+    };
+    const original = [p3, p1];
+    const snapshot = [...original];
+
+    const pickA = chooseLocalMoveFromCandidates(1, state, original, () => 0.0, 0);
+    // Must not mutate input array
+    expect(original).toEqual(snapshot);
+    // Must select identical move regardless of input ordering (placementCount tie-breaker)
+    const pickB = chooseLocalMoveFromCandidates(1, state, [p1, p3], () => 0.0, 0);
+    expect(pickA?.id).toBe('place-1');
+    expect(pickB?.id).toBe('place-1');
   });
 });
 
