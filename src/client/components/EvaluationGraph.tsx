@@ -36,8 +36,12 @@ export function EvaluationGraph({
     // Get all unique player numbers
     const allPlayerNumbers = new Set<number>();
     for (const entry of evaluationHistory) {
+      if (!entry?.perPlayer || typeof entry.perPlayer !== 'object') continue;
       for (const pn of Object.keys(entry.perPlayer)) {
-        allPlayerNumbers.add(Number.parseInt(pn, 10));
+        const parsed = Number.parseInt(pn, 10);
+        if (!Number.isNaN(parsed)) {
+          allPlayerNumbers.add(parsed);
+        }
       }
     }
     const sortedPlayerNumbers = Array.from(allPlayerNumbers).sort((a, b) => a - b);
@@ -46,8 +50,10 @@ export function EvaluationGraph({
     let min = 0;
     let max = 0;
     for (const entry of evaluationHistory) {
+      if (!entry?.perPlayer || typeof entry.perPlayer !== 'object') continue;
       for (const ev of Object.values(entry.perPlayer)) {
-        const total = ev.totalEval ?? 0;
+        const total = ev?.totalEval;
+        if (typeof total !== 'number' || !Number.isFinite(total)) continue;
         if (total < min) min = total;
         if (total > max) max = total;
       }
@@ -65,43 +71,54 @@ export function EvaluationGraph({
     };
   }, [evaluationHistory]);
 
-  if (points.length === 0) {
-    return (
-      <div
-        className={`border border-slate-700 rounded bg-slate-900/70 p-3 ${className}`}
-        data-testid="evaluation-graph"
-      >
-        <h3 className="text-xs font-semibold text-slate-400 mb-2">Evaluation Timeline</h3>
-        <div className="text-[11px] text-slate-500">No evaluation data available yet.</div>
-      </div>
-    );
-  }
-
   const width = 100; // percentage
-  const graphHeight = height - 40; // Leave room for labels
+  const safeHeight = typeof height === 'number' && Number.isFinite(height) ? height : 120;
+  const graphHeight = Math.max(20, safeHeight - 40); // Leave room for labels
   const padding = 4;
+  const totalMoves =
+    points.length > 0
+      ? Math.max(
+          ...points.map((p) =>
+            typeof p.moveNumber === 'number' && Number.isFinite(p.moveNumber) ? p.moveNumber : 1
+          ),
+          1
+        )
+      : 1;
 
   // Scale helpers
   const scaleX = (moveNumber: number) => {
-    const totalMoves = points[points.length - 1]?.moveNumber || 1;
-    return padding + ((moveNumber - 1) / Math.max(totalMoves - 1, 1)) * (width - 2 * padding);
+    const safeMove = Number.isFinite(moveNumber) ? moveNumber : 1;
+    return padding + ((safeMove - 1) / Math.max(totalMoves - 1, 1)) * (width - 2 * padding);
   };
 
   const scaleY = (evalValue: number) => {
-    const range = maxEval - minEval;
-    const normalized = (evalValue - minEval) / range;
+    const safeEval = Number.isFinite(evalValue) ? evalValue : 0;
+    const range = maxEval - minEval || 1;
+    const normalized = (safeEval - minEval) / range;
     return graphHeight - normalized * graphHeight;
   };
 
-  // Generate SVG path for each player
+  // Generate SVG path for each player (called unconditionally before early return)
   const playerPaths = useMemo(() => {
+    if (points.length === 0) return [];
+    const range = maxEval - minEval || 1;
+    const denom = Math.max(totalMoves - 1, 1);
+
     return playerNumbers
       .map((pn) => {
         const pathPoints = points
-          .filter((p) => p.perPlayer[pn] !== undefined)
+          .filter((p) => {
+            const ev = p.perPlayer?.[pn];
+            return (
+              ev !== undefined && typeof ev.totalEval === 'number' && Number.isFinite(ev.totalEval)
+            );
+          })
           .map((p) => {
-            const x = scaleX(p.moveNumber);
-            const y = scaleY(p.perPlayer[pn]?.totalEval ?? 0);
+            const safeMove =
+              typeof p.moveNumber === 'number' && Number.isFinite(p.moveNumber) ? p.moveNumber : 1;
+            const x = padding + ((safeMove - 1) / denom) * (width - 2 * padding);
+            const val = p.perPlayer?.[pn]?.totalEval ?? 0;
+            const y = graphHeight - ((val - minEval) / range) * graphHeight;
             return `${x},${y}`;
           });
 
@@ -116,7 +133,19 @@ export function EvaluationGraph({
         };
       })
       .filter(Boolean);
-  }, [playerNumbers, points, maxEval, minEval, graphHeight, colorVisionMode]);
+  }, [playerNumbers, points, totalMoves, maxEval, minEval, graphHeight, colorVisionMode]);
+
+  if (points.length === 0) {
+    return (
+      <div
+        className={`border border-slate-700 rounded bg-slate-900/70 p-3 ${className}`}
+        data-testid="evaluation-graph"
+      >
+        <h3 className="text-xs font-semibold text-slate-400 mb-2">Evaluation Timeline</h3>
+        <div className="text-[11px] text-slate-500">No evaluation data available yet.</div>
+      </div>
+    );
+  }
 
   // Get player name
   const getPlayerName = (pn: number) => {

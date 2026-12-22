@@ -105,7 +105,10 @@ export function HistoryPlaybackPanel({
   }, [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handlePlayPause = useCallback(() => {
-    if (reviewOnly && currentMoveIndex === totalMoves) {
+    if (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory) {
+      return;
+    }
+    if (reviewOnly && currentMoveIndex >= totalMoves) {
       onMoveIndexChange(0);
     } else if (!isViewingHistory) {
       onEnterHistoryView();
@@ -140,13 +143,17 @@ export function HistoryPlaybackPanel({
 
   const handleScrubberChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
-      const newIndex = parseInt(e.target.value, 10);
+      const parsed = Number.parseInt(e.target.value, 10);
+      if (!Number.isFinite(parsed)) {
+        return;
+      }
+      const newIndex = Math.max(0, Math.min(totalMoves, parsed));
       if (!isViewingHistory) {
         onEnterHistoryView();
       }
       onMoveIndexChange(newIndex);
     },
-    [isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+    [totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
   );
 
   // Keyboard shortcuts
@@ -202,7 +209,7 @@ export function HistoryPlaybackPanel({
     onExitHistoryView,
   ]);
 
-  if (!visible || totalMoves === 0) {
+  if (!visible || !Number.isFinite(totalMoves) || totalMoves <= 0) {
     return null;
   }
 
