@@ -52,11 +52,11 @@ Usage:
 
 from __future__ import annotations
 
-import hashlib
-import json
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 # Standard algorithm configurations (default values when not specified)
@@ -183,7 +183,7 @@ class ModelType(Enum):
     NNUE_MP_V1 = "nnue_mp_v1"    # Multi-player NNUE v1
 
     @classmethod
-    def from_model_path(cls, model_path: str) -> "ModelType":
+    def from_model_path(cls, model_path: str) -> ModelType:
         """Infer model type from model path or filename.
 
         Args:
@@ -200,32 +200,34 @@ class ModelType(Enum):
             >>> ModelType.from_model_path("models/canonical_hex8_2p_v5heavy.pth")
             ModelType.NN_V5_HEAVY
         """
-        path_lower = model_path.lower()
+        # Inspect the filename/stem first so parent directories (e.g. /data/v5_archive/)
+        # do not shadow the actual model version in the filename.
+        name_lower = Path(model_path).name.lower() if ("/" in model_path or "\\" in model_path) else model_path.lower()
 
         # Check for NNUE variants
-        if "nnue_mp" in path_lower:
+        if "nnue_mp" in name_lower or "nnue-mp" in name_lower:
             return cls.NNUE_MP_V1
-        if "nnue" in path_lower:
+        if "nnue" in name_lower:
             return cls.NNUE_V1
 
         # Check for specific NN versions
-        if "v5_heavy_large" in path_lower or "v5-heavy-large" in path_lower:
+        if "v5_heavy_large" in name_lower or "v5-heavy-large" in name_lower:
             return cls.NN_V5_HEAVY_LARGE
-        if "v5_heavy_xl" in path_lower or "v5-heavy-xl" in path_lower:
+        if "v5_heavy_xl" in name_lower or "v5-heavy-xl" in name_lower:
             return cls.NN_V5_HEAVY_XL
-        if "v5heavy" in path_lower or "v5_heavy" in path_lower:
+        if "v5heavy" in name_lower or "v5_heavy" in name_lower or "v5-heavy" in name_lower:
             return cls.NN_V5_HEAVY
-        if "v6" in path_lower:
+        if "v6" in name_lower:
             return cls.NN_V6  # Deprecated, maps to v5-heavy-large
-        if "v5" in path_lower:
+        if "v5" in name_lower:
             return cls.NN_V5
-        if "v4" in path_lower:
+        if "v4" in name_lower:
             return cls.NN_V4
-        if "v3.1" in path_lower or "v3_1" in path_lower:
+        if "v3.1" in name_lower or "v3_1" in name_lower:
             return cls.NN_V3_1
-        if "v3" in path_lower:
+        if "v3" in name_lower:
             return cls.NN_V3
-        if "v2" in path_lower:
+        if "v2" in name_lower:
             return cls.NN_V2
 
         # Default to v5 for canonical models without version suffix
@@ -306,6 +308,19 @@ class ParticipantMetadata:
     parent_participant_id: str | None = None
 
 
+def _format_config_token(prefix: str, value: Any) -> str | None:
+    """Format a single (prefix, value) token for a config hash, skipping non-finite floats."""
+    if isinstance(value, bool):
+        return f"{prefix}{1 if value else 0}"
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if value == int(value):
+            return f"{prefix}{int(value)}"
+        return f"{prefix}{value:.2g}".replace(".", "p")
+    return f"{prefix}{value}"
+
+
 def encode_config_hash(config: dict[str, Any], ai_type: str) -> str:
     """Encode algorithm configuration into a short hash string.
 
@@ -339,6 +354,9 @@ def encode_config_hash(config: dict[str, Any], ai_type: str) -> str:
         "gmo_gumbel": ["budget", "m"],
         "random": ["difficulty"],
         "heuristic": ["difficulty"],
+        "minimax": ["depth"],
+        "maxn": ["depth"],
+        "brs": ["depth"],
     }
 
     keys_to_check = priority_keys.get(ai_type, list(config.keys()))
@@ -356,17 +374,9 @@ def encode_config_hash(config: dict[str, Any], ai_type: str) -> str:
 
         prefix = CONFIG_HASH_KEYS.get(key)
         if prefix:
-            # Format the value
-            if isinstance(value, bool):
-                parts.append(f"{prefix}{1 if value else 0}")
-            elif isinstance(value, float):
-                # Format floats concisely
-                if value == int(value):
-                    parts.append(f"{prefix}{int(value)}")
-                else:
-                    parts.append(f"{prefix}{value:.2g}".replace(".", "p"))
-            else:
-                parts.append(f"{prefix}{value}")
+            token = _format_config_token(prefix, value)
+            if token is not None:
+                parts.append(token)
 
     if not parts:
         # All values are standard - use short identifier for primary param
@@ -374,9 +384,9 @@ def encode_config_hash(config: dict[str, Any], ai_type: str) -> str:
         if primary_key and primary_key in config:
             value = config[primary_key]
             prefix = CONFIG_HASH_KEYS.get(primary_key, "x")
-            if isinstance(value, float) and value != int(value):
-                return f"{prefix}{value:.2g}".replace(".", "p")
-            return f"{prefix}{value}"
+            token = _format_config_token(prefix, value)
+            if token is not None:
+                return token
         return "std"
 
     return "_".join(parts)
@@ -422,7 +432,10 @@ def decode_config_hash(config_hash: str, ai_type: str) -> dict[str, Any]:
             if value_str.isdigit() or (value_str[0] == '-' and value_str[1:].isdigit()):
                 value: int | float | bool = int(value_str)
             else:
-                value = float(value_str)
+                parsed_float = float(value_str)
+                if not math.isfinite(parsed_float):
+                    continue
+                value = parsed_float
 
             # Handle boolean (de0/de1)
             if config_key in ("direct_eval",) and value in (0, 1):
@@ -488,7 +501,7 @@ def parse_composite_participant_id(
     """
     parts = participant_id.split(":")
 
-    if len(parts) != 3:
+    if len(parts) != 3 or not all(p.strip() for p in parts):
         raise ValueError(
             f"Invalid composite participant ID: {participant_id}. "
             f"Expected format: {{nn_id}}:{{ai_type}}:{{config_hash}}"
@@ -512,9 +525,10 @@ def is_composite_id(participant_id: str) -> bool:
         participant_id: Participant ID to check
 
     Returns:
-        True if the ID follows the composite format (contains exactly 2 colons)
+        True if the ID follows the composite format (three non-empty colon-separated segments)
     """
-    return participant_id.count(":") == 2
+    parts = participant_id.split(":")
+    return len(parts) == 3 and all(p.strip() for p in parts)
 
 
 def extract_harness_type(participant_id: str) -> str | None:
@@ -585,12 +599,12 @@ def get_participant_category(participant_id: str) -> ParticipantCategory:
     if not has_nn and ai_type in ("random", "heuristic"):
         return ParticipantCategory.BASELINE
 
-    # Check for NNUE variants based on model ID prefix
+    # Check for NNUE variants (supports both raw nnue_* and normalized ringrift_best_nnue_*)
     if has_nn:
         nn_id_lower = nn_id.lower() if nn_id else ""
-        if nn_id_lower.startswith("nnue_mp"):
+        if "nnue_mp" in nn_id_lower or "nnue-mp" in nn_id_lower:
             return ParticipantCategory.NNUE_MP
-        if nn_id_lower.startswith("nnue"):
+        if "nnue" in nn_id_lower:
             return ParticipantCategory.NNUE
 
     # Pure NN: NN with policy_only (no search)
@@ -629,7 +643,7 @@ def parse_participant(participant_id: str) -> CompositeParticipant:
         )
 
     nn_id, ai_type, config = parse_composite_participant_id(participant_id)
-    config_hash = encode_config_hash(config, ai_type)
+    config_hash = participant_id.split(":")[2]
     category = get_participant_category(participant_id)
 
     return CompositeParticipant(
@@ -710,7 +724,7 @@ def get_algorithm_variants(
 
 
 _VERSION_SUFFIX_PATTERN = re.compile(
-    r'(_v\d+(?:_heavy(?:_large|_xl)?)?(?:_averaged)?)$'
+    r'(_v\d+(?:[._]\d+)?(?:[_-]?heavy(?:[_-](?:large|xl))?)?(?:_averaged)?)$'
 )
 
 
@@ -963,7 +977,8 @@ def is_multiplayer_nnue_participant(participant_id: str) -> bool:
     nn_id = extract_nn_id(participant_id)
     if nn_id is None:
         return False
-    return nn_id.lower().startswith("nnue_mp")
+    nn_id_lower = nn_id.lower()
+    return "nnue_mp" in nn_id_lower or "nnue-mp" in nn_id_lower
 
 
 def validate_algorithm_compatibility(
