@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { toast } from 'react-hot-toast';
+import { GameIdParamSchema } from '../../shared/validation/schemas';
 import {
   reportClientError,
   isErrorReportingEnabled,
@@ -178,12 +179,14 @@ function mergeEvaluation(
 }
 
 // Validate socket rows before reserving an ID. A later history or live event may repair it.
-function hasChatId(id: unknown): id is string {
+function isNonBlankId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0;
 }
 
 function isReadableChat(row: ChatMessagePersisted) {
-  return hasChatId(row.id) && typeof row.username === 'string' && typeof row.message === 'string';
+  return (
+    isNonBlankId(row.id) && typeof row.username === 'string' && typeof row.message === 'string'
+  );
 }
 
 function chatEntry(timestamp: unknown, sender: string, text: string) {
@@ -346,7 +349,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const matchesRematch = useCallback((id: string) => {
     // A reconnected client may see the response without seeing the offer.
     return (
-      !!id &&
+      isNonBlankId(id) &&
       !retiredRematches.current.has(id) &&
       (activeRematch.current === null || activeRematch.current === id)
     );
@@ -439,7 +442,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (typeof payload?.sender !== 'string' || typeof payload.text !== 'string') return;
         const mirror = legacyMirror.current;
         legacyMirror.current = null;
-        if (hasChatId(payload.id)) {
+        if (isNonBlankId(payload.id)) {
           if (receivedChat.current.has(payload.id)) return;
           receivedChat.current.add(payload.id);
         } else if (
@@ -574,21 +577,31 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       onRematchRequested: (payload: RematchRequestPayload) => {
         if (
           !isCurrentGame(payload?.gameId) ||
-          !payload.id ||
+          !isNonBlankId(payload.id) ||
+          !isNonBlankId(payload.requesterId) ||
+          typeof payload.expiresAt !== 'string' ||
+          !Number.isFinite(Date.parse(payload.expiresAt)) ||
           retiredRematches.current.has(payload.id)
         )
           return;
         const prior = activeRematch.current;
         if (prior && prior !== payload.id) retiredRematches.current.add(prior);
         activeRematch.current = payload.id;
-        setPendingRematchRequest(payload);
+        setPendingRematchRequest(
+          typeof payload.requesterUsername === 'string'
+            ? payload
+            : { ...payload, requesterUsername: '' }
+        );
         setRematchGameId(null); // Clear any previous rematch game ID
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
         if (!isCurrentGame(payload?.gameId) || !matchesRematch(payload.requestId)) return;
-        if (payload.status === 'accepted' && payload.newGameId) {
-          setRematchGameId(payload.newGameId);
+        if (payload.status === 'accepted') {
+          // The host navigates immediately. Leave this offer open for a corrected event.
+          const destination = GameIdParamSchema.safeParse({ gameId: payload.newGameId });
+          if (!destination.success || destination.data.gameId === payload.gameId) return;
+          setRematchGameId(destination.data.gameId);
           setRematchLastStatus('accepted');
           toast.success('Rematch accepted!');
         } else if (payload.status === 'declined') {
