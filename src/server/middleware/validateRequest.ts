@@ -51,6 +51,7 @@ export function validateQuery<T>(schema: ZodSchema<T>) {
       validatedQueryByRequest.set(req, schema.parse(req.query));
       next();
     } catch (err) {
+      validatedQueryByRequest.delete(req);
       next(err);
     }
   };
