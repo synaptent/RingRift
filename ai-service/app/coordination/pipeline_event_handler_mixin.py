@@ -20,20 +20,88 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.event_utils import make_config_key, parse_config_key
-from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.pipeline_mixin_base import PipelineMixinBase
 
-if TYPE_CHECKING:
-    from app.coordination.data_pipeline_orchestrator import DataPipelineOrchestrator
-
 logger = logging.getLogger(__name__)
+
+_MAX_TRACKED_HISTORY = 500
+
+
+def _extract_payload(event: Any) -> dict[str, Any]:
+    """Safely extract a dict payload from an event object or raw dict."""
+    if isinstance(event, dict):
+        return event
+    raw = getattr(event, "payload", None)
+    return raw if isinstance(raw, dict) else {}
+
+
+def _first_not_none(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
+    """Return the first non-None value across keys (preserving 0 and 0.0)."""
+    for key in keys:
+        val = mapping.get(key)
+        if val is not None:
+            return val
+    return default
+
+
+def _safe_non_negative_int(value: Any, default: int = 0) -> int:
+    """Coerce a finite non-negative integer, returning default on invalid/negative values."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    ival = int(value)
+    return ival if ival >= 0 else default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    """Coerce a finite float, returning default on None/NaN/Inf/non-numeric."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    fval = float(value)
+    return fval if math.isfinite(fval) else default
+
+
+def _normalize_lower(value: Any, default: str = "") -> str:
+    """Normalize a string or enum value to stripped lowercase text."""
+    if value is None:
+        return default
+    raw = value.value if hasattr(value, "value") else value
+    text = str(raw).strip().lower()
+    return text or default
+
+
+def _resolve_board_and_players(
+    payload: dict[str, Any],
+    config_key: str,
+    *,
+    default_board: str | None = None,
+    default_players: int | None = None,
+) -> tuple[str | None, int | None]:
+    """Resolve board_type and num_players from payload or fallback to parse_config_key."""
+    board_type = payload.get("board_type")
+    num_players = payload.get("num_players")
+    if (not board_type or num_players is None) and config_key:
+        parsed = parse_config_key(config_key)
+        if parsed is not None:
+            if not board_type:
+                board_type = parsed.board_type
+            if num_players is None:
+                num_players = parsed.num_players
+    if not board_type:
+        board_type = default_board
+    if num_players is None:
+        num_players = default_players
+    return board_type, num_players
 
 
 class PipelineEventHandlerMixin(PipelineMixinBase):
@@ -151,8 +219,8 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             num_players=payload.get("num_players"),
             model_id=model_id,
             model_path=model_path,
-            train_loss=payload.get("final_train_loss") or payload.get("train_loss"),
-            val_loss=payload.get("final_val_loss") or payload.get("best_val_loss") or payload.get("val_loss"),
+            train_loss=_first_not_none(payload, "final_train_loss", "train_loss"),
+            val_loss=_first_not_none(payload, "final_val_loss", "best_val_loss", "val_loss"),
             success=True,
             error=None,
             metadata=metadata,
@@ -243,12 +311,12 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         synced to training nodes. This event is emitted by OrphanDetectionDaemon
         when it finds unsynced games. We trigger a priority sync to recover them.
         """
-        payload = getattr(event, "payload", {}) or {}
-        orphan_count = payload.get("orphan_count", 0)
+        payload = _extract_payload(event)
+        orphan_count = _safe_non_negative_int(payload.get("orphan_count", 0))
         source_node = payload.get("source_node")
         config_key = extract_config_key(payload)
 
-        if orphan_count == 0:
+        if orphan_count <= 0:
             return
 
         logger.info(
@@ -269,13 +337,17 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         This event is emitted after orphan games are successfully synced and
         registered in the training data catalog. We can now proceed with export.
         """
-        payload = getattr(event, "payload", {}) or {}
-        registered_count = payload.get("registered_count", 0)
+        payload = _extract_payload(event)
+        registered_count = _safe_non_negative_int(payload.get("registered_count", 0))
         config_key = extract_config_key(payload)
-        board_type = payload.get("board_type")
-        num_players = payload.get("num_players")
+        board_type, num_players = _resolve_board_and_players(
+            payload,
+            config_key,
+            default_board="unknown",
+            default_players=2,
+        )
 
-        if registered_count == 0:
+        if registered_count <= 0:
             return
 
         logger.info(
@@ -291,8 +363,8 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         safe_emit_event(
             "new_games_available",
             {
-                "board_type": board_type or "unknown",
-                "num_players": num_players or 2,
+                "board_type": board_type,
+                "num_players": num_players,
                 "new_games": registered_count,
                 "source": "orphan_recovery",
                 "config_key": config_key,
@@ -310,10 +382,16 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         December 2025: Part of training pipeline fix. Tracks when scattered
         selfplay games are being merged into canonical databases.
         """
-        payload = getattr(event, "payload", {}) or {}
+        payload = _extract_payload(event)
         board_type = payload.get("board_type")
         num_players = payload.get("num_players")
-        config_key = extract_config_key(payload) or make_config_key(board_type, num_players)
+        config_key = extract_config_key(payload)
+        if not config_key and board_type and num_players is not None:
+            config_key = make_config_key(board_type, num_players)
+
+        if not config_key:
+            logger.debug("[DataPipelineOrchestrator] Ignoring CONSOLIDATION_STARTED without config_key")
+            return
 
         logger.info(
             f"[DataPipelineOrchestrator] Consolidation started for {config_key}"
@@ -330,11 +408,12 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         December 2025: Part of training pipeline fix. After games are consolidated
         into canonical databases, we trigger NPZ export for training.
         """
-        payload = getattr(event, "payload", {}) or {}
-        board_type = payload.get("board_type")
-        num_players = payload.get("num_players")
-        config_key = extract_config_key(payload) or make_config_key(board_type, num_players)
-        games_consolidated = payload.get("games_consolidated", 0)
+        payload = _extract_payload(event)
+        config_key = extract_config_key(payload)
+        board_type, num_players = _resolve_board_and_players(payload, config_key)
+        if not config_key and board_type and num_players is not None:
+            config_key = make_config_key(board_type, num_players)
+        games_consolidated = _safe_non_negative_int(payload.get("games_consolidated", 0))
         canonical_db = payload.get("canonical_db")
 
         logger.info(
@@ -343,7 +422,7 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         )
 
         # Remove from in-progress set
-        if hasattr(self, "_consolidations_in_progress"):
+        if config_key and hasattr(self, "_consolidations_in_progress"):
             self._consolidations_in_progress.discard(config_key)
 
         # Emit NEW_GAMES_AVAILABLE to trigger export pipeline
@@ -361,7 +440,7 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
                 context="DataPipeline",
             )
             logger.info(
-                f"[DataPipelineOrchestrator] Triggered export pipeline after consolidation"
+                "[DataPipelineOrchestrator] Triggered export pipeline after consolidation"
             )
 
     # =========================================================================
@@ -376,11 +455,11 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = getattr(event, "payload", {}) or {}
+        payload = _extract_payload(event)
         config_key = extract_config_key(payload)
-        output_path = payload.get("output_path", "")
-        total_samples = payload.get("total_samples", 0)
-        samples_by_source = payload.get("samples_by_source", {})
+        output_path = payload.get("output_path") or ""
+        total_samples = _safe_non_negative_int(payload.get("total_samples", 0))
+        samples_by_source = payload.get("samples_by_source") or {}
 
         logger.info(
             f"[DataPipelineOrchestrator] NPZ combination complete for {config_key}: "
@@ -427,7 +506,7 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = getattr(event, "payload", {}) or {}
+        payload = _extract_payload(event)
         config_key = extract_config_key(payload)
         error = payload.get("error", "Unknown error")
 
@@ -437,8 +516,9 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         )
 
         # Record circuit breaker failure
-        if hasattr(self, "circuit_breaker"):
-            self.circuit_breaker.record_failure("npz_combination", error)
+        circuit_breaker = getattr(self, "circuit_breaker", None)
+        if circuit_breaker is not None:
+            circuit_breaker.record_failure("npz_combination", error)
 
         # Transition with failure but don't block pipeline
         iteration = self._current_iteration
@@ -522,11 +602,16 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         December 2025: When sync checksum validation fails, queue the affected
         data for re-sync via the replication daemon.
         """
-        payload = getattr(event, "payload", {}) or {}
-        file_path = payload.get("file_path", "unknown")
-        expected = payload.get("expected_checksum", "")[:12]
-        actual = payload.get("actual_checksum", "")[:12]
-        source_node = payload.get("source_node", "unknown")
+        payload = _extract_payload(event)
+        file_path = (
+            payload.get("file_path")
+            or payload.get("source_path")
+            or payload.get("dest_path")
+            or "unknown"
+        )
+        expected = str(payload.get("expected_checksum") or "")[:12]
+        actual = str(payload.get("actual_checksum") or "")[:12]
+        source_node = payload.get("source_node") or payload.get("target_node") or "unknown"
 
         logger.warning(
             f"[DataPipelineOrchestrator] Sync checksum failed: {file_path} "
@@ -552,7 +637,7 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
                     )
         except ImportError:
             logger.debug("[DataPipelineOrchestrator] Replication daemon not available")
-        except Exception as e:
+        except (RuntimeError, OSError, AttributeError, ValueError, TypeError) as e:
             logger.debug(f"[DataPipelineOrchestrator] Failed to trigger repair: {e}")
 
     # =========================================================================
@@ -565,9 +650,16 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         December 2025: Aggregates quality scores for quality gating decisions.
         If quality drops significantly, may block training.
         """
-        payload = getattr(event, "payload", {}) or {}
-        game_id = payload.get("game_id")
-        quality_score = payload.get("quality_score", 0.0)
+        payload = _extract_payload(event)
+        raw_score = payload.get("quality_score")
+        if (
+            isinstance(raw_score, bool)
+            or not isinstance(raw_score, (int, float))
+            or not math.isfinite(raw_score)
+        ):
+            logger.debug(f"[DataPipelineOrchestrator] Ignoring invalid quality_score: {raw_score!r}")
+            return
+        quality_score = float(raw_score)
         config_key = extract_config_key(payload)
 
         # Track quality scores
@@ -639,11 +731,12 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         December 2025: Tracks S3 backup completions for monitoring and
         pipeline health reporting. Part of Phase 3 S3 infrastructure.
         """
-        payload = getattr(event, "payload", {}) or {}
-        files_count = payload.get("uploaded_count", 0)
-        bucket = payload.get("bucket", "")
-        duration = payload.get("duration_seconds", 0.0)
-        promotions = payload.get("promotions", [])
+        payload = _extract_payload(event)
+        files_count = _safe_non_negative_int(payload.get("uploaded_count", 0))
+        bucket = payload.get("bucket") or ""
+        duration = _safe_float(payload.get("duration_seconds", 0.0))
+        raw_promotions = payload.get("promotions")
+        promotions = raw_promotions if isinstance(raw_promotions, (list, tuple, set)) else []
 
         # Track S3 backup metrics
         if not hasattr(self, "_s3_backup_stats"):
@@ -669,16 +762,17 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
 
     async def _on_quality_distribution_changed(self, event) -> None:
         """Handle QUALITY_DISTRIBUTION_CHANGED - track quality changes."""
-        payload = event.payload
+        payload = _extract_payload(event)
 
         # Update quality distribution
-        distribution = payload.get("distribution", {})
+        raw_dist = payload.get("distribution")
+        distribution = raw_dist if isinstance(raw_dist, dict) else {}
         if distribution:
-            self._quality_distribution = distribution
+            self._quality_distribution = dict(distribution)
             self._last_quality_update = time.time()
 
-        high_quality = distribution.get("high", 0.0)
-        low_quality = distribution.get("low", 0.0)
+        high_quality = _safe_float(distribution.get("high", 0.0))
+        low_quality = _safe_float(distribution.get("low", 0.0))
 
         logger.info(
             f"[DataPipelineOrchestrator] Quality distribution updated: "
@@ -694,11 +788,11 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
 
     async def _on_cache_invalidated(self, event) -> None:
         """Handle CACHE_INVALIDATED - track cache changes for data pipeline."""
-        payload = event.payload
+        payload = _extract_payload(event)
 
-        invalidation_type = payload.get("invalidation_type", "")
-        count = payload.get("count", 0)
-        target_id = payload.get("target_id", "")
+        invalidation_type = payload.get("invalidation_type") or ""
+        count = _safe_non_negative_int(payload.get("count", 0))
+        target_id = payload.get("target_id") or ""
 
         self._cache_invalidation_count += count
 
@@ -718,8 +812,13 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
 
     async def _on_optimization_triggered(self, event) -> None:
         """Handle CMAES_TRIGGERED or NAS_TRIGGERED - track optimization state."""
-        payload = event.payload
-        event_type = str(event.event_type.value).lower()
+        payload = _extract_payload(event)
+        raw_event_type = (
+            getattr(event, "event_type", None)
+            if not isinstance(event, dict)
+            else event.get("event_type")
+        )
+        event_type = _normalize_lower(raw_event_type or payload.get("optimization_type"))
 
         # Determine optimization type from event
         if "cmaes" in event_type:
@@ -729,8 +828,8 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         else:
             opt_type = "unknown"
 
-        run_id = payload.get("run_id", "")
-        reason = payload.get("reason", "")
+        run_id = payload.get("run_id") or ""
+        reason = payload.get("reason") or ""
 
         self._active_optimization = opt_type
         self._optimization_run_id = run_id
@@ -752,13 +851,13 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """Handle RESOURCE_CONSTRAINT_DETECTED - pause pipeline on critical constraints."""
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = event.payload
+        payload = _extract_payload(event)
 
-        resource_type = payload.get("resource_type", "unknown")
-        severity = payload.get("severity", "warning")
+        resource_type = payload.get("resource_type") or "unknown"
+        severity = _normalize_lower(payload.get("severity"), default="warning")
         current_value = payload.get("current_value", 0)
         threshold = payload.get("threshold", 0)
-        node_id = payload.get("node_id", "")
+        node_id = payload.get("node_id") or ""
 
         # Track the constraint
         self._resource_constraints[resource_type] = {
@@ -783,10 +882,10 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
 
     async def _on_backpressure_activated(self, event) -> None:
         """Handle BACKPRESSURE_ACTIVATED - pause pipeline under heavy load."""
-        payload = event.payload
+        payload = _extract_payload(event)
 
-        source = payload.get("source", "unknown")
-        level = payload.get("level", "unknown")
+        source = payload.get("source") or "unknown"
+        level = _normalize_lower(payload.get("level"), default="unknown")
 
         self._backpressure_active = True
 
@@ -800,9 +899,9 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
 
     async def _on_backpressure_released(self, event) -> None:
         """Handle BACKPRESSURE_RELEASED - potentially resume pipeline."""
-        payload = event.payload
+        payload = _extract_payload(event)
 
-        source = payload.get("source", "unknown")
+        source = payload.get("source") or "unknown"
 
         self._backpressure_active = False
 
@@ -831,12 +930,13 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = event.payload if hasattr(event, 'payload') else event
+        payload = _extract_payload(event)
 
-        node_id = payload.get("node_id", "unknown")
-        games_pushed = payload.get("games_pushed", 0)
-        target_nodes = payload.get("target_nodes", [])
-        is_ephemeral = payload.get("is_ephemeral", False)
+        node_id = payload.get("node_id") or "unknown"
+        games_pushed = _safe_non_negative_int(payload.get("games_pushed", 0))
+        raw_targets = payload.get("target_nodes")
+        target_nodes = list(raw_targets) if isinstance(raw_targets, (list, tuple, set)) else []
+        is_ephemeral = bool(payload.get("is_ephemeral", False))
 
         # Track cumulative games synced
         if not hasattr(self, "_games_synced_count"):
@@ -848,10 +948,14 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             f"to {len(target_nodes)} nodes (ephemeral={is_ephemeral})"
         )
 
-        # If in DATA_SYNC stage and auto-trigger is enabled, consider triggering export
-        if (self._current_stage == PipelineStage.DATA_SYNC
-                and self.auto_trigger
-                and self.auto_trigger_export):
+        # If in DATA_SYNC stage, not paused, and games were actually pushed, trigger export
+        if (
+            self._current_stage == PipelineStage.DATA_SYNC
+            and not getattr(self, "_paused", False)
+            and games_pushed > 0
+            and self.auto_trigger
+            and self.auto_trigger_export
+        ):
             # Transition to NPZ_EXPORT stage
             self._transition_to(
                 PipelineStage.NPZ_EXPORT,
@@ -876,11 +980,11 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         - Forward to curriculum integration if available
         - Update exploration multiplier in pipeline metadata
         """
-        payload = event.payload if hasattr(event, "payload") else event
+        payload = _extract_payload(event)
 
         config_key = extract_config_key(payload, default="unknown")
-        boost_factor = payload.get("boost_factor", 1.2)
-        reason = payload.get("reason", "exploration_plateau")
+        boost_factor = _safe_float(payload.get("boost_factor", 1.2), default=1.2)
+        reason = payload.get("reason") or "exploration_plateau"
 
         logger.info(
             f"[DataPipelineOrchestrator] Exploration boost requested: "
@@ -901,11 +1005,11 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             if curriculum and hasattr(curriculum, "apply_exploration_boost"):
                 await curriculum.apply_exploration_boost(config_key, boost_factor)
                 logger.debug(
-                    f"[DataPipelineOrchestrator] Forwarded exploration boost to curriculum"
+                    "[DataPipelineOrchestrator] Forwarded exploration boost to curriculum"
                 )
         except ImportError:
             pass  # Curriculum integration not available
-        except Exception as e:
+        except (RuntimeError, AttributeError, ValueError, TypeError, OSError) as e:
             logger.warning(f"[DataPipelineOrchestrator] Failed to forward exploration boost: {e}")
 
     async def _on_sync_triggered(self, event) -> None:
@@ -921,12 +1025,12 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = event.payload if hasattr(event, "payload") else event
+        payload = _extract_payload(event)
 
-        reason = payload.get("reason", "stale_data")
+        reason = payload.get("reason") or "stale_data"
         config_key = extract_config_key(payload)
-        data_age_hours = payload.get("data_age_hours", 0)
-        source = payload.get("source", "unknown")
+        data_age_hours = _safe_float(payload.get("data_age_hours", 0.0))
+        source = payload.get("source") or "unknown"
 
         logger.info(
             f"[DataPipelineOrchestrator] Sync triggered: reason={reason}, "
@@ -961,12 +1065,12 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         - Trigger priority sync via SyncFacade
         - Track stale data frequency for health monitoring
         """
-        payload = event.payload if hasattr(event, "payload") else event
+        payload = _extract_payload(event)
 
         config_key = extract_config_key(payload)
-        data_age_hours = payload.get("data_age_hours", 0)
-        max_age_hours = payload.get("max_age_hours", 1.0)
-        source = payload.get("source", "unknown")
+        data_age_hours = _safe_float(payload.get("data_age_hours", 0.0))
+        max_age_hours = _safe_float(payload.get("max_age_hours", 1.0), default=1.0)
+        source = payload.get("source") or "unknown"
 
         logger.warning(
             f"[DataPipelineOrchestrator] DATA_STALE received: "
@@ -1003,7 +1107,7 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
                 logger.info(
                     f"[DataPipelineOrchestrator] Triggered priority sync for {config_key}"
                 )
-        except ImportError:
+        except (ImportError, RuntimeError, AttributeError):
             logger.debug("[DataPipelineOrchestrator] SyncFacade not available")
 
     # =========================================================================
@@ -1021,20 +1125,21 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         - Consider triggering NPZ export if threshold met
         - Update pipeline state for monitoring
         """
-        payload = event.payload if hasattr(event, "payload") else event
+        payload = _extract_payload(event)
 
         config_key = extract_config_key(payload)
         # Read with fallback chain for backward compatibility (canonical: new_games)
-        game_count = payload.get(
-            "new_games",
-            payload.get("games_count", payload.get("count", payload.get("game_count", 0)))
-        )
-        source = payload.get("source", payload.get("host", "unknown"))
+        raw_count = _first_not_none(payload, "new_games", "games_count", "count", "game_count", default=0)
+        game_count = _safe_non_negative_int(raw_count)
+        source = _first_not_none(payload, "source", "host", default="unknown")
 
         logger.debug(
             f"[DataPipelineOrchestrator] NEW_GAMES_AVAILABLE: "
             f"config={config_key}, count={game_count}, source={source}"
         )
+
+        if game_count <= 0:
+            return
 
         # Track new games for this iteration
         if not hasattr(self, "_new_games_tracker"):
@@ -1060,12 +1165,12 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         - Track regression events for health monitoring
         - Consider pausing training progression
         """
-        payload = event.payload if hasattr(event, "payload") else event
+        payload = _extract_payload(event)
 
         config_key = extract_config_key(payload)
-        severity = payload.get("severity", "unknown")
+        severity = _normalize_lower(payload.get("severity"), default="unknown")
         elo_change = payload.get("elo_change", 0)
-        reason = payload.get("reason", "")
+        reason = payload.get("reason") or ""
 
         logger.warning(
             f"[DataPipelineOrchestrator] REGRESSION_DETECTED: "
@@ -1110,11 +1215,11 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = event.payload if hasattr(event, "payload") else event
+        payload = _extract_payload(event)
 
         config_key = extract_config_key(payload)
-        reason = payload.get("reason", payload.get("error", "unknown"))
-        model_path = payload.get("model_path", payload.get("model_id", ""))
+        reason = _first_not_none(payload, "reason", "error", default="unknown")
+        model_path = _first_not_none(payload, "model_path", "model_id", default="")
 
         logger.warning(
             f"[DataPipelineOrchestrator] PROMOTION_FAILED: "
@@ -1157,19 +1262,19 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = event.payload if hasattr(event, 'payload') else event
+        payload = _extract_payload(event)
 
-        model_id = payload.get("model_id", "unknown")
-        board_type = payload.get("board_type", "unknown")
+        model_id = payload.get("model_id") or "unknown"
+        board_type = payload.get("board_type") or "unknown"
         num_players = payload.get("num_players", 2)
-        win_rate = payload.get("win_rate_vs_heuristic", 0.0)
+        win_rate = _safe_float(payload.get("win_rate_vs_heuristic", 0.0))
 
         logger.info(
             f"[DataPipelineOrchestrator] Promotion candidate: {model_id} "
             f"({board_type}_{num_players}p, {win_rate:.1%} vs heuristic)"
         )
 
-        # Track candidates for this iteration
+        # Track candidates for this iteration (bounded to prevent memory leaks)
         if not hasattr(self, "_promotion_candidates"):
             self._promotion_candidates = []
         self._promotion_candidates.append({
@@ -1179,6 +1284,8 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             "win_rate": win_rate,
             "timestamp": time.time(),
         })
+        if len(self._promotion_candidates) > _MAX_TRACKED_HISTORY:
+            self._promotion_candidates = self._promotion_candidates[-_MAX_TRACKED_HISTORY:]
 
         # If we're in evaluation stage, update transition tracking
         if self._current_stage == PipelineStage.EVALUATION:
@@ -1192,9 +1299,9 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
 
         Added: December 2025 - Phase 4A.3
         """
-        payload = event.payload if hasattr(event, 'payload') else event
-        db_path = payload.get("db_path", "")
-        board_type = payload.get("board_type", "")
+        payload = _extract_payload(event)
+        db_path = payload.get("db_path") or ""
+        board_type = payload.get("board_type") or ""
         num_players = payload.get("num_players", 0)
 
         logger.info(
@@ -1202,7 +1309,7 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             f"({board_type}_{num_players}p)"
         )
 
-        # Track for sync triggering if threshold is met
+        # Track for sync triggering if threshold is met (bounded to prevent memory leaks)
         if not hasattr(self, "_new_databases"):
             self._new_databases = []
         self._new_databases.append({
@@ -1211,6 +1318,8 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             "num_players": num_players,
             "timestamp": time.time(),
         })
+        if len(self._new_databases) > _MAX_TRACKED_HISTORY:
+            self._new_databases = self._new_databases[-_MAX_TRACKED_HISTORY:]
 
     async def _on_training_threshold_reached(self, event) -> None:
         """Handle TRAINING_THRESHOLD_REACHED - enough games for training.
@@ -1221,28 +1330,35 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
         """
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
-        payload = event.payload if hasattr(event, 'payload') else event
+        payload = _extract_payload(event)
         config = extract_config_key(payload)
-        games = payload.get("games", 0)
+        games = _safe_non_negative_int(payload.get("games", 0))
 
         logger.info(
             f"[DataPipelineOrchestrator] Training threshold reached: "
             f"{config} ({games} games)"
         )
 
+        if not config:
+            return
+
         # January 2026 Phase 3: Predictive sync to likely training node
         # Pre-sync data before training starts to reduce startup latency
         await self._trigger_predictive_sync_if_needed(config)
 
-        # Auto-trigger export if enabled and we're in appropriate stage
-        if self.auto_trigger and self.auto_trigger_export:
-            if self._current_stage in [PipelineStage.IDLE, PipelineStage.DATA_SYNC]:
-                parsed = parse_config_key(config)
-                if parsed:
-                    iteration = self._current_iteration + 1
-                    await self._auto_trigger_export(iteration)
-                else:
-                    logger.warning(f"Failed to parse config {config}")
+        # Auto-trigger export if enabled, not paused, and in appropriate stage
+        if (
+            self.auto_trigger
+            and self.auto_trigger_export
+            and not getattr(self, "_paused", False)
+            and self._current_stage in (PipelineStage.IDLE, PipelineStage.DATA_SYNC)
+        ):
+            parsed = parse_config_key(config)
+            if parsed:
+                iteration = self._current_iteration + 1
+                await self._auto_trigger_export(iteration)
+            else:
+                logger.warning(f"Failed to parse config {config}")
 
     async def _trigger_predictive_sync_if_needed(self, config_key: str) -> None:
         """Trigger predictive sync to likely training node.
@@ -1289,6 +1405,11 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
                 from app.coordination.sync_facade import get_sync_facade
 
                 facade = get_sync_facade()
+                if facade is None:
+                    logger.debug(
+                        "[DataPipelineOrchestrator] SyncFacade returned None for predictive sync"
+                    )
+                    return
                 await facade.trigger_priority_sync(
                     reason=f"predictive_sync_{config_key}",
                     config_key=config_key,
@@ -1324,6 +1445,8 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             from app.coordination.work_queue import get_work_queue
 
             queue = get_work_queue()
+            if queue is None:
+                return None
 
             # Check for pending training jobs for this config
             pending_jobs = await asyncio.to_thread(
@@ -1333,9 +1456,13 @@ class PipelineEventHandlerMixin(PipelineMixinBase):
             )
 
             if pending_jobs:
-                # Return target node of first pending training job
+                # Return target node of first pending training job (supports dict or WorkItem object)
                 first_job = pending_jobs[0]
-                target = first_job.get("target_node")
+                target = (
+                    first_job.get("target_node")
+                    if isinstance(first_job, dict)
+                    else getattr(first_job, "target_node", None)
+                )
                 if target:
                     return target
 
