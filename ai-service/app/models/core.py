@@ -724,6 +724,13 @@ class AIConfig(BaseModel):
         "against make/unmake, Dec 2026: level 4 76-44, level 6 15-6, level 7 "
         "36-21)."
     )
+    turn_tactics: Optional[bool] = Field(
+        default=None,
+        description="DescentAI only. True: before searching, play a win "
+        "that needs the rest of this turn (app/ai/turn_tactics.py). None: the "
+        "RINGRIFT_DESCENT_TURN_WIN setting (off by default). The opponent-win "
+        "safety check is separate (RINGRIFT_DESCENT_TURN_SAFETY, off)."
+    )
     training_move_sample_limit: Optional[int] = Field(
         default=None,
         description="When set to a positive integer, HeuristicAI will "

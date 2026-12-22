@@ -24,7 +24,7 @@ from typing import Any
 
 from .inference_evidence import checked_values, record_fallback
 from .legal_priors import project_policy, uniform_prior
-from ..models import AIConfig, BoardType, GameState, Move, MoveType
+from ..models import AIConfig, BoardType, GamePhase, GameState, Move, MoveType
 from ..rules.mutable_state import MutableGameState
 from ..utils.memory_config import MemoryConfig
 from .base import BaseAI
@@ -49,6 +49,27 @@ logger = logging.getLogger(__name__)
 # depth is reached, we return a heuristic evaluation instead of continuing
 # the descent.
 MAX_SEARCH_DEPTH = 500
+
+
+def _env_on(name: str, default: str) -> bool:
+    return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "off")
+
+
+# Whole-turn tactics (turn_tactics.py), both off by default. TURN_WIN plays
+# a win that needs the rest of this turn before searching; TURN_SAFETY
+# swaps a move that ends the turn for the next-ranked one when the
+# opponent could then win in its next turn. TURN_TACTICS_SHARE is the part
+# of the think time kept for them. On 18 Dec 2026 (square8 2p, fair
+# timing) the win search alone at a 10% share was the best setting; the
+# safety check rarely finishes in time and lost strength, so the ladder
+# switch (AIConfig.turn_tactics) turns on the win search only.
+TURN_WIN_SEARCH = _env_on("RINGRIFT_DESCENT_TURN_WIN", "0")
+TURN_SAFETY_CHECK = _env_on("RINGRIFT_DESCENT_TURN_SAFETY", "0")
+TURN_TACTICS_SHARE = float(os.environ.get("RINGRIFT_DESCENT_TURN_TACTICS_SHARE", "0.1"))
+TURN_SAFETY_CANDIDATES = int(os.environ.get("RINGRIFT_DESCENT_TURN_SAFETY_CANDIDATES", "4"))
+# Part of the move time held for the safety check (20 Dec 2026). Defaults to
+# the tactics share, so the check keeps the time it had before.
+TURN_SAFETY_SHARE = float(os.environ.get("RINGRIFT_DESCENT_TURN_SAFETY_SHARE", str(TURN_TACTICS_SHARE)))
 
 
 class NodeStatus(Enum):
@@ -252,6 +273,25 @@ class DescentAI(BaseAI):
 
         # Track last root state key for visit distribution extraction
         self._last_root_state_key: int | None = None
+
+        # Whole-turn tactics (see TURN_WIN_SEARCH above) and the search
+        # time left after them for this move (None: the configured time).
+        self.turn_win_search: bool = TURN_WIN_SEARCH
+        self.turn_safety_check: bool = TURN_SAFETY_CHECK
+        self.turn_tactics_share: float = TURN_TACTICS_SHARE
+        self.turn_safety_candidates: int = TURN_SAFETY_CANDIDATES
+        self.turn_safety_share: float = TURN_SAFETY_SHARE
+        # Ways of finishing our own turn judged per candidate (None: all,
+        # a proof; 1: the first one only, a likely loss). See turn_end_verdict.
+        self.turn_safety_judge: int | None = None
+        # A placement never ends the turn (the placed stack must still
+        # move), so the safety check has nothing to judge there and its
+        # time goes to the search. True keeps the reserve on every move.
+        self.turn_safety_reserve_in_placement: bool = False
+        configured = getattr(config, "turn_tactics", None)
+        if configured is not None:
+            self.turn_win_search = bool(configured)
+        self._search_time_limit: float | None = None
 
         # 3-4 player value conversion (see multiplayer_value.py): the root
         # player's network value at the search root, the player count, and
@@ -502,16 +542,119 @@ class DescentAI(BaseAI):
                 return None
             return selected
 
+        tactics = self.turn_win_search or self.turn_safety_check
+        started = time.time()
+        total = self._think_time_seconds()
+        # The whole move (win search, search, safety check) ends here.
+        move_deadline = started + total
+        if tactics:
+            tactics_end = started + total * self.turn_tactics_share
+            if self.turn_win_search:
+                from .turn_tactics import find_turn_win
+
+                win = find_turn_win(game_state, self.player_number, tactics_end)
+                if win is not None:
+                    legal_win = _matching_legal_move(win, valid_moves)
+                    if legal_win is not None:
+                        return legal_win
+            used = time.time() - started
+            reserve = total * self.turn_safety_share if self._turn_safety_applies(game_state) else used
+            self._search_time_limit = max(0.05, total - max(used, reserve))
+
         self._warm_network(game_state)
         self._begin_mp_search(game_state)
 
         # Route to incremental or legacy search based on config
         try:
             if self.use_incremental_search:
-                return self._select_move_incremental(game_state, valid_moves)
-            return self._select_move_legacy(game_state, valid_moves)
+                move = self._select_move_incremental(game_state, valid_moves)
+            else:
+                move = self._select_move_legacy(game_state, valid_moves)
         finally:
             self._mp_search_active = False
+            self._search_time_limit = None
+        if move is not None and self._turn_safety_applies(game_state):
+            move = self._turn_safe_move(game_state, move, valid_moves, move_deadline)
+        return move
+
+    def _turn_safety_applies(self, game_state: GameState) -> bool:
+        """Whether the safety check runs (and keeps its time) for this move."""
+        if not self.turn_safety_check:
+            return False
+        return self.turn_safety_reserve_in_placement or game_state.current_phase != GamePhase.RING_PLACEMENT
+
+    def _think_time_seconds(self) -> float:
+        """Configured time for one move, in seconds."""
+        if self.config.think_time is not None and self.config.think_time > 0:
+            return self.config.think_time / 1000.0
+        return 0.1 + (self.config.difficulty * 0.2)
+
+    def _ranked_root_moves(self, valid_moves: list[Move]) -> list[Move]:
+        """Legal root moves, best search value first; unsearched ones last."""
+        ranked: list[Move] = []
+        entry = (
+            self.transposition_table.get(self._last_root_state_key)
+            if self._last_root_state_key is not None
+            else None
+        )
+        if entry is not None:
+            _, children_values, _, _, _ = self._unpack_tt_entry(entry)
+            for stored, _val, *_rest in sorted(
+                children_values.values(), key=lambda v: v[1], reverse=True
+            ):
+                legal = _matching_legal_move(stored, valid_moves)
+                if legal is not None and legal not in ranked:
+                    ranked.append(legal)
+        return ranked
+
+    def _turn_safe_move(
+        self,
+        game_state: GameState,
+        move: Move,
+        valid_moves: list[Move],
+        deadline: float,
+    ) -> Move:
+        """``move``, or another move when ``move`` hands the opponent a win.
+
+        Each candidate is judged with turn_tactics.turn_end_verdict, which
+        also finishes our own turn when the candidate leaves it open. Two
+        thirds of the time left judge ``move``; only when the opponent then has a
+        win are alternatives tried, best search value first and then the
+        unsearched legal moves, at most ``turn_safety_candidates`` of them,
+        each with an even share of the time left over at most four. The
+        first alternative known safe is played; failing that the first one
+        whose check found no win in its time; failing that ``move`` stands.
+        """
+        from .turn_tactics import turn_end_verdict
+
+        def verdict(candidate: Move, until: float) -> bool | None:
+            try:
+                after = self.rules_engine.apply_move(game_state, candidate)
+            except Exception:  # noqa: BLE001 - keep the searched move
+                return None
+            return turn_end_verdict(after, self.player_number, until, judge=self.turn_safety_judge)
+
+        now = time.time()
+        if verdict(move, now + max(0.0, deadline - now) * 2 / 3) is not True:
+            return move
+        key = _semantic_move_key(move)
+        ranked = self._ranked_root_moves(valid_moves)
+        seen = {_semantic_move_key(m) for m in ranked}
+        order = ranked + [m for m in valid_moves if _semantic_move_key(m) not in seen]
+        alternatives = [m for m in order if m is not move and _semantic_move_key(m) != key]
+        alternatives = alternatives[: max(0, self.turn_safety_candidates)]
+        fallback: Move | None = None
+        for i, alt in enumerate(alternatives):
+            now = time.time()
+            if now > deadline:
+                break
+            share = (deadline - now) / min(4, len(alternatives) - i)
+            result = verdict(alt, now + share)
+            if result is False:
+                return alt
+            if result is None and fallback is None:
+                fallback = alt
+        return fallback if fallback is not None else move
 
     def _begin_mp_search(self, game_state: GameState) -> None:
         """Set the 3-4 player value reference for this search.
@@ -566,7 +709,10 @@ class DescentAI(BaseAI):
         compatibility and A/B testing against the new incremental search.
         """
         # Descent parameters
-        if self.config.think_time is not None and self.config.think_time > 0:
+        if self._search_time_limit is not None:
+            # Time left after whole-turn tactics (select_move).
+            time_limit = self._search_time_limit
+        elif self.config.think_time is not None and self.config.think_time > 0:
             time_limit = self.config.think_time / 1000.0
         else:
             # Default time limit based on difficulty
@@ -658,7 +804,10 @@ class DescentAI(BaseAI):
         using MoveUndo tokens.
         """
         # Descent parameters
-        if self.config.think_time is not None and self.config.think_time > 0:
+        if self._search_time_limit is not None:
+            # Time left after whole-turn tactics (select_move).
+            time_limit = self._search_time_limit
+        elif self.config.think_time is not None and self.config.think_time > 0:
             time_limit = self.config.think_time / 1000.0
         else:
             # Default time limit based on difficulty

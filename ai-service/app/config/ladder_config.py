@@ -15,7 +15,7 @@ Additional boards or player counts can be added incrementally.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.models import AIType, BoardType
 
@@ -41,6 +41,8 @@ class LadderTierConfig:
     randomness: float
     think_time_ms: int
     use_neural_net: bool = False
+    # Descent whole-turn win search (AIConfig.turn_tactics).
+    turn_tactics: bool = False
     notes: str = ""
 
 
@@ -1274,7 +1276,40 @@ def _build_hex8_four_player_configs() -> dict[LadderKey, LadderTierConfig]:
     )
 
 
-_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = {
+# Descent tiers that also run the whole-turn win search (turn_tactics, up to
+# 10% of the think time). Approved by the user on 19 Dec 2026 from fair-timing
+# A/B matches of 18 Dec, win search vs the same tier without it: square8 2p
+# level 6 won 27 of 40, hex8 2p level 6 27 of 40, square19 2p level 3 23 of 40,
+# square19 3p level 3 17 of 30 (an even share is 10). Square19 levels 4-6 use
+# the same Descent search with more time and are included untested. Hexagonal
+# is left out: 10 of 20, and no turn win was found there in 244 searches.
+_TURN_WIN_SEARCH_TIERS: frozenset[LadderKey] = frozenset(
+    [(6, BoardType.SQUARE8, 2), (6, BoardType.HEX8, 2)]
+    + [(d, BoardType.SQUARE19, n) for d in (3, 4, 5, 6) for n in (2, 3)]
+)
+
+
+def _with_turn_win_search(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Turn the win search on for ``_TURN_WIN_SEARCH_TIERS`` (Descent only)."""
+    out = dict(configs)
+    for key in _TURN_WIN_SEARCH_TIERS:
+        tier = out.get(key)
+        if tier is None or tier.ai_type != AIType.DESCENT:
+            raise ValueError(f"turn win search tier {key} is not a Descent tier")
+        out[key] = replace(
+            tier,
+            turn_tactics=True,
+            notes=(
+                f"{tier.notes} Adds the whole-turn win search "
+                "(turn_tactics, up to 10% of the think time)."
+            ),
+        )
+    return out
+
+
+_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search({
     **_build_default_square8_two_player_configs(),
     **_build_default_square19_two_player_configs(),
     **_build_default_hex_two_player_configs(),
@@ -1287,7 +1322,7 @@ _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = {
     **_build_default_hex_four_player_configs(),
     **_build_default_square8_three_player_configs(),
     **_build_default_square8_four_player_configs(),
-}
+})
 
 
 def get_ladder_tier_config(
@@ -1472,6 +1507,7 @@ def get_effective_ladder_config(
             randomness=base_config.randomness,
             think_time_ms=base_config.think_time_ms,
             use_neural_net=base_config.use_neural_net,
+            turn_tactics=base_config.turn_tactics,
             notes=base_config.notes + " [runtime override]",
         )
 
