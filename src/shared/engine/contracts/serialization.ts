@@ -117,7 +117,7 @@ export function serializeBoardState(board: BoardState): SerializedBoardState {
   const stacks: { [key: string]: SerializedStack } = {};
   for (const [key, stack] of board.stacks) {
     stacks[key] = {
-      position: stack.position,
+      position: { ...stack.position },
       rings: [...stack.rings],
       stackHeight: stack.stackHeight,
       capHeight: stack.capHeight,
@@ -128,7 +128,7 @@ export function serializeBoardState(board: BoardState): SerializedBoardState {
   const markers: { [key: string]: SerializedMarker } = {};
   for (const [key, marker] of board.markers) {
     markers[key] = {
-      position: marker.position,
+      position: { ...marker.position },
       player: marker.player,
       type: marker.type,
     };
@@ -221,7 +221,7 @@ export function deserializeBoardState(data: SerializedBoardState): BoardState {
     markers.set(key, {
       position: markerPosition,
       player: marker.player,
-      type: marker.type as 'regular' | 'collapsed',
+      type: marker.type as MarkerInfo['type'],
     });
   }
 
@@ -337,6 +337,9 @@ export function serializeGameState(state: GameState): SerializedGameState {
   const turnNumber = state.moveHistory.length + 1;
 
   const serialized: SerializedGameState = {
+    ...(Number.isSafeInteger(state.rngSeed) && state.rngSeed !== undefined
+      ? { rngSeed: state.rngSeed }
+      : {}),
     gameId: state.id,
     board: serializeBoardState(state.board),
     players: state.players.map((p) => ({
@@ -387,7 +390,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
   }
 
   if (state.rulesOptions) {
-    serialized.rulesOptions = state.rulesOptions;
+    serialized.rulesOptions = { ...state.rulesOptions };
   }
 
   // Include chainCapturePosition if present (during chain_capture phase)
@@ -475,7 +478,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     players,
     currentPlayer: data.currentPlayer,
     currentPhase: data.currentPhase as GameState['currentPhase'],
-    chainCapturePosition: data.chainCapturePosition,
+    chainCapturePosition: data.chainCapturePosition ? { ...data.chainCapturePosition } : undefined,
     mustMoveFromStackKey: data.mustMoveFromStackKey,
     moveHistory:
       data.moveHistory?.map((m) => ({
@@ -501,7 +504,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
     ...(territoryVictoryMinimum !== undefined ? { territoryVictoryMinimum } : {}),
     ...(lpsRoundsRequired !== undefined ? { lpsRoundsRequired } : {}),
     // Only include rulesOptions when defined (exactOptionalPropertyTypes compliance)
-    ...(rulesOptions ? { rulesOptions } : {}),
+    ...(rulesOptions ? { rulesOptions: { ...rulesOptions } } : {}),
     ...(rulesOptions?.turnProtocol === 'explicit-v2' && data.turnEvidence
       ? {
           turnEvidence: data.turnEvidence.map(
