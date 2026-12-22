@@ -12,6 +12,7 @@ Usage:
         value_from_final_winner,  # GameState-based
         value_from_final_ranking,  # Rank-aware for multiplayer
         compute_multi_player_values,
+        resolve_multiplayer_outcome,  # Keep-or-skip rule for 3p/4p replays
         encode_state_with_history,
         NPZDatasetWriter,
     )
@@ -234,6 +235,68 @@ def merge_policy_targets(
         np.fromiter(merged.keys(), dtype=np.int32, count=len(merged)),
         np.fromiter(merged.values(), dtype=np.float32, count=len(merged)),
     )
+
+
+def _finish_turn_if_won(state: GameState, seat: int) -> GameState | None:
+    """The finished game if ``seat`` has won with only end-of-turn steps left, else None."""
+    from app.game_engine import GameEngine
+    from app.models import GamePhase
+
+    # A pending move or capture can still change the result.
+    if state.current_phase not in (GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING):
+        return None
+
+    finished = state.model_copy(deep=True)
+    try:
+        GameEngine._check_victory(finished)
+    except ValueError:  # a stalemate tie the engine cannot break
+        return None
+    return finished if finished.winner == seat else None
+
+
+def resolve_multiplayer_outcome(
+    state: GameState,
+    stored_winner: int | None,
+    num_players: int,
+    *,
+    stopped_by: str | None = None,
+) -> tuple[GameState | None, str | None]:
+    """Decide whether a replayed 3p/4p game has a result that can label samples.
+
+    Losing seats are ranked from the final position, so a stored winner alone is
+    not enough: a replay that stops early ranks the losers from the wrong
+    position. A game is kept when
+
+    - the replay reached the end of the game: its own winner is used, even if an
+      older ruleset stored another one; or
+    - every move replayed and the stored winner has already won, with only the
+      end of the turn missing. Older records declared the win before the turn's
+      last mandatory payment or "nothing to do" step.
+
+    Args:
+        state: State after the last move that was replayed
+        stored_winner: Winner from the game record, if any
+        num_players: Number of seats in the game
+        stopped_by: Why the replay stopped before the last recorded move
+            (e.g. "illegal_move"), or None if every move was replayed
+
+    Returns:
+        (state with its winner set, None) to keep the game, or (None, reason).
+    """
+    from app.models import GameStatus
+
+    seats = range(1, num_players + 1)
+    if stored_winner is not None and stored_winner not in seats:
+        return None, "invalid_winner"
+    if state.game_status == GameStatus.COMPLETED and state.winner in seats:
+        return state, None
+    if stopped_by is not None:
+        return None, stopped_by
+    if stored_winner is not None and state.game_status == GameStatus.ACTIVE:
+        finished = _finish_turn_if_won(state, stored_winner)
+        if finished is not None:
+            return finished, None
+    return None, "undecided"
 
 
 # =============================================================================
@@ -649,6 +712,7 @@ __all__ = [
     "compute_value",
     "encode_state_with_history",
     "merge_policy_targets",
+    "resolve_multiplayer_outcome",
     "value_from_final_ranking",
     "value_from_final_winner",
 ]

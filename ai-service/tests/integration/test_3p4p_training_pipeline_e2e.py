@@ -13,8 +13,9 @@ gameplay — without mocking core pipeline logic:
    - 2-player ``values_mp`` assigns +1.0 to winner and -1.0 to loser
 2. Ruleset-drift winner mismatch guard in BOTH ``parallel_encoding._encode_single_game``
    and ``scripts/export_replay_dataset.py``:
-   - Games where replayed ``final_state.winner`` disagrees with DB ``winner`` are
-     skipped instead of silently inverting value targets
+   - 2p games where replayed ``final_state.winner`` disagrees with DB ``winner`` are
+     skipped instead of silently inverting value targets (3p/4p games are labelled
+     from the replay, see ``test_multiplayer_export_outcomes.py``)
 3. Database corruption detection (``data_quality.DatabaseQualityChecker`` and
    ``validate_database_for_export``) catches corrupted move payloads on 3p/4p DBs
 4. Real end-to-end 3p (square8) & 4p (hex8) pipeline:
@@ -197,7 +198,7 @@ class TestRulesetDriftWinnerGuard:
 
     def test_parallel_encoding_skips_game_when_replayed_winner_disagrees_with_db(self) -> None:
         init_state, moves, final_state = _play_real_bounded_game(
-            BoardType.HEX8, num_players=4, seed=42, max_moves=8
+            BoardType.HEX8, num_players=2, seed=42, max_moves=8
         )
         assert len(moves) >= 4
 
@@ -208,14 +209,14 @@ class TestRulesetDriftWinnerGuard:
         )
         res = _encode_single_game(
             game_data={
-                "game_id": "drift_4p_game",
+                "game_id": "drift_2p_game",
                 "initial_state": init_state,
                 "moves": moves,
                 "final_state": divergent_final,
                 "winner": 1,
             },
             board_type_str="hex8",
-            num_players=4,
+            num_players=2,
             encoder_version="v2",
             feature_version=2,
             history_length=3,
@@ -234,7 +235,7 @@ class TestRulesetDriftWinnerGuard:
         capsys: pytest.CaptureFixture[str],
         drifted_winner: str | None,
     ) -> None:
-        """The sequential exporter uses the stored winner, unless it is wrong."""
+        """The sequential exporter uses the stored winner of a 2p game, unless it is wrong."""
 
         def no_manifest():
             raise RuntimeError("tests must not touch the real cluster manifest")
@@ -242,35 +243,35 @@ class TestRulesetDriftWinnerGuard:
         monkeypatch.setattr(
             "app.distributed.cluster_manifest.get_cluster_manifest", no_manifest
         )
-        db_path = tmp_path / "drift_hex8_4p.db"
-        out_npz = tmp_path / "experimental_drift_hex8_4p.npz"
+        db_path = tmp_path / "drift_hex8_2p.db"
+        out_npz = tmp_path / "experimental_drift_hex8_2p.npz"
         db = GameReplayDB(str(db_path))
 
         # Two cut-off games: the replay stays active, so only the DB knows the winner.
-        for game_id, seed, winner in (("p2_win", 101, 2), ("p3_win", 202, 3)):
+        for game_id, seed, winner in (("p1_win", 101, 1), ("p2_win", 202, 2)):
             initial, moves, final = _play_real_bounded_game(
-                BoardType.HEX8, num_players=4, seed=seed, max_moves=10
+                BoardType.HEX8, num_players=2, seed=seed, max_moves=10
             )
             assert final.winner is None
             _store_synthetic_decided_game(
-                db, game_id, BoardType.HEX8, 4, initial, moves, final, winner=winner
+                db, game_id, BoardType.HEX8, 2, initial, moves, final, winner=winner
             )
 
         if drifted_winner == "other_seat":
             initial, moves, final = _play_real_bounded_game(
-                BoardType.HEX8, num_players=4, seed=5, max_moves=2000
+                BoardType.HEX8, num_players=2, seed=5, max_moves=2000
             )
             assert final.winner is not None
-            wrong = final.winner % 4 + 1
+            wrong = final.winner % 2 + 1
             _store_synthetic_decided_game(
-                db, "drifted", BoardType.HEX8, 4, initial, moves, final, winner=wrong
+                db, "drifted", BoardType.HEX8, 2, initial, moves, final, winner=wrong
             )
         elif drifted_winner == "out_of_range":
             initial, moves, final = _play_real_bounded_game(
-                BoardType.HEX8, num_players=4, seed=303, max_moves=10
+                BoardType.HEX8, num_players=2, seed=303, max_moves=10
             )
             _store_synthetic_decided_game(
-                db, "bad_seat", BoardType.HEX8, 4, initial, moves, final, winner=4
+                db, "bad_seat", BoardType.HEX8, 2, initial, moves, final, winner=2
             )
             with sqlite3.connect(str(db_path)) as conn:
                 conn.execute("UPDATE games SET winner = 7 WHERE game_id = 'bad_seat'")
@@ -280,7 +281,7 @@ class TestRulesetDriftWinnerGuard:
                 [
                     "--db", str(db_path),
                     "--board-type", "hex8",
-                    "--num-players", "4",
+                    "--num-players", "2",
                     "--output", str(out_npz),
                     "--encoder-version", "v2",
                     "--board-aware-encoding",
@@ -299,7 +300,7 @@ class TestRulesetDriftWinnerGuard:
         with safe_load_npz(out_npz) as data:
             values_mp = data["values_mp"][:, :4]
         # Only the two good games are exported, 10 positions each.
-        assert np.bincount(np.argmax(values_mp, axis=1) + 1, minlength=5).tolist() == [0, 0, 10, 10, 0]
+        assert np.bincount(np.argmax(values_mp, axis=1) + 1, minlength=5).tolist() == [0, 10, 10, 0, 0]
         assert np.allclose(np.max(values_mp, axis=1), 1.0)
 
 
