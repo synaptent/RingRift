@@ -169,6 +169,7 @@ def evaluate_positions_batch(
         9: BoardType.HEX8,
         19: BoardType.SQUARE19,
         13: BoardType.HEXAGONAL,
+        25: BoardType.HEXAGONAL,
     }
     board_type = board_type_map.get(board_size, BoardType.SQUARE8)
     territory_victory_minimum = get_territory_victory_minimum(board_type, num_players)
@@ -191,6 +192,13 @@ def evaluate_positions_batch(
     center_bonus_exp = center_bonus.unsqueeze(0).unsqueeze(0)  # (1, 1, H, W)
     all_center_control = (center_bonus_exp * all_player_stacks).sum(dim=(2, 3))
 
+    # Precompute per-game average mobility across players (independent per game in batch)
+    all_mobility = (
+        all_stack_counts[:, 1 : num_players + 1] * 4.0
+        + state.territory_count[:, 1 : num_players + 1].float() * 0.5
+    )
+    per_game_avg_mobility = all_mobility.sum(dim=1) / num_players
+
     # Precompute empty cell mask once
     empty_cells = (state.stack_owner == 0).float()
 
@@ -205,8 +213,8 @@ def evaluate_positions_batch(
         player_stacks_float = all_player_stacks[:, p, :, :]  # (batch, H, W)
         player_stacks = player_stacks_float > 0.5  # Boolean mask
         stack_count = all_stack_counts[:, p]
-        total_ring_count = all_ring_counts[:, p]
-        cap_height = total_ring_count.clone()  # Same as ring count for now
+        player_ring_count = all_ring_counts[:, p]
+        cap_height = player_ring_count.clone()  # Same as ring count for now
 
         # Rings in hand
         rings_in_hand = state.rings_in_hand[:, p].float()
@@ -219,7 +227,7 @@ def evaluate_positions_batch(
 
         # === STACK HEIGHT METRICS ===
         # Average stack height
-        total_ring_count / (stack_count + 1e-6)
+        player_ring_count / (stack_count + 1e-6)
 
         # Tall stacks bonus (height 3+)
         ((state.stack_height >= 3) & player_stacks).sum(dim=(1, 2)).float()
@@ -439,8 +447,8 @@ def evaluate_positions_batch(
         )
 
         # === LPS ACTION ADVANTAGE ===
-        # Bonus for having more moves available than opponents
-        lps_advantage = mobility / (mobility.sum() / num_players + 1e-6)
+        # Bonus for having more moves available than opponents (per-game, batch-independent)
+        lps_advantage = mobility / (per_game_avg_mobility + 1e-6)
 
         # === MULTI-LEADER THREAT ===
         # Multiple opponents ahead
@@ -513,14 +521,14 @@ def evaluate_positions_batch(
         [opp for opp in range(1, num_players + 1) if opp != p]
 
         # Use precomputed totals and subtract player p's values
-        total_stack_count = all_stack_counts[:, 1:num_players+1].sum(dim=1)
-        total_ring_count = all_ring_counts[:, 1:num_players+1].sum(dim=1)
-        total_center_control = all_center_control[:, 1:num_players+1].sum(dim=1)
+        all_players_stack_count = all_stack_counts[:, 1:num_players+1].sum(dim=1)
+        all_players_ring_count = all_ring_counts[:, 1:num_players+1].sum(dim=1)
+        all_players_center_control = all_center_control[:, 1:num_players+1].sum(dim=1)
 
-        opp_stack_count = total_stack_count - stack_count
-        opp_ring_count = total_ring_count - all_ring_counts[:, p]  # Subtract current player's rings
+        opp_stack_count = all_players_stack_count - stack_count
+        opp_ring_count = all_players_ring_count - player_ring_count  # Subtract current player's rings
         opp_cap_height = opp_ring_count.clone()
-        opp_center_control = total_center_control - center_control
+        opp_center_control = all_players_center_control - center_control
 
         # These need to be summed across opponents
         opp_territory = state.territory_count[:, 1:num_players+1].sum(dim=1).float() - territory
@@ -547,7 +555,7 @@ def evaluate_positions_batch(
         # (using precomputed weights from w dict for speed)
         score = torch.zeros(batch_size, device=device)
         score += (stack_count - opp_stack_count_avg) * w['stack_control']
-        score += (total_ring_count - opp_ring_count_avg) * w['stack_height']
+        score += (player_ring_count - opp_ring_count_avg) * w['stack_height']
         score += (cap_height - opp_cap_height_avg) * w['cap_height']
         score += (territory - opp_territory_avg) * w['territory']
         score += (rings_in_hand - max_opp_rings_in_hand) * w['rings_in_hand']
