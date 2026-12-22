@@ -348,7 +348,7 @@ def select_top_k_gumbel(
     """
     import numpy as np
 
-    if k <= 0 or not policy_logits:
+    if k <= 0 or len(policy_logits) == 0:
         return []
 
     if len(policy_logits) <= k:

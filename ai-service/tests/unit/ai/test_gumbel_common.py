@@ -274,3 +274,10 @@ class TestSequentialHalvingExecutorAndTopKGumbel:
         assert select_top_k_gumbel([0.1, 0.9, 0.2, 0.7], k=2, temperature=0.0) == [1, 3]
         assert select_top_k_gumbel([0.1, 0.9, 0.2, 0.7], k=2, temperature=-1.0) == [1, 3]
 
+    def test_array_logits_do_not_require_an_ambiguous_truth_value(self):
+        import numpy as np
+
+        from app.ai.gumbel_common import select_top_k_gumbel
+
+        assert select_top_k_gumbel(np.array([0.1, 0.9]), k=1, temperature=0) == [1]
+        assert select_top_k_gumbel(np.array([]), k=1) == []
