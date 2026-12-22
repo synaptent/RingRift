@@ -26,20 +26,79 @@ event subscription, health checks, and fire-and-forget helpers.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
+import math
+import os
+import sqlite3
+import subprocess
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from app.config.coordination_defaults import PromotionGameDefaults
+from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import parse_config_key
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
-from app.coordination.contracts import CoordinatorStatus
 from app.utils.game_discovery import count_games_for_config
 
 logger = logging.getLogger(__name__)
+
+_MAX_PROMOTION_HISTORY = 500
+
+
+def _coerce_finite_float(value: Any) -> float | None:
+    """Coerce value to a finite float, rejecting bools, None, NaN, and Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _is_valid_win_rate(value: Any) -> float | None:
+    """Coerce win rate to a finite float in [0.0, 1.0], or return None if invalid."""
+    rate = _coerce_finite_float(value)
+    if rate is None or rate < 0.0 or rate > 1.0:
+        return None
+    return rate
+
+
+def _coerce_non_negative_int(value: Any) -> int:
+    """Coerce game counts to a non-negative int, safely ignoring None/NaN/bool."""
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(numeric) or numeric < 0:
+        return 0
+    return int(numeric)
+
+
+def _escape_sql_like(value: str) -> str:
+    """Escape SQLite LIKE metacharacters (\\, %, _) for ESCAPE '\\'."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite floats with None for strict RFC-8259 JSON."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(v) for v in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json_value(v) for v in value]
+    return value
 
 
 def _file_sha256(path: Path, chunk_size: int = 65536) -> str:
@@ -66,9 +125,9 @@ except ImportError:
 # Requires supermajority approval before promotion can proceed
 try:
     from app.coordination.hashgraph import (
-        get_promotion_consensus_manager,
-        PromotionConsensusConfig,
         EvaluationEvidence,
+        PromotionConsensusConfig,
+        get_promotion_consensus_manager,
     )
     HAS_HASHGRAPH_CONSENSUS = True
 except ImportError:
@@ -226,10 +285,8 @@ class AutoPromotionDaemon(HandlerBase):
         # Cancel background subscription task if running
         if self._subscription_retry_task and not self._subscription_retry_task.done():
             self._subscription_retry_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._subscription_retry_task
-            except asyncio.CancelledError:
-                pass
             self._subscription_retry_task = None
 
     async def _run_cycle(self) -> None:
@@ -254,7 +311,8 @@ class AutoPromotionDaemon(HandlerBase):
         Compares candidate Elo vs canonical Elo and promotes if gap exceeds
         threshold. Uses PromotionController for safe file operations.
         """
-        from pathlib import Path
+        if not self.config.enabled:
+            return
 
         # Mar 2026: Raised from 30 to 50 to compensate for the Elo-scan path having
         # weaker gates than the event-driven _check_promotion path (no per-baseline
@@ -310,19 +368,24 @@ class AutoPromotionDaemon(HandlerBase):
                     canonical_elo, _ = await asyncio.to_thread(
                         self._get_best_elo_for_model, f"canonical_{config_key}"
                     )
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.debug(f"[AutoPromotion] Elo lookup failed for {config_key}: {e}")
                     continue
 
-                if candidate_elo is None or candidate_games < MIN_GAMES:
+                cand_elo_val = _coerce_finite_float(candidate_elo)
+                if cand_elo_val is None or candidate_games < MIN_GAMES:
                     continue
 
-                # Use 1500 default if canonical has no rating
+                # Use 1500 default if canonical has no rating; block if canonical Elo is non-finite
                 if canonical_elo is None:
-                    canonical_elo = 1500.0
+                    canon_elo_val = 1500.0
+                else:
+                    canon_elo_val = _coerce_finite_float(canonical_elo)
+                    if canon_elo_val is None:
+                        continue
 
-                gap = candidate_elo - canonical_elo
-                if gap < MIN_ELO_GAP:
+                gap = cand_elo_val - canon_elo_val
+                if not math.isfinite(gap) or gap < MIN_ELO_GAP:
                     continue
 
                 # Mar 2026: Gate — validate candidate model file integrity before promoting.
@@ -334,7 +397,12 @@ class AutoPromotionDaemon(HandlerBase):
                     checkpoint = await asyncio.to_thread(
                         torch.load, str(candidate_path), map_location="cpu", weights_only=False
                     )
-                    state_dict = checkpoint.get("state_dict", checkpoint.get("model_state_dict", checkpoint))
+                    if isinstance(checkpoint, dict):
+                        state_dict = checkpoint.get(
+                            "state_dict", checkpoint.get("model_state_dict", checkpoint)
+                        )
+                    else:
+                        state_dict = None
                     if not isinstance(state_dict, dict) or len(state_dict) < 5:
                         logger.warning(
                             f"[AutoPromotion] Elo scan: {config_key} candidate model "
@@ -342,7 +410,7 @@ class AutoPromotionDaemon(HandlerBase):
                         )
                         continue
                     del checkpoint, state_dict  # Free memory
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.warning(
                         f"[AutoPromotion] Elo scan: {config_key} candidate model "
                         f"failed integrity check: {e}, skipping"
@@ -350,8 +418,8 @@ class AutoPromotionDaemon(HandlerBase):
                     continue
 
                 logger.info(
-                    f"[AutoPromotion] Elo scan: {config_key} candidate={candidate_elo:.1f} "
-                    f"canonical={canonical_elo:.1f} gap=+{gap:.1f} games={candidate_games} "
+                    f"[AutoPromotion] Elo scan: {config_key} candidate={cand_elo_val:.1f} "
+                    f"canonical={canon_elo_val:.1f} gap=+{gap:.1f} games={candidate_games} "
                     f"-> PROMOTING (NOTE: Elo-scan path has weaker gates than event-driven path)"
                 )
 
@@ -368,8 +436,8 @@ class AutoPromotionDaemon(HandlerBase):
                         model_id=config_key,  # e.g. "square8_2p" — _extract_config_key returns as-is
                         promotion_type=PromotionType.ELO_IMPROVEMENT,
                         should_promote=True,
-                        reason=f"elo_scan: candidate={candidate_elo:.1f} > canonical={canonical_elo:.1f} (+{gap:.1f})",
-                        current_elo=candidate_elo,
+                        reason=f"elo_scan: candidate={cand_elo_val:.1f} > canonical={canon_elo_val:.1f} (+{gap:.1f})",
+                        current_elo=cand_elo_val,
                         elo_improvement=gap,
                         games_played=candidate_games,
                         model_path=str(candidate_path),
@@ -408,25 +476,25 @@ class AutoPromotionDaemon(HandlerBase):
                                     "num_players": parsed.num_players if parsed else None,
                                     "source": "elo_scan",
                                     "elo_gap": gap,
-                                    "candidate_elo": candidate_elo,
-                                    "canonical_elo": canonical_elo,
+                                    "candidate_elo": cand_elo_val,
+                                    "canonical_elo": canon_elo_val,
                                 },
                                 source="auto_promotion_daemon",
                             )
-                        except Exception:
+                        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
                             pass  # Non-fatal
                     else:
                         logger.warning(f"[AutoPromotion] Elo scan promotion FAILED for {config_key}")
 
                 except ImportError as e:
                     logger.warning(f"[AutoPromotion] PromotionController not available: {e}")
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.error(f"[AutoPromotion] Elo scan promotion error for {config_key}: {e}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[AutoPromotion] Elo scan failed: {e}")
 
-    async def _fetch_candidates_from_s3(self, models_dir: "Path") -> int:
+    async def _fetch_candidates_from_s3(self, models_dir: Path) -> int:
         """Download candidate models from S3, replacing stale local copies.
 
         Mar 2026: Workers push candidates to S3 after training. The coordinator
@@ -438,12 +506,10 @@ class AutoPromotionDaemon(HandlerBase):
         Elo entries when the candidate model changes, preventing old terrible
         candidates from permanently dragging down the Elo rating.
         """
-        import os
-        import subprocess
-
         bucket = os.environ.get("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
         region = os.environ.get("AWS_REGION", "us-east-1")
         s3_prefix = f"s3://{bucket}/consolidated/models/"
+        resolved_models_dir = models_dir.resolve()
 
         try:
             result = await asyncio.to_thread(
@@ -464,6 +530,15 @@ class AutoPromotionDaemon(HandlerBase):
                 filename = parts[-1]
                 if not filename.startswith("candidate_") or not filename.endswith(".pth"):
                     continue
+                # Reject path traversal or nested paths from untrusted S3 listings
+                if (
+                    "/" in filename
+                    or "\\" in filename
+                    or ".." in filename
+                    or Path(filename).name != filename
+                ):
+                    logger.warning(f"[AutoPromotion] Skipping unsafe S3 filename: {filename!r}")
+                    continue
 
                 # Parse S3 file size from listing (format: "date time size filename")
                 try:
@@ -472,6 +547,11 @@ class AutoPromotionDaemon(HandlerBase):
                     s3_size = -1
 
                 local_path = models_dir / filename
+                try:
+                    local_path.resolve().relative_to(resolved_models_dir)
+                except ValueError:
+                    logger.warning(f"[AutoPromotion] Skipping S3 path outside models_dir: {filename!r}")
+                    continue
 
                 # Skip download if local exists with same size (same version)
                 if local_path.exists():
@@ -482,73 +562,98 @@ class AutoPromotionDaemon(HandlerBase):
                     except OSError:
                         pass
                     # Different size = new candidate from training → re-download
-                    old_hash = _file_sha256(local_path)
+                    try:
+                        old_hash = await asyncio.to_thread(_file_sha256, local_path)
+                    except OSError:
+                        old_hash = None
                 else:
                     old_hash = None
 
-                # Download from S3
+                # Download from S3 into a temporary file, then atomically replace local_path
                 s3_uri = f"{s3_prefix}{filename}"
-                dl = await asyncio.to_thread(
-                    subprocess.run,
-                    ["aws", "s3", "cp", s3_uri, str(local_path), "--region", region],
-                    capture_output=True, text=True, timeout=600,
+                tmp_fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{filename}.",
+                    suffix=".tmp",
+                    dir=str(models_dir),
                 )
-                if dl.returncode == 0 and local_path.exists():
-                    new_hash = _file_sha256(local_path)
-                    if old_hash and old_hash != new_hash:
-                        # Model content changed — archive old Elo entries so the
-                        # new candidate starts fresh instead of being dragged down
-                        # by old terrible candidate versions
-                        stem = local_path.stem  # e.g. "candidate_square8_4p"
-                        await self._archive_candidate_elo(stem)
-                        logger.info(
-                            f"[AutoPromotion] Candidate updated from S3: {filename} "
-                            f"(hash {old_hash[:12]}→{new_hash[:12]}, old Elo reset)"
-                        )
-                    else:
-                        size_mb = local_path.stat().st_size / 1e6
-                        logger.info(
-                            f"[AutoPromotion] Fetched new candidate from S3: "
-                            f"{filename} ({size_mb:.1f}MB)"
-                        )
+                os.close(tmp_fd)
+                tmp_path = Path(tmp_name)
+                try:
+                    dl = await asyncio.to_thread(
+                        subprocess.run,
+                        ["aws", "s3", "cp", s3_uri, str(tmp_path), "--region", region],
+                        capture_output=True, text=True, timeout=600,
+                    )
+                    if dl.returncode != 0 or not tmp_path.exists():
+                        with contextlib.suppress(OSError):
+                            tmp_path.unlink()
+                        continue
+                    os.replace(tmp_path, local_path)
+                except (OSError, subprocess.SubprocessError):
+                    with contextlib.suppress(OSError):
+                        tmp_path.unlink()
+                    continue
 
-                    # Queue new candidate for gauntlet evaluation
-                    await self._queue_candidate_evaluation(local_path)
-                    fetched += 1
+                new_hash = await asyncio.to_thread(_file_sha256, local_path)
+                if old_hash and old_hash != new_hash:
+                    # Model content changed — archive old Elo entries so the
+                    # new candidate starts fresh instead of being dragged down
+                    # by old terrible candidate versions
+                    stem = local_path.stem  # e.g. "candidate_square8_4p"
+                    await self._archive_candidate_elo(stem)
+                    logger.info(
+                        f"[AutoPromotion] Candidate updated from S3: {filename} "
+                        f"(hash {old_hash[:12]}→{new_hash[:12]}, old Elo reset)"
+                    )
+                else:
+                    size_mb = local_path.stat().st_size / 1e6
+                    logger.info(
+                        f"[AutoPromotion] Fetched new candidate from S3: "
+                        f"{filename} ({size_mb:.1f}MB)"
+                    )
+
+                # Queue new candidate for gauntlet evaluation
+                await self._queue_candidate_evaluation(local_path)
+                fetched += 1
             return fetched
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as e:
             logger.debug(f"[AutoPromotion] S3 candidate fetch error: {e}")
             return 0
 
     async def _archive_candidate_elo(self, candidate_stem: str) -> None:
         """Reset Elo for a candidate whose model file has changed.
 
-        Deletes all elo_ratings rows matching this candidate prefix so the new
-        candidate version starts fresh at default Elo (1500). We DELETE rather
-        than SET archived_at because the elo_sync daemon does full DB rsync,
-        which would overwrite archived_at changes.
+        Deletes all elo_ratings rows matching this candidate stem (exact match
+        or colon-delimited harness suffix) so the new candidate version starts
+        fresh at default Elo (1500). We DELETE rather than SET archived_at
+        because the elo_sync daemon does full DB rsync, which would overwrite
+        archived_at changes.
         """
-        import sqlite3
-
         db_path = Path("data/unified_elo.db")
         if not db_path.exists():
             return
+
+        escaped_prefix = f"{_escape_sql_like(candidate_stem)}:%"
 
         try:
             def _do_reset():
                 conn = sqlite3.connect(str(db_path), timeout=5)
                 try:
-                    # Delete old entries so new games start fresh
+                    # Delete exact stem or harness-qualified entries only (never prefix siblings)
                     cursor = conn.execute(
-                        "DELETE FROM elo_ratings WHERE participant_id LIKE ?",
-                        (f"{candidate_stem}%",),
+                        """DELETE FROM elo_ratings
+                           WHERE participant_id = ? OR participant_id LIKE ? ESCAPE '\\'""",
+                        (candidate_stem, escaped_prefix),
                     )
                     deleted = cursor.rowcount
                     # Also clean up match_history to prevent stale data
                     conn.execute(
                         """DELETE FROM match_history
-                           WHERE participant_a LIKE ? OR participant_b LIKE ?""",
-                        (f"{candidate_stem}%", f"{candidate_stem}%"),
+                           WHERE participant_a = ?
+                              OR participant_a LIKE ? ESCAPE '\\'
+                              OR participant_b = ?
+                              OR participant_b LIKE ? ESCAPE '\\'""",
+                        (candidate_stem, escaped_prefix, candidate_stem, escaped_prefix),
                     )
                     conn.commit()
                     return deleted
@@ -561,7 +666,7 @@ class AutoPromotionDaemon(HandlerBase):
                     f"[AutoPromotion] Reset Elo for {candidate_stem}: "
                     f"deleted {deleted} stale entries (model content changed)"
                 )
-        except Exception as e:
+        except (sqlite3.Error, OSError, RuntimeError) as e:
             logger.debug(f"[AutoPromotion] Elo reset failed for {candidate_stem}: {e}")
 
     async def _queue_candidate_evaluation(self, candidate_path: Path) -> None:
@@ -607,7 +712,7 @@ class AutoPromotionDaemon(HandlerBase):
                     f"[AutoPromotion] Queued evaluation for {stem} "
                     f"(board={board_type}, players={num_players})"
                 )
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as e:
             logger.debug(f"[AutoPromotion] Failed to queue evaluation: {e}")
 
     def _get_best_elo_for_model(self, model_stem: str) -> tuple[float | None, int]:
@@ -615,30 +720,35 @@ class AutoPromotionDaemon(HandlerBase):
 
         Returns (best_elo, total_games) or (None, 0) if not found.
         """
-        import sqlite3
-        from pathlib import Path
-
         db_path = Path("data/unified_elo.db")
         if not db_path.exists():
             return None, 0
 
+        escaped_prefix = f"{_escape_sql_like(model_stem)}:%"
+
         try:
             conn = sqlite3.connect(str(db_path), timeout=5)
             try:
-                # Match participant_id starting with model_stem (e.g., "candidate_square8_2p:gumbel_mcts:d2")
+                # Match exact stem or colon-delimited harness entries (e.g., "candidate_square8_2p:gumbel_mcts:d2")
                 rows = conn.execute(
                     """SELECT rating, games_played FROM elo_ratings
-                       WHERE participant_id LIKE ? AND archived_at IS NULL AND games_played > 0
-                       ORDER BY rating DESC LIMIT 1""",
-                    (f"{model_stem}%",),
+                       WHERE (participant_id = ? OR participant_id LIKE ? ESCAPE '\\')
+                         AND archived_at IS NULL
+                         AND games_played > 0
+                         AND rating IS NOT NULL
+                       ORDER BY rating DESC""",
+                    (model_stem, escaped_prefix),
                 ).fetchall()
             finally:
                 conn.close()
 
-            if rows:
-                return rows[0][0], rows[0][1]
+            for rating, games_played in rows:
+                elo_val = _coerce_finite_float(rating)
+                games_val = _coerce_non_negative_int(games_played)
+                if elo_val is not None and games_val > 0:
+                    return elo_val, games_val
             return None, 0
-        except Exception:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
             return None, 0
 
     async def _periodic_subscription_retry(self) -> None:
@@ -680,6 +790,9 @@ class AutoPromotionDaemon(HandlerBase):
 
         try:
             payload = event.payload if hasattr(event, "payload") else event
+            if not isinstance(payload, dict):
+                logger.debug("[AutoPromotion] Ignoring non-dict evaluation payload")
+                return
             await self._process_evaluation(payload)
         except Exception as e:  # noqa: BLE001
             logger.error(f"[AutoPromotion] Error processing evaluation: {e}")
@@ -695,15 +808,21 @@ class AutoPromotionDaemon(HandlerBase):
                 - win_rate: Win rate against opponent
                 - games_played: Number of games
         """
+        if not isinstance(payload, dict):
+            return
+
         config_key = payload.get("config_key") or payload.get("config")
         model_path = payload.get("model_path")
         # Mar 2026: Normalize opponent_type to handle variants like "random",
         # "BaselineOpponent.RANDOM", "BaselineOpponent.HEURISTIC" from GPU nodes.
         # Extract the last component after any dot separator, then uppercase.
         raw_opponent_type = payload.get("opponent_type", "")
-        opponent_type = raw_opponent_type.rsplit(".", 1)[-1].upper() if raw_opponent_type else ""
-        win_rate = payload.get("win_rate", 0.0)
-        games_played = payload.get("games_played", 0)
+        opponent_type = (
+            str(raw_opponent_type).rsplit(".", 1)[-1].upper() if raw_opponent_type else ""
+        )
+        raw_win_rate = payload.get("win_rate")
+        win_rate = _is_valid_win_rate(raw_win_rate) if raw_win_rate is not None else None
+        games_played = _coerce_non_negative_int(payload.get("games_played", 0))
 
         if not config_key or not model_path:
             logger.debug("[AutoPromotion] Missing config_key or model_path")
@@ -717,6 +836,15 @@ class AutoPromotionDaemon(HandlerBase):
             )
 
         candidate = self._candidates[config_key]
+        if candidate.model_path and candidate.model_path != model_path:
+            # New candidate model for this config: clear per-model evaluation state so
+            # cached H2H/baseline results and Elo deltas from the previous model cannot leak.
+            candidate.evaluation_results.clear()
+            candidate.evaluation_games.clear()
+            candidate.consecutive_passes = 0
+            candidate.beats_current_best = False
+            candidate.elo_improvement = 0.0
+            candidate.estimated_elo = 0.0
         candidate.model_path = model_path
         candidate.last_evaluation_time = time.time()
 
@@ -727,11 +855,11 @@ class AutoPromotionDaemon(HandlerBase):
                 game_count = count_games_for_config(parsed.board_type, parsed.num_players)
                 candidate.training_game_count = game_count
                 logger.debug(f"[AutoPromotion] {config_key} has {game_count} training games")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error) as e:
                 logger.debug(f"[AutoPromotion] Could not get game count for {config_key}: {e}")
 
         # Record result - single opponent type
-        if opponent_type in ("RANDOM", "HEURISTIC"):
+        if opponent_type in ("RANDOM", "HEURISTIC") and win_rate is not None:
             candidate.evaluation_results[opponent_type] = win_rate
             candidate.evaluation_games[opponent_type] = games_played
             logger.info(
@@ -741,57 +869,75 @@ class AutoPromotionDaemon(HandlerBase):
 
         # Jan 5, 2026: Extract from opponent_results dict (from evaluation_daemon)
         # The evaluation_daemon sends opponent_results with keys like "random", "heuristic"
-        opponent_results = payload.get("opponent_results", {})
-        for opp_key, opp_result in opponent_results.items():
-            # Normalize key: extract last component after dot separator, then uppercase.
-            # Handles "random", "RANDOM", "BaselineOpponent.RANDOM", etc.
-            raw_key = opp_key if isinstance(opp_key, str) else str(opp_key)
-            normalized_key = raw_key.rsplit(".", 1)[-1].upper()
-            if normalized_key in ("RANDOM", "HEURISTIC"):
-                opp_win_rate = opp_result.get("win_rate", 0.0) if isinstance(opp_result, dict) else 0.0
-                opp_games = opp_result.get("games_played", 0) if isinstance(opp_result, dict) else 0
-                candidate.evaluation_results[normalized_key] = float(opp_win_rate)
-                candidate.evaluation_games[normalized_key] = opp_games
-                logger.info(
-                    f"[AutoPromotion] Recorded {config_key} vs {normalized_key} from opponent_results: "
-                    f"{opp_win_rate:.1%} ({opp_games} games)"
-                )
+        opponent_results = payload.get("opponent_results")
+        if isinstance(opponent_results, dict):
+            for opp_key, opp_result in opponent_results.items():
+                # Normalize key: extract last component after dot separator, then uppercase.
+                # Handles "random", "RANDOM", "BaselineOpponent.RANDOM", etc.
+                raw_key = opp_key if isinstance(opp_key, str) else str(opp_key)
+                normalized_key = raw_key.rsplit(".", 1)[-1].upper()
+                if normalized_key in ("RANDOM", "HEURISTIC") and isinstance(opp_result, dict):
+                    opp_win_rate = _is_valid_win_rate(opp_result.get("win_rate"))
+                    if opp_win_rate is None:
+                        continue
+                    opp_games = _coerce_non_negative_int(opp_result.get("games_played", 0))
+                    candidate.evaluation_results[normalized_key] = opp_win_rate
+                    candidate.evaluation_games[normalized_key] = opp_games
+                    logger.info(
+                        f"[AutoPromotion] Recorded {config_key} vs {normalized_key} from opponent_results: "
+                        f"{opp_win_rate:.1%} ({opp_games} games)"
+                    )
 
         # Dec 28, 2025: Also check for direct baseline win rates from gauntlet
         # The gauntlet emits both rates in a single event
-        vs_random_rate = payload.get("vs_random_rate")
-        vs_heuristic_rate = payload.get("vs_heuristic_rate")
+        vs_random_rate = _is_valid_win_rate(payload.get("vs_random_rate"))
+        vs_heuristic_rate = _is_valid_win_rate(payload.get("vs_heuristic_rate"))
+        per_opponent_games = games_played // 2 if games_played > 0 else 0
         if vs_random_rate is not None:
-            candidate.evaluation_results["RANDOM"] = float(vs_random_rate)
-            # Use total games if per-opponent count not available
+            candidate.evaluation_results["RANDOM"] = vs_random_rate
+            # Use per-opponent share of total games if not already populated (never fabricate games)
             if "RANDOM" not in candidate.evaluation_games:
-                candidate.evaluation_games["RANDOM"] = games_played // 2 or 50
+                candidate.evaluation_games["RANDOM"] = per_opponent_games
             logger.info(
                 f"[AutoPromotion] Recorded {config_key} vs RANDOM from gauntlet: "
                 f"{vs_random_rate:.1%}"
             )
         if vs_heuristic_rate is not None:
-            candidate.evaluation_results["HEURISTIC"] = float(vs_heuristic_rate)
+            candidate.evaluation_results["HEURISTIC"] = vs_heuristic_rate
             if "HEURISTIC" not in candidate.evaluation_games:
-                candidate.evaluation_games["HEURISTIC"] = games_played // 2 or 50
+                candidate.evaluation_games["HEURISTIC"] = per_opponent_games
             logger.info(
                 f"[AutoPromotion] Recorded {config_key} vs HEURISTIC from gauntlet: "
                 f"{vs_heuristic_rate:.1%}"
             )
 
-        # Dec 27, 2025: Extract Elo information from payload
-        elo_improvement = payload.get("elo_improvement", payload.get("elo_delta", 0.0))
-        estimated_elo = payload.get("estimated_elo", payload.get("elo", 0.0))
-        if elo_improvement:
-            candidate.elo_improvement = float(elo_improvement)
-        if estimated_elo:
-            candidate.estimated_elo = float(estimated_elo)
+        # Dec 27, 2025: Extract Elo information from payload (respect explicit 0.0 updates)
+        if "elo_improvement" in payload or "elo_delta" in payload:
+            raw_elo_imp = (
+                payload["elo_improvement"]
+                if "elo_improvement" in payload
+                else payload["elo_delta"]
+            )
+            elo_imp_val = _coerce_finite_float(raw_elo_imp)
+            if elo_imp_val is not None:
+                candidate.elo_improvement = elo_imp_val
+        if "estimated_elo" in payload or "elo" in payload:
+            raw_est_elo = (
+                payload["estimated_elo"] if "estimated_elo" in payload else payload["elo"]
+            )
+            est_elo_val = _coerce_finite_float(raw_est_elo)
+            if est_elo_val is not None:
+                candidate.estimated_elo = est_elo_val
 
-        # Dec 28, 2025: Extract beats_current_best from payload
+        # Dec 28, 2025: Extract beats_current_best from payload (respect explicit False)
         # This flag indicates if the model won head-to-head vs the current champion
-        beats_current_best = payload.get("beats_current_best", payload.get("beats_champion", False))
-        if beats_current_best:
-            candidate.beats_current_best = bool(beats_current_best)
+        if "beats_current_best" in payload or "beats_champion" in payload:
+            raw_beats = (
+                payload["beats_current_best"]
+                if "beats_current_best" in payload
+                else payload["beats_champion"]
+            )
+            candidate.beats_current_best = bool(raw_beats)
 
         # Check if ready for promotion decision
         await self._check_promotion(candidate)
@@ -929,6 +1075,16 @@ class AutoPromotionDaemon(HandlerBase):
             )
             return
 
+        if not self.config.require_both_baselines and not (has_random or has_heuristic):
+            self._emit_promotion_rejected(
+                candidate,
+                gate="missing_baselines",
+                reason="Missing baselines: RANDOM, HEURISTIC",
+                actual=0,
+                threshold=1,
+            )
+            return
+
         # Check game counts
         # January 2026 (Phase 2.3): Graduate minimum games by player count
         # 4-player games have higher variance, requiring more games for statistical confidence
@@ -940,7 +1096,7 @@ class AutoPromotionDaemon(HandlerBase):
         num_players = parsed.num_players if parsed else 2
         min_games = PromotionGameDefaults.get_min_games(num_players)
 
-        if random_games < min_games:
+        if (self.config.require_both_baselines or has_random) and random_games < min_games:
             self._emit_promotion_rejected(
                 candidate,
                 gate="insufficient_games_random",
@@ -950,7 +1106,7 @@ class AutoPromotionDaemon(HandlerBase):
             )
             return
 
-        if heuristic_games < min_games:
+        if (self.config.require_both_baselines or has_heuristic) and heuristic_games < min_games:
             self._emit_promotion_rejected(
                 candidate,
                 gate="insufficient_games_heuristic",
@@ -1026,23 +1182,25 @@ class AutoPromotionDaemon(HandlerBase):
                 # Dec 27, 2025: Check Elo improvement requirement (optional)
                 # Note: For relative promotion, we may want to skip this check
                 # since beating champion is already strong signal
+                elo_imp = _coerce_finite_float(candidate.elo_improvement)
                 if (
                     effective_min_elo > 0
                     and not candidate.beats_current_best  # Skip Elo check if beat champion
-                    and candidate.elo_improvement < effective_min_elo
+                    and (elo_imp is None or elo_imp < effective_min_elo)
                 ):
+                    elo_display = f"{elo_imp:+.1f}" if elo_imp is not None else "invalid"
                     logger.info(
                         f"[AutoPromotion] {candidate.config_key}: "
-                        f"Elo improvement {candidate.elo_improvement:+.1f} < {effective_min_elo:.1f} required"
+                        f"Elo improvement {elo_display} < {effective_min_elo:.1f} required"
                     )
                     self._emit_promotion_rejected(
                         candidate,
                         gate="elo_improvement",
                         reason=(
-                            f"Elo improvement {candidate.elo_improvement:+.1f} "
+                            f"Elo improvement {elo_display} "
                             f"< {effective_min_elo:.1f} required"
                         ),
-                        actual=candidate.elo_improvement,
+                        actual=elo_imp,
                         threshold=effective_min_elo,
                     )
                     return
@@ -1174,8 +1332,10 @@ class AutoPromotionDaemon(HandlerBase):
                 # No trend data available - allow promotion (bootstrap case)
                 return True, "no_trend_data_available"
 
-            velocity = trend.get("slope", 0.0)
-            is_declining = trend.get("is_declining", False)
+            velocity = _coerce_finite_float(trend.get("slope", 0.0)) if isinstance(trend, dict) else None
+            if velocity is None:
+                return False, "velocity_invalid_non_finite"
+            is_declining = bool(trend.get("is_declining", False))
 
             # Block if velocity is below threshold (default: 0.0, meaning declining)
             if is_declining or velocity < self.config.min_velocity_for_promotion:
@@ -1183,7 +1343,7 @@ class AutoPromotionDaemon(HandlerBase):
 
             return True, f"velocity_ok_{velocity:.2f}_elo_per_hour"
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Mar 30, 2026: FAIL on gate errors, don't pass. Previous "optimistic default"
             # meant any broken import/DB error disabled ALL safety checks simultaneously.
             logger.error(f"[AutoPromotion] Velocity check FAILED for {candidate.config_key}: {e}")
@@ -1214,18 +1374,17 @@ class AutoPromotionDaemon(HandlerBase):
                 return False, f"database_not_found: {db_path}"
 
             # Check parity_gate status in database using context manager
-            with GameReplayDB(str(db_path)) as db:
-                with db._get_conn() as conn:
-                    # Count games by parity status
-                    cursor = conn.execute(
-                        """
-                        SELECT parity_gate, COUNT(*) as count
-                        FROM games
-                        WHERE game_status = 'completed'
-                        GROUP BY parity_gate
-                        """
-                    )
-                    status_counts = {row[0]: row[1] for row in cursor.fetchall()}
+            with GameReplayDB(str(db_path)) as db, db._get_conn() as conn:
+                # Count games by parity status
+                cursor = conn.execute(
+                    """
+                    SELECT parity_gate, COUNT(*) as count
+                    FROM games
+                    WHERE game_status = 'completed'
+                    GROUP BY parity_gate
+                    """
+                )
+                status_counts = {row[0]: row[1] for row in cursor.fetchall()}
 
             total_games = sum(status_counts.values())
             passed_games = status_counts.get("passed", 0)
@@ -1252,9 +1411,9 @@ class AutoPromotionDaemon(HandlerBase):
 
             return True, f"parity_ok: {pass_rate:.1%} passed"
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoPromotion] Parity check error: {e}")
-            # Don't block on parity check errors
+            # Fail closed on parity check errors
             return False, f"parity_check_error: {e}"
 
     async def _run_live_parity_validation(
@@ -1392,16 +1551,15 @@ class AutoPromotionDaemon(HandlerBase):
                 return False, f"database_not_found: {db_path}"
 
             # Check game count using context manager
-            with GameReplayDB(str(db_path)) as db:
-                with db._get_conn() as conn:
-                    cursor = conn.execute(
-                        """
-                        SELECT COUNT(*)
-                        FROM games
-                        WHERE game_status = 'completed'
-                        """
-                    )
-                    game_count = cursor.fetchone()[0]
+            with GameReplayDB(str(db_path)) as db, db._get_conn() as conn:
+                cursor = conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM games
+                    WHERE game_status = 'completed'
+                    """
+                )
+                game_count = cursor.fetchone()[0]
 
             if game_count < self.config.min_training_games:
                 return False, (
@@ -1412,7 +1570,10 @@ class AutoPromotionDaemon(HandlerBase):
             try:
                 from app.training.data_quality import get_database_quality_score
 
-                quality_score = get_database_quality_score(str(db_path))
+                raw_quality_score = get_database_quality_score(str(db_path))
+                quality_score = _coerce_finite_float(raw_quality_score)
+                if quality_score is None:
+                    return False, f"invalid_quality_score: {raw_quality_score!r}"
                 if quality_score < self.config.min_quality_score:
                     return False, (
                         f"low_quality_score: {quality_score:.2f} < {self.config.min_quality_score}"
@@ -1424,9 +1585,9 @@ class AutoPromotionDaemon(HandlerBase):
 
             return True, f"quality_ok: {game_count} games"
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoPromotion] Quality check error: {e}")
-            # Don't block on quality check errors
+            # Fail closed on quality check errors
             return False, f"quality_check_error: {e}"
 
     async def _check_stability_gate(
@@ -1479,10 +1640,13 @@ class AutoPromotionDaemon(HandlerBase):
                 f"slope={assessment.slope:.2f}, samples={assessment.sample_count}"
             )
 
-            # Check volatility score
-            if assessment.volatility_score > self.config.max_volatility_score:
+            # Check volatility score (fail closed on NaN/Inf)
+            volatility = _coerce_finite_float(assessment.volatility_score)
+            if volatility is None:
+                return False, f"invalid_volatility: {assessment.volatility_score!r}"
+            if volatility > self.config.max_volatility_score:
                 return False, (
-                    f"high_volatility: {assessment.volatility_score:.2f} > "
+                    f"high_volatility: {volatility:.2f} > "
                     f"{self.config.max_volatility_score}"
                 )
 
@@ -1503,15 +1667,15 @@ class AutoPromotionDaemon(HandlerBase):
 
             return True, (
                 f"stability_ok: level={assessment.level.value}, "
-                f"volatility={assessment.volatility_score:.2f}"
+                f"volatility={volatility:.2f}"
             )
 
         except ImportError:
             logger.debug("[AutoPromotion] Stability heuristic not available")
             return True, "stability_check_unavailable"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoPromotion] Stability check error: {e}")
-            # Don't block on stability check errors
+            # Fail closed on stability check errors
             return False, f"stability_check_error: {e}"
 
     async def _check_gauntlet_gate(
@@ -1537,15 +1701,18 @@ class AutoPromotionDaemon(HandlerBase):
 
         # Calculate combined win rate from all gauntlet opponents
         total_games = 0
-        total_wins = 0
+        total_wins = 0.0
         opponent_rates = []
 
         for opponent, win_rate in candidate.evaluation_results.items():
-            games = candidate.evaluation_games.get(opponent, 0)
+            games = _coerce_non_negative_int(candidate.evaluation_games.get(opponent, 0))
             if games > 0:
+                valid_rate = _is_valid_win_rate(win_rate)
+                if valid_rate is None:
+                    return False, f"invalid_gauntlet_win_rate: {opponent}={win_rate!r}"
                 total_games += games
-                total_wins += int(win_rate * games)
-                opponent_rates.append(f"{opponent}:{win_rate:.1%}")
+                total_wins += valid_rate * games
+                opponent_rates.append(f"{opponent}:{valid_rate:.1%}")
 
         if total_games == 0:
             # No evaluation data - REJECT. Models must have gauntlet results to be promoted.
@@ -1603,19 +1770,19 @@ class AutoPromotionDaemon(HandlerBase):
                 f"{effective_threshold:.0%} (Elo={candidate.estimated_elo:.0f})"
             )
 
-        # Check if we already have head-to-head results cached
-        cached_result = candidate.evaluation_results.get("CANONICAL")
-        if cached_result is not None:
-            games = candidate.evaluation_games.get("CANONICAL", 0)
+        # Check if we already have valid head-to-head results cached (require games > 0 and finite rate)
+        cached_result = _is_valid_win_rate(candidate.evaluation_results.get("CANONICAL"))
+        cached_games = _coerce_non_negative_int(candidate.evaluation_games.get("CANONICAL", 0))
+        if cached_result is not None and cached_games > 0:
             if cached_result >= effective_threshold:
                 return True, (
                     f"head_to_head_pass: {cached_result:.1%} >= "
-                    f"{effective_threshold:.0%} (games={games})"
+                    f"{effective_threshold:.0%} (games={cached_games})"
                 )
             else:
                 return False, (
                     f"head_to_head_fail: {cached_result:.1%} < "
-                    f"{effective_threshold:.0%} (games={games})"
+                    f"{effective_threshold:.0%} (games={cached_games})"
                 )
 
         # Need to run head-to-head games
@@ -1630,7 +1797,6 @@ class AutoPromotionDaemon(HandlerBase):
             num_players = int(parts[1][:-1])
 
             # Find canonical model path
-            import os
             canonical_path = os.path.join(
                 os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))),
                 "models", f"canonical_{config_key}.pth"
@@ -1643,12 +1809,13 @@ class AutoPromotionDaemon(HandlerBase):
                 # becomes the reference that all future models are compared to.
                 gauntlet_wr = 0.0
                 total_games = 0
-                total_wins = 0
+                total_wins = 0.0
                 for opp, wr in candidate.evaluation_results.items():
-                    games = candidate.evaluation_games.get(opp, 0)
-                    if games > 0:
+                    games = _coerce_non_negative_int(candidate.evaluation_games.get(opp, 0))
+                    valid_wr = _is_valid_win_rate(wr)
+                    if games > 0 and valid_wr is not None:
                         total_games += games
-                        total_wins += int(wr * games)
+                        total_wins += valid_wr * games
                 if total_games > 0:
                     gauntlet_wr = total_wins / total_games
 
@@ -1685,10 +1852,17 @@ class AutoPromotionDaemon(HandlerBase):
                 num_games=self.config.head_to_head_games,
             )
 
-            win_rate = result.get("win_rate", 0.0)
-            games_played = result.get("games_played", 0)
+            raw_win_rate = result.get("win_rate") if isinstance(result, dict) else None
+            win_rate = _is_valid_win_rate(raw_win_rate)
+            games_played = _coerce_non_negative_int(
+                result.get("games_played", 0) if isinstance(result, dict) else 0
+            )
+            if win_rate is None or games_played <= 0:
+                return False, (
+                    f"head_to_head_invalid: win_rate={raw_win_rate!r}, games={games_played}"
+                )
 
-            # Cache the result
+            # Cache the validated result
             candidate.evaluation_results["CANONICAL"] = win_rate
             candidate.evaluation_games["CANONICAL"] = games_played
 
@@ -1706,7 +1880,7 @@ class AutoPromotionDaemon(HandlerBase):
         except ImportError as e:
             logger.error(f"[AutoPromotion] Head-to-head gate unavailable (blocking promotion): {e}")
             return False, f"head_to_head_unavailable: {e}"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[AutoPromotion] Head-to-head gate error (blocking promotion): {e}")
             # Feb 23, 2026: Changed from pass-through to block. Previously returned True
             # on errors, silently promoting models that couldn't be evaluated. This defeats
@@ -1783,7 +1957,6 @@ class AutoPromotionDaemon(HandlerBase):
         try:
             # Import promotion controller and decision types
             # Jan 3, 2026: Fixed API - execute_promotion() requires PromotionDecision
-            from pathlib import Path as PathLib
             from app.training.promotion_controller import (
                 PromotionController,
                 PromotionDecision,
@@ -1793,7 +1966,7 @@ class AutoPromotionDaemon(HandlerBase):
             controller = PromotionController()
 
             # Create PromotionDecision with evaluation data
-            model_stem = PathLib(model_path).stem if model_path else "unknown"
+            model_stem = Path(model_path).stem if model_path else "unknown"
             decision = PromotionDecision(
                 model_id=f"{config_key}_{model_stem}",
                 promotion_type=PromotionType.ELO_IMPROVEMENT,
@@ -1814,9 +1987,9 @@ class AutoPromotionDaemon(HandlerBase):
 
             if success:
                 candidate.last_promotion_time = time.time()
-                # Dec 29, 2025: Reset failures and update Elo tracking on success
+                # Dec 29, 2025: Reset failures on success; update previous_elo AFTER
+                # emitting PROMOTION_COMPLETED so elo_change reflects the real delta.
                 candidate.consecutive_failures = 0
-                candidate.previous_elo = candidate.estimated_elo  # Update baseline
 
                 self._promotion_history.append({
                     "config_key": config_key,
@@ -1825,6 +1998,8 @@ class AutoPromotionDaemon(HandlerBase):
                     "vs_random": candidate.evaluation_results.get("RANDOM"),
                     "vs_heuristic": candidate.evaluation_results.get("HEURISTIC"),
                 })
+                if len(self._promotion_history) > _MAX_PROMOTION_HISTORY:
+                    del self._promotion_history[:-_MAX_PROMOTION_HISTORY]
 
                 logger.info(f"[AutoPromotion] Successfully promoted {config_key}")
 
@@ -1840,7 +2015,8 @@ class AutoPromotionDaemon(HandlerBase):
                 # Jan 3, 2026: Record lineage for tracking model history
                 await self._record_lineage(candidate)
 
-                # Clear results after successful emission
+                # Update Elo baseline and clear per-model results after event emission
+                candidate.previous_elo = candidate.estimated_elo
                 candidate.consecutive_passes = 0
                 candidate.evaluation_results.clear()
                 candidate.evaluation_games.clear()
@@ -1935,14 +2111,14 @@ class AutoPromotionDaemon(HandlerBase):
         rejection history. Uses append mode for concurrent safety.
         """
         import json
-        from pathlib import Path
 
         try:
             log_path = Path(__file__).parent.parent.parent / "data" / "promotion_rejections.jsonl"
             log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(log_path, "a") as f:
-                f.write(json.dumps(payload) + "\n")
-        except OSError:
+            sanitized = _sanitize_json_value(payload)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(sanitized, allow_nan=False) + "\n")
+        except (OSError, TypeError, ValueError):
             # Non-critical - don't let logging failures break promotion flow
             pass
 
@@ -2005,7 +2181,7 @@ class AutoPromotionDaemon(HandlerBase):
 
     async def _submit_to_hashgraph_consensus(
         self,
-        candidate: "PromotionCandidate",
+        candidate: PromotionCandidate,
     ) -> None:
         """Submit promotion decision to hashgraph consensus for BFT audit trail.
 
@@ -2179,17 +2355,21 @@ class AutoPromotionDaemon(HandlerBase):
             candidate: PromotionCandidate that was promoted
         """
         try:
-            import asyncio
             from app.model_lineage import register_model, update_performance
 
-            # Parse config key
-            parts = candidate.config_key.rsplit("_", 1)
-            if len(parts) == 2:
-                board_type = parts[0]
-                num_players = int(parts[1].rstrip("p"))
+            # Parse config key using canonical parser with resilient fallback
+            parsed = parse_config_key(candidate.config_key)
+            if parsed is not None:
+                board_type = parsed.board_type
+                num_players = parsed.num_players
             else:
-                board_type = candidate.config_key
-                num_players = 2
+                parts = candidate.config_key.rsplit("_", 1)
+                if len(parts) == 2 and parts[1].endswith("p") and parts[1][:-1].isdigit():
+                    board_type = parts[0]
+                    num_players = int(parts[1][:-1])
+                else:
+                    board_type = candidate.config_key
+                    num_players = 2
 
             # Register model in lineage database
             model_id = await asyncio.to_thread(
