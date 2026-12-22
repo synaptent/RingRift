@@ -11,12 +11,13 @@ improving GPU throughput while keeping model usage serialized.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import queue
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -87,6 +88,31 @@ class _GlobalNNMicroBatcher:
         )
         self._thread.start()
 
+    @staticmethod
+    def _safe_set_result(future: Future, result: object) -> None:
+        if not future.done():
+            with contextlib.suppress(InvalidStateError):
+                future.set_result(result)
+
+    @staticmethod
+    def _safe_set_exception(future: Future, exc: BaseException) -> None:
+        if not future.done():
+            with contextlib.suppress(InvalidStateError):
+                future.set_exception(exc)
+
+    def _drain_pending(self, pending: deque[_EvalRequest] | None = None) -> None:
+        err = RuntimeError("Global NN microbatcher shut down")
+        if pending is not None:
+            while pending:
+                req = pending.popleft()
+                self._safe_set_exception(req.future, err)
+        while True:
+            try:
+                req = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._safe_set_exception(req.future, err)
+
     def submit(
         self,
         neural_net: NeuralNetAI,
@@ -95,6 +121,9 @@ class _GlobalNNMicroBatcher:
         value_head: int | None = None,
     ) -> Future:
         fut: Future = Future()
+        if self._stop.is_set():
+            self._safe_set_exception(fut, RuntimeError("Global NN microbatcher is shut down"))
+            return fut
         self._queue.put(
             _EvalRequest(
                 neural_net=neural_net,
@@ -103,47 +132,62 @@ class _GlobalNNMicroBatcher:
                 value_head=value_head,
             )
         )
+        if self._stop.is_set():
+            self._drain_pending()
         return fut
 
     def shutdown(self) -> None:
         self._stop.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=0.2)
+        self._drain_pending()
 
     def _run(self) -> None:
         pending: deque[_EvalRequest] = deque()
 
-        while not self._stop.is_set():
-            if not pending:
-                try:
-                    # Block briefly for new work; this keeps CPU usage low when idle.
-                    pending.append(self._queue.get(timeout=0.05))
-                except queue.Empty:
-                    continue
-
-            if self._batch_timeout_s > 0:
-                deadline = time.monotonic() + self._batch_timeout_s
-                while time.monotonic() < deadline and len(pending) < 10_000:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
+        try:
+            while not self._stop.is_set():
+                if not pending:
                     try:
-                        pending.append(self._queue.get(timeout=remaining))
+                        # Block briefly for new work; this keeps CPU usage low when idle.
+                        pending.append(self._queue.get(timeout=0.05))
                     except queue.Empty:
-                        break
+                        continue
 
-            # Process a compatible group starting from the oldest request.
-            self._process_one_group(pending)
+                if self._batch_timeout_s > 0:
+                    deadline = time.monotonic() + self._batch_timeout_s
+                    while (
+                        not self._stop.is_set()
+                        and time.monotonic() < deadline
+                        and len(pending) < 10_000
+                    ):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        try:
+                            pending.append(self._queue.get(timeout=remaining))
+                        except queue.Empty:
+                            break
+
+                # Process a compatible group starting from the oldest request.
+                self._process_one_group(pending)
+        finally:
+            self._drain_pending(pending)
 
     def _process_one_group(self, pending: deque[_EvalRequest]) -> None:
+        while pending and pending[0].future.cancelled():
+            pending.popleft()
         if not pending:
             return
 
         head = pending[0]
         try:
             head_key = self._request_key(head)
-        except (ValueError, AttributeError, KeyError, TypeError) as e:
-            # Request key extraction errors: mismatched boards, missing attributes
+        except Exception as e:  # noqa: BLE001
+            # Request key extraction errors (e.g. mismatched boards, uninitialized model)
+            # must fail only this request without killing the global worker thread.
             pending.popleft()
-            head.future.set_exception(e)
+            self._safe_set_exception(head.future, e)
             return
 
         group: list[_EvalRequest] = []
@@ -152,11 +196,12 @@ class _GlobalNNMicroBatcher:
 
         while pending:
             req = pending.popleft()
+            if req.future.cancelled():
+                continue
             try:
                 key = self._request_key(req)
-            except (ValueError, AttributeError, KeyError, TypeError) as e:
-                # Request key extraction errors: mismatched boards, missing attributes
-                req.future.set_exception(e)
+            except Exception as e:  # noqa: BLE001
+                self._safe_set_exception(req.future, e)
                 continue
 
             req_states = len(req.game_states)
@@ -190,12 +235,19 @@ class _GlobalNNMicroBatcher:
         try:
             value_head = group[0].value_head
             values, policies = rep.evaluate_batch(combined_states, value_head=value_head)
+            expected = len(combined_states)
+            if expected > 0 and (len(values) != expected or len(policies) != expected):
+                raise RuntimeError(
+                    f"evaluate_batch returned mismatched batch size: expected {expected}, "
+                    f"got values={len(values)}, policies={len(policies)}"
+                )
             for req, start, end in offsets:
-                req.future.set_result((values[start:end], policies[start:end]))
-        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError) as e:
-            # Neural net evaluation errors: CUDA failures, shape mismatches, bad inputs
+                self._safe_set_result(req.future, (values[start:end], policies[start:end]))
+        except Exception as e:  # noqa: BLE001
+            # Propagate any evaluation failure to the waiting futures without
+            # letting the global microbatcher thread terminate.
             for req, _, _ in offsets:
-                req.future.set_exception(e)
+                self._safe_set_exception(req.future, e)
 
     def _request_key(self, req: _EvalRequest) -> tuple:
         game_states = req.game_states
@@ -289,6 +341,7 @@ class AsyncNeuralBatcher:
             if self._use_microbatcher
             else ThreadPoolExecutor(max_workers=max_workers)
         )
+        self._closed = False
 
     def evaluate(
         self,
@@ -296,6 +349,8 @@ class AsyncNeuralBatcher:
         *,
         value_head: int | None = None,
     ) -> tuple[list[float], np.ndarray]:
+        if self._closed:
+            raise RuntimeError("AsyncNeuralBatcher is shut down")
         if self._use_microbatcher and self._global_batcher is not None:
             return self.submit(game_states, value_head=value_head).result()
 
@@ -308,6 +363,8 @@ class AsyncNeuralBatcher:
         *,
         value_head: int | None = None,
     ) -> Future:
+        if self._closed:
+            raise RuntimeError("AsyncNeuralBatcher is shut down")
         if self._use_microbatcher and self._global_batcher is not None:
             return self._global_batcher.submit(
                 self.neural_net,
@@ -325,6 +382,7 @@ class AsyncNeuralBatcher:
         return self._executor.submit(_run)
 
     def shutdown(self) -> None:
+        self._closed = True
         if self._executor is not None:
             self._executor.shutdown(wait=False)
             self._executor = None
