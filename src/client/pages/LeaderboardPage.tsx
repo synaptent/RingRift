@@ -90,7 +90,8 @@ export default function LeaderboardPage() {
       clearTimeout(searchTimerRef.current);
     }
 
-    if (query.length < 2) {
+    const trimmedQuery = query.trim();
+    if (trimmedQuery.length < 2) {
       setIsSearching(false);
       return;
     }
@@ -101,9 +102,11 @@ export default function LeaderboardPage() {
       searchRequest.current = controller;
       try {
         const result = await readWithDeadline(controller, 'Player search timed out.', (signal) =>
-          userApi.searchUsers(query, 10, signal)
+          userApi.searchUsers(trimmedQuery, 10, signal)
         );
-        if (version === searchVersion.current) setSearchResults(result.users);
+        if (version === searchVersion.current) {
+          setSearchResults(Array.isArray(result?.users) ? (result.users as SearchResult[]) : []);
+        }
       } catch {
         // Leaderboard stays visible; the status line says the search failed
         if (version === searchVersion.current) setSearchFailed(true);
@@ -240,9 +243,26 @@ export default function LeaderboardPage() {
                 </tr>
               )}
               {displayUsers.map((user, index) => {
-                const gamesPlayed = user.gamesPlayed ?? 0;
-                const gamesWon = user.gamesWon ?? 0;
-                const winRate = gamesPlayed > 0 ? Math.round((gamesWon / gamesPlayed) * 100) : 0;
+                const gamesPlayed =
+                  typeof user.gamesPlayed === 'number' &&
+                  Number.isFinite(user.gamesPlayed) &&
+                  user.gamesPlayed > 0
+                    ? Math.floor(user.gamesPlayed)
+                    : 0;
+                const gamesWon =
+                  typeof user.gamesWon === 'number' &&
+                  Number.isFinite(user.gamesWon) &&
+                  user.gamesWon > 0
+                    ? Math.floor(user.gamesWon)
+                    : 0;
+                const winRate =
+                  gamesPlayed > 0
+                    ? Math.min(100, Math.max(0, Math.round((gamesWon / gamesPlayed) * 100)))
+                    : 0;
+                const rating =
+                  typeof user.rating === 'number' && Number.isFinite(user.rating)
+                    ? user.rating
+                    : 1500;
                 const rank = index + 1;
 
                 // Top 3 rank styling (only for leaderboard, not search)
@@ -280,7 +300,7 @@ export default function LeaderboardPage() {
                       </Link>
                     </td>
                     <td className="px-6 py-4 text-right font-mono text-emerald-400 font-bold">
-                      {user.rating ?? 1500}
+                      {rating}
                     </td>
                     <td className="px-6 py-4 text-right text-slate-300">{winRate}%</td>
                     <td className="px-6 py-4 text-right text-slate-300">{gamesPlayed}</td>
