@@ -10,6 +10,16 @@ from app.board_manager import BoardManager
 from app.models import BoardType, GamePhase, GameState, Move
 from app.rules.interfaces import Validator
 
+_GAME_ENGINE = None
+
+
+def _get_game_engine():
+    global _GAME_ENGINE
+    if _GAME_ENGINE is None:
+        from app.game_engine import GameEngine
+        _GAME_ENGINE = GameEngine
+    return _GAME_ENGINE
+
 
 class MovementValidator(Validator):
     """Validator for stack movement during the movement phase.
@@ -42,7 +52,7 @@ class MovementValidator(Validator):
         # Coordinates must address the same stack/marker/space map as the
         # board. A projected (x,y) alone is not a hex key, and vice versa.
         hex_board = state.board.type in (BoardType.HEX8, BoardType.HEXAGONAL)
-        if any((pos.z is not None) != hex_board for pos in (move.from_pos, move.to)):
+        if (move.from_pos.z is not None) != hex_board or (move.to.z is not None) != hex_board:
             return False
         if not BoardManager.is_valid_position(
             move.from_pos, state.board.type, state.board.size
@@ -63,22 +73,21 @@ class MovementValidator(Validator):
             return False
 
         # 6. Direction Check
-        # 6. Direction Check
-        from app.game_engine import GameEngine
-        if not GameEngine._is_straight_line_movement(
+        game_engine = _get_game_engine()
+        if not game_engine._is_straight_line_movement(
             state.board.type, move.from_pos, move.to
         ):
             return False
 
         # 7. Minimum Distance Check
-        distance = GameEngine._calculate_distance(
+        distance = game_engine._calculate_distance(
             state.board.type, move.from_pos, move.to
         )
         if distance < stack.stack_height:
             return False
 
         # 8. Path Check
-        if not GameEngine._is_path_clear_for_movement(
+        if not game_engine._is_path_clear_for_movement(
             state.board, move.from_pos, move.to
         ):
             return False
@@ -86,12 +95,6 @@ class MovementValidator(Validator):
         landing_stack = BoardManager.get_stack(move.to, state.board)
         # Marker landing is handled by RR-CANON-R091/R092 below
 
-        if landing_stack:
-            # Cannot land on existing stack in simple movement
-            return False
-
-        # Per RR-CANON-R091/R092: landing on any marker (own or opponent) is legal.
-        # The marker is removed and a ring from the cap is eliminated.
-        # Landing on any marker is allowed (results in elimination).
-
-        return True
+        # Cannot land on existing stack in simple movement; per RR-CANON-R091/R092
+        # landing on any marker (own or opponent) is legal and incurs a cap cost.
+        return landing_stack is None
