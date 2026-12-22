@@ -56,74 +56,40 @@ except ImportError:
             """Compatibility shim for asyncio.timeout (Python 3.11+)."""
             yield
 import importlib
-import json
 import logging
-import os
+import math
 import signal
+import threading
 import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from aiohttp import web
-    from app.coordination.daemon_health_types import AnalysisResult
-
-from app.config.coordination_defaults import (
-    CircuitBreakerDefaults,
-    DaemonHealthDefaults,
-    DegradedModeDefaults,
-)
-from app.core.async_context import fire_and_forget, safe_create_task
-
-# Singleton mixin for thread-safe singleton pattern (Dec 2025)
-from app.coordination.singleton_mixin import SingletonMixin
-
-# Hierarchical cascade circuit breaker (Dec 30, 2025)
+import app.coordination.daemon_runners as daemon_runners
+from app.config.coordination_defaults import CircuitBreakerDefaults
 from app.coordination.cascade_breaker import (
     CascadeBreakerManager,
     get_cascade_breaker,
 )
-
-# January 3, 2026: Unified circuit breaker base for daemon status checks
 from app.coordination.circuit_breaker_base import (
     CircuitConfig,
-    CircuitState,
     OperationCircuitBreaker,
 )
-
-# Daemon types extracted to dedicated module (Dec 2025)
+from app.coordination.daemon_event_handlers import DaemonEventHandlers
+from app.coordination.daemon_lifecycle import DaemonLifecycleManager
+from app.coordination.daemon_manager_lifecycle import DaemonManagerLifecycleMixin
 from app.coordination.daemon_types import (
     CRITICAL_DAEMONS,
-    DaemonCategory,
     DaemonInfo,
     DaemonManagerConfig,
     DaemonState,
     DaemonType,
     RestartTier,  # December 2025: Graceful degradation
-    get_daemon_category,
     mark_daemon_ready,
     register_mark_ready_callback,
 )
-
-# Lifecycle management extracted to dedicated module (Dec 2025)
-from app.coordination.daemon_lifecycle import DaemonLifecycleManager
-from app.coordination.daemon_manager_lifecycle import DaemonManagerLifecycleMixin
-
-# Event handlers extracted to dedicated module (Dec 2025)
-from app.coordination.daemon_event_handlers import DaemonEventHandlers
-
-# Daemon runner functions extracted to dedicated module (Dec 2025)
-# This reduces daemon_manager.py by ~1,700 LOC
-#
-# CIRCULAR DEPENDENCY NOTE (Dec 2025):
-# daemon_manager.py imports daemon_runners at top-level.
-# daemon_runners.py imports get_daemon_manager() LAZILY inside create_health_server().
-# This is SAFE because:
-# 1. daemon_runners.py only uses TYPE_CHECKING for DaemonType (not executed at import)
-# 2. The import of get_daemon_manager is inside a function body (lazy evaluation)
-# 3. By the time create_health_server() is called, daemon_manager.py is fully loaded
-import app.coordination.daemon_runners as daemon_runners
+from app.coordination.singleton_mixin import SingletonMixin
+from app.core.async_context import fire_and_forget
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +176,15 @@ class DaemonStatusCircuitBreaker:
             failure_threshold = CircuitBreakerDefaults.FAILURE_THRESHOLD
         if reset_timeout is None:
             reset_timeout = CircuitBreakerDefaults.RECOVERY_TIMEOUT
+        if isinstance(failure_threshold, bool) or not isinstance(failure_threshold, int) or failure_threshold < 1:
+            raise ValueError(f"failure_threshold must be an integer >= 1, got {failure_threshold!r}")
+        if (
+            isinstance(reset_timeout, bool)
+            or not isinstance(reset_timeout, (int, float))
+            or not math.isfinite(reset_timeout)
+            or reset_timeout <= 0
+        ):
+            raise ValueError(f"reset_timeout must be finite and > 0, got {reset_timeout!r}")
         # Use unified OperationCircuitBreaker internally
         config = CircuitConfig(
             failure_threshold=failure_threshold,
@@ -261,14 +236,51 @@ class DaemonStatusCircuitBreaker:
 
 # Global circuit breaker instance for daemon status checks
 _daemon_status_breaker: DaemonStatusCircuitBreaker | None = None
+_daemon_status_breaker_lock = threading.Lock()
 
 
 def get_daemon_status_breaker() -> DaemonStatusCircuitBreaker:
     """Get the global daemon status circuit breaker."""
     global _daemon_status_breaker
     if _daemon_status_breaker is None:
-        _daemon_status_breaker = DaemonStatusCircuitBreaker()
+        with _daemon_status_breaker_lock:
+            if _daemon_status_breaker is None:
+                _daemon_status_breaker = DaemonStatusCircuitBreaker()
     return _daemon_status_breaker
+
+
+def _cancel_task_safely(task: Any) -> None:
+    """Cancel an asyncio task without crashing if its event loop is already closed."""
+    if task is None or task.done():
+        return
+    with contextlib.suppress(RuntimeError):
+        task_loop = task.get_loop() if hasattr(task, "get_loop") else None
+        if task_loop is not None and task_loop.is_closed():
+            return
+        task.cancel()
+
+
+def _validate_positive_float(value: float, name: str) -> float:
+    """Validate that a float parameter is finite and strictly positive."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    fval = float(value)
+    if not math.isfinite(fval) or fval <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return fval
+
+
+def _validate_non_negative_float(value: float, name: str) -> float:
+    """Validate that a float parameter is finite and >= 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}")
+    fval = float(value)
+    if not math.isfinite(fval) or fval < 0.0:
+        raise ValueError(f"{name} must be finite and >= 0, got {value!r}")
+    return fval
+
+
+_VALID_STARTUP_MODES = frozenset({"strict", "degraded", "local"})
 
 
 # Lazy import for daemon lifecycle events to avoid circular imports
@@ -334,6 +346,7 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
         # This ensures SyncRouter.wire_to_event_router() is called even when
         # daemons are started individually (not via start_all())
         self._coordination_wired = False
+        self._wiring_lock = asyncio.Lock()
 
         # Dec 2025: Restart count persistence
         # Load persisted restart counts from disk to prevent infinite restart loops
@@ -413,10 +426,14 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             if cls in SingletonMixin._instances:
                 instance = SingletonMixin._instances[cls]
 
-                # 1. Cancel health task directly (prevents async leaks)
+                # 0. Unregister atexit callback so reset instances can be GC'd
+                if hasattr(instance, "_sync_shutdown"):
+                    with contextlib.suppress(Exception):
+                        atexit.unregister(instance._sync_shutdown)
+
+                # 1. Cancel health task directly (safely handles closed event loops)
                 if hasattr(instance, "_health_task") and instance._health_task:
-                    if not instance._health_task.done():
-                        instance._health_task.cancel()
+                    _cancel_task_safely(instance._health_task)
                     instance._health_task = None
 
                 # 2. Cancel tracked daemon tasks directly instead of spawning
@@ -424,14 +441,13 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
                 if hasattr(instance, "_daemons"):
                     for info in instance._daemons.values():
                         task = getattr(info, "task", None)
-                        if task and not task.done():
-                            task.cancel()
+                        _cancel_task_safely(task)
                         info.task = None
                         if hasattr(info, "state"):
                             info.state = DaemonState.STOPPED
                         info.instance = None
 
-                # 3. Clear restart state tracking
+                # 3. Clear restart state and lock/deadlock tracking
                 if hasattr(instance, "_persisted_restart_counts"):
                     instance._persisted_restart_counts.clear()
                 if hasattr(instance, "_restart_timestamps"):
@@ -440,12 +456,19 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
                     instance._permanently_failed.clear()
                 if hasattr(instance, "_degraded_daemons"):
                     instance._degraded_daemons.clear()
+                if hasattr(instance, "_global_restart_timestamps"):
+                    instance._global_restart_timestamps.clear()
+                instance._cascade_breaker_open = False
+                instance._lock_acquired_at = None
+                instance._lock_holder_operation = None
+                instance._deadlock_detected_at = None
+                instance._coordination_wired = False
 
-                # 3. Mark as not running
+                # 4. Mark as not running
                 if hasattr(instance, "_running"):
                     instance._running = False
 
-                # 4. Set shutdown event to stop loops
+                # 5. Set shutdown event to stop loops
                 if hasattr(instance, "_shutdown_event"):
                     instance._shutdown_event.set()
 
@@ -474,6 +497,7 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
         Returns:
             True if lock was acquired, False if timeout expired.
         """
+        timeout = _validate_positive_float(timeout, "timeout")
         try:
             return await asyncio.wait_for(self._lock.acquire(), timeout=timeout)
         except asyncio.TimeoutError:
@@ -507,14 +531,15 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             yield False
             return
         try:
-            # Sprint 5: Track lock acquisition for deadlock detection
-            self._lock_acquired_at = time.time()
+            # Sprint 5: Track lock acquisition using monotonic clock for deadlock detection
+            self._lock_acquired_at = time.monotonic()
             self._lock_holder_operation = operation_name
             yield True
         finally:
-            # Sprint 5: Clear lock tracking on release
+            # Sprint 5: Clear lock and deadlock tracking on release
             self._lock_acquired_at = None
             self._lock_holder_operation = None
+            self._deadlock_detected_at = None
             self._lock.release()
 
     # =========================================================================
@@ -535,8 +560,8 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             self._deadlock_detected_at = None
             return
 
-        now = time.time()
-        lock_duration = now - self._lock_acquired_at
+        now = time.monotonic()
+        lock_duration = max(0.0, now - self._lock_acquired_at)
 
         if lock_duration < self._deadlock_threshold_seconds:
             # Lock not held long enough to be a deadlock
@@ -577,9 +602,9 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             - duration_seconds: How long lock has been held (if any)
             - deadlock_detected: Whether deadlock was detected
         """
-        now = time.time()
+        now = time.monotonic()
         locked = self._lock_acquired_at is not None
-        duration = (now - self._lock_acquired_at) if locked else 0.0
+        duration = max(0.0, now - self._lock_acquired_at) if locked else 0.0
 
         return {
             "locked": locked,
@@ -708,6 +733,18 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
                 If None, uses default_startup_grace_period from config (60s).
                 December 2025: Prevents premature health check failures.
         """
+        # Validate parameters before mutating registry
+        deps_copy = list(depends_on) if depends_on else []
+        soft_deps_copy = list(soft_depends_on) if soft_depends_on else []
+        if daemon_type in deps_copy:
+            raise ValueError(f"Daemon {daemon_type.value} cannot depend on itself")
+        if startup_mode not in _VALID_STARTUP_MODES:
+            raise ValueError(
+                f"Invalid startup_mode {startup_mode!r}; expected one of {sorted(_VALID_STARTUP_MODES)}"
+            )
+        if isinstance(max_restarts, bool) or not isinstance(max_restarts, int) or max_restarts < 0:
+            raise ValueError(f"max_restarts must be an integer >= 0, got {max_restarts!r}")
+
         # P11-HIGH-2: Use faster health check interval for critical daemons
         if health_check_interval is None:
             if daemon_type in CRITICAL_DAEMONS:
@@ -718,10 +755,23 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
                 )
             else:
                 health_check_interval = 60.0
+        else:
+            health_check_interval = _validate_positive_float(
+                health_check_interval, "health_check_interval"
+            )
 
         # December 2025: Use config default if not specified
         if startup_grace_period is None:
             startup_grace_period = self.config.default_startup_grace_period
+        else:
+            startup_grace_period = _validate_non_negative_float(
+                startup_grace_period, "startup_grace_period"
+            )
+
+        # Cancel any still-running task on the replaced DaemonInfo so it is not orphaned
+        existing_info = self._daemons.get(daemon_type)
+        if existing_info is not None:
+            _cancel_task_safely(getattr(existing_info, "task", None))
 
         self._factories[daemon_type] = factory
 
@@ -732,8 +782,8 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
 
         self._daemons[daemon_type] = DaemonInfo(
             daemon_type=daemon_type,
-            depends_on=depends_on or [],
-            soft_depends_on=soft_depends_on or [],
+            depends_on=deps_copy,
+            soft_depends_on=soft_deps_copy,
             startup_mode=startup_mode,
             health_check_interval=health_check_interval,
             auto_restart=auto_restart,
@@ -795,6 +845,7 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             (DaemonState.RUNNING, DaemonState.RESTARTING),
             (DaemonState.RESTARTING, DaemonState.RUNNING),
             (DaemonState.STARTING, DaemonState.FAILED),
+            (DaemonState.STARTING, DaemonState.IMPORT_FAILED),
             (DaemonState.STOPPED, DaemonState.RUNNING),
             (DaemonState.RUNNING, DaemonState.STOPPED),
             (DaemonState.RUNNING, DaemonState.IMPORT_FAILED),
@@ -803,6 +854,14 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
         if (old_state, new_state) not in significant_transitions:
             return
 
+        # Skip async event emission when called outside a running event loop so we
+        # never instantiate and leak an unawaited coroutine.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        coro = None
         try:
             from app.coordination.event_router import emit_daemon_status_changed
 
@@ -813,19 +872,22 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             hostname = socket.gethostname()
 
             # Fire and forget - don't block state transitions on event emission
+            coro = emit_daemon_status_changed(
+                daemon_name=info.daemon_type.value,
+                hostname=hostname,
+                old_status=old_state.value,
+                new_status=new_state.value,
+                reason=reason,
+                error=error,
+                source="daemon_manager",
+            )
             fire_and_forget(
-                emit_daemon_status_changed(
-                    daemon_name=info.daemon_type.value,
-                    hostname=hostname,
-                    old_status=old_state.value,
-                    new_status=new_state.value,
-                    reason=reason,
-                    error=error,
-                    source="daemon_manager",
-                ),
+                coro,
                 name=f"emit_daemon_status_{info.daemon_type.value}",
             )
         except (RuntimeError, OSError, ConnectionError) as e:
+            if coro is not None:
+                coro.close()
             # Don't fail state transition if event emission fails
             logger.debug(f"Failed to emit daemon status event: {e}")
 
@@ -1031,15 +1093,19 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
         if self._coordination_wired:
             return
 
-        if not getattr(self.config, "enable_coordination_wiring", True):
-            self._coordination_wired = True
-            logger.debug("[DaemonManager] Coordination wiring disabled by config")
-            return
+        async with self._wiring_lock:
+            if self._coordination_wired:
+                return
 
-        # Wire coordination events (includes SyncRouter.wire_to_event_router())
-        await self._wire_coordination_events()
-        self._coordination_wired = True
-        logger.debug("[DaemonManager] Coordination events wired on first daemon start")
+            if not getattr(self.config, "enable_coordination_wiring", True):
+                self._coordination_wired = True
+                logger.debug("[DaemonManager] Coordination wiring disabled by config")
+                return
+
+            # Wire coordination events (includes SyncRouter.wire_to_event_router())
+            await self._wire_coordination_events()
+            self._coordination_wired = True
+            logger.debug("[DaemonManager] Coordination events wired on first daemon start")
 
     async def _wire_coordination_events(self) -> None:
         """Wire ALL coordination event subscriptions at startup.
@@ -1111,7 +1177,7 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
         Logs warnings for any critical events that have no subscribers.
         """
         try:
-            from app.coordination.event_router import get_router, DataEventType
+            from app.coordination.event_router import DataEventType, get_router
 
             router = get_router()
             if router is None:
@@ -1141,23 +1207,27 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             ]
 
             # Combine all events to verify
-            all_events = critical_events + [
+            active_p2p_events = [
                 (evt, desc) for evt, desc in p2p_events
-                if hasattr(DataEventType, evt.name if hasattr(evt, 'name') else str(evt).split('.')[-1])
+                if hasattr(DataEventType, evt.name if hasattr(evt, "name") else str(evt).split(".")[-1])
             ]
+            all_events = critical_events + active_p2p_events
 
             missing = []
             active = []
 
             for event_type, expected_subscribers in all_events:
-                event_key = event_type.value if hasattr(event_type, 'value') else str(event_type)
+                event_key = event_type.value if hasattr(event_type, "value") else str(event_type)
 
-                # Check if router has subscribers for this event
+                # Prefer public get_subscriber_count API when available; fall back to _subscribers
                 subscriber_count = 0
-                if hasattr(router, '_subscribers'):
-                    subscriber_count = len(router._subscribers.get(event_key, []))
-                elif hasattr(router, 'get_subscriber_count'):
-                    subscriber_count = router.get_subscriber_count(event_key)
+                if hasattr(router, "get_subscriber_count") and callable(router.get_subscriber_count):
+                    subscriber_count = int(router.get_subscriber_count(event_key) or 0)
+                elif hasattr(router, "_subscribers") and isinstance(router._subscribers, dict):
+                    subs = router._subscribers.get(event_key)
+                    if not subs:
+                        subs = router._subscribers.get(event_type, [])
+                    subscriber_count = len(subs) if subs else 0
 
                 if subscriber_count == 0:
                     missing.append(f"{event_key} (expected: {expected_subscribers})")
@@ -1172,7 +1242,7 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             else:
                 logger.info(
                     f"[DaemonManager] All {len(all_events)} events have subscribers "
-                    f"({len(critical_events)} critical + {len(p2p_events)} P2P)"
+                    f"({len(critical_events)} critical + {len(active_p2p_events)} P2P)"
                 )
 
             if active:
@@ -1198,12 +1268,20 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
         - subscription_status: Whether critical subscriptions are active
         """
         try:
-            from app.coordination.event_router import publish, DataEventType
+            from app.coordination.event_router import DataEventType, publish
+
+            # Take a single consistent snapshot of daemon states.
+            # DaemonLifecycleManager does not expose get_daemon_states(); read self._daemons directly
+            # while supporting custom/mocked lifecycle objects that do provide get_daemon_states().
+            if hasattr(self._lifecycle, "get_daemon_states"):
+                daemon_states = self._lifecycle.get_daemon_states()
+            else:
+                daemon_states = {dt: info.state for dt, info in self._daemons.items()}
 
             # Collect ready daemons
             ready_daemons = [
-                dtype.value for dtype, state in self._lifecycle.get_daemon_states().items()
-                if state.name == "RUNNING"
+                dtype.value for dtype, state in daemon_states.items()
+                if state == DaemonState.RUNNING or getattr(state, "name", None) == "RUNNING"
             ]
 
             # Check if we have critical daemons ready
@@ -1214,8 +1292,8 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             ]
             critical_ready = sum(
                 1 for dt in critical_types
-                if dt in self._lifecycle.get_daemon_states()
-                and self._lifecycle.get_daemon_states()[dt].name == "RUNNING"
+                if dt in daemon_states
+                and (daemon_states[dt] == DaemonState.RUNNING or getattr(daemon_states[dt], "name", None) == "RUNNING")
             )
 
             event_data = {
@@ -1383,7 +1461,7 @@ DAEMON_PROFILES: dict[str, list[DaemonType]] = {
     ],
 
     # Full profile - all daemons (for testing)
-    "full": [dt for dt in DaemonType],
+    "full": list(DaemonType),
 
     # Minimal profile - just event routing
     "minimal": [
@@ -1447,12 +1525,16 @@ def setup_signal_handlers() -> None:
             frame: Current stack frame (unused)
         """
         logger.info(f"Received signal {signum}, initiating graceful shutdown...")
+        if not DaemonManager.has_instance():
+            logger.debug("No DaemonManager instance active on signal; skipping shutdown")
+            return
         manager = get_daemon_manager()
         try:
             loop = asyncio.get_running_loop()
-            fire_and_forget(
+            loop.call_soon_threadsafe(
+                fire_and_forget,
                 manager.shutdown(),
-                name="daemon_manager_signal_shutdown",
+                "daemon_manager_signal_shutdown",
             )
         except RuntimeError:
             # No running loop
@@ -1470,17 +1552,12 @@ def setup_signal_handlers() -> None:
 # =============================================================================
 
 __all__ = [
-    # Data classes
+    "DAEMON_PROFILES",
     "DaemonInfo",
-    # Main class
     "DaemonManager",
     "DaemonManagerConfig",
     "DaemonState",
-    # Enums
     "DaemonType",
-    # Profiles
-    "DAEMON_PROFILES",
-    # Functions
     "get_daemon_manager",
     "mark_daemon_ready",  # P0.3 Dec 2025: Readiness signaling
     "reset_daemon_manager",
