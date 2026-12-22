@@ -239,6 +239,7 @@ class MaxNAI(HeuristicAI):
         # Map board type to size
         board_size_map = {
             BoardType.SQUARE8: 8,
+            BoardType.HEX8: 9,
             BoardType.SQUARE19: 19,
             BoardType.HEXAGONAL: 25,
         }
@@ -383,12 +384,13 @@ class MaxNAI(HeuristicAI):
         scores = {}
         original_player = self.player_number
 
-        for p in range(1, (self._num_players or 2) + 1):
-            self.player_number = p
-            scores[p] = self.evaluate_position(immutable)
-
-        # Restore original player
-        self.player_number = original_player
+        try:
+            for p in range(1, (self._num_players or 2) + 1):
+                self.player_number = p
+                scores[p] = self.evaluate_position(immutable)
+        finally:
+            # Always restore original player even if evaluation raises
+            self.player_number = original_player
         return scores
 
     def _ensure_nn_initialized(self) -> bool:
@@ -816,11 +818,12 @@ class MaxNAI(HeuristicAI):
         if best_scores is None:
             best_scores = self._evaluate_all_players(state)
 
-        # Cache result
-        self.transposition_table.put(state_hash, {
-            'scores': best_scores,
-            'depth': depth
-        })
+        # Cache result only if search completed without time abort
+        if not self._time_aborted:
+            self.transposition_table.put(state_hash, {
+                'scores': best_scores,
+                'depth': depth
+            })
 
         return best_scores
 
@@ -1247,7 +1250,12 @@ class BRSAI(HeuristicAI):
                     if hasattr(val, '__iter__') and not isinstance(val, (int, float)):
                         if self.player_number - 1 < len(val):
                             return float(val[self.player_number - 1]) * 100.0
-                    return float(val) * 100.0
+                    # Scalar value is from state.current_player's perspective
+                    v = float(val)
+                    if state.current_player == self.player_number:
+                        return v * 100.0
+                    num_players = self._num_players or 2
+                    return -v * 100.0 / max(1, num_players - 1)
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"BRSAI: NN evaluation failed: {e}")
                 return None
@@ -1255,7 +1263,14 @@ class BRSAI(HeuristicAI):
         if self._nnue_evaluator is not None:
             try:
                 val = self._nnue_evaluator.evaluate(immutable)
-                return float(val) * 100.0 if val is not None else None
+                if val is None:
+                    return None
+                # NNUE evaluates from state.current_player's perspective
+                v = float(val)
+                if state.current_player == self.player_number:
+                    return v * 100.0
+                num_players = self._num_players or 2
+                return -v * 100.0 / max(1, num_players - 1)
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"BRSAI: NNUE evaluation failed: {e}")
                 return None
@@ -1278,8 +1293,10 @@ class BRSAI(HeuristicAI):
         # Detect number of players and board type
         if self._num_players is None:
             self._num_players = len(game_state.players)
-        if self._board_type is None and hasattr(game_state.board, 'board_type'):
-            self._board_type = game_state.board.board_type
+        if self._board_type is None:
+            self._board_type = getattr(game_state, 'board_type', None) or getattr(
+                game_state.board, 'type', None
+            )
 
         # Initialize search parameters
         self.start_time = time.time()
@@ -1385,13 +1402,14 @@ class BRSAI(HeuristicAI):
 
             undo = state.make_move(move)
 
-            # Evaluate from current player's perspective
+            # Evaluate from current player's perspective (always restore state & player_number)
             temp_player = self.player_number
-            self.player_number = current_player
-            score = self._evaluate_for_me(state)
-            self.player_number = temp_player
-
-            state.unmake_move(undo)
+            try:
+                self.player_number = current_player
+                score = self._evaluate_for_me(state)
+            finally:
+                self.player_number = temp_player
+                state.unmake_move(undo)
 
             if score > best_score:
                 best_score = score
