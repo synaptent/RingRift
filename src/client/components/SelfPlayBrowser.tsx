@@ -92,12 +92,14 @@ function normalizeRecordedMove(rawMove: Move): Move {
   const type = rawMove.type;
 
   const timestampRaw = recordedMove.timestamp;
-  const timestamp: Date =
+  const parsedTimestamp =
     timestampRaw instanceof Date
       ? timestampRaw
       : typeof timestampRaw === 'string'
         ? new Date(timestampRaw)
-        : new Date(0);
+        : null;
+  const timestamp: Date =
+    parsedTimestamp && !Number.isNaN(parsedTimestamp.getTime()) ? parsedTimestamp : new Date(0);
 
   const from: Position | undefined =
     recordedMove.from && typeof recordedMove.from === 'object'
@@ -106,9 +108,13 @@ function normalizeRecordedMove(rawMove: Move): Move {
 
   const moveNumber = recordedMove.moveNumber;
   const thinkTime =
-    typeof recordedMove.thinkTime === 'number'
+    typeof recordedMove.thinkTime === 'number' &&
+    Number.isFinite(recordedMove.thinkTime) &&
+    recordedMove.thinkTime >= 0
       ? recordedMove.thinkTime
-      : typeof recordedMove.thinkTimeMs === 'number'
+      : typeof recordedMove.thinkTimeMs === 'number' &&
+          Number.isFinite(recordedMove.thinkTimeMs) &&
+          recordedMove.thinkTimeMs >= 0
         ? recordedMove.thinkTimeMs
         : 0;
 
@@ -394,6 +400,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
         // Convert to LoadableScenario format. We attach selfPlayMeta so hosts
         // can distinguish recorded self-play scenarios from other vectors and
         // optionally wire them into the ReplayPanel / history playback.
+        const detailMoves = Array.isArray(detail.moves) ? detail.moves : [];
         const scenario: LoadableScenario = {
           id: `selfplay-${detail.gameId}`,
           name: `${detail.source || 'Self-Play'} Game (${detail.boardType}, ${detail.numPlayers}P)`,
@@ -411,7 +418,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             dbPath: selectedDb,
             gameId: detail.gameId,
             totalMoves: detail.totalMoves,
-            rows: detail.moves.map(({ moveNumber, phase, player, moveType }) => ({
+            rows: detailMoves.map(({ moveNumber, phase, player, moveType }) => ({
               moveNumber,
               phase,
               player,
@@ -420,7 +427,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             // With unknown completion require the strict terminal check.
             completed: recordedCompletion(detail) !== false,
             winner: detail.winner,
-            moves: detail.moves.map((m) => normalizeRecordedMove(m.move)),
+            moves: detailMoves.map((m) => normalizeRecordedMove(m.move)),
           },
         };
 
@@ -472,6 +479,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
           Self-Play Game Browser
         </h2>
         <button
+          type="button"
           onClick={onClose}
           className="text-slate-400 hover:text-white transition-colors p-1"
           aria-label="Close"
@@ -723,8 +731,12 @@ function winnerlessOutcome(game: SelfPlayGameSummary): string {
 }
 
 function formatDate(isoDate: string): string {
+  if (!isoDate) return 'Unknown date';
   try {
     const date = new Date(isoDate);
+    if (Number.isNaN(date.getTime())) {
+      return isoDate;
+    }
     return date.toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
@@ -737,7 +749,7 @@ function formatDate(isoDate: string): string {
 }
 
 function formatDuration(ms: number | null): string {
-  if (ms === null) return 'unknown duration';
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return 'unknown duration';
   const seconds = Math.floor(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);

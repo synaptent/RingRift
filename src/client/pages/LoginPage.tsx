@@ -1,5 +1,5 @@
 import { authDestination } from '../utils/authDestination';
-import React, { useState, FormEvent } from 'react';
+import { useState, useRef, FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -19,19 +19,25 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email || !password) {
+    if (submittingRef.current) {
+      return;
+    }
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
       setError('Please enter both email and password.');
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError(null);
 
     try {
-      await login(email, password, rememberMe);
+      await login(trimmedEmail, password, rememberMe);
     } catch (error: unknown) {
       const errorCode = extractErrorCode(error);
       const serverMessage = extractErrorMessage(error, '');
@@ -46,13 +52,18 @@ export default function LoginPage() {
       };
 
       // Use mapped message if available, otherwise use server message, otherwise use default
+      const mappedMessage =
+        errorCode && Object.prototype.hasOwnProperty.call(errorMessages, errorCode)
+          ? errorMessages[errorCode]
+          : undefined;
       const displayMessage =
-        (errorCode && errorMessages[errorCode]) ||
+        mappedMessage ||
         serverMessage ||
         'Login failed. Please check your credentials and try again.';
 
       setError(displayMessage);
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
