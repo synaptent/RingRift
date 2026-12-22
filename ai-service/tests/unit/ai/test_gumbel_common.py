@@ -210,3 +210,74 @@ class TestGetBudgetForDifficulty:
         from app.ai.gumbel_common import GUMBEL_BUDGET_MASTER
         for diff in range(11, 13):
             assert get_budget_for_difficulty(diff) == GUMBEL_BUDGET_MASTER
+
+
+class TestSequentialHalvingExecutorAndTopKGumbel:
+    """Regression tests for live SequentialHalvingExecutor & select_top_k_gumbel bugs."""
+
+    def test_sequential_halving_retains_winning_action_from_second_half(self):
+        """halve_actions() must feed surviving top actions into subsequent phases, not pre-sliced input order."""
+        from app.ai.gumbel_common import SequentialHalvingExecutor
+
+        # Action 7 (last in input order) is clearly the best; actions 0..6 are losing.
+        actions = [
+            GumbelAction(move=f"move_{i}", policy_logit=0.0, gumbel_noise=0.0, perturbed_value=0.0)
+            for i in range(8)
+        ]
+
+        def evaluator(action: GumbelAction, num_sims: int) -> float:
+            val = 0.95 if action.move == "move_7" else -0.8
+            return val * num_sims
+
+        executor = SequentialHalvingExecutor(actions=actions, simulation_budget=64)
+        best = executor.run_with_evaluator(evaluator)
+        assert best.move == "move_7", f"Sequential Halving dropped winning move_7 and returned {best.move}"
+
+    def test_manual_phases_loop_updates_next_phase_actions_after_halve(self):
+        """Manual `for phase in executor.phases(): ... executor.halve_actions(phase)` must evaluate survivors."""
+        from app.ai.gumbel_common import SequentialHalvingExecutor
+
+        actions = [
+            GumbelAction(move=f"m{i}", policy_logit=0.0, gumbel_noise=0.0, perturbed_value=0.0)
+            for i in range(4)
+        ]
+        executor = SequentialHalvingExecutor(actions=actions, simulation_budget=32)
+
+        seen_per_phase: list[list[str]] = []
+        for phase in executor.phases():
+            seen_per_phase.append([a.move for a in phase.actions])
+            for a in phase.actions:
+                score = 1.0 if a.move in ("m2", "m3") else -1.0
+                if a.move == "m3":
+                    score = 1.5
+                a.visit_count += phase.sims_per_action
+                a.total_value += score * phase.sims_per_action
+            executor.halve_actions(phase)
+
+        assert len(seen_per_phase) >= 2
+        assert set(seen_per_phase[1]) == {"m2", "m3"}, (
+            f"Phase 1 evaluated stale pre-sliced actions {seen_per_phase[1]} instead of survivors {{'m2', 'm3'}}"
+        )
+        assert executor.get_best_action().move == "m3"
+
+    def test_select_top_k_gumbel_zero_or_negative_k_returns_empty(self):
+        """select_top_k_gumbel(..., k<=0) must return [] instead of all indices via arr[-0:]."""
+        from app.ai.gumbel_common import select_top_k_gumbel
+
+        assert select_top_k_gumbel([0.1, 0.5, 0.2, 0.9], k=0) == []
+        assert select_top_k_gumbel([0.1, 0.5, 0.2, 0.9], k=-3) == []
+
+    def test_select_top_k_gumbel_nonpositive_temperature_returns_greedy_top_k(self):
+        """select_top_k_gumbel(..., temperature<=0) must select deterministic greedy top-k without ZeroDivisionError."""
+        from app.ai.gumbel_common import select_top_k_gumbel
+
+        assert select_top_k_gumbel([0.1, 0.9, 0.2, 0.7], k=2, temperature=0.0) == [1, 3]
+        assert select_top_k_gumbel([0.1, 0.9, 0.2, 0.7], k=2, temperature=-1.0) == [1, 3]
+
+    def test_array_logits_do_not_require_an_ambiguous_truth_value(self):
+        import numpy as np
+
+        from app.ai.gumbel_common import select_top_k_gumbel
+
+        assert select_top_k_gumbel(np.array([0.1, 0.9]), k=1, temperature=0) == [1]
+        assert select_top_k_gumbel(np.array([]), k=1) == []
