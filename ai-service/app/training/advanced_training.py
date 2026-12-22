@@ -21,9 +21,9 @@ from __future__ import annotations
 import logging
 import math
 import os
-import warnings
 import subprocess
 import time
+import warnings
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -37,13 +37,21 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 
+# December 2025: Import from extracted modules for backward compatibility
+from app.training.gradient_checkpointing import (
+    GradientCheckpointing,
+    estimate_memory_savings as estimate_memory_savings,
+)
+from app.training.lr_finder import (
+    LRFinder,
+    LRFinderResult as LRFinderResult,
+)
+from app.training.pfsp_pool import (
+    OpponentStats as OpponentStats,
+    PFSPOpponentPool,
+)
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.torch_utils import safe_load_checkpoint
-
-# December 2025: Import from extracted modules for backward compatibility
-from app.training.lr_finder import LRFinder, LRFinderResult
-from app.training.gradient_checkpointing import GradientCheckpointing, estimate_memory_savings
-from app.training.pfsp_pool import PFSPOpponentPool, OpponentStats
 
 # Import unified sampler base class (2025-12)
 try:
@@ -168,6 +176,9 @@ class CMAESAutoTuner:
         else:
             return
 
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            return
+
         self._metric_history.append(value)
 
         # Check for improvement
@@ -277,7 +288,7 @@ class CMAESAutoTuner:
         except subprocess.TimeoutExpired:
             logger.error("CMA-ES optimization timed out")
             return None
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"CMA-ES optimization failed: {e}")
             return None
         finally:
@@ -743,13 +754,15 @@ class ProgressiveLayerUnfreezing:
                         lr_mult = mult
                         break
 
-                trainable_params.append({
+                group = dict(optimizer.defaults)
+                group.update({
                     'params': [param],
                     'lr': optimizer.defaults['lr'] * lr_mult,
                     'name': name,
                 })
+                trainable_params.append(group)
 
-        # Replace optimizer param groups
+        # Replace optimizer param groups while preserving all optimizer defaults
         optimizer.param_groups = trainable_params
 
     def get_status(self) -> dict[str, Any]:
@@ -828,6 +841,8 @@ class SWAWithRestarts:
         optimizer: optim.Optimizer,
     ) -> bool:
         """Update SWA state and check for restarts."""
+        if total_epochs <= 0:
+            return False
         progress = epoch / total_epochs
         did_restart = False
 
@@ -931,11 +946,16 @@ class SmartCheckpointManager:
 
     def should_save(self, epoch: int, loss: float) -> bool:
         """Determine if checkpoint should be saved."""
+        if not isinstance(loss, (int, float)) or isinstance(loss, bool) or not math.isfinite(loss):
+            return False
         if epoch - self._last_save_epoch < self.min_interval:
             return False
 
-        # Always save if significant improvement
-        improvement = (self._last_loss - loss) / (abs(self._last_loss) + 1e-8)
+        # Always save if significant improvement (handle initial _last_loss == inf cleanly)
+        if not math.isfinite(self._last_loss):
+            improvement = float('inf')
+        else:
+            improvement = (self._last_loss - loss) / (abs(self._last_loss) + 1e-8)
         if improvement > self.improvement_threshold:
             self._adaptive_interval = self.min_interval
             return True
@@ -1315,11 +1335,12 @@ class MemoryEfficientAttention:
                 scores = scores + attn_mask[:, i:end_i]
 
             if is_causal:
-                # Create causal mask for this chunk
+                # Create causal mask for query positions [i, end_i) over keys [0, S)
+                # Shape (1, chunk_len, 1, S) broadcasts cleanly to scores (B, chunk_len, H, S)
                 causal_mask = torch.triu(
                     torch.ones(end_i - i, S, device=query.device, dtype=torch.bool),
-                    diagonal=S - end_i + 1
-                )
+                    diagonal=i + 1,
+                ).unsqueeze(0).unsqueeze(2)
                 scores = scores.masked_fill(causal_mask, float('-inf'))
 
             attn_weights = torch.softmax(scores, dim=-1)
@@ -1791,6 +1812,14 @@ class ElasticTrainingManager:
         logger.info(f"Worker {worker_id} left. Total workers: {self._current_workers}")
         return self._current_workers
 
+    @staticmethod
+    def _checkpoint_step_key(path: Path) -> int:
+        """Extract numeric step from elastic_step_{step}.pt for correct ordering."""
+        try:
+            return int(path.stem.rsplit("_", 1)[-1])
+        except (ValueError, IndexError):
+            return -1
+
     def save_elastic_checkpoint(
         self,
         model: nn.Module,
@@ -1815,8 +1844,11 @@ class ElasticTrainingManager:
         torch.save(checkpoint, checkpoint_path)
         self._last_checkpoint_step = step
 
-        # Clean old checkpoints (keep last 3)
-        checkpoints = sorted(self.checkpoint_dir.glob("elastic_step_*.pt"))
+        # Clean old checkpoints (keep last 3 by numeric step, not lexicographic name)
+        checkpoints = sorted(
+            self.checkpoint_dir.glob("elastic_step_*.pt"),
+            key=self._checkpoint_step_key,
+        )
         for old_ckpt in checkpoints[:-3]:
             old_ckpt.unlink()
 
@@ -1828,7 +1860,10 @@ class ElasticTrainingManager:
         optimizer: optim.Optimizer,
     ) -> int | None:
         """Load latest elastic checkpoint."""
-        checkpoints = sorted(self.checkpoint_dir.glob("elastic_step_*.pt"))
+        checkpoints = sorted(
+            self.checkpoint_dir.glob("elastic_step_*.pt"),
+            key=self._checkpoint_step_key,
+        )
 
         if not checkpoints:
             return None
@@ -1900,7 +1935,7 @@ class StreamingNPZLoader:
                     with safe_load_npz(path) as data:
                         if 'features' in data:
                             self._total_samples += len(data['features'])
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.warning(f"Could not scan {path}: {e}")
 
     def _load_chunk(self, path: str, start: int, end: int) -> dict[str, np.ndarray]:
@@ -2085,7 +2120,7 @@ class TrainingProfiler:
                 'total_steps': self._step_count,
                 'log_dir': str(self.log_dir),
             }
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Could not generate profile summary: {e}")
             return {}
 
@@ -2136,6 +2171,9 @@ class ABModelTester:
         extra: dict | None = None,
     ) -> None:
         """Record a game result."""
+        if model_a == model_b:
+            return
+
         result = {
             'model_a': model_a,
             'model_b': model_b,
@@ -2154,11 +2192,14 @@ class ABModelTester:
 
     def _update_elo(self, model_a: str, model_b: str, winner: str) -> None:
         """Update Elo ratings based on game result."""
+        if model_a == model_b:
+            return
         elo_a = self._elo_ratings.get(model_a, 1500.0)
         elo_b = self._elo_ratings.get(model_b, 1500.0)
 
-        expected_a = 1 / (1 + 10 ** ((elo_b - elo_a) / 400))
-        expected_b = 1 - expected_a
+        clamped_diff = max(-4000.0, min(4000.0, elo_b - elo_a))
+        expected_a = 1.0 / (1.0 + 10.0 ** (clamped_diff / 400.0))
+        expected_b = 1.0 - expected_a
 
         if winner == model_a:
             actual_a, actual_b = 1.0, 0.0
@@ -2500,14 +2541,19 @@ class UncertaintySampler:
             Sample weights (normalized to mean=1)
         """
         config = self.config
+        if uncertainties.numel() == 0:
+            return uncertainties
+
+        # Sanitize non-finite and negative uncertainty scores before scaling
+        clean = torch.nan_to_num(uncertainties.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
 
         # Scale uncertainties
         if config.uncertainty_scale == "sqrt":
-            scaled = torch.sqrt(uncertainties + 1e-8)
+            scaled = torch.sqrt(clean + 1e-8)
         elif config.uncertainty_scale == "log":
-            scaled = torch.log1p(uncertainties)
+            scaled = torch.log1p(clean)
         else:
-            scaled = uncertainties
+            scaled = clean
 
         # Normalize to [0, 1] range
         min_u, max_u = scaled.min(), scaled.max()
@@ -2519,8 +2565,12 @@ class UncertaintySampler:
         # Map to weight range
         weights = config.weight_min + normalized * (config.weight_max - config.weight_min)
 
-        # Normalize so mean weight = 1
-        weights = weights / weights.mean()
+        # Normalize so mean weight = 1 (guard zero mean)
+        mean_w = weights.mean()
+        if float(mean_w) > 0.0 and math.isfinite(float(mean_w)):
+            weights = weights / mean_w
+        else:
+            weights = torch.ones_like(weights)
 
         return weights
 
@@ -2567,14 +2617,22 @@ class UncertaintyWeightedSampler(WeightedSamplerBase):
             uncertainty_scores: Array of uncertainty scores (dataset_size,)
         """
         assert len(uncertainty_scores) == self.dataset_size
+        if self.dataset_size == 0:
+            self.weights = np.array([], dtype=np.float64)
+            return
+
+        # Sanitize non-finite and negative values before scaling
+        clean = np.asarray(uncertainty_scores, dtype=np.float64)
+        clean = np.where(np.isfinite(clean), clean, 0.0)
+        clean = np.clip(clean, 0.0, None)
 
         # Scale uncertainties
         if self.config.uncertainty_scale == "sqrt":
-            scaled = np.sqrt(uncertainty_scores + 1e-8)
+            scaled = np.sqrt(clean + 1e-8)
         elif self.config.uncertainty_scale == "log":
-            scaled = np.log1p(uncertainty_scores)
+            scaled = np.log1p(clean)
         else:
-            scaled = uncertainty_scores
+            scaled = clean
 
         # Normalize to [0, 1]
         min_u, max_u = scaled.min(), scaled.max()
@@ -2585,7 +2643,11 @@ class UncertaintyWeightedSampler(WeightedSamplerBase):
 
         # Map to weight range and normalize to sum=1
         weights = self.config.weight_min + normalized * (self.config.weight_max - self.config.weight_min)
-        self.weights = weights / weights.sum()
+        total = float(weights.sum())
+        if total > 0.0 and math.isfinite(total):
+            self.weights = weights / total
+        else:
+            self.weights = np.ones(self.dataset_size, dtype=np.float64) / self.dataset_size
 
     # Backwards compatibility alias
     update_weights = update_uncertainty_scores
