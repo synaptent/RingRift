@@ -39,6 +39,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -102,8 +103,7 @@ except ImportError:
 
 try:
     from app.config.coordination_defaults import LockDefaults
-    # January 2026: Use core_utils consolidation point
-    from app.coordination.core_utils import DistributedLock
+    from app.coordination.core_utils import DistributedLock  # January 2026 consolidation point
     HAS_DISTRIBUTED_LOCK = True
 except ImportError:
     HAS_DISTRIBUTED_LOCK = False
@@ -208,6 +208,30 @@ except ImportError:
     TrainingSignals = None
 
 
+def _parse_config_key(config_key: str) -> tuple[str, int]:
+    """Parse and validate a config key like 'square8_2p' or 'hex8_4p'."""
+    if not isinstance(config_key, str) or "_" not in config_key:
+        raise ValueError(
+            f"Invalid config_key {config_key!r}: expected '<board_type>_<num_players>p'"
+        )
+    board_type, players_part = config_key.rsplit("_", 1)
+    if not board_type or not players_part.endswith("p"):
+        raise ValueError(
+            f"Invalid config_key {config_key!r}: expected '<board_type>_<num_players>p'"
+        )
+    num_str = players_part[:-1]
+    if not num_str.isdigit():
+        raise ValueError(
+            f"Invalid config_key {config_key!r}: invalid player count {players_part!r}"
+        )
+    num_players = int(num_str)
+    if num_players < 2 or num_players > 4:
+        raise ValueError(
+            f"Invalid config_key {config_key!r}: num_players must be in [2, 4], got {num_players}"
+        )
+    return board_type, num_players
+
+
 @dataclass
 class PipelineResult:
     """Result of a pipeline run."""
@@ -249,6 +273,7 @@ class OptimizedTrainingPipeline:
         self._signal_computer = get_signal_computer() if HAS_UNIFIED_SIGNALS else None
 
         # Track active training and recent results
+        self._state_lock = threading.RLock()
         self._active_locks: dict[str, Any] = {}
         self._recent_results: list[PipelineResult] = []
         self._max_recent = 50
@@ -260,7 +285,8 @@ class OptimizedTrainingPipeline:
 
         # Advanced training utilities
         self._pfsp_pool = PFSPOpponentPool() if HAS_ADVANCED_TRAINING else None
-        self._auto_tuner = None  # Initialized on demand with model-specific settings
+        self._auto_tuner = None  # Latest auto-tuner (backward compat)
+        self._auto_tuners: dict[tuple[str, int, int], Any] = {}
         self._gradient_checkpointing = None  # Initialized with model
 
         logger.info(f"OptimizedTrainingPipeline initialized with: "
@@ -344,9 +370,7 @@ class OptimizedTrainingPipeline:
         Returns:
             Dict with max_games, sample_every, epochs, batch_size
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
 
         if HAS_DYNAMIC_EXPORT and db_paths:
             try:
@@ -359,7 +383,7 @@ class OptimizedTrainingPipeline:
                     "data_tier": settings.data_tier,
                     "estimated_samples": settings.estimated_samples,
                 }
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"Could not compute dynamic settings: {e}")
 
         # Default settings
@@ -382,9 +406,7 @@ class OptimizedTrainingPipeline:
         if not HAS_EXPORT_CACHE or self._export_cache is None:
             return True
 
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
 
         return self._export_cache.needs_export(
             db_paths=db_paths,
@@ -402,13 +424,15 @@ class OptimizedTrainingPipeline:
         if not HAS_DISTRIBUTED_LOCK:
             return True
 
-        if config_key in self._active_locks:
-            return True  # Already have lock
+        with self._state_lock:
+            if config_key in self._active_locks:
+                return True  # Already have lock
 
         lock_timeout = LockDefaults.TRAINING_LOCK_TIMEOUT if LockDefaults is not None else 7200
         lock = DistributedLock(f"training:{config_key}", lock_timeout=lock_timeout)
         if lock.acquire(timeout=timeout, blocking=True):
-            self._active_locks[config_key] = lock
+            with self._state_lock:
+                self._active_locks[config_key] = lock
             logger.info(f"Acquired training lock for {config_key}")
             return True
 
@@ -417,16 +441,27 @@ class OptimizedTrainingPipeline:
 
     def release_lock(self, config_key: str) -> None:
         """Release distributed lock."""
-        if config_key in self._active_locks:
-            self._active_locks[config_key].release()
-            del self._active_locks[config_key]
-            logger.info(f"Released training lock for {config_key}")
+        with self._state_lock:
+            lock = self._active_locks.pop(config_key, None)
+        if lock is not None:
+            try:
+                lock.release()
+                logger.info(f"Released training lock for {config_key}")
+            except (OSError, RuntimeError, ValueError) as e:
+                logger.warning(f"Error releasing training lock for {config_key}: {e}")
 
     def get_curriculum_weight(self, config_key: str) -> float:
         """Get curriculum weight for a config (0.5 to 2.0)."""
         if self._curriculum:
             weights = self._curriculum.get_curriculum_weights()
-            return weights.get(config_key, 1.0)
+            raw = weights.get(config_key, 1.0)
+            try:
+                weight = float(raw)
+            except (TypeError, ValueError):
+                return 1.0
+            if not math.isfinite(weight) or weight <= 0.0:
+                return 1.0
+            return weight
         return 1.0
 
     def run_export(
@@ -442,9 +477,14 @@ class OptimizedTrainingPipeline:
         Returns:
             Tuple of (success, elapsed_seconds)
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
+
+        if not db_paths:
+            logger.warning(f"No database paths provided for {config_key} export")
+            return False, 0.0
+
+        if parallel and (isinstance(workers, bool) or not isinstance(workers, int) or workers < 1):
+            raise ValueError(f"workers must be a positive integer when parallel=True, got {workers!r}")
 
         # Get optimal settings
         settings = self.get_export_settings(config_key, db_paths)
@@ -452,7 +492,7 @@ class OptimizedTrainingPipeline:
         # Check cache
         if not self.needs_export(config_key, db_paths, output_path):
             logger.info(f"Export cache valid for {config_key}, skipping export")
-            return True, 0
+            return True, 0.0
 
         # Build export command
         cmd = [
@@ -471,7 +511,9 @@ class OptimizedTrainingPipeline:
             cmd.extend(["--max-games", str(settings["max_games"])])
 
         if parallel:
-            cmd.extend(["--parallel", "--workers", str(workers)])
+            cmd.extend(["--workers", str(workers)])
+        else:
+            cmd.append("--single-threaded")
 
         for db_path in db_paths:
             cmd.extend(["--db", db_path])
@@ -498,7 +540,7 @@ class OptimizedTrainingPipeline:
             elapsed = time.time() - start
             logger.error(f"Export timeout for {config_key} after {elapsed:.1f}s")
             return False, elapsed
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
             elapsed = time.time() - start
             logger.error(f"Export error for {config_key}: {e}")
             return False, elapsed
@@ -521,9 +563,7 @@ class OptimizedTrainingPipeline:
         Returns:
             PipelineResult with status and metrics
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         result = PipelineResult(config_key=config_key, success=False, message="")
@@ -553,7 +593,6 @@ class OptimizedTrainingPipeline:
                     result.message = "Export failed"
                     if self._health:
                         self._health.record_training_complete(config_key, False, error_message=result.message)
-                    self._add_result(result)
                     return result
 
             # Check NPZ exists
@@ -561,7 +600,6 @@ class OptimizedTrainingPipeline:
                 result.message = f"Training data not found: {npz_path}"
                 if self._health:
                     self._health.record_training_complete(config_key, False, error_message=result.message)
-                self._add_result(result)
                 return result
 
             # Get settings
@@ -610,7 +648,7 @@ class OptimizedTrainingPipeline:
                                 training_config=settings,
                                 source_data_paths=db_paths or [npz_path],
                             )
-                        except Exception as e:
+                        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
                             logger.warning(f"Could not register model: {e}")
 
                     if self._health:
@@ -625,6 +663,11 @@ class OptimizedTrainingPipeline:
                 result.message = "Training timeout"
                 if self._health:
                     self._health.record_training_complete(config_key, False, error_message=result.message)
+            except (OSError, subprocess.SubprocessError) as e:
+                result.training_time = time.time() - start
+                result.message = f"Training error: {e}"
+                if self._health:
+                    self._health.record_training_complete(config_key, False, error_message=result.message)
 
         finally:
             self.release_lock(config_key)
@@ -634,9 +677,10 @@ class OptimizedTrainingPipeline:
 
     def _add_result(self, result: PipelineResult) -> None:
         """Add result to recent history."""
-        self._recent_results.append(result)
-        if len(self._recent_results) > self._max_recent:
-            self._recent_results = self._recent_results[-self._max_recent:]
+        with self._state_lock:
+            self._recent_results.append(result)
+            if len(self._recent_results) > self._max_recent:
+                self._recent_results = self._recent_results[-self._max_recent:]
 
     def get_status(self) -> PipelineStatus:
         """Get current pipeline status."""
@@ -648,6 +692,10 @@ class OptimizedTrainingPipeline:
         curriculum_weights = {}
         if self._curriculum:
             curriculum_weights = self._curriculum.get_curriculum_weights()
+
+        with self._state_lock:
+            active_training = list(self._active_locks.keys())
+            recent_results = list(self._recent_results[-10:])
 
         return PipelineStatus(
             available_features={
@@ -663,10 +711,10 @@ class OptimizedTrainingPipeline:
                 "distributed_training": HAS_DISTRIBUTED_TRAINING,
                 "advanced_training": HAS_ADVANCED_TRAINING,
             },
-            active_training=list(self._active_locks.keys()),
+            active_training=active_training,
             health_status=health_status,
-            curriculum_weights=curriculum_weights,
-            recent_results=self._recent_results[-10:],
+            curriculum_weights=dict(curriculum_weights),
+            recent_results=recent_results,
         )
 
     def get_training_enhancements(
@@ -836,15 +884,19 @@ class OptimizedTrainingPipeline:
         if not HAS_ADVANCED_TRAINING or CMAESAutoTuner is None:
             return None
 
-        if self._auto_tuner is None:
+        key = (board_type, num_players, plateau_patience)
+        tuner = self._auto_tuners.get(key)
+        if tuner is None:
             plateau_cfg = PlateauConfig(patience=plateau_patience)
-            self._auto_tuner = CMAESAutoTuner(
+            tuner = CMAESAutoTuner(
                 board_type=board_type,
                 num_players=num_players,
                 plateau_config=plateau_cfg,
             )
+            self._auto_tuners[key] = tuner
+        self._auto_tuner = tuner
 
-        return self._auto_tuner
+        return tuner
 
     def get_advanced_training_suite(
         self,
