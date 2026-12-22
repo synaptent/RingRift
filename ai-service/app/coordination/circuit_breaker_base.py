@@ -30,14 +30,17 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import random
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.coordination.protocols import HealthCheckResult
@@ -47,16 +50,14 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CircuitBreakerBase",
     "CircuitConfig",
+    "CircuitDataBase",
     "CircuitState",
     "CircuitStatusBase",
-    "CircuitDataBase",
-    # Concrete implementations
     "OperationCircuitBreaker",
+    "OperationCircuitBreakerRegistry",
     "OperationCircuitStatus",
-    # Registry and utilities
     "get_operation_circuit_breaker",
     "get_transport_circuit_breaker",
-    "OperationCircuitBreakerRegistry",
 ]
 
 
@@ -100,20 +101,42 @@ class CircuitConfig:
 
     def __post_init__(self) -> None:
         """Validate configuration values."""
-        if self.failure_threshold <= 0:
+        if isinstance(self.failure_threshold, bool) or self.failure_threshold <= 0:
             raise ValueError("failure_threshold must be > 0")
-        if self.recovery_timeout <= 0:
+        if (
+            isinstance(self.recovery_timeout, bool)
+            or not math.isfinite(self.recovery_timeout)
+            or self.recovery_timeout <= 0
+        ):
             raise ValueError("recovery_timeout must be > 0")
-        if self.success_threshold <= 0:
+        if isinstance(self.success_threshold, bool) or self.success_threshold <= 0:
             raise ValueError("success_threshold must be > 0")
-        if self.half_open_max_calls <= 0:
+        if isinstance(self.half_open_max_calls, bool) or self.half_open_max_calls <= 0:
             raise ValueError("half_open_max_calls must be > 0")
-        if self.backoff_multiplier < 1.0:
+        if (
+            isinstance(self.backoff_multiplier, bool)
+            or not math.isfinite(self.backoff_multiplier)
+            or self.backoff_multiplier < 1.0
+        ):
             raise ValueError("backoff_multiplier must be >= 1.0")
-        if self.max_backoff <= 0:
+        if (
+            isinstance(self.max_backoff, bool)
+            or not math.isfinite(self.max_backoff)
+            or self.max_backoff <= 0
+        ):
             raise ValueError("max_backoff must be > 0")
-        if not 0 <= self.jitter_factor <= 1:
+        if (
+            isinstance(self.jitter_factor, bool)
+            or not math.isfinite(self.jitter_factor)
+            or not 0 <= self.jitter_factor <= 1
+        ):
             raise ValueError("jitter_factor must be between 0 and 1")
+        if (
+            isinstance(self.backoff_decay_interval, bool)
+            or not math.isfinite(self.backoff_decay_interval)
+            or self.backoff_decay_interval < 0
+        ):
+            raise ValueError("backoff_decay_interval must be >= 0")
 
     @classmethod
     def for_transport(cls, transport: str) -> CircuitConfig:
@@ -178,8 +201,8 @@ class CircuitStatusBase:
     @property
     def time_since_open(self) -> float | None:
         """Seconds since circuit opened."""
-        if self.opened_at:
-            return time.time() - self.opened_at
+        if self.opened_at is not None:
+            return max(0.0, time.time() - self.opened_at)
         return None
 
     @property
@@ -271,7 +294,7 @@ class CircuitBreakerBase(ABC):
     # Optional hooks - subclasses may override
     # =========================================================================
 
-    def _on_state_change_hook(
+    def _on_state_change_hook(  # noqa: B027
         self, target: str, old_state: CircuitState, new_state: CircuitState
     ) -> None:
         """Hook called on state changes (after callback, before return).
@@ -295,6 +318,20 @@ class CircuitBreakerBase(ABC):
             self._circuits[target] = self._create_circuit_data()
         return self._circuits[target]
 
+    def _apply_backoff_decay(self, circuit: CircuitDataBase) -> None:
+        """Decay consecutive_opens based on sustained CLOSED duration."""
+        if (
+            circuit.last_closed_at is not None
+            and circuit.consecutive_opens > 0
+            and self.config.backoff_decay_interval > 0
+        ):
+            time_closed = max(0.0, time.time() - circuit.last_closed_at)
+            decay_periods = int(time_closed / self.config.backoff_decay_interval)
+            if decay_periods > 0:
+                circuit.consecutive_opens = max(
+                    0, circuit.consecutive_opens >> decay_periods
+                )
+
     def _compute_jittered_timeout(self, circuit: CircuitDataBase) -> float:
         """Compute recovery timeout with jitter and exponential backoff.
 
@@ -313,16 +350,24 @@ class CircuitBreakerBase(ABC):
             and effective_opens > 0
             and self.config.backoff_decay_interval > 0
         ):
-            time_closed = time.time() - circuit.last_closed_at
+            time_closed = max(0.0, time.time() - circuit.last_closed_at)
             decay_periods = int(time_closed / self.config.backoff_decay_interval)
             if decay_periods > 0:
                 # Halve effective opens for each decay period
                 effective_opens = max(0, effective_opens >> decay_periods)
 
-        # Exponential backoff: base * (multiplier ^ effective_opens)
-        backoff = self.config.recovery_timeout * (
-            self.config.backoff_multiplier ** effective_opens
-        )
+        # Exponential backoff: base * (multiplier ^ effective_opens), overflow-safe
+        if self.config.backoff_multiplier <= 1.0 or effective_opens <= 0:
+            backoff = self.config.recovery_timeout
+        else:
+            try:
+                backoff = self.config.recovery_timeout * (
+                    self.config.backoff_multiplier ** effective_opens
+                )
+            except OverflowError:
+                backoff = self.config.max_backoff
+            if not math.isfinite(backoff):
+                backoff = self.config.max_backoff
         # Cap at max_backoff
         backoff = min(backoff, self.config.max_backoff)
         # Apply jitter: backoff * (1 + jitter_offset)
@@ -330,14 +375,21 @@ class CircuitBreakerBase(ABC):
             backoff = backoff * (1.0 + circuit.jitter_offset)
         return max(0.1, backoff)
 
-    def _check_recovery(self, circuit: CircuitDataBase) -> None:
-        """Check if circuit should transition to half-open."""
+    def _check_recovery(self, circuit: CircuitDataBase) -> bool:
+        """Check if circuit should transition to half-open.
+
+        Returns:
+            True if the circuit transitioned from OPEN to HALF_OPEN.
+        """
         if circuit.state == CircuitState.OPEN:
             timeout = self._compute_jittered_timeout(circuit)
-            if circuit.opened_at and (time.time() - circuit.opened_at) >= timeout:
+            if circuit.opened_at is not None and (time.time() - circuit.opened_at) >= timeout:
                 circuit.state = CircuitState.HALF_OPEN
                 circuit.half_open_at = time.time()
                 circuit.half_open_calls = 0
+                circuit.success_count = 0
+                return True
+        return False
 
     def _notify_state_change(
         self, target: str, old_state: CircuitState, new_state: CircuitState
@@ -350,13 +402,13 @@ class CircuitBreakerBase(ABC):
         if self._on_state_change_callback:
             try:
                 self._on_state_change_callback(target, old_state, new_state)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"[CircuitBreakerBase] State change callback error: {e}")
 
         # Call hook for subclass customization
         try:
             self._on_state_change_hook(target, old_state, new_state)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[CircuitBreakerBase] State change hook error: {e}")
 
     def _set_jitter_offset(self, circuit: CircuitDataBase) -> None:
@@ -386,19 +438,26 @@ class CircuitBreakerBase(ABC):
         Returns:
             True if request is allowed
         """
+        transitioned_half_open = False
+        allowed = False
         with self._lock:
             circuit = self._get_or_create_circuit(target)
-            self._check_recovery(circuit)
+            transitioned_half_open = self._check_recovery(circuit)
 
             if circuit.state == CircuitState.CLOSED:
-                return True
+                allowed = True
             elif circuit.state == CircuitState.HALF_OPEN:
                 if circuit.half_open_calls < self.config.half_open_max_calls:
                     circuit.half_open_calls += 1
-                    return True
-                return False
+                    allowed = True
+                else:
+                    allowed = False
             else:  # OPEN
-                return False
+                allowed = False
+
+        if transitioned_half_open:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return allowed
 
     def record_success(self, target: str) -> None:
         """Record a successful operation for target.
@@ -510,10 +569,14 @@ class CircuitBreakerBase(ABC):
         Returns:
             Current CircuitState
         """
+        transitioned_half_open = False
         with self._lock:
             circuit = self._get_or_create_circuit(target)
-            self._check_recovery(circuit)
-            return circuit.state
+            transitioned_half_open = self._check_recovery(circuit)
+            state = circuit.state
+        if transitioned_half_open:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return state
 
     def get_status(self, target: str) -> CircuitStatusBase:
         """Get detailed circuit status for a target.
@@ -524,10 +587,14 @@ class CircuitBreakerBase(ABC):
         Returns:
             CircuitStatusBase (or subclass) with detailed status
         """
+        transitioned_half_open = False
         with self._lock:
             circuit = self._get_or_create_circuit(target)
-            self._check_recovery(circuit)
-            return self._create_status(target, circuit)
+            transitioned_half_open = self._check_recovery(circuit)
+            status = self._create_status(target, circuit)
+        if transitioned_half_open:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return status
 
     def get_all_states(self) -> dict[str, CircuitStatusBase]:
         """Get status for all tracked targets.
@@ -535,11 +602,16 @@ class CircuitBreakerBase(ABC):
         Returns:
             Dict mapping target -> CircuitStatusBase
         """
+        transitions: list[str] = []
+        result: dict[str, CircuitStatusBase] = {}
         with self._lock:
-            result = {}
-            for target in self._circuits:
-                result[target] = self.get_status(target)
-            return result
+            for target, circuit in self._circuits.items():
+                if self._check_recovery(circuit):
+                    transitions.append(target)
+                result[target] = self._create_status(target, circuit)
+        for target in transitions:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return result
 
     def get_open_circuits(self) -> list[str]:
         """Get list of targets with open circuits.
@@ -547,13 +619,17 @@ class CircuitBreakerBase(ABC):
         Returns:
             List of target identifiers with OPEN circuits
         """
+        transitions: list[str] = []
+        result: list[str] = []
         with self._lock:
-            result = []
             for target, circuit in self._circuits.items():
-                self._check_recovery(circuit)
+                if self._check_recovery(circuit):
+                    transitions.append(target)
                 if circuit.state == CircuitState.OPEN:
                     result.append(target)
-            return result
+        for target in transitions:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return result
 
     def get_summary(self) -> dict[str, Any]:
         """Get summary of all circuit states.
@@ -561,32 +637,47 @@ class CircuitBreakerBase(ABC):
         Returns:
             Dict with counts and open circuit list
         """
+        transitions: list[str] = []
         with self._lock:
             closed_count = 0
             open_count = 0
             half_open_count = 0
+            open_targets: list[str] = []
 
-            for circuit in self._circuits.values():
-                self._check_recovery(circuit)
+            for target, circuit in self._circuits.items():
+                if self._check_recovery(circuit):
+                    transitions.append(target)
                 if circuit.state == CircuitState.CLOSED:
                     closed_count += 1
                 elif circuit.state == CircuitState.OPEN:
                     open_count += 1
+                    open_targets.append(target)
                 else:
                     half_open_count += 1
 
-            return {
+            summary = {
                 "total_targets": len(self._circuits),
                 "closed": closed_count,
                 "open": open_count,
                 "half_open": half_open_count,
-                "open_targets": self.get_open_circuits(),
+                "open_targets": open_targets,
                 "operation_type": self.config.operation_type,
             }
+        for target in transitions:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return summary
 
     # =========================================================================
     # Reset and force operations
     # =========================================================================
+
+    def _clear_operation_escalation(self, circuit: CircuitDataBase) -> None:
+        """Reset OperationCircuitData escalation fields if present."""
+        if isinstance(circuit, OperationCircuitData):
+            circuit.escalation_tier = 0
+            circuit.escalation_entered_at = None
+            circuit.last_probe_at = None
+            circuit.consecutive_successful_probes = 0
 
     def reset(self, target: str) -> None:
         """Reset circuit for a target to CLOSED state.
@@ -594,23 +685,28 @@ class CircuitBreakerBase(ABC):
         Args:
             target: Target identifier
         """
+        old_state: CircuitState | None = None
         with self._lock:
             if target in self._circuits:
                 old_state = self._circuits[target].state
                 self._circuits[target] = self._create_circuit_data()
-                self._notify_state_change(target, old_state, CircuitState.CLOSED)
                 logger.info(f"[CircuitBreakerBase] Reset circuit for {target}")
+        if old_state is not None:
+            self._notify_state_change(target, old_state, CircuitState.CLOSED)
 
     def reset_all(self) -> None:
         """Reset all circuits to CLOSED state."""
+        transitions: list[tuple[str, CircuitState]] = []
         with self._lock:
             for target in list(self._circuits.keys()):
                 old_state = self._circuits[target].state
                 self._circuits[target] = self._create_circuit_data()
-                self._notify_state_change(target, old_state, CircuitState.CLOSED)
+                transitions.append((target, old_state))
             logger.info(
                 f"[CircuitBreakerBase] Reset all circuits ({len(self._circuits)} targets)"
             )
+        for target, old_state in transitions:
+            self._notify_state_change(target, old_state, CircuitState.CLOSED)
 
     def force_open(self, target: str) -> None:
         """Force circuit open for a target (manual intervention).
@@ -624,7 +720,7 @@ class CircuitBreakerBase(ABC):
             circuit.state = CircuitState.OPEN
             circuit.opened_at = time.time()
             self._set_jitter_offset(circuit)
-            self._notify_state_change(target, old_state, CircuitState.OPEN)
+        self._notify_state_change(target, old_state, CircuitState.OPEN)
 
     def force_close(self, target: str) -> None:
         """Force circuit closed for a target (manual intervention).
@@ -639,8 +735,11 @@ class CircuitBreakerBase(ABC):
             circuit.failure_count = 0
             circuit.opened_at = None
             circuit.half_open_at = None
+            circuit.half_open_calls = 0
+            circuit.last_closed_at = time.time()
             circuit.jitter_offset = 0.0
-            self._notify_state_change(target, old_state, CircuitState.CLOSED)
+            self._clear_operation_escalation(circuit)
+        self._notify_state_change(target, old_state, CircuitState.CLOSED)
 
     def force_reset(self, target: str) -> None:
         """Force reset a circuit to CLOSED state with all counters cleared.
@@ -661,10 +760,12 @@ class CircuitBreakerBase(ABC):
             circuit.opened_at = None
             circuit.half_open_at = None
             circuit.half_open_calls = 0
+            circuit.last_closed_at = time.time()
             circuit.jitter_offset = 0.0
-
-            self._notify_state_change(target, old_state, CircuitState.CLOSED)
+            self._clear_operation_escalation(circuit)
             logger.info(f"[CircuitBreakerBase] Force reset circuit for {target}")
+
+        self._notify_state_change(target, old_state, CircuitState.CLOSED)
 
     def decay_old_circuits(self, ttl_seconds: float = 3600.0) -> dict[str, list[str]]:
         """Automatically reset circuits that have been open for too long.
@@ -683,14 +784,23 @@ class CircuitBreakerBase(ABC):
         Returns:
             Dict with "decayed" list of reset circuit IDs and "checked" count
         """
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, (int, float))
+            or not math.isfinite(ttl_seconds)
+            or ttl_seconds < 0
+        ):
+            raise ValueError(f"ttl_seconds must be a finite non-negative number, got {ttl_seconds!r}")
+
         now = time.time()
         decayed: list[str] = []
+        transitions: list[tuple[str, CircuitState]] = []
         checked = 0
 
         with self._lock:
             for target, circuit in self._circuits.items():
                 checked += 1
-                if circuit.state == CircuitState.OPEN and circuit.opened_at:
+                if circuit.state == CircuitState.OPEN and circuit.opened_at is not None:
                     elapsed = now - circuit.opened_at
                     if elapsed > ttl_seconds:
                         old_state = circuit.state
@@ -699,20 +809,19 @@ class CircuitBreakerBase(ABC):
                         circuit.consecutive_opens = 0
                         circuit.opened_at = None
                         circuit.half_open_at = None
+                        circuit.half_open_calls = 0
+                        circuit.last_closed_at = now
                         circuit.jitter_offset = 0.0
-                        # Reset escalation fields on OperationCircuitData
-                        # to prevent re-escalation on next failure
-                        if isinstance(circuit, OperationCircuitData):
-                            circuit.escalation_tier = 0
-                            circuit.escalation_entered_at = None
-                            circuit.last_probe_at = None
-                            circuit.consecutive_successful_probes = 0
+                        self._clear_operation_escalation(circuit)
                         decayed.append(target)
-                        self._notify_state_change(target, old_state, CircuitState.CLOSED)
+                        transitions.append((target, old_state))
                         logger.info(
                             f"[CircuitBreakerBase] TTL decay reset circuit for {target} "
                             f"(was open for {elapsed:.0f}s, threshold: {ttl_seconds:.0f}s)"
                         )
+
+        for target, old_state in transitions:
+            self._notify_state_change(target, old_state, CircuitState.CLOSED)
 
         if decayed:
             logger.info(
@@ -725,7 +834,7 @@ class CircuitBreakerBase(ABC):
     # Health check support
     # =========================================================================
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> HealthCheckResult:
         """Health check for monitoring integration.
 
         Returns:
@@ -853,6 +962,7 @@ class OperationCircuitBreaker(CircuitBreakerBase):
     _prom_blocked: Any = None
     _prom_escalation: Any = None
     _prometheus_initialized: bool = False
+    _prometheus_lock = RLock()
 
     def __init__(
         self,
@@ -867,6 +977,8 @@ class OperationCircuitBreaker(CircuitBreakerBase):
             on_state_change: Optional callback for state transitions
             max_consecutive_opens: Opens before escalating (default: 5)
         """
+        if isinstance(max_consecutive_opens, bool) or max_consecutive_opens <= 0:
+            raise ValueError("max_consecutive_opens must be > 0")
         super().__init__(config=config, on_state_change=on_state_change)
         self.max_consecutive_opens = max_consecutive_opens
         self._init_prometheus()
@@ -876,54 +988,58 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         if OperationCircuitBreaker._prometheus_initialized:
             return
 
-        try:
-            from prometheus_client import REGISTRY, Counter, Gauge
+        with OperationCircuitBreaker._prometheus_lock:
+            if OperationCircuitBreaker._prometheus_initialized:
+                return
 
-            def get_or_create_gauge(name: str, desc: str, labels: list):
-                try:
-                    return Gauge(name, desc, labels)
-                except ValueError:
-                    return REGISTRY._names_to_collectors.get(name)
+            try:
+                from prometheus_client import REGISTRY, Counter, Gauge
 
-            def get_or_create_counter(name: str, desc: str, labels: list):
-                try:
-                    return Counter(name, desc, labels)
-                except ValueError:
-                    return REGISTRY._names_to_collectors.get(name)
+                def get_or_create_gauge(name: str, desc: str, labels: list):
+                    try:
+                        return Gauge(name, desc, labels)
+                    except ValueError:
+                        return REGISTRY._names_to_collectors.get(name)
 
-            OperationCircuitBreaker._prom_state = get_or_create_gauge(
-                "ringrift_op_circuit_state",
-                "Circuit state (0=closed, 1=open, 2=half_open)",
-                ["operation_type", "target"],
-            )
-            OperationCircuitBreaker._prom_failures = get_or_create_counter(
-                "ringrift_op_circuit_failures_total",
-                "Total failures recorded",
-                ["operation_type", "target"],
-            )
-            OperationCircuitBreaker._prom_successes = get_or_create_counter(
-                "ringrift_op_circuit_successes_total",
-                "Total successes recorded",
-                ["operation_type", "target"],
-            )
-            OperationCircuitBreaker._prom_opens = get_or_create_counter(
-                "ringrift_op_circuit_opens_total",
-                "Total circuit open events",
-                ["operation_type", "target"],
-            )
-            OperationCircuitBreaker._prom_blocked = get_or_create_counter(
-                "ringrift_op_circuit_blocked_total",
-                "Total requests blocked by open circuit",
-                ["operation_type", "target"],
-            )
-            OperationCircuitBreaker._prom_escalation = get_or_create_gauge(
-                "ringrift_op_circuit_escalation_tier",
-                "Current escalation tier (0-3)",
-                ["operation_type", "target"],
-            )
-            OperationCircuitBreaker._prometheus_initialized = True
-        except ImportError:
-            OperationCircuitBreaker._prometheus_initialized = True  # Skip metrics
+                def get_or_create_counter(name: str, desc: str, labels: list):
+                    try:
+                        return Counter(name, desc, labels)
+                    except ValueError:
+                        return REGISTRY._names_to_collectors.get(name)
+
+                OperationCircuitBreaker._prom_state = get_or_create_gauge(
+                    "ringrift_op_circuit_state",
+                    "Circuit state (0=closed, 1=open, 2=half_open)",
+                    ["operation_type", "target"],
+                )
+                OperationCircuitBreaker._prom_failures = get_or_create_counter(
+                    "ringrift_op_circuit_failures_total",
+                    "Total failures recorded",
+                    ["operation_type", "target"],
+                )
+                OperationCircuitBreaker._prom_successes = get_or_create_counter(
+                    "ringrift_op_circuit_successes_total",
+                    "Total successes recorded",
+                    ["operation_type", "target"],
+                )
+                OperationCircuitBreaker._prom_opens = get_or_create_counter(
+                    "ringrift_op_circuit_opens_total",
+                    "Total circuit open events",
+                    ["operation_type", "target"],
+                )
+                OperationCircuitBreaker._prom_blocked = get_or_create_counter(
+                    "ringrift_op_circuit_blocked_total",
+                    "Total requests blocked by open circuit",
+                    ["operation_type", "target"],
+                )
+                OperationCircuitBreaker._prom_escalation = get_or_create_gauge(
+                    "ringrift_op_circuit_escalation_tier",
+                    "Current escalation tier (0-3)",
+                    ["operation_type", "target"],
+                )
+                OperationCircuitBreaker._prometheus_initialized = True
+            except ImportError:
+                OperationCircuitBreaker._prometheus_initialized = True  # Skip metrics
 
     # =========================================================================
     # Abstract method implementations
@@ -991,8 +1107,8 @@ class OperationCircuitBreaker(CircuitBreakerBase):
 
     def _get_tier_config(self, tier: int) -> dict:
         """Get configuration for a specific escalation tier."""
-        tier = min(tier, MAX_ESCALATION_TIER)
-        return ESCALATION_TIERS[tier] if tier < len(ESCALATION_TIERS) else ESCALATION_TIERS[-1]
+        clamped = max(0, min(tier, MAX_ESCALATION_TIER))
+        return ESCALATION_TIERS[clamped]
 
     def _get_time_until_next_probe(self, circuit: CircuitDataBase) -> float | None:
         """Get seconds until next probe is allowed."""
@@ -1003,8 +1119,8 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         config = self._get_tier_config(tier)
 
         # Check tier wait first
-        if circuit.escalation_entered_at:
-            time_in_tier = time.time() - circuit.escalation_entered_at
+        if circuit.escalation_entered_at is not None:
+            time_in_tier = max(0.0, time.time() - circuit.escalation_entered_at)
             if time_in_tier < config["wait"]:
                 return config["wait"] - time_in_tier
 
@@ -1012,7 +1128,7 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         if circuit.last_probe_at is None:
             return 0.0
 
-        time_since_probe = time.time() - circuit.last_probe_at
+        time_since_probe = max(0.0, time.time() - circuit.last_probe_at)
         if time_since_probe >= config["probe_interval"]:
             return 0.0
         return config["probe_interval"] - time_since_probe
@@ -1023,8 +1139,8 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         config = self._get_tier_config(tier)
 
         # Check if we've waited long enough since entering this tier
-        if circuit.escalation_entered_at:
-            time_in_tier = time.time() - circuit.escalation_entered_at
+        if circuit.escalation_entered_at is not None:
+            time_in_tier = max(0.0, time.time() - circuit.escalation_entered_at)
             if time_in_tier < config["wait"]:
                 return False
 
@@ -1032,19 +1148,24 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         if circuit.last_probe_at is None:
             return True
 
-        time_since_probe = time.time() - circuit.last_probe_at
+        time_since_probe = max(0.0, time.time() - circuit.last_probe_at)
         return time_since_probe >= config["probe_interval"]
 
-    def _escalate(self, circuit: OperationCircuitData, target: str = "") -> None:
-        """Move circuit to escalation mode if needed."""
+    def _escalate(
+        self, circuit: OperationCircuitData, target: str = ""
+    ) -> tuple[str, int, int, int] | None:
+        """Move circuit to escalation mode if needed.
+
+        Returns escalation event tuple (target, old_tier, new_tier, consecutive_opens)
+        if tier changed so the caller can emit outside the lock.
+        """
         old_tier = circuit.escalation_tier
         new_tier = self._get_escalation_tier(circuit)
         if new_tier != old_tier:
             circuit.escalation_tier = new_tier
             circuit.escalation_entered_at = time.time()
-            # Emit escalation event
-            if self.config.emit_events:
-                self._emit_escalation_event(target, old_tier, new_tier, circuit.consecutive_opens)
+            return (target, old_tier, new_tier, circuit.consecutive_opens)
+        return None
 
     # =========================================================================
     # Override record_failure for escalation
@@ -1060,6 +1181,7 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         old_state = None
         new_state = None
         opened_circuit = False
+        escalation_event: tuple[str, int, int, int] | None = None
 
         with self._lock:
             circuit = self._get_or_create_circuit(target)
@@ -1081,19 +1203,20 @@ class OperationCircuitBreaker(CircuitBreakerBase):
                 circuit.consecutive_opens += 1
                 self._set_jitter_offset(circuit)
                 if isinstance(circuit, OperationCircuitData):
-                    self._escalate(circuit, target)
+                    escalation_event = self._escalate(circuit, target)
                 opened_circuit = True
                 logger.warning(
                     f"[OperationCircuitBreaker] Circuit OPEN for {target} (half-open test failed)"
                 )
             elif circuit.state == CircuitState.CLOSED:
                 if circuit.failure_count >= self.config.failure_threshold:
+                    self._apply_backoff_decay(circuit)
                     circuit.state = CircuitState.OPEN
                     circuit.opened_at = time.time()
                     circuit.consecutive_opens += 1
                     self._set_jitter_offset(circuit)
                     if isinstance(circuit, OperationCircuitData):
-                        self._escalate(circuit, target)
+                        escalation_event = self._escalate(circuit, target)
                     opened_circuit = True
                     logger.warning(
                         f"[OperationCircuitBreaker] Circuit OPEN for {target} "
@@ -1102,9 +1225,12 @@ class OperationCircuitBreaker(CircuitBreakerBase):
 
             new_state = circuit.state
 
+        if escalation_event is not None and self.config.emit_events:
+            self._emit_escalation_event(*escalation_event)
+
         # Update Prometheus metrics
         if OperationCircuitBreaker._prom_failures:
-            try:
+            with contextlib.suppress(ValueError, TypeError):
                 OperationCircuitBreaker._prom_failures.labels(
                     operation_type=self.config.operation_type, target=target
                 ).inc()
@@ -1112,8 +1238,6 @@ class OperationCircuitBreaker(CircuitBreakerBase):
                     OperationCircuitBreaker._prom_opens.labels(
                         operation_type=self.config.operation_type, target=target
                     ).inc()
-            except (ValueError, TypeError):
-                pass
 
         if old_state is not None and new_state is not None:
             self._notify_state_change(target, old_state, new_state)
@@ -1128,6 +1252,7 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         """
         old_state = None
         new_state = None
+        decayed_tier: int | None = None
 
         with self._lock:
             circuit = self._get_or_create_circuit(target)
@@ -1143,6 +1268,9 @@ class OperationCircuitBreaker(CircuitBreakerBase):
                     old_tier = circuit.escalation_tier
                     circuit.escalation_tier -= 1
                     circuit.consecutive_successful_probes = 0
+                    if circuit.escalation_tier == 0:
+                        circuit.escalation_entered_at = None
+                    decayed_tier = circuit.escalation_tier
                     logger.info(
                         f"[OperationCircuitBreaker] Escalation tier decayed "
                         f"{old_tier} -> {circuit.escalation_tier} for {target} (3 consecutive successes)"
@@ -1154,14 +1282,12 @@ class OperationCircuitBreaker(CircuitBreakerBase):
                     circuit.failure_count = 0
                     circuit.opened_at = None
                     circuit.half_open_at = None
+                    circuit.half_open_calls = 0
+                    circuit.last_closed_at = time.time()
                     circuit.consecutive_opens = 0
                     circuit.jitter_offset = 0.0
                     # Reset escalation state fully when circuit closes
-                    if isinstance(circuit, OperationCircuitData):
-                        circuit.escalation_tier = 0
-                        circuit.escalation_entered_at = None
-                        circuit.last_probe_at = None
-                        circuit.consecutive_successful_probes = 0
+                    self._clear_operation_escalation(circuit)
                     logger.info(f"[OperationCircuitBreaker] Circuit CLOSED for {target}")
             elif circuit.state == CircuitState.CLOSED:
                 circuit.failure_count = 0
@@ -1170,12 +1296,15 @@ class OperationCircuitBreaker(CircuitBreakerBase):
 
         # Update Prometheus metrics
         if OperationCircuitBreaker._prom_successes:
-            try:
+            with contextlib.suppress(ValueError, TypeError):
                 OperationCircuitBreaker._prom_successes.labels(
                     operation_type=self.config.operation_type, target=target
                 ).inc()
-            except (ValueError, TypeError):
-                pass
+        if decayed_tier is not None and OperationCircuitBreaker._prom_escalation:
+            with contextlib.suppress(ValueError, TypeError):
+                OperationCircuitBreaker._prom_escalation.labels(
+                    operation_type=self.config.operation_type, target=target
+                ).set(decayed_tier)
 
         if old_state is not None and new_state is not None:
             self._notify_state_change(target, old_state, new_state)
@@ -1185,12 +1314,10 @@ class OperationCircuitBreaker(CircuitBreakerBase):
         result = super().can_execute(target)
 
         if not result and OperationCircuitBreaker._prom_blocked:
-            try:
+            with contextlib.suppress(ValueError, TypeError):
                 OperationCircuitBreaker._prom_blocked.labels(
                     operation_type=self.config.operation_type, target=target
                 ).inc()
-            except (ValueError, TypeError):
-                pass
 
         return result
 
@@ -1218,6 +1345,9 @@ class OperationCircuitBreaker(CircuitBreakerBase):
             if circuit.state != CircuitState.OPEN:
                 return circuit.state == CircuitState.CLOSED
 
+            if probe_func is None:
+                return False  # No probe function = no recovery, don't burn probe timestamp
+
             # Check tier timing for escalated circuits
             if isinstance(circuit, OperationCircuitData):
                 if not self._should_probe_in_tier(circuit):
@@ -1225,21 +1355,22 @@ class OperationCircuitBreaker(CircuitBreakerBase):
                 circuit.last_probe_at = time.time()
 
         # Run probe outside lock
-        if probe_func:
-            try:
-                probe_success = probe_func(target)
-            except (ConnectionError, TimeoutError, OSError, RuntimeError):
-                probe_success = False
-        else:
-            probe_success = False  # No probe function = no recovery
+        try:
+            probe_success = bool(probe_func(target))
+        except (ConnectionError, TimeoutError, OSError, RuntimeError):
+            probe_success = False
 
         if probe_success:
+            transitioned = False
             with self._lock:
-                old_state = circuit.state
-                circuit.state = CircuitState.HALF_OPEN
-                circuit.half_open_at = time.time()
-                circuit.half_open_calls = 0
-                self._notify_state_change(target, old_state, CircuitState.HALF_OPEN)
+                if circuit.state == CircuitState.OPEN:
+                    circuit.state = CircuitState.HALF_OPEN
+                    circuit.half_open_at = time.time()
+                    circuit.half_open_calls = 0
+                    circuit.success_count = 0
+                    transitioned = True
+            if transitioned:
+                self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
             return True
 
         return False
@@ -1278,12 +1409,10 @@ class OperationCircuitBreaker(CircuitBreakerBase):
             with self._lock:
                 circuit = self._circuits.get(target)
                 if circuit and isinstance(circuit, OperationCircuitData):
-                    try:
+                    with contextlib.suppress(ValueError, TypeError):
                         OperationCircuitBreaker._prom_escalation.labels(
                             operation_type=self.config.operation_type, target=target
                         ).set(circuit.escalation_tier)
-                    except (ValueError, TypeError):
-                        pass
 
     def _emit_state_change_event(
         self, target: str, old_state: CircuitState, new_state: CircuitState
@@ -1383,8 +1512,10 @@ class OperationCircuitBreakerRegistry:
     @classmethod
     def reset_instance(cls) -> None:
         """Reset singleton instance (for testing)."""
+        global _registry
         with cls._lock:
             cls._instance = None
+            _registry = None
 
     def get_breaker(
         self,
@@ -1417,11 +1548,12 @@ class OperationCircuitBreakerRegistry:
     def get_all_open_circuits(self) -> dict[str, list[str]]:
         """Get all open circuits grouped by operation type."""
         with self._breaker_lock:
-            return {
-                op_type: breaker.get_open_circuits()
-                for op_type, breaker in self._breakers.items()
-                if breaker.get_open_circuits()
-            }
+            result: dict[str, list[str]] = {}
+            for op_type, breaker in self._breakers.items():
+                open_list = breaker.get_open_circuits()
+                if open_list:
+                    result[op_type] = open_list
+            return result
 
     def decay_all_old_circuits(self, ttl_seconds: float = 3600.0) -> dict[str, Any]:
         """Decay old circuits across all operation types.
@@ -1459,7 +1591,7 @@ class OperationCircuitBreakerRegistry:
             "total_checked": total_checked,
         }
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> HealthCheckResult:
         """Health check for monitoring integration."""
         from app.coordination.protocols import HealthCheckResult
 
@@ -1499,8 +1631,7 @@ _transport_lock = RLock()
 def get_operation_circuit_registry() -> OperationCircuitBreakerRegistry:
     """Get the global operation circuit breaker registry."""
     global _registry
-    if _registry is None:
-        _registry = OperationCircuitBreakerRegistry.get_instance()
+    _registry = OperationCircuitBreakerRegistry.get_instance()
     return _registry
 
 
@@ -1566,17 +1697,16 @@ def decay_all_circuit_breakers(ttl_seconds: float = 3600.0) -> dict[str, Any]:
     try:
         registry = get_operation_circuit_registry()
         results["operation_registry"] = registry.decay_all_old_circuits(ttl_seconds)
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError) as e:
         logger.warning(f"[decay_all_circuit_breakers] Operation registry error: {e}")
         results["operation_registry"] = {"error": str(e)}
 
     # Decay transport-level circuits
     transport_decayed = []
     transport_checked = 0
-    now = time.time()
 
     with _transport_lock:
-        for key, breaker in _transport_breakers.items():
+        for _key, breaker in _transport_breakers.items():
             result = breaker.decay_old_circuits(ttl_seconds)
             transport_checked += result.get("checked", 0)
             transport_decayed.extend(result.get("decayed", []))
@@ -1586,10 +1716,10 @@ def decay_all_circuit_breakers(ttl_seconds: float = 3600.0) -> dict[str, Any]:
         "checked": transport_checked,
     }
 
-    total_decayed = (
-        len(results.get("operation_registry", {}).get("decayed", []))
-        + len(transport_decayed)
-    )
+    op_reg_res = results.get("operation_registry", {})
+    op_reg_decayed = int(op_reg_res.get("total_decayed", 0)) if isinstance(op_reg_res, dict) else 0
+    total_decayed = op_reg_decayed + len(transport_decayed)
+    results["total_decayed"] = total_decayed
 
     if total_decayed > 0:
         logger.info(
