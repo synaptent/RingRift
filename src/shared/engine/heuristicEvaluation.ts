@@ -309,8 +309,9 @@ function addDirection(pos: Position, dir: Direction, steps: number = 1): Positio
     x: pos.x + dir.x * steps,
     y: pos.y + dir.y * steps,
   };
-  if (pos.z !== undefined && dir.z !== undefined) {
-    result.z = pos.z + dir.z * steps;
+  if (dir.z !== undefined) {
+    const baseZ = pos.z !== undefined ? pos.z : -pos.x - pos.y;
+    result.z = baseZ + dir.z * steps;
   }
   return result;
 }
@@ -323,9 +324,9 @@ function getCenterPositions(boardType: BoardType, size: number): Set<string> {
   const center = new Set<string>();
   const mid = Math.floor(size / 2);
 
-  if (boardType === 'hexagonal') {
-    // For hexagonal boards, center is around (0, 0, 0) in cube coords
-    // and a few adjacent cells
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    // For hexagonal boards (both hex8 and full hexagonal), center is around (0, 0, 0)
+    // in cube coordinates and its 6 ring-1 neighbors.
     center.add('0,0,0');
     const hexDirs = getMovementDirectionsForBoardType('hexagonal');
     for (const dir of hexDirs) {
@@ -351,11 +352,12 @@ function getCenterPositions(boardType: BoardType, size: number): Set<string> {
  * Check if a position is within bounds (simplified check).
  */
 function isWithinBounds(pos: Position, boardType: BoardType, size: number): boolean {
-  if (boardType === 'hexagonal') {
-    // For hexagonal boards with cube coords, check sum and range
-    const z = pos.z ?? 0;
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    // For hexagonal boards with cube coords, infer z = -x - y when omitted and
+    // verify cube-plane invariant and hex radius = (size - 1) / 2.
+    const z = pos.z !== undefined ? pos.z : -pos.x - pos.y;
     if (pos.x + pos.y + z !== 0) return false;
-    const radius = Math.floor(size / 2);
+    const radius = Math.floor((size - 1) / 2);
     return Math.abs(pos.x) <= radius && Math.abs(pos.y) <= radius && Math.abs(z) <= radius;
   } else {
     // Square board bounds check
