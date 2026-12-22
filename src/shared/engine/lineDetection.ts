@@ -2,12 +2,25 @@ import {
   BoardState,
   BoardType,
   LineInfo,
+  MarkerInfo,
   Position,
   RingStack,
-  positionToString,
   stringToPosition,
 } from '../types/game';
 import { getEffectiveLineLengthThreshold } from './rulesConfig';
+
+const HEX_LINE_DIRECTIONS: readonly Position[] = [
+  { x: 1, y: 0, z: -1 }, // East
+  { x: 1, y: -1, z: 0 }, // Northeast
+  { x: 0, y: -1, z: 1 }, // Northwest
+];
+
+const SQUARE_LINE_DIRECTIONS: readonly Position[] = [
+  { x: 1, y: 0 }, // East
+  { x: 1, y: 1 }, // Southeast
+  { x: 0, y: 1 }, // South
+  { x: 1, y: -1 }, // Northeast
+];
 
 /**
  * Detect all marker lines on the board according to the canonical
@@ -31,49 +44,7 @@ import { getEffectiveLineLengthThreshold } from './rulesConfig';
  *   for backward compatibility, but callers should pass the actual value.
  */
 export function findAllLines(board: BoardState, numPlayers: number = 3): LineInfo[] {
-  const lines: LineInfo[] = [];
-  const processedLines = new Set<string>();
-  const requiredLength = getEffectiveLineLengthThreshold(board.type as BoardType, numPlayers);
-
-  // Iterate through all MARKERS (not stacks!). If a space currently
-  // hosts a stack or has already collapsed to territory, it cannot be
-  // part of an active marker line.
-  // Support both Map and plain object for markers (plain objects come from JSON deserialization).
-  const markerEntries = iterateMapOrObject(board.markers);
-  for (const [posStr, marker] of markerEntries) {
-    const position = stringToPosition(posStr);
-
-    // Treat stacks and collapsed spaces as hard blockers
-    if (isCollapsedSpace(position, board) || getStack(position, board)) {
-      continue;
-    }
-
-    const directions = getLineDirections(board.type);
-
-    for (const direction of directions) {
-      const line = findLineInDirection(position, direction, marker.player, board);
-
-      if (line.length >= requiredLength) {
-        // Create a unique key for this line (sorted positions to avoid duplicates)
-        const lineKey = line
-          .map((p) => positionToString(p))
-          .sort()
-          .join('|');
-
-        if (!processedLines.has(lineKey)) {
-          processedLines.add(lineKey);
-          lines.push({
-            positions: line,
-            player: marker.player,
-            length: line.length,
-            direction: direction,
-          });
-        }
-      }
-    }
-  }
-
-  return lines;
+  return findLinesInternal(board, numPlayers);
 }
 
 /**
@@ -92,204 +63,241 @@ export function findLinesForPlayer(
   playerNumber: number,
   numPlayers: number = 3
 ): LineInfo[] {
-  return findAllLines(board, numPlayers).filter((line) => line.player === playerNumber);
+  return findLinesInternal(board, numPlayers, playerNumber);
 }
 
-function getLineDirections(boardType: string): Position[] {
-  if (boardType === 'hexagonal' || boardType === 'hex8') {
-    // 6 directions for hexagonal
-    return [
-      { x: 1, y: 0, z: -1 }, // East
-      { x: 1, y: -1, z: 0 }, // Northeast
-      { x: 0, y: -1, z: 1 }, // Northwest
-    ];
-  } else {
-    // 8 directions for square (Moore adjacency for lines)
-    // Actually we only need 4 directions to cover all lines if we iterate all markers?
-    // No, we need to check all directions from each marker because we don't know where the line starts.
-    // But findAllLines iterates ALL markers.
-    // If we check only "positive" directions, we avoid duplicates?
-    // The original code used 4 directions for square: E, SE, S, NE.
-    // This covers horizontal, vertical, and both diagonals.
-    return [
-      { x: 1, y: 0 }, // East
-      { x: 1, y: 1 }, // Southeast
-      { x: 0, y: 1 }, // South
-      { x: 1, y: -1 }, // Northeast
-    ];
-  }
-}
-
-function findLineInDirection(
-  startPosition: Position,
-  direction: Position,
-  playerId: number,
-  board: BoardState
-): Position[] {
-  const line: Position[] = [startPosition];
+function findLinesInternal(
+  board: BoardState,
+  numPlayers: number,
+  filterPlayer?: number
+): LineInfo[] {
+  const lines: LineInfo[] = [];
+  const requiredLength = getEffectiveLineLengthThreshold(board.type as BoardType, numPlayers);
   const isHex = board.type === 'hexagonal' || board.type === 'hex8';
+  const directions = isHex ? HEX_LINE_DIRECTIONS : SQUARE_LINE_DIRECTIONS;
+  const visitedPerDir: Set<string>[] = directions.map(() => new Set<string>());
 
-  // Helper to step one cell in the given direction
-  const step = (current: Position, sign: 1 | -1): Position => {
-    if (isHex) {
-      return {
-        x: current.x + sign * direction.x,
-        y: current.y + sign * direction.y,
-        z: (current.z || 0) + sign * (direction.z || 0),
-      };
-    }
-    return {
-      x: current.x + sign * direction.x,
-      y: current.y + sign * direction.y,
-    };
-  };
-
-  // Check forward direction
-  let current = startPosition;
-  while (true) {
-    const next = step(current, 1);
-
-    if (!isValidPosition(next, board)) break;
-
-    const marker = getMarker(next, board);
-    if (marker !== playerId) break;
-
-    if (isCollapsedSpace(next, board) || getStack(next, board)) break;
-
-    line.push(next);
-    current = next;
-  }
-
-  // Check backward direction
-  current = startPosition;
-  while (true) {
-    const prev = step(current, -1);
-
-    if (!isValidPosition(prev, board)) break;
-
-    const marker = getMarker(prev, board);
-    if (marker !== playerId) break;
-
-    if (isCollapsedSpace(prev, board) || getStack(prev, board)) break;
-
-    line.unshift(prev);
-    current = prev;
-  }
-
-  return line;
-}
-
-// Helpers adapted from BoardManager/utils
-
-function isValidPosition(position: Position, board: BoardState): boolean {
-  // We can check bounds based on board size
   const size = board.size;
-  if (board.type === 'hexagonal' || board.type === 'hex8') {
-    // boardSize is the bounding box (2*radius + 1)
-    const radius = (size - 1) / 2;
-    const q = position.x;
-    const r = position.y;
-    const s = position.z || -q - r;
-    return (
-      Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
-    );
-  } else {
-    return position.x >= 0 && position.x < size && position.y >= 0 && position.y < size;
-  }
-}
+  const radius = isHex ? (size - 1) / 2 : 0;
 
-/**
- * Get position keys to try when looking up stacks/markers.
- *
- * For hexagonal boards, data may be stored with either "x,y" or "x,y,z" keys.
- * This helper returns both formats to ensure lookups succeed regardless of
- * how the data was stored.
- *
- * This mirrors Python's _get_position_keys_for_lookup in board_manager.py
- * to ensure parity between Python and TypeScript line detection.
- */
-function getPositionKeysForLookup(position: Position, boardType: string): string[] {
-  const primaryKey = positionToString(position);
-  const keys: string[] = [primaryKey];
+  const markers = board.markers as Map<string, MarkerInfo> | Record<string, MarkerInfo>;
+  const stacks = board.stacks as Map<string, RingStack> | Record<string, RingStack>;
+  const collapsedSpaces = board.collapsedSpaces as Map<string, number> | Record<string, number>;
+  const markersIsMap = markers instanceof Map;
+  const stacksIsMap = stacks instanceof Map;
+  const collapsedIsMap = collapsedSpaces instanceof Map;
 
-  // For hex boards, also try the alternate key format
-  if (boardType === 'hexagonal' || boardType === 'hex8') {
-    const parts = primaryKey.split(',');
-    if (parts.length === 3) {
-      // Primary is "x,y,z", also try "x,y"
-      const shortKey = `${parts[0]},${parts[1]}`;
-      keys.push(shortKey);
-    } else if (parts.length === 2) {
-      // Primary is "x,y", also compute and try "x,y,z"
-      const x = parseInt(parts[0], 10);
-      const y = parseInt(parts[1], 10);
-      const z = -x - y;
-      const fullKey = `${x},${y},${z}`;
-      keys.push(fullKey);
-    }
-  }
-
-  return keys;
-}
-
-function getMarker(position: Position, board: BoardState): number | undefined {
-  const keys = getPositionKeysForLookup(position, board.type);
-  for (const key of keys) {
-    const marker = getFromMapOrObject(board.markers, key);
-    if (marker !== undefined) {
-      return marker.player;
-    }
-  }
-  return undefined;
-}
-
-function isCollapsedSpace(position: Position, board: BoardState): boolean {
-  const keys = getPositionKeysForLookup(position, board.type);
-  for (const key of keys) {
-    if (hasInMapOrObject(board.collapsedSpaces, key)) {
+  const isBlockedSquare = (key: string): boolean => {
+    if (collapsedIsMap ? collapsedSpaces.has(key) : key in collapsedSpaces) {
       return true;
     }
-  }
-  return false;
-}
+    return (stacksIsMap ? stacks.get(key) : stacks[key]) !== undefined;
+  };
 
-function getStack(position: Position, board: BoardState): RingStack | undefined {
-  const keys = getPositionKeysForLookup(position, board.type);
-  for (const key of keys) {
-    const stack = getFromMapOrObject(board.stacks, key);
-    if (stack !== undefined) {
-      return stack;
+  const isBlockedHex = (key3: string, key2: string): boolean => {
+    if (
+      collapsedIsMap
+        ? collapsedSpaces.has(key3) || collapsedSpaces.has(key2)
+        : key3 in collapsedSpaces || key2 in collapsedSpaces
+    ) {
+      return true;
+    }
+    if (stacksIsMap) {
+      return stacks.get(key3) !== undefined || stacks.get(key2) !== undefined;
+    }
+    return stacks[key3] !== undefined || stacks[key2] !== undefined;
+  };
+
+  const getMarkerPlayerSquare = (key: string): number | undefined => {
+    const m = markersIsMap ? markers.get(key) : markers[key];
+    return m !== undefined ? m.player : undefined;
+  };
+
+  const getMarkerPlayerHex = (key3: string, key2: string): number | undefined => {
+    if (markersIsMap) {
+      const m3 = markers.get(key3);
+      if (m3 !== undefined) return m3.player;
+      const m2 = markers.get(key2);
+      return m2 !== undefined ? m2.player : undefined;
+    }
+    const m3 = markers[key3];
+    if (m3 !== undefined) return m3.player;
+    const m2 = markers[key2];
+    return m2 !== undefined ? m2.player : undefined;
+  };
+
+  const markerIterable: Iterable<[string, MarkerInfo]> = markersIsMap
+    ? markers.entries()
+    : Object.entries(markers);
+
+  for (const [posStr, marker] of markerIterable) {
+    if (filterPlayer !== undefined && marker.player !== filterPlayer) {
+      continue;
+    }
+
+    const parsed = stringToPosition(posStr);
+    const playerId = marker.player;
+
+    if (isHex) {
+      const sx = parsed.x;
+      const sy = parsed.y;
+      const sz = parsed.z ?? (-sx - sy || 0);
+      if (
+        Math.abs(sx) > radius ||
+        Math.abs(sy) > radius ||
+        Math.abs(sz) > radius ||
+        sx + sy + sz !== 0
+      ) {
+        continue;
+      }
+      const startKey3 = `${sx},${sy},${sz}`;
+      const startKey2 = `${sx},${sy}`;
+      if (isBlockedHex(startKey3, startKey2)) {
+        continue;
+      }
+
+      const startPos: Position = parsed.z !== undefined ? parsed : { x: sx, y: sy, z: sz };
+
+      for (let d = 0; d < directions.length; d++) {
+        const visited = visitedPerDir[d];
+        if (visited.has(startKey3)) {
+          continue;
+        }
+        visited.add(startKey3);
+
+        const direction = directions[d];
+        const dx = direction.x;
+        const dy = direction.y;
+        const dz = direction.z ?? 0;
+
+        // Walk forward
+        const forward: Position[] = [];
+        let cx = sx + dx;
+        let cy = sy + dy;
+        let cz = sz + dz;
+        while (Math.abs(cx) <= radius && Math.abs(cy) <= radius && Math.abs(cz) <= radius) {
+          const k3 = `${cx},${cy},${cz}`;
+          const k2 = `${cx},${cy}`;
+          if (getMarkerPlayerHex(k3, k2) !== playerId || isBlockedHex(k3, k2)) {
+            break;
+          }
+          visited.add(k3);
+          forward.push({ x: cx, y: cy, z: cz });
+          cx += dx;
+          cy += dy;
+          cz += dz;
+        }
+
+        // Walk backward
+        const backward: Position[] = [];
+        cx = sx - dx;
+        cy = sy - dy;
+        cz = sz - dz;
+        while (Math.abs(cx) <= radius && Math.abs(cy) <= radius && Math.abs(cz) <= radius) {
+          const k3 = `${cx},${cy},${cz}`;
+          const k2 = `${cx},${cy}`;
+          if (getMarkerPlayerHex(k3, k2) !== playerId || isBlockedHex(k3, k2)) {
+            break;
+          }
+          visited.add(k3);
+          backward.push({ x: cx, y: cy, z: cz });
+          cx -= dx;
+          cy -= dy;
+          cz -= dz;
+        }
+
+        const totalLen = backward.length + 1 + forward.length;
+        if (totalLen >= requiredLength) {
+          const line: Position[] = new Array<Position>(totalLen);
+          let idx = 0;
+          for (let i = backward.length - 1; i >= 0; i--) {
+            line[idx++] = backward[i];
+          }
+          line[idx++] = startPos;
+          for (let i = 0; i < forward.length; i++) {
+            line[idx++] = forward[i];
+          }
+          lines.push({
+            positions: line,
+            player: playerId,
+            length: totalLen,
+            direction,
+          });
+        }
+      }
+    } else {
+      const sx = parsed.x;
+      const sy = parsed.y;
+      if (sx < 0 || sx >= size || sy < 0 || sy >= size) {
+        continue;
+      }
+      const startKey = `${sx},${sy}`;
+      if (isBlockedSquare(startKey)) {
+        continue;
+      }
+
+      for (let d = 0; d < directions.length; d++) {
+        const visited = visitedPerDir[d];
+        if (visited.has(startKey)) {
+          continue;
+        }
+        visited.add(startKey);
+
+        const direction = directions[d];
+        const dx = direction.x;
+        const dy = direction.y;
+
+        // Walk forward
+        const forward: Position[] = [];
+        let cx = sx + dx;
+        let cy = sy + dy;
+        while (cx >= 0 && cx < size && cy >= 0 && cy < size) {
+          const k = `${cx},${cy}`;
+          if (getMarkerPlayerSquare(k) !== playerId || isBlockedSquare(k)) {
+            break;
+          }
+          visited.add(k);
+          forward.push({ x: cx, y: cy });
+          cx += dx;
+          cy += dy;
+        }
+
+        // Walk backward
+        const backward: Position[] = [];
+        cx = sx - dx;
+        cy = sy - dy;
+        while (cx >= 0 && cx < size && cy >= 0 && cy < size) {
+          const k = `${cx},${cy}`;
+          if (getMarkerPlayerSquare(k) !== playerId || isBlockedSquare(k)) {
+            break;
+          }
+          visited.add(k);
+          backward.push({ x: cx, y: cy });
+          cx -= dx;
+          cy -= dy;
+        }
+
+        const totalLen = backward.length + 1 + forward.length;
+        if (totalLen >= requiredLength) {
+          const line: Position[] = new Array<Position>(totalLen);
+          let idx = 0;
+          for (let i = backward.length - 1; i >= 0; i--) {
+            line[idx++] = backward[i];
+          }
+          line[idx++] = parsed;
+          for (let i = 0; i < forward.length; i++) {
+            line[idx++] = forward[i];
+          }
+          lines.push({
+            positions: line,
+            player: playerId,
+            length: totalLen,
+            direction,
+          });
+        }
+      }
     }
   }
-  return undefined;
-}
 
-// Helper to iterate over Map or plain object (for JSON-deserialized states)
-function iterateMapOrObject<T>(mapOrObj: Map<string, T> | Record<string, T>): [string, T][] {
-  if (mapOrObj instanceof Map) {
-    return Array.from(mapOrObj.entries());
-  }
-  // Plain object from JSON deserialization
-  return Object.entries(mapOrObj);
-}
-
-// Helper to get from Map or plain object
-function getFromMapOrObject<T>(
-  mapOrObj: Map<string, T> | Record<string, T>,
-  key: string
-): T | undefined {
-  if (mapOrObj instanceof Map) {
-    return mapOrObj.get(key);
-  }
-  // Plain object from JSON deserialization
-  return mapOrObj[key];
-}
-
-// Helper to check existence in Map or plain object
-function hasInMapOrObject<T>(mapOrObj: Map<string, T> | Record<string, T>, key: string): boolean {
-  if (mapOrObj instanceof Map) {
-    return mapOrObj.has(key);
-  }
-  // Plain object from JSON deserialization
-  return key in mapOrObj;
+  return lines;
 }
