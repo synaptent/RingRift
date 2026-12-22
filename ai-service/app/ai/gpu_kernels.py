@@ -452,7 +452,7 @@ def evaluate_positions_kernel(
 
     # Distance from center (broadcast across batch)
     dist_from_center = torch.sqrt((y_coords - center) ** 2 + (x_coords - center) ** 2)
-    max_dist = center * 1.414
+    max_dist = max(center * 1.414, 1e-6)
     center_bonus = 1.0 - (dist_from_center / max_dist)  # (1, board, board)
 
     for player in range(1, num_players + 1):
@@ -518,7 +518,7 @@ def evaluate_positions_kernel(
         # Per RR-CANON-R061: threshold = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
         # Per BOARD_CONFIGS: 8×8=18, 9×9(hex8)=18, 19×19=72, hex(13)=96 rings per player
         # For 2p: 8×8=18, 9×9=18, 19×19=72, hex=96; for 3p: 8×8=24, 19×19=96, hex=128
-        rings_per_player = {8: 18, 9: 18, 19: 72, 13: 96}.get(board_size, 18)
+        rings_per_player = {8: 18, 9: 18, 19: 72, 13: 96, 25: 96}.get(board_size, 18)
         victory_threshold = round(rings_per_player * (2/3 + 1/3 * (num_players - 1)))
         proximity = eliminated / victory_threshold
         victory_w = get_weight('WEIGHT_VICTORY_PROXIMITY', 1.0)
@@ -576,6 +576,17 @@ def detect_lines_kernel(
                 for d in check_dirs:
                     dy = int(dir_y_np[d])
                     dx = int(dir_x_np[d])
+
+                    # Skip interior cells of a longer line in this direction so each
+                    # maximal line is reported once from its starting endpoint.
+                    prev_y = y - dy
+                    prev_x = x - dx
+                    if (
+                        0 <= prev_y < board_size
+                        and 0 <= prev_x < board_size
+                        and marker_owner_np[g, prev_y, prev_x] == owner
+                    ):
+                        continue
 
                     # Count consecutive markers
                     length = 1
@@ -636,7 +647,7 @@ def check_victory_conditions_kernel(
     # Per RR-CANON-R061: threshold = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
     # Per BOARD_CONFIGS: 8×8=18, 9×9(hex8)=18, 19×19=72, hex(13)=96 rings per player
     # For 2p: 8×8=18, 9×9=18, 19×19=72, hex=96; for 3p: 8×8=24, 19×19=96, hex=128
-    rings_per_player = {8: 18, 9: 18, 19: 72, 13: 96}.get(board_size, 18)
+    rings_per_player = {8: 18, 9: 18, 19: 72, 13: 96, 25: 96}.get(board_size, 18)
     victory_threshold = round(rings_per_player * (2/3 + 1/3 * (num_players - 1)))
 
     winner = torch.zeros(batch_size, dtype=torch.int32, device=device)
@@ -648,8 +659,8 @@ def check_victory_conditions_kernel(
         player_eliminated = eliminated_rings[:, player] >= victory_threshold
         no_winner_yet = (winner == 0)
         new_winners = player_eliminated & no_winner_yet
-        winner = torch.where(new_winners, torch.tensor(player, device=device), winner)
-        victory_type = torch.where(new_winners, torch.tensor(1, device=device), victory_type)
+        winner = torch.where(new_winners, torch.tensor(player, dtype=winner.dtype, device=device), winner)
+        victory_type = torch.where(new_winners, torch.tensor(1, dtype=victory_type.dtype, device=device), victory_type)
 
     # Check last standing victory
     # Count players with any rings (controlled, in hand, or buried)
@@ -682,7 +693,7 @@ def check_victory_conditions_kernel(
             status[g] = 1  # COMPLETED
 
     # Update status for ring elimination victories
-    status = torch.where(victory_type == 1, torch.tensor(1, device=device), status)
+    status = torch.where(victory_type == 1, torch.tensor(1, dtype=status.dtype, device=device), status)
 
     return winner, victory_type, status
 
@@ -721,9 +732,9 @@ def apply_placement_batch(
         x = int(to_x_np[i])
         player = int(current_player_np[g])
 
-        # Place ring
+        # Place ring (adding 1 to any existing stack height per RR-CANON placement rules)
         stack_owner[g, y, x] = player
-        stack_height[g, y, x] = 1
+        stack_height[g, y, x] += 1
         rings_in_hand[g, player] -= 1
 
     return stack_owner, stack_height, rings_in_hand
@@ -770,6 +781,9 @@ def apply_movement_batch(
         stack_height[g, fy, fx] = 0
         stack_owner[g, ty, tx] = player
         stack_height[g, ty, tx] = moving_height
+        # Keep CPU mirror in sync for non-CPU tensors when multiple moves target the same game
+        stack_height_np[g, fy, fx] = 0
+        stack_height_np[g, ty, tx] = moving_height
 
     return stack_owner, stack_height
 
@@ -835,6 +849,11 @@ def apply_capture_batch(
 
         stack_owner[g, ty, tx] = player
         stack_height[g, ty, tx] = new_height
+        # Keep CPU mirrors in sync for non-CPU tensors when multiple captures target the same game
+        stack_owner_np[g, fy, fx] = 0
+        stack_height_np[g, fy, fx] = 0
+        stack_owner_np[g, ty, tx] = player
+        stack_height_np[g, ty, tx] = new_height
 
         # Place marker for eliminated defender ring
         marker_owner[g, ty, tx] = player
