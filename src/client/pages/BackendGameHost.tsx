@@ -1168,6 +1168,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <TerritoryRegionChoiceDialog
         isOpen={!!territoryRegionPrompt}
         options={territoryRegionPrompt?.options ?? []}
+        boardType={boardType}
         onClose={closeTerritoryRegionPrompt}
         onConfirm={handleConfirmTerritoryRegion}
       />

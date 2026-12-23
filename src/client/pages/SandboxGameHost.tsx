@@ -2596,6 +2596,7 @@ export const SandboxGameHost: React.FC = () => {
       <TerritoryRegionChoiceDialog
         isOpen={!!sandboxTerritoryRegionPrompt}
         options={sandboxTerritoryRegionPrompt?.options ?? []}
+        boardType={boardTypeValue}
         onClose={closeTerritoryRegionPrompt}
         onConfirm={confirmTerritoryRegionPrompt}
       />

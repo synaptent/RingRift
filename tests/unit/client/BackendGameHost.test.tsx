@@ -1495,7 +1495,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(targetCell).toHaveAttribute('data-decision-highlight', 'secondary');
 
     // ChoiceDialog should render a direction option for this capture.
-    const optionButton = screen.getByText(/Direction 1: jump b7.*cap 2/i);
+    const optionButton = screen.getByRole('option', { name: /^Jump b7/ });
     expect(optionButton).toBeInTheDocument();
 
     fireEvent.click(optionButton);

@@ -35,17 +35,18 @@ export function RecoveryLineChoiceDialog({
       labelledBy="recovery-choice-title"
       describedBy="recovery-choice-description"
       initialFocusRef={firstRef}
-      className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-lg p-5 space-y-4 max-h-[90dvh] overflow-y-auto"
+      className="max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="recovery-choice-overlay"
     >
-      <div className="space-y-2">
-        <h2 id="recovery-choice-title" className="text-lg font-bold text-slate-100">
-          Choose a recovery{from && ' · ' + coord(from) + ' → ' + coord(to)}
+      <div className="space-y-1">
+        <h2 id="recovery-choice-title" className="font-display text-xl font-bold">
+          How do you want to pay?
         </h2>
-        <p id="recovery-choice-description" className="text-sm text-slate-300">
+        <p id="recovery-choice-description" className="text-soft">
+          {from ? `You are sliding your marker from ${coord(from)} to ${coord(to)}. ` : ''}
           {ordered[0].recoveryOption === 2
-            ? 'Choose which markers to collapse or extract a buried ring to collapse the entire line.'
-            : 'Choose the stack that will give up one of your buried rings.'}
+            ? 'Claim part of the line for free, or all of it for one of your buried rings.'
+            : 'It costs one of your buried rings. Pick the stack to take it from.'}
         </p>
       </div>
       <div className="grid gap-3">
@@ -54,41 +55,34 @@ export function RecoveryLineChoiceDialog({
           const stack = choice.extractionStacks?.[0];
           const effect =
             choice.recoveryMode === 'stack_strike'
-              ? 'Remove your marker and eliminate the top ring at ' + coord(choice.to) + '.'
+              ? `This uses up your marker and knocks out the top ring at ${coord(choice.to)}.`
               : choice.recoveryMode === 'fallback'
-                ? 'Slide your marker without collapsing a line.'
-                : 'Collapse the entire line.';
+                ? 'Your marker moves. No line is made.'
+                : 'The whole line becomes your territory.';
           return (
             <button
               key={choice.id}
               type="button"
               onClick={() => onChoose(choice)}
               ref={index === 0 ? firstRef : undefined}
-              className={
-                'rounded-xl border px-4 py-3 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ' +
-                (free
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20'
-                  : 'border-amber-500/40 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20')
-              }
+              className={'rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent'}
             >
-              <span className="block font-semibold">
+              <span className="block font-bold">
                 {free
-                  ? 'Free · Collapse ' + choice.collapsePositions?.map(coord).join(', ')
-                  : 'Extract one buried ring' +
-                    (stack ? ' at ' + coord(stringToPosition(stack)) : '')}
+                  ? `Claim ${choice.collapsePositions?.map(coord).join(', ')} for free`
+                  : 'Pay one buried ring' +
+                    (stack ? ` from ${coord(stringToPosition(stack))}` : '')}
               </span>
-              <span className="block text-xs mt-1">
-                {free ? 'Keep all your buried rings.' : effect}
+              <span className="mt-1 block text-sm text-soft">
+                {free ? 'You keep all your buried rings.' : effect}
               </span>
             </button>
           );
         })}
       </div>
-      <div className="flex justify-end pt-1">
-        <Button type="button" variant="secondary" size="sm" onClick={() => onChoose(null)}>
-          Cancel
-        </Button>
-      </div>
+      <Button type="button" variant="secondary" onClick={() => onChoose(null)}>
+        Back to the board
+      </Button>
     </Dialog>
   );
 }

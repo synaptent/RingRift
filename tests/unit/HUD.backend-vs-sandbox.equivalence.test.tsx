@@ -433,7 +433,7 @@ describe('HUD equivalence – chain_capture phase with capture_direction decisio
     expect(backendDecision).toEqual(sandboxDecision);
 
     // Verify label indicates capture direction
-    expect(backendDecision?.shortLabel).toContain('Capture');
+    expect(backendDecision?.shortLabel).toBe('Next jump');
   });
 
   it('renders equivalent HUD for capture_direction as spectator', () => {

@@ -315,7 +315,7 @@ describe('gameViewModels', () => {
       });
 
       expect(vm.decisionPhase).toBeDefined();
-      expect(vm.decisionPhase?.shortLabel).toBe('Territory region');
+      expect(vm.decisionPhase?.shortLabel).toBe('Area');
       expect(vm.decisionPhase?.canSkip).toBe(true);
     });
   });

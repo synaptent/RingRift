@@ -27,11 +27,6 @@ export interface ChoiceCopy {
   title: string;
   /** Optional, more detailed explanation shown below the title. */
   description?: string;
-  /**
-   * Optional strategic tip for newer players. Should explain the tradeoffs
-   * or tactical considerations involved in this choice.
-   */
-  strategicTip?: string;
   /** Compact label suitable for chips/badges (e.g. in HUD headers). */
   shortLabel: string;
   /**
@@ -83,11 +78,9 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
   line_order: {
     kind: 'line_order',
     copy: {
-      title: 'Multiple Lines Formed!',
+      title: 'Which line first?',
       description:
-        'You created more than one scoring line. Pick which one to process first. Each line will collapse its markers into permanent territory.',
-      strategicTip:
-        'Processing order matters! If lines share markers, choosing one may alter or dissolve the other. Consider which territory placement benefits your position most.',
+        'You finished more than one line. The one you pick becomes your territory first. If they share a marker, you may lose the other.',
       shortLabel: 'Line order',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing which line to score first`,
@@ -97,12 +90,10 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
   line_reward_option: {
     kind: 'line_reward',
     copy: {
-      title: 'Overlength Line! Choose Your Reward',
+      title: 'How much of the line do you want?',
       description:
-        'Your markers formed a line longer than required. You have a choice: collapse ALL markers into territory (costs 1 ring), or collapse only the minimum required (costs nothing, but less territory).',
-      strategicTip:
-        "More territory helps win via Territory Control, but eliminating your rings helps win via Ring Elimination. Consider which victory path you're pursuing and how many rings you can afford to lose.",
-      shortLabel: 'Line reward',
+        'Your line is longer than it needs to be. Claim all of it for one of your rings, or part of it for free.',
+      shortLabel: 'Line choice',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing their line reward`,
     },
@@ -111,12 +102,9 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
   ring_elimination: {
     kind: 'ring_elimination',
     copy: {
-      title: 'Remove a Ring',
-      description:
-        'Choose which of your stacks to remove the top ring from. This ring is eliminated from play, bringing you closer to the Ring Elimination victory threshold.',
-      strategicTip:
-        'Pick a stack where losing control hurts least. Losing your top ring from a tall stack keeps you in control of it; losing from a 1-ring stack gives it to your opponent (or makes it neutral).',
-      shortLabel: 'Ring elimination',
+      title: 'Give up rings',
+      description: 'Pick the stack to take them from. They count towards your rings out.',
+      shortLabel: 'Rings given up',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing which ring to remove`,
     },
@@ -125,12 +113,10 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
   region_order: {
     kind: 'territory_region_order',
     copy: {
-      title: 'Territory Captured!',
+      title: 'Claim an area',
       description:
-        'You isolated one or more regions with your markers. Choose which region to claim first. All spaces inside become your territory, and any enemy pieces trapped inside are eliminated.',
-      strategicTip:
-        'Each region you claim costs your ENTIRE CAP (all your rings) from one stack OUTSIDE the region. Make sure you have a stack to pay with! Larger regions may be worth the cost; smaller ones might not be.',
-      shortLabel: 'Territory region',
+        'Every space inside becomes yours, and the rings inside are knocked out. It costs all the rings of your colour on top of one stack outside it.',
+      shortLabel: 'Area',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing which territory to claim`,
     },
@@ -139,12 +125,9 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
   capture_direction: {
     kind: 'capture_direction',
     copy: {
-      title: 'Chain Capture! Keep Jumping',
-      description:
-        'You started a capture chain. Choose your next jump direction—captures are mandatory and must continue until no more jumps are possible.',
-      strategicTip:
-        "Each capture takes the TOP RING from the enemy stack you jump over. Plan your chain to maximize rings captured, but watch out—you might be forced into a bad position if you don't think ahead!",
-      shortLabel: 'Capture direction',
+      title: 'Keep jumping',
+      description: 'You have to jump again while you can. Pick which stack to jump.',
+      shortLabel: 'Next jump',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing their next capture`,
     },
@@ -167,8 +150,8 @@ export function getChoiceViewModelForType(type: PlayerChoiceType): ChoiceViewMod
       type,
       kind: 'other',
       copy: {
-        title: 'Decision Required',
-        description: 'A decision is required to continue this phase.',
+        title: 'Your choice',
+        description: 'Pick one to carry on.',
         shortLabel: 'Decision',
         spectatorLabel: ({ actingPlayerName }) =>
           `Waiting for ${formatActorName(actingPlayerName)} to make a decision`,

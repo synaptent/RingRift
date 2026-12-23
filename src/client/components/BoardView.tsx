@@ -460,11 +460,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Find neighboring position in a given direction
   const findNeighbor = useCallback(
     (current: Position, dx: number, dy: number): Position | null => {
+      const onBoard = (next: Position) => (layout.byKey.has(positionToString(next)) ? next : null);
+      if (!layout.hex) return onBoard({ x: current.x + dx, y: current.y + dy });
+
       // On hex boards x is the row and y runs along it.
-      const x = layout.hex ? current.x + dy : current.x + dx;
-      const y = layout.hex ? current.y + dx : current.y + dy;
-      const next: Position = layout.hex ? { x, y, z: -x - y } : { x, y };
-      return layout.byKey.has(positionToString(next)) ? next : null;
+      const hexAt = (x: number, y: number) => onBoard({ x, y, z: -x - y });
+      const x = current.x + dy;
+      const y = current.y + dx;
+      // Up goes up and to the left, down goes down and to the right. Where the edge is
+      // in the way, take the other space in that row instead of stopping.
+      return hexAt(x, y) ?? (dy !== 0 ? hexAt(x, y - dy) : null);
     },
     [layout]
   );
