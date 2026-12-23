@@ -269,7 +269,7 @@ Coverage was assessed by reviewing:
 
 - ✅ TeachingOverlay topic: [`recovery_action`](../../src/client/components/TeachingOverlay.tsx) with 9 comprehensive tips
 - ✅ Topic covers: eligibility, mechanics, overlength options, fallback modes, LPS classification
-- ✅ Topic available via TeachingTopicButtons in-game
+- ✅ Topic available from the turn guide in a game and on the Help page
 - ✅ `getTeachingTopicForMove` maps `recovery_slide` and `skip_recovery` to `recovery_action` topic
 - ✅ Engine implementation complete (2025-12-08)
   - TS: `RecoveryAggregate.ts`, contract vectors in `recovery_action.vectors.json`
