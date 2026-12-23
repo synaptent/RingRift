@@ -9,6 +9,7 @@ Classes:
 """
 
 import logging
+import math
 import os
 import random
 
@@ -126,42 +127,42 @@ class RingRiftDataset(Dataset):
                 # into RAM upfront. For very large datasets, consider using
                 # HDF5 or raw .npy files instead.
                 # safe_load_npz tries without pickle first for security
-                npz_data = safe_load_npz(data_path)
-                # Convert to dict to force-load all arrays into memory
-                # Skip metadata arrays that require pickle (game_ids, phases, move_types)
-                # These are not needed for training - only the numerical arrays are used
-                training_keys = {'features', 'globals', 'values', 'values_mp',
-                                'policy_indices', 'policy_values', 'move_numbers',
-                                'total_game_moves', 'num_players', 'player_numbers',
-                                'quality_score', 'heuristics', 'opponent_elo',
-                                'board_type', 'board_size', 'history_length',
-                                'feature_version', 'policy_encoding', 'encoder_version',
-                                'in_channels', 'export_version', 'encoder_type',
-                                'base_channels', 'spatial_size', 'policy_head_size'}
+                training_keys = {
+                    'features', 'globals', 'values', 'values_mp',
+                    'policy_indices', 'policy_values', 'move_numbers',
+                    'total_game_moves', 'num_players', 'player_numbers',
+                    'quality_score', 'heuristics', 'opponent_elo',
+                    'phases', 'engine_modes', 'move_types', 'sample_weights',
+                    'game_lengths', 'piece_counts', 'outcomes',
+                    'board_type', 'board_size', 'history_length',
+                    'feature_version', 'policy_encoding', 'encoder_version',
+                    'in_channels', 'export_version', 'encoder_type',
+                    'base_channels', 'spatial_size', 'policy_head_size',
+                }
                 self.data = {}
                 pickle_reload_needed = False
-                for k in npz_data.keys():
-                    if k in training_keys:
-                        try:
-                            self.data[k] = np.asarray(npz_data[k])
-                        except (ValueError, TypeError) as e:
-                            # Object arrays (like policy_indices/policy_values) need allow_pickle=True
-                            if "allow_pickle=False" in str(e) or "pickle" in str(e).lower():
-                                pickle_reload_needed = True
-                            else:
-                                logger.debug(f"Skipping array '{k}' due to load error: {e}")
+                with safe_load_npz(data_path) as npz_data:
+                    for k in npz_data:
+                        if k in training_keys:
+                            try:
+                                self.data[k] = np.asarray(npz_data[k])
+                            except (ValueError, TypeError) as e:
+                                # Object arrays (like policy_indices/policy_values) need allow_pickle=True
+                                if "allow_pickle=False" in str(e) or "pickle" in str(e).lower():
+                                    pickle_reload_needed = True
+                                else:
+                                    logger.debug(f"Skipping array '{k}' due to load error: {e}")
 
                 # If we had pickle errors, reload with allow_pickle=True
                 if pickle_reload_needed:
                     logger.info(f"Reloading {data_path} with allow_pickle=True for object arrays")
-                    npz_data = np.load(data_path, allow_pickle=True)
-                    for k in npz_data.keys():
-                        if k in training_keys and k not in self.data:
-                            try:
-                                self.data[k] = np.asarray(npz_data[k])
-                            except Exception as e:
-                                logger.debug(f"Skipping array '{k}' after pickle reload: {e}")
-                    # else: skip metadata arrays like game_ids, phases, move_types
+                    with np.load(data_path, allow_pickle=True) as npz_data:
+                        for k in npz_data:
+                            if k in training_keys and k not in self.data:
+                                try:
+                                    self.data[k] = np.asarray(npz_data[k])
+                                except Exception as e:  # noqa: BLE001
+                                    logger.debug(f"Skipping array '{k}' after pickle reload: {e}")
 
                 # ================================================================
                 # Early validation: Fail fast on encoder/dimension mismatches
@@ -200,36 +201,36 @@ class RingRiftDataset(Dataset):
                         actual_h, actual_w = feat_shape[2], feat_shape[3]
 
                         # Validate channel count matches in_channels metadata
-                        if self._in_channels_meta is not None:
-                            if actual_channels != self._in_channels_meta:
-                                raise ValueError(
-                                    f"========================================\n"
-                                    f"CHANNEL MISMATCH IN NPZ DATA\n"
-                                    f"========================================\n"
-                                    f"File: {data_path}\n"
-                                    f"Features have {actual_channels} channels\n"
-                                    f"Metadata says in_channels={self._in_channels_meta}\n"
-                                    f"Encoder type: {self._encoder_type or 'unknown'}\n"
-                                    f"\n"
-                                    f"This indicates corrupted or inconsistent data.\n"
-                                    f"========================================"
-                                )
+                        if self._in_channels_meta is not None and actual_channels != self._in_channels_meta:
+                            raise ValueError(
+                                f"========================================\n"
+                                f"CHANNEL MISMATCH IN NPZ DATA\n"
+                                f"========================================\n"
+                                f"File: {data_path}\n"
+                                f"Features have {actual_channels} channels\n"
+                                f"Metadata says in_channels={self._in_channels_meta}\n"
+                                f"Encoder type: {self._encoder_type or 'unknown'}\n"
+                                f"\n"
+                                f"This indicates corrupted or inconsistent data.\n"
+                                f"========================================"
+                            )
 
                         # Validate spatial dimensions match metadata
-                        if self._spatial_size_meta is not None:
-                            if actual_h != self._spatial_size_meta or actual_w != self._spatial_size_meta:
-                                raise ValueError(
-                                    f"========================================\n"
-                                    f"SPATIAL DIMENSION MISMATCH IN NPZ DATA\n"
-                                    f"========================================\n"
-                                    f"File: {data_path}\n"
-                                    f"Features have {actual_h}x{actual_w} spatial size\n"
-                                    f"Metadata says spatial_size={self._spatial_size_meta}\n"
-                                    f"Board type: {board_type.name}\n"
-                                    f"\n"
-                                    f"This indicates board type mismatch or data corruption.\n"
-                                    f"========================================"
-                                )
+                        if self._spatial_size_meta is not None and (
+                            actual_h != self._spatial_size_meta or actual_w != self._spatial_size_meta
+                        ):
+                            raise ValueError(
+                                f"========================================\n"
+                                f"SPATIAL DIMENSION MISMATCH IN NPZ DATA\n"
+                                f"========================================\n"
+                                f"File: {data_path}\n"
+                                f"Features have {actual_h}x{actual_w} spatial size\n"
+                                f"Metadata says spatial_size={self._spatial_size_meta}\n"
+                                f"Board type: {board_type.name}\n"
+                                f"\n"
+                                f"This indicates board type mismatch or data corruption.\n"
+                                f"========================================"
+                            )
 
                         # Cross-validate spatial_size with board_type metadata
                         if self._spatial_size_meta is not None and board_type is not None:
@@ -468,7 +469,7 @@ class RingRiftDataset(Dataset):
                             self.policy_size = get_policy_size_for_board(
                                 self.board_type
                             )
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         logger.warning(
                             "Failed to infer policy_size from %s (%s); "
                             "falling back to board default.",
@@ -481,7 +482,7 @@ class RingRiftDataset(Dataset):
                 else:
                     print("Invalid data format in npz")
                     self.length = 0
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"Error loading data: {e}")
                 self.length = 0
 
@@ -520,6 +521,10 @@ class RingRiftDataset(Dataset):
             else:
                 dummy_h = 8
                 dummy_w = 8
+            raw_dummy_probs = [
+                np.random.dirichlet(np.ones(5)).astype(np.float32)
+                for _ in range(dummy_count)
+            ]
             self.data = {
                 'features': np.random.rand(
                     dummy_count, dummy_input_channels, dummy_h, dummy_w
@@ -533,10 +538,7 @@ class RingRiftDataset(Dataset):
                     np.random.choice(dummy_policy_size, 5, replace=False).astype(np.int32)
                     for _ in range(dummy_count)
                 ], dtype=object),
-                'policy_values': np.array([
-                    np.random.rand(5).astype(np.float32)
-                    for _ in range(dummy_count)
-                ], dtype=object),
+                'policy_values': np.array(raw_dummy_probs, dtype=object),
             }
             # Use board-appropriate policy size
             self.policy_size = dummy_policy_size
@@ -633,15 +635,14 @@ class RingRiftDataset(Dataset):
 
             # Phase 4 Validation: Check policy vector normalization
             policy_sum = policy_vector.sum().item()
-            if not (0.99 < policy_sum < 1.01):
+            if not (0.99 < policy_sum < 1.01) and (policy_sum < 0.5 or policy_sum > 1.5):
                 # Only raise error for severely denormalized vectors
-                if policy_sum < 0.5 or policy_sum > 1.5:
-                    raise ValueError(
-                        f"Policy vector severely denormalized at sample {idx}: "
-                        f"sum={policy_sum:.6f}, "
-                        f"indices={indices_arr[:5].tolist()}, "
-                        f"values={values_arr[:5].tolist()}"
-                    )
+                raise ValueError(
+                    f"Policy vector severely denormalized at sample {idx}: "
+                    f"sum={policy_sum:.6f}, "
+                    f"indices={indices_arr[:5].tolist()}, "
+                    f"values={values_arr[:5].tolist()}"
+                )
 
         # Scalar vs multi-player value targets:
         # - Scalar: shape (1,) tensor containing float
@@ -721,7 +722,7 @@ class RingRiftDataset(Dataset):
                     aux_targets,
                 )
                 if self.return_heuristics:
-                    result = result + (heuristic_tensor,)
+                    result = (*result, heuristic_tensor)
                 return result
             result = (
                 torch.from_numpy(features),
@@ -731,7 +732,7 @@ class RingRiftDataset(Dataset):
                 torch.tensor(num_players_val, dtype=torch.int64),
             )
             if self.return_heuristics:
-                result = result + (heuristic_tensor,)
+                result = (*result, heuristic_tensor)
             return result
 
         if self.return_auxiliary_targets:
@@ -743,7 +744,7 @@ class RingRiftDataset(Dataset):
                 aux_targets,
             )
             if self.return_heuristics:
-                result = result + (heuristic_tensor,)
+                result = (*result, heuristic_tensor)
             return result
 
         result = (
@@ -753,7 +754,7 @@ class RingRiftDataset(Dataset):
             policy_vector,
         )
         if self.return_heuristics:
-            result = result + (heuristic_tensor,)
+            result = (*result, heuristic_tensor)
         return result
 
 
@@ -1204,10 +1205,18 @@ class WeightedRingRiftDataset(RingRiftDataset):
                 f"Unknown weighting strategy '{self.weighting}'. Using uniform."
             )
 
+        # Sanitize any non-finite or negative weights before normalization
+        bad_weights = int(np.sum(~(np.isfinite(weights) & (weights >= 0.0))))
+        if bad_weights:
+            logger.warning(f"{bad_weights} sample weights were non-finite or negative; using 1.0 for them")
+        weights = np.where(np.isfinite(weights) & (weights >= 0.0), weights, 1.0).astype(np.float32)
+
         # Normalize weights to sum to length (maintains expected gradient scale)
-        weight_sum = weights.sum()
-        if weight_sum > 0:
+        weight_sum = float(weights.sum())
+        if math.isfinite(weight_sum) and weight_sum > 0.0:
             weights = weights * (self.length / weight_sum)
+        else:
+            weights = np.ones(self.length, dtype=np.float32)
 
         self.sample_weights = weights
         logger.info(
@@ -1380,7 +1389,7 @@ class StreamingRingRiftDataset(Dataset):
                 f"(zero RAM loaded, policy_size={self.policy_size})"
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Failed to open streaming dataset {data_path}: {e}")
             if self._h5_file is not None:
                 self._h5_file.close()
@@ -1499,11 +1508,11 @@ def convert_npz_to_hdf5(
 
     try:
         # Load NPZ - safe_load_npz tries without pickle first for security
-        npz_data = safe_load_npz(npz_path)
-        data = {k: np.asarray(v) for k, v in npz_data.items()}
+        with safe_load_npz(npz_path) as npz_data:
+            data = {k: np.asarray(v) for k, v in npz_data.items()}
 
-        if 'features' not in data or 'values' not in data:
-            logger.error("NPZ missing required 'features' or 'values' arrays")
+        if 'features' not in data or 'values' not in data or 'globals' not in data:
+            logger.error("NPZ missing required 'features', 'globals', or 'values' arrays")
             return False
 
         n_samples = len(data['features'])
@@ -1511,28 +1520,31 @@ def convert_npz_to_hdf5(
 
         # Create HDF5 file
         with h5py.File(hdf5_path, 'w') as h5f:
-            # Core arrays with chunking for efficient streaming
+            # Core arrays with chunking for efficient streaming (avoid 0-length chunks on empty NPZ)
             feat_shape = data['features'].shape
+            feat_chunks = (min(chunk_size, n_samples), *feat_shape[1:]) if n_samples > 0 else None
             h5f.create_dataset(
                 'features',
                 data=data['features'],
-                chunks=(min(chunk_size, n_samples),) + feat_shape[1:],
-                compression=compression,
+                chunks=feat_chunks,
+                compression=compression if n_samples > 0 else None,
             )
 
             global_shape = data['globals'].shape
+            global_chunks = (min(chunk_size, n_samples), *global_shape[1:]) if n_samples > 0 else None
             h5f.create_dataset(
                 'globals',
                 data=data['globals'],
-                chunks=(min(chunk_size, n_samples),) + global_shape[1:],
-                compression=compression,
+                chunks=global_chunks,
+                compression=compression if n_samples > 0 else None,
             )
 
+            val_chunks = (min(chunk_size, n_samples),) if n_samples > 0 else None
             h5f.create_dataset(
                 'values',
                 data=data['values'],
-                chunks=(min(chunk_size, n_samples),),
-                compression=compression,
+                chunks=val_chunks,
+                compression=compression if n_samples > 0 else None,
             )
 
             # Policy arrays (variable-length - use special dtype)
@@ -1558,18 +1570,19 @@ def convert_npz_to_hdf5(
 
             # Multi-player values
             if 'values_mp' in data:
+                vmp_chunks = (min(chunk_size, n_samples), *data['values_mp'].shape[1:]) if n_samples > 0 else None
                 h5f.create_dataset(
                     'values_mp',
                     data=data['values_mp'],
-                    chunks=(min(chunk_size, n_samples),) + data['values_mp'].shape[1:],
-                    compression=compression,
+                    chunks=vmp_chunks,
+                    compression=compression if n_samples > 0 else None,
                 )
 
             if 'num_players' in data:
                 h5f.create_dataset(
                     'num_players',
                     data=data['num_players'],
-                    compression=compression,
+                    compression=compression if n_samples > 0 else None,
                 )
 
             # Store metadata as attributes
@@ -1584,14 +1597,15 @@ def convert_npz_to_hdf5(
         # Verify file size
         npz_size = os.path.getsize(npz_path) / (1024 * 1024)
         h5_size = os.path.getsize(hdf5_path) / (1024 * 1024)
+        ratio_pct = (h5_size / npz_size * 100.0) if npz_size > 0 else 0.0
         logger.info(
             f"Conversion complete: {npz_size:.1f}MB -> {h5_size:.1f}MB "
-            f"({h5_size/npz_size*100:.0f}%)"
+            f"({ratio_pct:.0f}%)"
         )
 
         return True
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.error(f"Conversion failed: {e}")
         if os.path.exists(hdf5_path):
             os.remove(hdf5_path)
@@ -1654,8 +1668,8 @@ def auto_select_dataset(
 __all__ = [
     'MIN_SAMPLES_FOR_TRAINING',
     'RingRiftDataset',
-    'WeightedRingRiftDataset',
     'StreamingRingRiftDataset',
-    'convert_npz_to_hdf5',
+    'WeightedRingRiftDataset',
     'auto_select_dataset',
+    'convert_npz_to_hdf5',
 ]
