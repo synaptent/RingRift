@@ -25,6 +25,8 @@ See: app.training.unified_signals for the centralized signal computation.
 from __future__ import annotations
 
 import logging
+import math
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -97,6 +99,67 @@ class TriggerConfig:
     # Bootstrap (new configs with no models)
     bootstrap_threshold: int = DEFAULT_BOOTSTRAP_THRESHOLD
 
+    def __post_init__(self) -> None:
+        if isinstance(self.freshness_threshold, bool) or self.freshness_threshold <= 0:
+            raise ValueError(
+                f"freshness_threshold must be > 0, got {self.freshness_threshold!r}"
+            )
+        if not _is_finite_number(self.freshness_weight) or self.freshness_weight < 0.0:
+            raise ValueError(
+                f"freshness_weight must be finite and >= 0, got {self.freshness_weight!r}"
+            )
+        if not _is_finite_number(self.staleness_hours) or self.staleness_hours <= 0.0:
+            raise ValueError(
+                f"staleness_hours must be finite and > 0, got {self.staleness_hours!r}"
+            )
+        if not _is_finite_number(self.staleness_weight) or self.staleness_weight < 0.0:
+            raise ValueError(
+                f"staleness_weight must be finite and >= 0, got {self.staleness_weight!r}"
+            )
+        if not _is_finite_number(self.min_win_rate) or not 0.0 <= self.min_win_rate <= 1.0:
+            raise ValueError(
+                f"min_win_rate must be finite and in [0.0, 1.0], got {self.min_win_rate!r}"
+            )
+        if not _is_finite_number(self.regression_weight) or self.regression_weight < 0.0:
+            raise ValueError(
+                f"regression_weight must be finite and >= 0, got {self.regression_weight!r}"
+            )
+        if not _is_finite_number(self.min_interval_minutes) or self.min_interval_minutes < 0.0:
+            raise ValueError(
+                f"min_interval_minutes must be finite and >= 0, got {self.min_interval_minutes!r}"
+            )
+        if isinstance(self.max_concurrent_training, bool) or self.max_concurrent_training <= 0:
+            raise ValueError(
+                f"max_concurrent_training must be > 0, got {self.max_concurrent_training!r}"
+            )
+        if isinstance(self.bootstrap_threshold, bool) or self.bootstrap_threshold <= 0:
+            raise ValueError(
+                f"bootstrap_threshold must be > 0, got {self.bootstrap_threshold!r}"
+            )
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _sanitize_unit_float(value: Any, default: float) -> float:
+    """Return a finite float clamped to [0.0, 1.0], or default if invalid."""
+    if not _is_finite_number(value):
+        return default
+    return min(1.0, max(0.0, float(value)))
+
+
+def _sanitize_non_negative_int(value: Any, default: int = 0) -> int:
+    """Return a non-negative integer, or default if invalid."""
+    if not _is_finite_number(value):
+        return default
+    return max(0, int(value))
+
 
 @dataclass
 class TriggerDecision:
@@ -111,7 +174,7 @@ class TriggerDecision:
         return {
             "should_train": self.should_train,
             "reason": self.reason,
-            "signal_scores": self.signal_scores,
+            "signal_scores": dict(self.signal_scores),
             "config_key": self.config_key,
             "priority": self.priority,
         }
@@ -190,19 +253,30 @@ class TrainingTriggers:
 
         Updates both local state and the unified signal computer.
         """
+        if games_count is not None and (isinstance(games_count, bool) or games_count < 0):
+            raise ValueError(f"games_count must be >= 0, got {games_count!r}")
+        if elo is not None and not _is_finite_number(elo):
+            raise ValueError(f"elo must be finite, got {elo!r}")
+        if win_rate is not None and (
+            not _is_finite_number(win_rate) or not 0.0 <= float(win_rate) <= 1.0
+        ):
+            raise ValueError(f"win_rate must be finite and in [0.0, 1.0], got {win_rate!r}")
+        if model_count is not None and (isinstance(model_count, bool) or model_count < 0):
+            raise ValueError(f"model_count must be >= 0, got {model_count!r}")
+
         state = self.get_config_state(config_key)
 
         if games_count is not None:
-            state.games_since_training = games_count - state.last_training_games
+            state.games_since_training = max(0, games_count - state.last_training_games)
 
         if elo is not None:
-            state.current_elo = elo
+            state.current_elo = float(elo)
 
         if win_rate is not None:
             old_win_rate = state.win_rate
-            state.win_rate = win_rate
+            state.win_rate = float(win_rate)
             # Simple trend: difference from last update
-            state.win_rate_trend = win_rate - old_win_rate
+            state.win_rate_trend = state.win_rate - old_win_rate
 
         if model_count is not None:
             state.model_count = model_count
@@ -211,8 +285,8 @@ class TrainingTriggers:
         self._signal_computer.update_config_state(
             config_key=config_key,
             model_count=model_count,
-            current_elo=elo,
-            win_rate=win_rate,
+            current_elo=float(elo) if elo is not None else None,
+            win_rate=float(win_rate) if win_rate is not None else None,
         )
 
     def record_training_complete(
@@ -225,15 +299,28 @@ class TrainingTriggers:
 
         Updates both local state and the unified signal computer.
         """
+        if isinstance(games_at_training, bool) or games_at_training < 0:
+            raise ValueError(
+                f"games_at_training must be >= 0, got {games_at_training!r}"
+            )
+        if new_elo is not None and not _is_finite_number(new_elo):
+            raise ValueError(f"new_elo must be finite, got {new_elo!r}")
+
+        now = time.time()
         state = self.get_config_state(config_key)
-        state.last_training_time = time.time()
+        state.last_training_time = now
         state.last_training_games = games_at_training
         state.games_since_training = 0
-        self._last_training_times[config_key] = time.time()
+        if new_elo is not None:
+            state.current_elo = float(new_elo)
+        self._last_training_times[config_key] = now
 
         # Sync with unified signal computer
         self._signal_computer.record_training_started(games_at_training, config_key)
-        self._signal_computer.record_training_completed(new_elo, config_key)
+        self._signal_computer.record_training_completed(
+            float(new_elo) if new_elo is not None else None,
+            config_key,
+        )
 
     def should_train(self, config_key: str, state: ConfigState | None = None) -> TriggerDecision:
         """Evaluate whether training should run for a config.
@@ -302,8 +389,14 @@ class TrainingTriggers:
             if decision.should_train:
                 decisions.append(decision)
 
-        # Sort by priority (highest first)
-        decisions.sort(key=lambda d: d.priority, reverse=True)
+        # Sort by priority (highest finite first, deterministic config_key tiebreaker, non-finite last)
+        decisions.sort(
+            key=lambda d: (
+                0 if _is_finite_number(d.priority) else 1,
+                -float(d.priority) if _is_finite_number(d.priority) else 0.0,
+                d.config_key,
+            )
+        )
         return decisions
 
     def get_next_training_config(self) -> TriggerDecision | None:
@@ -424,25 +517,54 @@ class TrainingTriggers:
         if not HAS_EVENT_BUS or not self._event_subscribed:
             return
 
-        bus = get_event_bus()
-        bus.unsubscribe(DataEventType.HIGH_QUALITY_DATA_AVAILABLE, self._handle_high_quality_event)
-        bus.unsubscribe(DataEventType.LOW_QUALITY_DATA_WARNING, self._handle_low_quality_event)
-        bus.unsubscribe(DataEventType.QUALITY_DISTRIBUTION_CHANGED, self._handle_quality_distribution_event)
-        self._event_subscribed = False
+        try:
+            bus = get_event_bus()
+            if bus is not None:
+                bus.unsubscribe(
+                    DataEventType.HIGH_QUALITY_DATA_AVAILABLE,
+                    self._handle_high_quality_event,
+                )
+                bus.unsubscribe(
+                    DataEventType.LOW_QUALITY_DATA_WARNING,
+                    self._handle_low_quality_event,
+                )
+                bus.unsubscribe(
+                    DataEventType.QUALITY_DISTRIBUTION_CHANGED,
+                    self._handle_quality_distribution_event,
+                )
+        except (RuntimeError, AttributeError, TypeError, ValueError, KeyError) as e:
+            logger.debug(f"Error unsubscribing from quality events: {e}")
+        finally:
+            self._event_subscribed = False
+
+    def _extract_event_payload(self, event: Any) -> tuple[str, dict[str, Any]] | None:
+        """Safely extract (config_key, payload_dict) from a DataEvent or dict."""
+        payload = event.payload if hasattr(event, "payload") else event
+        if not isinstance(payload, dict):
+            return None
+        config_key = str(payload.get("config") or payload.get("config_key") or "").strip()
+        if not config_key:
+            return None
+        return config_key, payload
 
     def _handle_high_quality_event(self, event: DataEvent) -> None:
         """Handle HIGH_QUALITY_DATA_AVAILABLE event.
 
         Boosts training priority when high-quality data becomes available.
         """
-        config_key = event.payload.get("config", "")
-        if not config_key:
+        extracted = self._extract_event_payload(event)
+        if extracted is None:
             return
+        config_key, payload = extracted
 
         quality_state = self.get_quality_state(config_key)
         quality_state.high_quality_available = True
-        quality_state.high_quality_count = event.payload.get("high_quality_count", 0)
-        quality_state.avg_quality_score = event.payload.get("avg_quality", 0.7)
+        quality_state.high_quality_count = _sanitize_non_negative_int(
+            payload.get("high_quality_count", 0), default=0
+        )
+        quality_state.avg_quality_score = _sanitize_unit_float(
+            payload.get("avg_quality"), default=0.7
+        )
         quality_state.last_quality_update = time.time()
         quality_state.low_quality_warning = False
 
@@ -460,11 +582,11 @@ class TrainingTriggers:
         # Also update the signal computer's quality score
         self._signal_computer.update_data_quality(config_key, quality_state.avg_quality_score)
 
-        # Notify any registered callbacks
-        for callback in self._quality_callbacks:
+        # Notify any registered callbacks (isolated per callback)
+        for callback in list(self._quality_callbacks):
             try:
                 callback(config_key, quality_state)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
                 logger.warning(f"Quality callback error: {e}")
 
     def _handle_low_quality_event(self, event: DataEvent) -> None:
@@ -472,14 +594,17 @@ class TrainingTriggers:
 
         Reduces training priority when data quality is poor.
         """
-        config_key = event.payload.get("config", "")
-        if not config_key:
+        extracted = self._extract_event_payload(event)
+        if extracted is None:
             return
+        config_key, payload = extracted
 
         quality_state = self.get_quality_state(config_key)
         quality_state.low_quality_warning = True
         quality_state.high_quality_available = False
-        quality_state.avg_quality_score = event.payload.get("avg_quality", 0.3)
+        quality_state.avg_quality_score = _sanitize_unit_float(
+            payload.get("avg_quality"), default=0.3
+        )
         quality_state.last_quality_update = time.time()
         # Negative boost when quality is low
         quality_state.quality_priority_boost = -0.1
@@ -495,13 +620,18 @@ class TrainingTriggers:
 
         Updates quality state when distribution shifts significantly.
         """
-        config_key = event.payload.get("config", "")
-        if not config_key:
+        extracted = self._extract_event_payload(event)
+        if extracted is None:
             return
+        config_key, payload = extracted
 
         quality_state = self.get_quality_state(config_key)
-        quality_state.avg_quality_score = event.payload.get("avg_quality", 0.5)
-        quality_state.high_quality_count = event.payload.get("high_quality_count", 0)
+        quality_state.avg_quality_score = _sanitize_unit_float(
+            payload.get("avg_quality"), default=0.5
+        )
+        quality_state.high_quality_count = _sanitize_non_negative_int(
+            payload.get("high_quality_count", 0), default=0
+        )
         quality_state.last_quality_update = time.time()
 
         # Recalculate boost based on new distribution
@@ -549,12 +679,20 @@ class TrainingTriggers:
         Returns:
             Adjusted priority including quality boost
         """
+        if not _is_finite_number(base_priority):
+            raise ValueError(f"base_priority must be finite, got {base_priority!r}")
         quality_state = self.get_quality_state(config_key)
-        return base_priority + quality_state.quality_priority_boost
+        boost = (
+            float(quality_state.quality_priority_boost)
+            if _is_finite_number(quality_state.quality_priority_boost)
+            else 0.0
+        )
+        return float(base_priority) + boost
 
 
 # Convenience singleton
 _default_triggers: TrainingTriggers | None = None
+_triggers_lock = threading.Lock()
 
 
 def get_training_triggers(
@@ -572,20 +710,22 @@ def get_training_triggers(
         TrainingTriggers singleton instance
     """
     global _default_triggers
-    if _default_triggers is None:
-        _default_triggers = TrainingTriggers(config)
-        # Auto-subscribe to quality events (December 2025)
-        if subscribe_quality_events and HAS_EVENT_BUS:
-            _default_triggers.subscribe_to_quality_events()
-    return _default_triggers
+    with _triggers_lock:
+        if _default_triggers is None:
+            _default_triggers = TrainingTriggers(config)
+            # Auto-subscribe to quality events (December 2025)
+            if subscribe_quality_events and HAS_EVENT_BUS:
+                _default_triggers.subscribe_to_quality_events()
+        return _default_triggers
 
 
 def reset_training_triggers() -> None:
     """Reset the singleton for testing purposes."""
     global _default_triggers
-    if _default_triggers is not None:
-        _default_triggers.unsubscribe_from_quality_events()
-    _default_triggers = None
+    with _triggers_lock:
+        if _default_triggers is not None:
+            _default_triggers.unsubscribe_from_quality_events()
+        _default_triggers = None
 
 
 def should_train(config_key: str, games_since_training: int, **kwargs) -> TriggerDecision:
