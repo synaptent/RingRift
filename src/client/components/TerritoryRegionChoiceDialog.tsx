@@ -37,7 +37,7 @@ export function TerritoryRegionChoiceDialog({
       onClose={onClose}
       labelledBy="territory-region-choice-title"
       describedBy="territory-region-choice-description"
-      className="max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
+      className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="territory-region-choice-overlay"
     >
       <div className="space-y-1">

@@ -35,7 +35,7 @@ export function RecoveryLineChoiceDialog({
       labelledBy="recovery-choice-title"
       describedBy="recovery-choice-description"
       initialFocusRef={firstRef}
-      className="max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
+      className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="recovery-choice-overlay"
     >
       <div className="space-y-1">

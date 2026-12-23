@@ -126,7 +126,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
     kind: 'capture_direction',
     copy: {
       title: 'Keep jumping',
-      description: 'You have to jump again while you can. Pick which stack to jump.',
+      description: 'You have to jump again while you can. Pick your next jump.',
       shortLabel: 'Next jump',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing their next capture`,
