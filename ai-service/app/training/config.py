@@ -35,6 +35,7 @@ Configuration Import Guide:
 from __future__ import annotations
 
 
+import math
 import os
 import warnings
 from dataclasses import dataclass, field
@@ -118,21 +119,39 @@ class GpuScalingConfig:
         config = cls()
         env_prefix = "RINGRIFT_GPU_"
 
-        # Override numeric fields from environment if set
-        for field_name in [
-            "reserved_memory_gb", "max_batch_size",
-            "gh200_batch_multiplier", "h100_batch_multiplier",
-            "a100_batch_multiplier", "rtx_batch_multiplier",
-            "target_memory_fraction", "safe_mode_memory_fraction",
-        ]:
+        # Override integer fields strictly (must be positive integers)
+        for field_name in (
+            "max_batch_size",
+            "gh200_batch_multiplier",
+            "h100_batch_multiplier",
+            "a100_batch_multiplier",
+            "rtx_batch_multiplier",
+        ):
             env_var = f"{env_prefix}{field_name.upper()}"
             if env_var in os.environ:
                 try:
-                    value = os.environ[env_var]
-                    if "." in value:
-                        setattr(config, field_name, float(value))
-                    else:
-                        setattr(config, field_name, int(value))
+                    parsed_int = int(os.environ[env_var].strip())
+                    if parsed_int > 0:
+                        setattr(config, field_name, parsed_int)
+                except ValueError:
+                    pass
+
+        # Override float fields strictly (finite + domain bounds)
+        for field_name, low, high, allow_zero in (
+            ("reserved_memory_gb", 0.0, float("inf"), True),
+            ("target_memory_fraction", 0.0, 1.0, False),
+            ("safe_mode_memory_fraction", 0.0, 1.0, False),
+        ):
+            env_var = f"{env_prefix}{field_name.upper()}"
+            if env_var in os.environ:
+                try:
+                    parsed_float = float(os.environ[env_var].strip())
+                    in_bounds = (
+                        (parsed_float >= low if allow_zero else parsed_float > low)
+                        and parsed_float <= high
+                    )
+                    if math.isfinite(parsed_float) and in_bounds:
+                        setattr(config, field_name, parsed_float)
                 except ValueError:
                     pass
 
@@ -287,11 +306,14 @@ def _scale_batch_size_for_gpu(
         mem_per_sample_mb = cfg.mem_per_sample_small_policy_mb
 
     # Reserve memory for model + overhead
-    available_gb = max(0, gpu_mem - cfg.reserved_memory_gb)
+    available_gb = max(0.0, gpu_mem - cfg.reserved_memory_gb)
     available_mb = available_gb * 1024
 
-    # Calculate max batch size that fits in memory
-    max_batch = int(available_mb / mem_per_sample_mb)
+    # Calculate max batch size that fits in memory (guard non-positive mem_per_sample_mb)
+    if mem_per_sample_mb <= 0 or not math.isfinite(mem_per_sample_mb):
+        max_batch = cfg.max_batch_size
+    else:
+        max_batch = int(available_mb / mem_per_sample_mb)
 
     # Scale up from base based on GPU tier
     if gpu_mem >= cfg.gh200_memory_threshold_gb:
@@ -305,7 +327,7 @@ def _scale_batch_size_for_gpu(
     else:
         scaled = base_batch * cfg.consumer_batch_multiplier
 
-    return min(scaled, max_batch, cfg.max_batch_size)
+    return max(1, min(scaled, max_batch, cfg.max_batch_size))
 
 
 class BatchSizeAutoTuner:
@@ -733,8 +755,8 @@ class TrainConfig:
         import os
         from pathlib import Path
 
-        # Validate num_players (must be 2, 3, or 4)
-        if self.num_players not in (2, 3, 4):
+        # Validate num_players (must be 2, 3, or 4; reject bool)
+        if isinstance(self.num_players, bool) or self.num_players not in (2, 3, 4):
             raise ValueError(
                 f"num_players must be 2, 3, or 4, got {self.num_players}. "
                 f"This determines the value head output dimension."
@@ -745,11 +767,13 @@ class TrainConfig:
         this_file = Path(__file__).resolve()
         repo_root = this_file.parents[2]
 
-        # Construct absolute, repo-root-anchored paths so training runs behave
-        # consistently whether invoked from <repo_root> or <repo_root>/ai-service.
-        self.data_dir = os.fspath(repo_root / "app" / "training" / "data")
-        self.model_dir = os.fspath(repo_root / "models")
-        self.log_dir = os.fspath(repo_root / "app" / "logs")
+        # Anchor default relative paths at repo_root while preserving explicit custom paths.
+        if self.data_dir == "ai-service/app/training/data":
+            self.data_dir = os.fspath(repo_root / "app" / "training" / "data")
+        if self.model_dir == "ai-service/models":
+            self.model_dir = os.fspath(repo_root / "models")
+        if self.log_dir == "ai-service/app/logs":
+            self.log_dir = os.fspath(repo_root / "app" / "logs")
 
         os.makedirs(self.data_dir, exist_ok=True)
         os.makedirs(self.model_dir, exist_ok=True)
@@ -942,7 +966,7 @@ def get_model_version_for_board(
             from app.training.encoder_registry import detect_model_version_from_channels
 
             with np.load(data_path, mmap_mode="r") as data:
-                if "features" in data:
+                if "features" in data and len(data["features"].shape) >= 2:
                     in_channels = data["features"].shape[1]
                     # April 2026: Read heuristic/encoder metadata to resolve
                     # 64-channel hex ambiguity (v3/v4 vs v5-heavy).
@@ -960,7 +984,7 @@ def get_model_version_for_board(
                             pass
                     detected = detect_model_version_from_channels(
                         in_channels,
-                        str(board_type),
+                        board_type.value,
                         has_heuristic_metadata=has_heuristic_meta,
                         npz_encoder_type=npz_encoder_type,
                     )
@@ -1157,8 +1181,12 @@ class TrainingPipelineConfig:
         Returns:
             TrainingPipelineConfig with board-appropriate defaults
         """
+        if isinstance(num_players, bool) or num_players not in (2, 3, 4):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players}")
+
         config = cls()
         config.train = get_training_config_for_board(board_type)
+        config.train.num_players = num_players
 
         # Adjust selfplay settings based on board complexity
         if board_type in (BoardType.SQUARE19, BoardType.HEXAGONAL):
@@ -1199,8 +1227,18 @@ class TrainingPipelineConfig:
         """
         config = cls()
 
+        # Player count (optional)
+        num_players = 2
+        if "RINGRIFT_NUM_PLAYERS" in os.environ:
+            try:
+                parsed_players = int(os.environ["RINGRIFT_NUM_PLAYERS"].strip())
+                if parsed_players in (2, 3, 4):
+                    num_players = parsed_players
+            except ValueError:
+                pass
+
         # Board type
-        board_type_str = os.environ.get("RINGRIFT_BOARD_TYPE", "square8").lower()
+        board_type_str = os.environ.get("RINGRIFT_BOARD_TYPE", "square8").strip().lower()
         board_type_map = {
             "square8": BoardType.SQUARE8,
             "square19": BoardType.SQUARE19,
@@ -1208,15 +1246,32 @@ class TrainingPipelineConfig:
             "hexagonal": BoardType.HEXAGONAL,
         }
         if board_type_str in board_type_map:
-            config = cls.for_board_type(board_type_map[board_type_str])
+            config = cls.for_board_type(board_type_map[board_type_str], num_players=num_players)
+        else:
+            config.train.num_players = num_players
 
-        # Override from env
+        # Override from env (guard invalid/non-finite/non-positive values)
         if "RINGRIFT_LEARNING_RATE" in os.environ:
-            config.train.learning_rate = float(os.environ["RINGRIFT_LEARNING_RATE"])
+            try:
+                lr = float(os.environ["RINGRIFT_LEARNING_RATE"].strip())
+                if math.isfinite(lr) and lr > 0:
+                    config.train.learning_rate = lr
+            except ValueError:
+                pass
         if "RINGRIFT_BATCH_SIZE" in os.environ:
-            config.train.batch_size = int(os.environ["RINGRIFT_BATCH_SIZE"])
+            try:
+                bs = int(os.environ["RINGRIFT_BATCH_SIZE"].strip())
+                if bs > 0:
+                    config.train.batch_size = bs
+            except ValueError:
+                pass
         if "RINGRIFT_EPOCHS" in os.environ:
-            config.train.epochs_per_iter = int(os.environ["RINGRIFT_EPOCHS"])
+            try:
+                ep = int(os.environ["RINGRIFT_EPOCHS"].strip())
+                if ep > 0:
+                    config.train.epochs_per_iter = ep
+            except ValueError:
+                pass
         if "RINGRIFT_DATA_DIR" in os.environ:
             config.data.data_dir = os.environ["RINGRIFT_DATA_DIR"]
         if "RINGRIFT_CHECKPOINT_DIR" in os.environ:
@@ -1242,14 +1297,34 @@ class TrainingPipelineConfig:
         # Convert to dict for serialization
         config_dict = self._to_dict()
 
-        # Save as YAML if available, else JSON
+        # Save atomically as YAML if available, else JSON
+        import tempfile
+
+        target_path = PathLib(path)
+        tmp_path: str | None = None
         try:
-            import yaml
-            with open(path, "w") as f:
-                yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
-        except ImportError:
-            with open(path, "w") as f:
-                json.dump(config_dict, f, indent=2)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(target_path.parent),
+                prefix=f".{target_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                try:
+                    import yaml
+                    yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
+                except ImportError:
+                    json.dump(config_dict, f, indent=2, allow_nan=False)
+            os.replace(tmp_path, str(target_path))
+            tmp_path = None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     @classmethod
     def load(cls, path: str) -> "TrainingPipelineConfig":
@@ -1263,7 +1338,7 @@ class TrainingPipelineConfig:
         """
         import json
 
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             content = f.read()
 
         # Try YAML first, fall back to JSON
@@ -1272,6 +1347,9 @@ class TrainingPipelineConfig:
             config_dict = yaml.safe_load(content)
         except ImportError:
             config_dict = json.loads(content)
+
+        if not isinstance(config_dict, dict):
+            raise ValueError(f"Config file {path} must contain a mapping/dictionary (got {type(config_dict).__name__})")
 
         return cls._from_dict(config_dict)
 
@@ -1301,44 +1379,78 @@ class TrainingPipelineConfig:
 
     @classmethod
     def _from_dict(cls, d: dict) -> "TrainingPipelineConfig":
-        """Create config from dictionary."""
+        """Create config from dictionary without mutating the input."""
+        if not isinstance(d, dict):
+            raise ValueError(f"Expected config dictionary, got {type(d).__name__}")
+
         config = cls()
 
-        # Load train config
-        if "train" in d:
-            train_dict = d["train"]
+        # Load train config (defensive copy so caller dict is never mutated)
+        if "train" in d and isinstance(d["train"], dict):
+            train_dict = dict(d["train"])
             if "board_type" in train_dict:
-                board_type_map = {
-                    "square8": BoardType.SQUARE8,
-                    "square19": BoardType.SQUARE19,
-                    "hex8": BoardType.HEX8,
-                    "hexagonal": BoardType.HEXAGONAL,
-                }
-                train_dict["board_type"] = board_type_map.get(
-                    train_dict["board_type"].lower(),
-                    BoardType.SQUARE8
-                )
+                raw_bt = train_dict["board_type"]
+                if isinstance(raw_bt, BoardType):
+                    train_dict["board_type"] = raw_bt
+                elif isinstance(raw_bt, str):
+                    board_type_map = {
+                        "square8": BoardType.SQUARE8,
+                        "square19": BoardType.SQUARE19,
+                        "hex8": BoardType.HEX8,
+                        "hexagonal": BoardType.HEXAGONAL,
+                    }
+                    train_dict["board_type"] = board_type_map.get(
+                        raw_bt.strip().lower(),
+                        BoardType.SQUARE8,
+                    )
             config.train = TrainConfig(**{
                 k: v for k, v in train_dict.items()
                 if k in TrainConfig.__dataclass_fields__
             })
 
-        # Load other configs
-        if "gpu" in d:
-            config.gpu = GpuScalingConfig(**d["gpu"])
-        if "selfplay" in d:
-            config.selfplay = SelfPlayConfig(**d["selfplay"])
-        if "data" in d:
-            config.data = DataConfig(**d["data"])
-        if "checkpoint" in d:
-            config.checkpoint = CheckpointConfig(**d["checkpoint"])
-        if "evaluation" in d:
-            config.evaluation = EvaluationConfig(**d["evaluation"])
+        # Load other configs (filtering unknown fields for forward/backward compatibility)
+        for section, section_cls in (
+            ("gpu", GpuScalingConfig),
+            ("selfplay", SelfPlayConfig),
+            ("data", DataConfig),
+            ("checkpoint", CheckpointConfig),
+            ("evaluation", EvaluationConfig),
+        ):
+            if isinstance(d.get(section), dict):
+                unknown = sorted(str(k) for k in d[section] if k not in section_cls.__dataclass_fields__)
+                if unknown:
+                    logger.warning("Ignoring unknown %s config keys: %s", section, ", ".join(unknown))
+        if "gpu" in d and isinstance(d["gpu"], dict):
+            config.gpu = GpuScalingConfig(**{
+                k: v for k, v in d["gpu"].items()
+                if k in GpuScalingConfig.__dataclass_fields__
+            })
+        if "selfplay" in d and isinstance(d["selfplay"], dict):
+            config.selfplay = SelfPlayConfig(**{
+                k: v for k, v in d["selfplay"].items()
+                if k in SelfPlayConfig.__dataclass_fields__
+            })
+        if "data" in d and isinstance(d["data"], dict):
+            config.data = DataConfig(**{
+                k: v for k, v in d["data"].items()
+                if k in DataConfig.__dataclass_fields__
+            })
+        if "checkpoint" in d and isinstance(d["checkpoint"], dict):
+            config.checkpoint = CheckpointConfig(**{
+                k: v for k, v in d["checkpoint"].items()
+                if k in CheckpointConfig.__dataclass_fields__
+            })
+        if "evaluation" in d and isinstance(d["evaluation"], dict):
+            config.evaluation = EvaluationConfig(**{
+                k: v for k, v in d["evaluation"].items()
+                if k in EvaluationConfig.__dataclass_fields__
+            })
 
         # Load metadata
         config.experiment_name = d.get("experiment_name", "")
         config.description = d.get("description", "")
-        config.tags = d.get("tags", {})
+        raw_tags = d.get("tags", {})
+        config.tags = dict(raw_tags) if isinstance(raw_tags, dict) else {}
 
         return config
 
@@ -1351,16 +1463,36 @@ class TrainingPipelineConfig:
         issues = []
 
         # Check batch size vs GPU memory
-        if self.train.batch_size > self.gpu.max_batch_size:
+        if isinstance(self.train.batch_size, bool) or self.train.batch_size <= 0:
+            issues.append(f"batch_size ({self.train.batch_size}) must be positive")
+        elif self.train.batch_size > self.gpu.max_batch_size:
             issues.append(
                 f"batch_size ({self.train.batch_size}) exceeds "
                 f"gpu.max_batch_size ({self.gpu.max_batch_size})"
             )
 
         # Check learning rate
-        if self.train.learning_rate > 0.01:
+        if (
+            isinstance(self.train.learning_rate, bool)
+            or not math.isfinite(self.train.learning_rate)
+            or self.train.learning_rate <= 0
+        ):
+            issues.append(
+                f"learning_rate ({self.train.learning_rate}) must be a finite positive number"
+            )
+        elif self.train.learning_rate > 0.01:
             issues.append(
                 f"learning_rate ({self.train.learning_rate}) is unusually high"
+            )
+
+        # Check validation split
+        if (
+            isinstance(self.data.val_split, bool)
+            or not math.isfinite(self.data.val_split)
+            or not (0.0 <= self.data.val_split < 1.0)
+        ):
+            issues.append(
+                f"val_split ({self.data.val_split}) must be in [0.0, 1.0)"
             )
 
         # Check selfplay settings
