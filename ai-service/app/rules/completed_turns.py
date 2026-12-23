@@ -44,7 +44,7 @@ def completed_round_winner(turns: list[TurnEvidence], required: int) -> int | No
         acted_in_round = False
         for i in range(start, len(turns)):
             actor, rotation, available, acted, remaining, following = turns[i]
-            if remaining < 0:
+            if remaining < 0 or actor < 1:
                 break
             seat = _bit(actor)
             pending = pending or rotation
@@ -82,15 +82,23 @@ def completed_round_winner(turns: list[TurnEvidence], required: int) -> int | No
 
 def record_explicit_action(before: GameState, move: Move, after: GameState) -> None:
     """Mutate only the new state, leaving saved prefixes and search siblings intact."""
-    if not before.turn_evidence and before.move_history and before.move_history[-1].type != MoveType.SWAP_SIDES:
-        if ((before.rules_options or {}).get("departureProtocol") != "r185-v1"
-                or before.move_history[-1].type not in (MoveType.RESIGN, MoveType.TIMEOUT)):
-            raise ValueError("Missing explicit-v2 turn evidence")
+    if (
+        not before.turn_evidence
+        and before.move_history
+        and before.move_history[-1].type != MoveType.SWAP_SIDES
+        and (
+            (before.rules_options or {}).get("departureProtocol") != "r185-v1"
+            or before.move_history[-1].type not in (MoveType.RESIGN, MoveType.TIMEOUT)
+        )
+    ):
+        raise ValueError("Missing explicit-v2 turn evidence")
     if move.type == MoveType.SWAP_SIDES:
         after.turn_evidence = []
         return
     actor = before.current_player
     required = before.lps_rounds_required
+    if required is None:
+        required = (before.rules_options or {}).get("lpsRoundsRequired") or 3
     limit = len(before.players) * required
     rows = list((before.turn_evidence or [])[-limit-1:])
     if rows and rows[-1][4] == -1:

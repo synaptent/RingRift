@@ -31,8 +31,11 @@ def _deserialize_state(json_str: str) -> GameState:
     except json.JSONDecodeError:
         return GameState.model_validate_json(json_str)
 
-    if data.get("gameStatus") == "finished":
-        data["gameStatus"] = "completed"
+    if isinstance(data, dict):
+        if data.get("gameStatus") == "finished":
+            data["gameStatus"] = "completed"
+        if data.get("game_status") == "finished":
+            data["game_status"] = "completed"
     return GameState.model_validate(data)
 
 
@@ -73,6 +76,7 @@ def _move_from_columns(row: sqlite3.Row) -> Move | None:
         MoveType.MOVE_STACK,
         MoveType.OVERTAKING_CAPTURE,
         MoveType.CONTINUE_CAPTURE_SEGMENT,
+        MoveType.RECOVERY_SLIDE,
     )
     if needs_position and (q is None or r is None):
         return None

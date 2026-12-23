@@ -81,6 +81,7 @@ class ModelPromotionCacheInvalidator:
         self._last_invalidation_time: float = 0.0
         self._invalidation_count: int = 0
         self._subscribed = False
+        self._subscriptions: list[tuple[Any, Any, Callable[[Any], None]]] = []
 
         # Registry of cache invalidation functions
         self._cache_invalidators: dict[str, Callable[[], int]] = {}
@@ -169,6 +170,20 @@ class ModelPromotionCacheInvalidator:
         self._cache_invalidators[name] = invalidator
         logger.debug(f"[CacheInvalidator] Registered invalidator for {name}")
 
+    def _subscribe_once(
+        self, bus: Any, event_type: Any, handler: Callable[[Any], None]
+    ) -> bool:
+        """Subscribe handler to event_type if not already tracked by this invalidator."""
+        pair = (bus, event_type, handler)
+        if any(
+            owner is bus and event == event_type and cb == handler
+            for owner, event, cb in self._subscriptions
+        ):
+            return False
+        bus.subscribe(event_type, handler)
+        self._subscriptions.append(pair)
+        return True
+
     def subscribe_to_promotion_events(self) -> bool:
         """Subscribe to MODEL_PROMOTED events from the event bus.
 
@@ -182,7 +197,7 @@ class ModelPromotionCacheInvalidator:
             )
 
             bus = get_event_bus()
-            bus.subscribe(DataEventType.MODEL_PROMOTED, self._on_model_promoted)
+            self._subscribe_once(bus, DataEventType.MODEL_PROMOTED, self._on_model_promoted)
             self._subscribed = True
             logger.info("[CacheInvalidator] Subscribed to MODEL_PROMOTED events")
             return True
@@ -212,32 +227,19 @@ class ModelPromotionCacheInvalidator:
             bus = get_event_bus()
             subscribed = 0
 
-            # Core promotion event (always subscribe)
-            if not self._subscribed:
-                bus.subscribe(DataEventType.MODEL_PROMOTED, self._on_model_promoted)
-                subscribed += 1
+            triggers = (
+                (DataEventType.MODEL_PROMOTED, self._on_model_promoted),
+                (DataEventType.TRAINING_COMPLETED, self._on_training_completed),
+                (DataEventType.HYPERPARAMETER_UPDATED, self._on_hyperparameter_updated),
+                (DataEventType.REGRESSION_DETECTED, self._on_regression_detected),
+                (DataEventType.NAS_COMPLETED, self._on_optimization_completed),
+                (DataEventType.CMAES_COMPLETED, self._on_optimization_completed),
+            )
+            for event_type, handler in triggers:
+                if self._subscribe_once(bus, event_type, handler):
+                    subscribed += 1
 
-            # Training events - clear eval cache when new models are trained
-            bus.subscribe(DataEventType.TRAINING_COMPLETED, self._on_training_completed)
-            subscribed += 1
-
-            # Hyperparameter changes - invalidate evaluation results
-            bus.subscribe(DataEventType.HYPERPARAMETER_UPDATED, self._on_hyperparameter_updated)
-            subscribed += 1
-
-            # Regression detection - may need fresh evaluation
-            bus.subscribe(DataEventType.REGRESSION_DETECTED, self._on_regression_detected)
-            subscribed += 1
-
-            # NAS completion - architecture changed
-            bus.subscribe(DataEventType.NAS_COMPLETED, self._on_optimization_completed)
-            subscribed += 1
-
-            # CMA-ES completion - hyperparams changed
-            bus.subscribe(DataEventType.CMAES_COMPLETED, self._on_optimization_completed)
-            subscribed += 1
-
-            self._subscribed = True
+            self._subscribed = bool(self._subscriptions)
             logger.info(
                 f"[CacheInvalidator] Subscribed to {subscribed} cache invalidation triggers"
             )
@@ -249,7 +251,7 @@ class ModelPromotionCacheInvalidator:
 
     def _on_training_completed(self, event) -> None:
         """Handle TRAINING_COMPLETED - invalidate eval cache for fresh evaluation."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = getattr(event, "payload", None) or {}
         config = payload.get("config", "")
         model_path = payload.get("model_path", "")
 
@@ -264,7 +266,7 @@ class ModelPromotionCacheInvalidator:
 
     def _on_hyperparameter_updated(self, event) -> None:
         """Handle HYPERPARAMETER_UPDATED - invalidate evaluation caches."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = getattr(event, "payload", None) or {}
         param_name = payload.get("param_name", "")
         optimizer = payload.get("optimizer", "")
 
@@ -278,7 +280,7 @@ class ModelPromotionCacheInvalidator:
 
     def _on_regression_detected(self, event) -> None:
         """Handle REGRESSION_DETECTED - clear caches for fresh evaluation."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = getattr(event, "payload", None) or {}
         config = payload.get("config", "")
         severity = payload.get("severity", "unknown")
 
@@ -292,7 +294,7 @@ class ModelPromotionCacheInvalidator:
 
     def _on_optimization_completed(self, event) -> None:
         """Handle NAS_COMPLETED or CMAES_COMPLETED - clear relevant caches."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = getattr(event, "payload", None) or {}
         config = payload.get("config", "")
 
         logger.debug(f"[CacheInvalidator] Optimization completed: {config}")
@@ -348,28 +350,24 @@ class ModelPromotionCacheInvalidator:
         return result
 
     def unsubscribe(self) -> None:
-        """Unsubscribe from model promotion events."""
-        if not self._subscribed:
+        """Unsubscribe from all subscribed cache invalidation events."""
+        if not self._subscribed and not self._subscriptions:
             return
 
-        try:
-            from app.coordination.event_router import (
-                DataEventType,
-                get_event_bus,
-            )
-
-            bus = get_event_bus()
-            bus.unsubscribe(DataEventType.MODEL_PROMOTED, self._on_model_promoted)
-            self._subscribed = False
-        except (ImportError, AttributeError, KeyError):
-            pass
+        # The event router can be replaced before the invalidator is unwired.
+        # Detach from the bus where each handler actually registered.
+        pending, self._subscriptions = self._subscriptions, []
+        self._subscribed = False
+        for bus, event_type, handler in pending:
+            with contextlib.suppress(AttributeError, KeyError, ValueError):
+                bus.unsubscribe(event_type, handler)
 
     def _on_model_promoted(self, event) -> None:
         """Handle MODEL_PROMOTED event.
 
         Triggers cache invalidation for all registered caches.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = getattr(event, "payload", None) or {}
 
         model_id = payload.get("model_id", "")
         config = payload.get("config", "")
@@ -563,6 +561,9 @@ def wire_promotion_to_cache_invalidation(
     """
     global _cache_invalidator
 
+    if _cache_invalidator is not None:
+        _cache_invalidator.unsubscribe()
+
     _cache_invalidator = ModelPromotionCacheInvalidator(
         invalidation_cooldown_seconds=invalidation_cooldown_seconds,
         clear_gpu_memory=clear_gpu_memory,
@@ -598,6 +599,9 @@ def wire_all_cache_invalidation_triggers(
         ModelPromotionCacheInvalidator instance with all triggers wired
     """
     global _cache_invalidator
+
+    if _cache_invalidator is not None:
+        _cache_invalidator.unsubscribe()
 
     _cache_invalidator = ModelPromotionCacheInvalidator(
         invalidation_cooldown_seconds=invalidation_cooldown_seconds,

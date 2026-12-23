@@ -438,8 +438,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self.root_dirichlet_alpha: float | None = getattr(
             config, "root_dirichlet_alpha", None
         )
-        self.root_noise_fraction: float = float(
-            getattr(config, "root_noise_fraction", None) or 0.25
+        _root_noise_fraction = getattr(config, "root_noise_fraction", None)
+        self.root_noise_fraction: float = (
+            0.25 if _root_noise_fraction is None else float(_root_noise_fraction)
         )
         self.temperature_override: float | None = getattr(
             config, "temperature", None
@@ -588,12 +589,17 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         features = extract_features_from_gamestate(state, current_player)
         features_tensor = torch.from_numpy(features[None, ...]).float()
+        try:
+            model_device = next(self.nnue_policy_model.parameters()).device
+            features_tensor = features_tensor.to(model_device)
+        except (AttributeError, StopIteration):
+            pass
 
         # Get policy logits
         with torch.no_grad():
             _, from_logits, to_logits = self.nnue_policy_model(features_tensor, return_policy=True)
-            from_logits = from_logits[0].numpy()  # Shape: (H*W,)
-            to_logits = to_logits[0].numpy()  # Shape: (H*W,)
+            from_logits = from_logits[0].detach().cpu().numpy()  # Shape: (H*W,)
+            to_logits = to_logits[0].detach().cpu().numpy()  # Shape: (H*W,)
 
         # Score each move
         center = board_size // 2
@@ -629,18 +635,24 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # This reduces the influence of low-confidence policy predictions
         temperature = self.policy_temperature
 
-        # Subtract max for numerical stability then softmax with temperature
-        exp_scores = {}
-        total_exp = 0.0
-        for key, score in move_scores.items():
-            exp_val = math.exp((score - max_score) / temperature)
-            exp_scores[key] = exp_val
-            total_exp += exp_val
+        exp_scores: dict[str, float] = {}
+        if temperature <= 0:
+            best_keys = [k for k, s in move_scores.items() if s == max_score]
+            share = 1.0 / len(best_keys)
+            for key in move_scores:
+                exp_scores[key] = share if key in best_keys else 0.0
+        else:
+            # Subtract max for numerical stability then softmax with temperature
+            total_exp = 0.0
+            for key, score in move_scores.items():
+                exp_val = math.exp((score - max_score) / temperature)
+                exp_scores[key] = exp_val
+                total_exp += exp_val
 
-        # Normalize
-        if total_exp > 0:
-            for key in exp_scores:
-                exp_scores[key] /= total_exp
+            # Normalize
+            if total_exp > 0:
+                for key in exp_scores:
+                    exp_scores[key] /= total_exp
 
         # Mix with uniform distribution to hedge against low-accuracy policy
         mix = self.prior_uniform_mix
@@ -725,14 +737,20 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # One legal move (often a forced no_*_action step): nothing to decide.
         # Searching it used the whole think time (7-14 s on large boards).
         if len(valid_moves) == 1:
+            self._training_root = None
+            self._training_root_lite = None
+            self.move_count += 1
             return valid_moves[0], {str(valid_moves[0]): 1.0}
 
         # Check if should pick random move based on randomness setting
         if self.should_pick_random_move():
+            self._training_root = None
+            self._training_root_lite = None
             selected = self.get_random_element(valid_moves)
             policy = {
                 str(m): (1.0 if m == selected else 0.0) for m in valid_moves
             }
+            self.move_count += 1
             return selected, policy
 
         self._mp_reuse_ok = self._begin_mp_search(game_state)
@@ -1919,12 +1937,23 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         features = np.zeros(20, dtype=np.float32)
         try:
             num_players = infer_num_players(state)
-            # Rings in hand per player
-            for i in range(min(num_players, 4)):
-                if hasattr(state, 'rings_in_hand') and i < len(state.rings_in_hand):
-                    features[i] = state.rings_in_hand[i] / 10.0
-            # Current player indicator
-            features[16] = state.current_player / (num_players - 1) if num_players > 1 else 0
+            # Rings in hand per player (read from state.players if available)
+            players = getattr(state, "players", None) or []
+            if players:
+                for p in players:
+                    idx = getattr(p, "player_number", 0) - 1
+                    if 0 <= idx < min(num_players, 4):
+                        features[idx] = getattr(p, "rings_in_hand", 0) / 10.0
+            elif hasattr(state, 'rings_in_hand'):
+                for i in range(min(num_players, 4)):
+                    if i < len(state.rings_in_hand):
+                        features[i] = state.rings_in_hand[i] / 10.0
+            # Current player indicator (normalized to [0, 1] from 1-indexed seat)
+            features[16] = (
+                (state.current_player - 1) / (num_players - 1)
+                if num_players > 1
+                else 0.0
+            )
         except Exception:
             pass
         return features
@@ -2199,6 +2228,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     self.last_root = None  # Discard stale tree
         else:
             record_fallback("search_incomplete")
+            self.last_root = None
             selected = self.get_random_element(valid_moves)
             policy = {
                 str(m): (1.0 if m == selected else 0.0)
@@ -2836,6 +2866,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         ]
 
         if valid_children:
+            legal_by_key = {_move_key(m): m for m in valid_moves}
+
+            def legal(child: MCTSNodeLite) -> Move:
+                return legal_by_key[_move_key(cast(Move, child.move))]
+
             total_visits = sum(c.visits for c in valid_children)
             if not total_visits:
                 record_fallback("search_incomplete")
@@ -2843,12 +2878,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             if total_visits > 0:
                 for child in valid_children:
                     if child.move is not None:
-                        policy[str(child.move)] = child.visits / total_visits
+                        policy[str(legal(child))] = child.visits / total_visits
             else:
                 uniform = 1.0 / len(valid_children)
                 for child in valid_children:
                     if child.move is not None:
-                        policy[str(child.move)] = uniform
+                        policy[str(legal(child))] = uniform
 
             best_child = max(valid_children, key=lambda c: c.visits)
             selected_child = best_child
@@ -2857,7 +2892,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 selected_child = self._sample_child_by_temperature(
                     valid_children, temperature
                 )
-            selected = selected_child.move
+            selected = legal(selected_child)
 
             self.last_root_lite = selected_child
             self.last_root_lite.parent = None
@@ -2882,6 +2917,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     self.last_root_lite = None  # Discard stale tree
         else:
             record_fallback("search_incomplete")
+            self.last_root_lite = None
             selected = self.get_random_element(valid_moves)
             policy = {
                 str(m): (1.0 if m == selected else 0.0)

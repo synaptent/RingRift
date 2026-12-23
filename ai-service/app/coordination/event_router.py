@@ -1634,24 +1634,27 @@ class UnifiedEventRouter:
 
     def get_history(
         self,
-        event_type: str | None = None,
+        event_type: str | DataEventType | StageEvent | None = None,
         origin: EventSource | None = None,
         since: float | None = None,
         limit: int = 100,
     ) -> list[RouterEvent]:
         """Get event history with optional filters."""
-        events = self._event_history
+        if limit <= 0:
+            return []
 
-        if event_type:
-            events = [e for e in events if e.event_type == event_type]
-        if origin:
+        events = list(self._event_history)
+
+        if event_type is not None:
+            raw_type = event_type.value if hasattr(event_type, "value") else str(event_type)
+            normalized_type = normalize_event_type(raw_type)
+            events = [e for e in events if e.event_type == normalized_type]
+        if origin is not None:
             events = [e for e in events if e.origin == origin]
-        if since:
+        if since is not None:
             events = [e for e in events if e.timestamp > since]
 
-        # Ensure slicing works regardless of whether we filtered into a list
-        events_list = list(events)
-        return events_list[-limit:]
+        return events[-limit:]
 
     def get_stats(self) -> dict[str, Any]:
         """Get router statistics."""
@@ -1753,7 +1756,7 @@ class UnifiedEventRouter:
             recommendations.append("Ensure pipeline components are initialized with wire_pipeline_events()")
 
         # Get recent event types
-        recent_events = [e.event_type for e in self._event_history[-20:]] if self._event_history else []
+        recent_events = [e.event_type for e in list(self._event_history)[-20:]] if self._event_history else []
         recent_event_types = list(set(recent_events))
 
         # Check for orphaned events (December 2025 - semantic validation)

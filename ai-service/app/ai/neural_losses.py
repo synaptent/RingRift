@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import warnings
 
+import numpy as np
 import torch
 
 logger = logging.getLogger(__name__)
@@ -178,18 +179,32 @@ def rank_distribution_loss(
     """
     batch_size = pred_rank_dist.size(0)
     max_players = pred_rank_dist.size(1)
+    max_ranks = pred_rank_dist.size(2)
+    if num_players < 1 or num_players > max_players or num_players > max_ranks:
+        raise ValueError(
+            f"num_players must be in [1, {min(max_players, max_ranks)}], got {num_players}."
+        )
+    if batch_size == 0:
+        return pred_rank_dist[:0].sum()
 
     # Clamp predictions to avoid log(0)
-    pred_rank_dist = torch.clamp(pred_rank_dist, min=1e-8)
+    if target_ranks.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+        raise TypeError("target_ranks must contain integer rank indices")
+    # In half precision 1e-8 rounds to zero. Keep the clamp representable
+    # so a padded player never contributes zero times log(0).
+    floor = max(1e-8, torch.finfo(pred_rank_dist.dtype).tiny)
+    pred_rank_dist = torch.clamp(pred_rank_dist, min=floor)
 
     # Create mask for active players
-    player_mask = torch.zeros(batch_size, max_players, device=pred_rank_dist.device)
+    player_mask = torch.zeros(
+        batch_size, max_players, device=pred_rank_dist.device, dtype=pred_rank_dist.dtype
+    )
     player_mask[:, :num_players] = 1.0
 
     # Compute cross-entropy for each player
     # For each player p, we want: -log(pred_rank_dist[b, p, target_ranks[b, p]])
     # Use gather to select the predicted probability for the target rank
-    target_ranks_clamped = target_ranks.clamp(0, num_players - 1)  # Clamp to valid range
+    target_ranks_clamped = target_ranks.to(dtype=torch.long).clamp(0, num_players - 1)
     target_ranks_expanded = target_ranks_clamped.unsqueeze(-1)  # [B, P, 1]
     pred_at_target = pred_rank_dist.gather(dim=2, index=target_ranks_expanded).squeeze(-1)  # [B, P]
 
@@ -251,11 +266,17 @@ def ranks_from_game_result(
         return ranks
 
     # Build scoring tuples for sorting (higher is better)
+    survivor_order = len(elimination_order) if elimination_order else 0
+
     def score(p: int) -> tuple:
-        territory = player_territories[p] if player_territories else 0
-        elim_rings = player_eliminated_rings[p] if player_eliminated_rings else 0
-        markers = player_markers_on_board[p] if player_markers_on_board else 0
-        elim_order = elimination_order.index(p) if elimination_order and p in elimination_order else -1
+        territory = player_territories[p] if player_territories and p < len(player_territories) else 0
+        elim_rings = player_eliminated_rings[p] if player_eliminated_rings and p < len(player_eliminated_rings) else 0
+        markers = player_markers_on_board[p] if player_markers_on_board and p < len(player_markers_on_board) else 0
+        elim_order = (
+            elimination_order.index(p)
+            if elimination_order and p in elimination_order
+            else survivor_order
+        )
         return (territory, elim_rings, markers, elim_order)
 
     # Sort remaining players by score (descending)
@@ -312,14 +333,14 @@ def masked_policy_kl(
     target_sums = policy_targets.sum(dim=1)
     valid_mask = target_sums > 0
     if not torch.any(valid_mask):
-        return torch.tensor(0.0, device=policy_log_probs.device)
+        return policy_log_probs[:0].sum()
 
     targets = policy_targets[valid_mask]
     log_probs = policy_log_probs[valid_mask]
 
     # Phase 3 Sanity Check: targets should sum to ~1.0
     valid_target_sums = targets.sum(dim=1)
-    expected_ones = torch.ones(targets.size(0), device=targets.device)
+    expected_ones = torch.ones_like(valid_target_sums)
     if not torch.allclose(valid_target_sums, expected_ones, atol=1e-4):
         min_sum = valid_target_sums.min().item()
         max_sum = valid_target_sums.max().item()
@@ -335,9 +356,11 @@ def masked_policy_kl(
             )
 
     log_targets = torch.log(targets.clamp_min(1e-12))
+    positive_mask = targets > 0
+    safe_log_probs = torch.where(positive_mask, log_probs, torch.zeros_like(log_probs))
     loss_terms = torch.where(
-        targets > 0,
-        targets * (log_targets - log_probs),
+        positive_mask,
+        targets * (log_targets - safe_log_probs),
         torch.zeros_like(targets),
     )
 
@@ -425,8 +448,11 @@ def masked_log_softmax(
     # Create output tensor filled with fill_value
     output = torch.full_like(logits, fill_value)
 
-    # Set invalid positions to -inf before softmax so they don't contribute to denominator
+    # Set invalid positions to -inf before softmax so they don't contribute to denominator.
+    # For all-False rows, keep logits finite before log_softmax to avoid NaN backward grads.
+    has_valid = valid_mask.any(dim=1, keepdim=True)
     masked_logits = logits.masked_fill(~valid_mask, -float("inf"))
+    masked_logits = masked_logits.masked_fill(~has_valid, 0.0)
 
     # Compute log_softmax - now only valid positions contribute to denominator
     # The -inf positions contribute 0 to sum(exp(x)), so they're excluded
@@ -515,6 +541,8 @@ def detect_masked_policy_output(policy_pred: torch.Tensor, threshold: float = -1
     bool
         True if masked positions are detected.
     """
+    if policy_pred.numel() == 0:
+        return False
     return bool((policy_pred.min() < threshold).item())
 
 
@@ -598,7 +626,7 @@ def build_rank_targets(
 
 
 def validate_hex_policy_indices(
-    policy_indices: torch.Tensor | "np.ndarray",
+    policy_indices: torch.Tensor | np.ndarray,
     board_size: int,
     hex_radius: int | None = None,
     sample_size: int = 1000,
@@ -635,8 +663,6 @@ def validate_hex_policy_indices(
     >>> errors[0]
     'Policy index 4060 references cell (7,8) outside hex radius 4'
     """
-    import numpy as np
-
     if hex_radius is None:
         hex_radius = (board_size - 1) // 2
 
@@ -680,8 +706,15 @@ def validate_hex_policy_indices(
                 from_cell = movement_idx // (num_directions * max_dist)
                 row = from_cell // board_size
                 col = from_cell % board_size
-            else:
+            elif idx == special_base:
                 # Special action (skip_placement), always valid
+                continue
+            else:
+                invalid_count += 1
+                if len(errors) < 5:
+                    errors.append(
+                        f"Policy index {idx} is out of range (max special_base={special_base})"
+                    )
                 continue
 
             # Check hex validity

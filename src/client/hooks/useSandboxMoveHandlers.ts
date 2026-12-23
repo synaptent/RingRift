@@ -115,7 +115,8 @@ export function useSandboxMoveHandlers({
                 to: { x: 0, y: 0 },
                 timestamp: new Date(),
                 thinkTime: 0,
-                moveNumber: stateBefore.history.length + 1,
+                moveNumber:
+                  Math.max(stateBefore.history.length, stateBefore.moveHistory.length) + 1,
               };
               await engine.applyCanonicalMove(skipMove);
 
@@ -299,6 +300,9 @@ export function useSandboxMoveHandlers({
                 console.log('[handleFirstClick/capture] Set validTargets to:', ctx.landings);
               }
             }
+            bumpSandboxTurn();
+            setSandboxStateVersion((v) => v + 1);
+            maybeRunSandboxAiIfNeeded();
           })();
           return;
         }
@@ -327,7 +331,16 @@ export function useSandboxMoveHandlers({
         triggerInvalidMove(pos, reason);
       }
     },
-    [sandboxEngine, setSelected, setValidTargets, analyzeInvalidMove, triggerInvalidMove]
+    [
+      sandboxEngine,
+      setSelected,
+      setValidTargets,
+      bumpSandboxTurn,
+      setSandboxStateVersion,
+      maybeRunSandboxAiIfNeeded,
+      analyzeInvalidMove,
+      triggerInvalidMove,
+    ]
   );
 
   const handleTargetClick = useCallback(

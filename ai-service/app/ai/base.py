@@ -17,6 +17,9 @@ The base class:
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import math
 import random
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -63,6 +66,12 @@ def derive_training_seed(config: AIConfig, player_number: int, game_id: str = ""
     """
     import os
     import time
+
+    if config.rng_seed is not None:
+        base_seed = int(config.rng_seed) & 0xFFFFFFFF
+        payload = f"{base_seed}:{player_number}:{game_id}".encode()
+        digest = hashlib.sha256(payload).digest()
+        return int.from_bytes(digest[:4], "big") & 0xFFFFFFFF
 
     # No explicit seed - use random entropy for non-deterministic behavior
     # This ensures each AI instance gets different random behavior
@@ -183,9 +192,12 @@ class BaseAI(ABC):
             ``True`` when a random move should be selected instead of the
             deterministic best move.
         """
-        if self.config.randomness is None or self.config.randomness == 0:
+        randomness = self.config.randomness
+        if randomness is None or math.isnan(randomness) or randomness <= 0:
             return False
-        return self.rng.random() < self.config.randomness
+        if randomness >= 1.0:
+            return True
+        return self.rng.random() < randomness
 
     def get_random_element(self, items: Sequence[T]) -> T | None:
         """Return a random element from ``items`` using the per‑instance RNG.
@@ -260,7 +272,8 @@ class BaseAI(ABC):
             evaluator = self._swap_evaluator_cache
 
         score = evaluator.evaluate_swap_with_classifier(game_state)
-        threshold = float(getattr(self.config, "swap_threshold", 0.0))
+        raw_threshold = getattr(self.config, "swap_threshold", 0.0)
+        threshold = 0.0 if raw_threshold is None else float(raw_threshold)
         if score > threshold:
             return swap_moves[0]
 
@@ -308,11 +321,9 @@ class BaseAI(ABC):
 
         clear_tree = getattr(self, "clear_search_tree", None)
         if callable(clear_tree):
-            try:
-                clear_tree()
-            except (AttributeError, RuntimeError, TypeError):
+            with contextlib.suppress(AttributeError, RuntimeError, TypeError):
                 # Best-effort only: failures should not break self-play.
-                pass
+                clear_tree()
 
     def __repr__(self) -> str:
         """String representation of AI"""

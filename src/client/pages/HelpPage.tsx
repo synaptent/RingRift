@@ -11,6 +11,13 @@ import { Button } from '../components/ui/Button';
 import { ButtonLink } from '../components/ui/ButtonLink';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
+function searchText(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
 export default function HelpPage() {
   useDocumentTitle(
     'Help',
@@ -24,15 +31,22 @@ export default function HelpPage() {
   const hasInvalidTopicParam = !!topic && !parsedTopic;
 
   const filteredTopics = useMemo(() => {
-    const q = search.trim().replace(/\s+/g, ' ').toLowerCase();
-    if (!q) return TEACHING_TOPICS;
-    // Preserve searches for the old labels and the IDs in shared Help links.
-    return TEACHING_TOPICS.filter(
-      (t) =>
-        getTeachingContent(t).title.toLowerCase().includes(q) ||
-        t.replace(/_/g, ' ').includes(q) ||
-        t.includes(q)
+    if (!search.trim()) return TEACHING_TOPICS;
+    const query = searchText(search);
+    if (!query) return [];
+
+    // A lesson name or shared link ID is more specific than a mention in another lesson.
+    const named = TEACHING_TOPICS.filter(
+      (topic) =>
+        searchText(topic).includes(query) ||
+        searchText(getTeachingContent(topic).title).includes(query)
     );
+    if (named.length) return named;
+
+    return TEACHING_TOPICS.filter((topic) => {
+      const { description, tips } = getTeachingContent(topic);
+      return [description, ...tips].some((text) => searchText(text).includes(query));
+    });
   }, [search]);
 
   return (

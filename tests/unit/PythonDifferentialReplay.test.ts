@@ -7,11 +7,12 @@
  * of the board and player counts. The TS engine replays the moves and must
  * reach the same summary after every move. The single archived dead placement is replayed in
  * compatibility mode only. Strict tests also pin its first illegal action.
+ * optionalCaptureGame is a recorded self-play game, not a random one.
  */
 import * as crypto from 'crypto';
 import { moveMatchKey } from '../../src/shared/engine/serviceMove';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
-import { games, deadPlacementGame } from '../utils/differentialRecords';
+import { games, deadPlacementGame, optionalCaptureGame } from '../utils/differentialRecords';
 import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEngine';
 
 const byKey = <T>(entries: Array<[string, T]>) =>
@@ -34,7 +35,7 @@ function digest(state: any): string {
 
 describe('TS replays Python games move for move', () => {
   it.each(
-    [...games, deadPlacementGame].map(
+    [...games, optionalCaptureGame, deadPlacementGame].map(
       (g) =>
         [
           `${g === deadPlacementGame ? 'legacy compatibility' : 'strict'} ${g.board} ${g.players}p seed ${g.seed}`,

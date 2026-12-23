@@ -7,6 +7,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import type { GameState, GamePhase } from '../../shared/types/game';
+import { hasAnyRecoveryMove } from '../../shared/engine/aggregates/RecoveryAggregate';
 import type { TeachingTopic } from '../components/TeachingOverlay';
 
 export interface TutorialHint {
@@ -79,6 +80,15 @@ const PHASE_HINTS: Partial<Record<GamePhase, Omit<TutorialHint, 'phase' | 'topic
   },
 };
 
+/** Shown instead of the movement hint when the player has no stack to move */
+const RECOVERY_HINT: Omit<TutorialHint, 'phase'> = {
+  title: 'Slide a Marker',
+  message:
+    "You control no stacks, but you can still act. Click one of your markers, then a highlighted space next to it. If the game offers a choice, pick which stack gives up one of your buried rings. Sliding onto a stack removes your marker and that stack's top ring.",
+  topic: 'recovery_action',
+  icon: '🔄',
+};
+
 export interface UseTutorialHintsOptions {
   /** Current game state */
   gameState: GameState | null;
@@ -125,12 +135,16 @@ export function useTutorialHints({
     if (dismissed && !isDismissed) setDismissed(null);
   }, [dismissed, isDismissed]);
 
+  const isRecovery =
+    phase === 'movement' && !!gameState && hasAnyRecoveryMove(gameState, gameState.currentPlayer);
+
   const currentHint = useMemo<TutorialHint | null>(() => {
     if (!phase || phase === 'game_over' || isDismissed) return null;
+    if (isRecovery) return { phase, ...RECOVERY_HINT };
     const content = PHASE_HINTS[phase];
     const topic = PHASE_TO_TOPIC[phase];
     return content && topic ? { phase, topic, ...content } : null;
-  }, [phase, isDismissed]);
+  }, [phase, isDismissed, isRecovery]);
 
   const dismissHint = useCallback(() => {
     if (gameId !== undefined && currentHint) setDismissed({ gameId, phase: currentHint.phase });

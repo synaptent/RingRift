@@ -888,9 +888,9 @@ describe('AIEngine service integration (profile-driven)', () => {
       5: { aiType: InternalAIType.DESCENT, randomness: 0.05, thinkTime: 4000 },
       6: { aiType: InternalAIType.DESCENT, randomness: 0.02, thinkTime: 5500 },
       7: { aiType: InternalAIType.MCTS, randomness: 0.0, thinkTime: 7500 },
-      8: { aiType: InternalAIType.MCTS, randomness: 0.0, thinkTime: 9600 },
-      9: { aiType: InternalAIType.GUMBEL_MCTS, randomness: 0.0, thinkTime: 12600 },
-      10: { aiType: InternalAIType.GUMBEL_MCTS, randomness: 0.0, thinkTime: 16000 },
+      8: { aiType: InternalAIType.MCTS, randomness: 0.0, thinkTime: 14400 },
+      9: { aiType: InternalAIType.MCTS, randomness: 0.0, thinkTime: 19200 },
+      10: { aiType: InternalAIType.MCTS, randomness: 0.0, thinkTime: 28800 },
     };
 
     for (const [key, expectedPreset] of Object.entries(expected)) {

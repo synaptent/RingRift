@@ -45,7 +45,7 @@ class GameWriter:
         self._db._create_placeholder_game(game_id, initial_state)
         self._db._store_initial_state(game_id, initial_state)
 
-    def __enter__(self) -> "GameWriter":
+    def __enter__(self) -> GameWriter:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
@@ -58,7 +58,7 @@ class GameWriter:
                     self._game_id,
                     reason,
                 )
-            except Exception as cleanup_error:
+            except Exception as cleanup_error:  # noqa: BLE001
                 logger.error(
                     "Failed to clean up incomplete game %s: %s",
                     self._game_id,
@@ -80,14 +80,16 @@ class GameWriter:
         fsm_error_code: str | None = None,
         move_probs: dict[str, float] | None = None,
         search_stats: dict | None = None,
-        heuristic_features: "np.ndarray | None" = None,
+        heuristic_features: np.ndarray | None = None,
     ) -> None:
         if self._finalized:
             raise RuntimeError("GameWriter has been finalized")
 
-        if move.player != self._current_player:
-            self._turn_count += 1
-            self._current_player = move.player
+        next_turn_count = self._turn_count
+        next_current_player = self._current_player
+        if move.player != next_current_player:
+            next_turn_count += 1
+            next_current_player = move.player
 
         phase_hint: str | None = None
         phase_source = state_before if state_before is not None else self._prev_state
@@ -103,12 +105,14 @@ class GameWriter:
         self._db._store_move(
             game_id=self._game_id,
             move_number=self._move_count,
-            turn_number=self._turn_count,
+            turn_number=next_turn_count,
             move=move,
             phase=phase_hint,
             move_probs=move_probs,
             search_stats=search_stats,
         )
+        self._turn_count = next_turn_count
+        self._current_player = next_current_player
 
         if heuristic_features is not None:
             self._db.store_move_heuristics(
@@ -117,33 +121,45 @@ class GameWriter:
                 heuristic_features,
             )
 
-        should_snapshot = False
-        if state_after is not None:
-            if self._all_snapshots:
-                should_snapshot = True
-            elif self._move_count > 0 and self._move_count % self._snapshot_interval == 0:
-                should_snapshot = True
+        should_snapshot = state_after is not None and (
+            self._all_snapshots
+            or (
+                self._snapshot_interval > 0
+                and self._move_count > 0
+                and self._move_count % self._snapshot_interval == 0
+            )
+        )
 
+        snapshot_hash: str | None = None
         if should_snapshot and state_after is not None:
-            state_hash = _compute_state_hash(state_after) if self._all_snapshots else None
+            snapshot_hash = _compute_state_hash(state_after) if self._all_snapshots else None
             self._db._store_snapshot(
                 game_id=self._game_id,
                 move_number=self._move_count,
                 state=state_after,
-                state_hash=state_hash,
+                state_hash=snapshot_hash,
             )
 
         if self._store_history_entries and state_after is not None:
             before = state_before if state_before is not None else self._prev_state
             if before is not None:
-                after_hash = _compute_state_hash(state_after)
+                before_hash = (
+                    self._prev_state_hash
+                    if (before is self._prev_state and self._prev_state_hash is not None)
+                    else _compute_state_hash(before)
+                )
+                after_hash = (
+                    snapshot_hash
+                    if snapshot_hash is not None
+                    else _compute_state_hash(state_after)
+                )
                 self._db._store_history_entry(
                     game_id=self._game_id,
                     move_number=self._move_count,
                     move=move,
                     state_before=before,
                     state_after=state_after,
-                    state_hash_before=self._prev_state_hash,
+                    state_hash_before=before_hash,
                     state_hash_after=after_hash,
                     available_moves=available_moves,
                     available_moves_count=available_moves_count,

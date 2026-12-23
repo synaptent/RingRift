@@ -17,14 +17,11 @@ Architecture Note (2025-12):
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-from app.models import GameState, Move
+from app.models import BoardType, GameState, Move
 from app.rules.capture_chain import enumerate_capture_moves_py
 from app.rules.interfaces import Generator
 
-if TYPE_CHECKING:
-    pass
+_DEFAULT_ENUMERATE_CAPTURES = enumerate_capture_moves_py
 
 
 class CaptureGenerator(Generator):
@@ -58,15 +55,15 @@ class CaptureGenerator(Generator):
         Returns:
             List of legal Move objects for captures
         """
-        moves: list[Move] = []
         move_number = len(state.move_history) + 1
 
         if state.chain_capture_state:
             # Chain capture in progress - enumerate only from the chain position
-            return self._enumerate_chain_continuations(state, player, move_number)
-        else:
-            # Movement phase - enumerate from ALL player's stacks
-            return self._enumerate_initial_captures(state, player, move_number, limit)
+            moves = self._enumerate_chain_continuations(state, player, move_number)
+            if limit is not None and len(moves) > limit:
+                return moves[:limit]
+            return moves
+        return self._enumerate_initial_captures(state, player, move_number, limit)
 
     def _enumerate_chain_continuations(
         self,
@@ -105,18 +102,135 @@ class CaptureGenerator(Generator):
         """
         moves: list[Move] = []
         board = state.board
+        stacks = board.stacks
+        if not stacks:
+            return moves
+
         must_move_key = state.must_move_from_stack_key
+        use_fast_prefilter = enumerate_capture_moves_py is _DEFAULT_ENUMERATE_CAPTURES
 
-        for stack in board.stacks.values():
-            if stack.controlling_player != player:
-                continue
-            if stack.stack_height <= 0:
-                continue
+        # Capturing requires at least two stacks (attacker + distinct target)
+        if use_fast_prefilter and len(stacks) < 2:
+            return moves
 
-            # Filter by must_move_from_stack_key if set
-            if must_move_key is not None and stack.position.to_key() != must_move_key:
-                continue
+        # O(1) direct lookup when must_move_key matches dict key
+        if must_move_key is not None:
+            direct = stacks.get(must_move_key)
+            if direct is not None:
+                if direct.controlling_player != player or direct.stack_height <= 0:
+                    return moves
+                candidate_stacks = (direct,)
+            else:
+                candidate_stacks = tuple(
+                    s
+                    for s in stacks.values()
+                    if s.controlling_player == player
+                    and s.stack_height > 0
+                    and s.position.to_key() == must_move_key
+                )
+                if not candidate_stacks:
+                    return moves
+        else:
+            candidate_stacks = None
 
+        if use_fast_prefilter:
+            is_hex = board.type in (BoardType.HEXAGONAL, BoardType.HEX8)
+            iter_stacks = candidate_stacks if candidate_stacks is not None else stacks.values()
+
+            if is_hex:
+                all_targets_3d = [
+                    (
+                        s.position.x,
+                        s.position.y,
+                        s.position.z if s.position.z is not None else -s.position.x - s.position.y,
+                        s.cap_height,
+                    )
+                    for s in stacks.values()
+                    if s.stack_height > 0
+                ]
+                if len(all_targets_3d) < 2:
+                    return moves
+                for stack in iter_stacks:
+                    if stack.controlling_player != player or stack.stack_height <= 0:
+                        continue
+                    pos = stack.position
+                    fx = pos.x
+                    fy = pos.y
+                    fz = pos.z if pos.z is not None else -fx - fy
+                    my_cap = stack.cap_height
+                    # Sound collinearity + cap-height pre-filter (RR-CANON-R101)
+                    has_candidate = False
+                    for tx, ty, tz, tcap in all_targets_3d:
+                        if tcap > my_cap:
+                            continue
+                        dx = tx - fx
+                        dy = ty - fy
+                        dz = tz - fz
+                        if (dx == 0 or dy == 0 or dz == 0) and (dx != 0 or dy != 0 or dz != 0):
+                            has_candidate = True
+                            break
+                    if not has_candidate:
+                        continue
+                    stack_captures = enumerate_capture_moves_py(
+                        state,
+                        player,
+                        pos,
+                        move_number=move_number,
+                        kind="initial",
+                    )
+                    if stack_captures:
+                        moves.extend(stack_captures)
+                        if limit is not None and len(moves) >= limit:
+                            return moves[:limit]
+            else:
+                all_targets_2d = [
+                    (s.position.x, s.position.y, s.cap_height)
+                    for s in stacks.values()
+                    if s.stack_height > 0
+                ]
+                if len(all_targets_2d) < 2:
+                    return moves
+                for stack in iter_stacks:
+                    if stack.controlling_player != player or stack.stack_height <= 0:
+                        continue
+                    pos = stack.position
+                    fx = pos.x
+                    fy = pos.y
+                    my_cap = stack.cap_height
+                    # Sound collinearity + cap-height pre-filter (RR-CANON-R101)
+                    has_candidate = False
+                    for tx, ty, tcap in all_targets_2d:
+                        if tcap > my_cap:
+                            continue
+                        dx = tx - fx
+                        dy = ty - fy
+                        if (dx != 0 or dy != 0) and (
+                            dx == 0 or dy == 0 or dx == dy or dx == -dy
+                        ):
+                            has_candidate = True
+                            break
+                    if not has_candidate:
+                        continue
+                    stack_captures = enumerate_capture_moves_py(
+                        state,
+                        player,
+                        pos,
+                        move_number=move_number,
+                        kind="initial",
+                    )
+                    if stack_captures:
+                        moves.extend(stack_captures)
+                        if limit is not None and len(moves) >= limit:
+                            return moves[:limit]
+            if limit is not None and len(moves) > limit:
+                return moves[:limit]
+            return moves
+
+        # Fallback path when enumerate_capture_moves_py is monkeypatched
+        iter_stacks = candidate_stacks if candidate_stacks is not None else stacks.values()
+        for stack in iter_stacks:
+            if stack.controlling_player != player or stack.stack_height <= 0:
+                continue
             stack_captures = enumerate_capture_moves_py(
                 state,
                 player,
@@ -125,8 +239,6 @@ class CaptureGenerator(Generator):
                 kind="initial",
             )
             moves.extend(stack_captures)
-
-            # Early return if limit reached
             if limit is not None and len(moves) >= limit:
                 return moves[:limit]
 

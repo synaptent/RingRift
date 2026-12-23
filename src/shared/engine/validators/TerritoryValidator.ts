@@ -1,10 +1,10 @@
+import { storedKey } from '../positionKeys';
 import {
   GameState,
   ProcessTerritoryAction,
   EliminateStackAction,
   ValidationResult,
 } from '../types';
-import { positionToString } from '../../types/game';
 
 export function validateProcessTerritory(
   state: GameState,
@@ -75,8 +75,8 @@ export function validateEliminateStack(
     return { valid: false, reason: 'Not your turn', code: 'NOT_YOUR_TURN' };
   }
 
-  // 3. Stack existence and ownership
-  const key = positionToString(action.stackPosition);
+  // 3. Stack existence and ownership (support both 2D and 3D hex stack keys)
+  const key = storedKey(state.board.stacks, action.stackPosition, state.board.type);
   const stack = state.board.stacks.get(key);
 
   if (!stack) {

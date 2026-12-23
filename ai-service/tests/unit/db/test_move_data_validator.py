@@ -505,3 +505,69 @@ class TestEdgeCases:
         result = MoveDataValidator.validate_database(db_path, max_errors=10)
         assert result.invalid_count == 200  # All counted
         assert len(result.errors) == 10  # But only 10 errors recorded
+
+
+class TestMoveDataValidatorHardeningRegressions:
+    """Regression tests for metadata-only invalid_count, exact inline move counts, missing games table, and error wording."""
+
+    def test_metadata_only_db_reports_all_games_as_invalid(self, tmp_path: Path):
+        db_path = tmp_path / "meta_only.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO games VALUES ('g1'), ('g2'), ('g3')")
+        conn.commit()
+        conn.close()
+
+        result = MoveDataValidator.validate_database(db_path)
+        assert result.is_valid is False
+        assert result.total_games == 3
+        assert result.invalid_count == 3
+
+    def test_inline_moves_counts_actual_json_array_length_not_byte_length(self, tmp_path: Path):
+        import json
+
+        # 1 giant move (>2000 bytes) must NOT pass min_moves=5
+        db_giant = tmp_path / "inline_giant.db"
+        conn = sqlite3.connect(str(db_giant))
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, moves TEXT)")
+        conn.execute(
+            "INSERT INTO games VALUES ('giant1', ?)",
+            (json.dumps([{"type": "place", "pad": "x" * 2000}]),),
+        )
+        conn.commit()
+        conn.close()
+        res_giant = MoveDataValidator.validate_database(db_giant, min_moves=5)
+        assert res_giant.valid_count == 0
+        assert res_giant.is_valid is False
+
+        # 5 compact moves (<100 bytes) MUST pass min_moves=5
+        db_compact = tmp_path / "inline_compact.db"
+        conn = sqlite3.connect(str(db_compact))
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, moves TEXT)")
+        conn.execute(
+            "INSERT INTO games VALUES ('compact5', ?)",
+            (json.dumps([{"t": i} for i in range(5)]),),
+        )
+        conn.commit()
+        conn.close()
+        res_compact = MoveDataValidator.validate_database(db_compact, min_moves=5)
+        assert res_compact.has_inline_moves is True
+        assert res_compact.valid_count == 1
+        assert res_compact.invalid_count == 0
+        assert res_compact.is_valid is True
+
+    def test_missing_games_table_returns_invalid_result_without_crashing(self, tmp_path: Path):
+        db_path = tmp_path / "no_games_table.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER)")
+        conn.commit()
+        conn.close()
+
+        result = MoveDataValidator.validate_database(db_path)
+        assert result.is_valid is False
+        assert result.errors
+
+    def test_validate_database_for_training_nonexistent_reports_not_found(self, tmp_path: Path):
+        missing = tmp_path / "does_not_exist.db"
+        with pytest.raises(ValueError, match="not found"):
+            validate_database_for_training(missing, strict=True)

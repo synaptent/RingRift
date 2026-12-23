@@ -76,8 +76,11 @@ export function GameList({
   onPageChange,
   className = '',
 }: GameListProps) {
-  const currentPage = Math.floor(offset / limit) + 1;
-  const totalPages = Math.ceil(total / limit);
+  const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 1;
+  const safeTotal = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+  const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+  const currentPage = Math.floor(safeOffset / safeLimit) + 1;
+  const totalPages = Math.ceil(safeTotal / safeLimit);
 
   if (error) {
     return <div className={`text-xs text-red-400 p-2 ${className}`}>Error: {error}</div>;
@@ -141,15 +144,15 @@ export function GameList({
       {/* Pagination */}
       <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-700">
         <span>
-          {total > 0
-            ? `${offset + 1}–${Math.min(offset + games.length, total)} of ${total}`
+          {safeTotal > 0
+            ? `${Math.min(safeOffset + 1, safeTotal)}–${Math.min(safeOffset + games.length, safeTotal)} of ${safeTotal}`
             : '0 games'}
         </span>
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => onPageChange(Math.max(0, offset - limit))}
-            disabled={offset === 0}
+            onClick={() => onPageChange(Math.max(0, safeOffset - safeLimit))}
+            disabled={safeOffset === 0}
             className="px-2 py-0.5 rounded border border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:border-slate-400"
             aria-label="Previous page"
           >
@@ -160,7 +163,7 @@ export function GameList({
           </span>
           <button
             type="button"
-            onClick={() => onPageChange(offset + limit)}
+            onClick={() => onPageChange(safeOffset + safeLimit)}
             disabled={!hasMore}
             className="px-2 py-0.5 rounded border border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:border-slate-400"
             aria-label="Next page"

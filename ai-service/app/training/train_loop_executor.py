@@ -21,20 +21,21 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any
 
 import torch
 
 from app.training.post_epoch_handler import (
-    PostEpochHandler,
-    PostEpochConfig,
     EpochMetrics,
+    PostEpochConfig,
+    PostEpochHandler,
 )
 from app.training.train_cleanup_handler import (
-    TrainCleanupHandler,
     CleanupConfig,
+    TrainCleanupHandler,
     TrainingResult,
 )
 
@@ -72,6 +73,13 @@ class ExecutorConfig:
     # Distributed
     sync_batch_norm: bool = True
 
+    def __post_init__(self) -> None:
+        """Validate positive integer interval settings."""
+        for name in ("validate_every_n_epochs", "log_interval", "checkpoint_interval"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
 
 # =============================================================================
 # Training Loop Executor
@@ -100,7 +108,7 @@ class TrainLoopExecutor:
 
     def __init__(
         self,
-        context: "TrainContext",
+        context: TrainContext,
         config: ExecutorConfig | None = None,
     ):
         """Initialize the executor.
@@ -129,6 +137,11 @@ class TrainLoopExecutor:
         # Track state
         self._start_time = time.time()
         self._epoch_losses: list[dict[str, float]] = []
+        self._early_stopped = False
+        self._last_val_metrics: dict[str, Any] = {
+            "val_loss": 0.0,
+            "policy_accuracy": 0.0,
+        }
 
     def run(self) -> TrainingResult:
         """Execute the training loop.
@@ -138,7 +151,8 @@ class TrainLoopExecutor:
         """
         context = self.context
         completed_normally = False
-        exception = None
+        self._early_stopped = False
+        exception: BaseException | None = None
 
         try:
             # Main training loop
@@ -179,6 +193,7 @@ class TrainLoopExecutor:
                 # Check for early stopping
                 if post_result.should_stop:
                     context.progress.epochs_completed = epoch + 1
+                    self._early_stopped = True
                     completed_normally = True
                     logger.info(f"Training stopped early: {post_result.stop_reason}")
                     break
@@ -190,7 +205,7 @@ class TrainLoopExecutor:
                 completed_normally = True
 
                 # Handle final checkpoint and averaging
-                if context.is_main_process:
+                if context.is_main_process and self._epoch_losses:
                     final_metrics = EpochMetrics(
                         epoch=context.config.epochs - 1,
                         avg_train_loss=self._epoch_losses[-1]["train_loss"],
@@ -204,7 +219,7 @@ class TrainLoopExecutor:
                         metrics=final_metrics,
                     )
 
-        except (RuntimeError, ValueError, OSError, KeyError) as e:
+        except BaseException as e:
             exception = e
             raise
 
@@ -238,14 +253,25 @@ class TrainLoopExecutor:
         # Train
         train_metrics = self._train_one_epoch(epoch_context, epoch)
 
-        # Validate
-        val_metrics = self._validate_one_epoch(epoch_context, epoch)
+        # Validate according to validate_every_n_epochs (always validate on final epoch)
+        should_validate = (
+            (epoch + 1) % self.config.validate_every_n_epochs == 0
+            or epoch == context.config.epochs - 1
+        )
+        if should_validate:
+            val_metrics = self._validate_one_epoch(epoch_context, epoch)
+            self._last_val_metrics = val_metrics
+        else:
+            val_metrics = dict(self._last_val_metrics)
 
-        # Update learning rate
-        self._step_schedulers(context, val_metrics["val_loss"])
+        # Update learning rate (step plateau scheduler only when validation ran)
+        self._step_schedulers(
+            context,
+            val_metrics["val_loss"] if should_validate else None,
+        )
 
         # Build epoch result
-        epoch_duration = time.time() - epoch_start
+        epoch_duration = max(0.0, time.time() - epoch_start)
         train_size = (
             len(context.train_loader.dataset)
             if hasattr(context.train_loader, "dataset")
@@ -331,7 +357,7 @@ class TrainLoopExecutor:
             pass
 
         # Simple training loop fallback
-        for batch_idx, batch in enumerate(train_loader):
+        for batch in train_loader:
             optimizer.zero_grad()
 
             # Move to device
@@ -349,33 +375,40 @@ class TrainLoopExecutor:
             if context.amp_enabled:
                 with torch.cuda.amp.autocast(dtype=context.amp_dtype):
                     policy_out, value_out = model(features)
-                    loss = self._compute_loss(
-                        policy_out, value_out,
-                        policy_target, value_target,
+                    policy_loss, value_loss = self._compute_loss_components(
+                        policy_out,
+                        value_out,
+                        policy_target,
+                        value_target,
                     )
+                    loss = policy_loss + value_loss
 
                 context.grad_scaler.scale(loss).backward()
                 context.grad_scaler.step(optimizer)
                 context.grad_scaler.update()
             else:
                 policy_out, value_out = model(features)
-                loss = self._compute_loss(
-                    policy_out, value_out,
-                    policy_target, value_target,
+                policy_loss, value_loss = self._compute_loss_components(
+                    policy_out,
+                    value_out,
+                    policy_target,
+                    value_target,
                 )
+                loss = policy_loss + value_loss
 
                 loss.backward()
                 optimizer.step()
 
             total_loss += loss.item()
+            total_policy_loss += policy_loss.item()
+            total_value_loss += value_loss.item()
             num_batches += 1
 
-        avg_loss = total_loss / max(num_batches, 1)
-
+        denom = max(num_batches, 1)
         return {
-            "train_loss": avg_loss,
-            "policy_loss": 0.0,
-            "value_loss": 0.0,
+            "train_loss": total_loss / denom,
+            "policy_loss": total_policy_loss / denom,
+            "value_loss": total_value_loss / denom,
             "batches": num_batches,
         }
 
@@ -453,6 +486,29 @@ class TrainLoopExecutor:
             "policy_accuracy": accuracy,
         }
 
+    def _compute_loss_components(
+        self,
+        policy_out: torch.Tensor,
+        value_out: torch.Tensor,
+        policy_target: torch.Tensor,
+        value_target: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute individual policy and value loss components."""
+        import torch.nn.functional as F
+
+        # Policy loss (cross entropy)
+        if policy_target.dim() > 1:
+            # Soft targets
+            log_probs = F.log_softmax(policy_out, dim=1)
+            policy_loss = -(policy_target * log_probs).sum(dim=1).mean()
+        else:
+            policy_loss = F.cross_entropy(policy_out, policy_target)
+
+        # Value loss (MSE)
+        value_loss = F.mse_loss(value_out, value_target)
+
+        return policy_loss, value_loss
+
     def _compute_loss(
         self,
         policy_out: torch.Tensor,
@@ -471,38 +527,32 @@ class TrainLoopExecutor:
         Returns:
             Combined loss tensor
         """
-        import torch.nn.functional as F
-
-        # Policy loss (cross entropy)
-        if policy_target.dim() > 1:
-            # Soft targets
-            log_probs = F.log_softmax(policy_out, dim=1)
-            policy_loss = -(policy_target * log_probs).sum(dim=1).mean()
-        else:
-            policy_loss = F.cross_entropy(policy_out, policy_target)
-
-        # Value loss (MSE)
-        value_loss = F.mse_loss(value_out, value_target)
-
+        policy_loss, value_loss = self._compute_loss_components(
+            policy_out, value_out, policy_target, value_target
+        )
         return policy_loss + value_loss
 
     def _step_schedulers(
         self,
-        context: "TrainContext",
-        val_loss: float,
+        context: TrainContext,
+        val_loss: float | None,
     ) -> None:
         """Step learning rate schedulers.
 
         Args:
             context: Training context
-            val_loss: Current validation loss
+            val_loss: Current validation loss (None if validation was skipped)
         """
         # Epoch scheduler
         if context.epoch_scheduler is not None:
             context.epoch_scheduler.step()
 
-        # Plateau scheduler
-        if context.plateau_scheduler is not None:
+        # Plateau scheduler (guard against skipped validation or non-finite loss)
+        if (
+            context.plateau_scheduler is not None
+            and val_loss is not None
+            and math.isfinite(val_loss)
+        ):
             context.plateau_scheduler.step(val_loss)
 
     def _build_result(self, completed_normally: bool) -> TrainingResult:
@@ -517,10 +567,13 @@ class TrainLoopExecutor:
         context = self.context
         progress = context.progress
 
-        best_val_loss = min(
-            (e.get("val_loss", float("inf")) for e in self._epoch_losses),
-            default=float("inf"),
-        )
+        finite_val_losses = [
+            float(v)
+            for e in self._epoch_losses
+            for v in (e.get("val_loss"),)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        ]
+        best_val_loss = min(finite_val_losses, default=float("inf"))
 
         return TrainingResult(
             best_val_loss=best_val_loss,
@@ -529,8 +582,8 @@ class TrainLoopExecutor:
             epochs_completed=progress.epochs_completed,
             epoch_losses=self._epoch_losses,
             completed_normally=completed_normally,
-            early_stopped=False,  # Set by post_epoch_handler if applicable
-            duration_seconds=time.time() - self._start_time,
+            early_stopped=self._early_stopped,
+            duration_seconds=max(0.0, time.time() - self._start_time),
             final_checkpoint_path=progress.last_good_checkpoint_path or "",
             best_model_path=context.save_path,
             final_policy_accuracy=(
@@ -547,7 +600,7 @@ class TrainLoopExecutor:
 
 
 def create_executor(
-    context: "TrainContext",
+    context: TrainContext,
     checkpoint_interval: int = 5,
     emit_events: bool = True,
     **kwargs: Any,
@@ -563,16 +616,17 @@ def create_executor(
     Returns:
         Configured TrainLoopExecutor instance
     """
+    valid_fields = {f.name for f in fields(ExecutorConfig)}
     config = ExecutorConfig(
         checkpoint_interval=checkpoint_interval,
         emit_events=emit_events,
-        **{k: v for k, v in kwargs.items() if hasattr(ExecutorConfig, k)},
+        **{k: v for k, v in kwargs.items() if k in valid_fields},
     )
     return TrainLoopExecutor(context, config)
 
 
 def run_training(
-    context: "TrainContext",
+    context: TrainContext,
     **kwargs: Any,
 ) -> TrainingResult:
     """Convenience function to run training.

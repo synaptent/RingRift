@@ -32,6 +32,8 @@ export interface QuickStartPreset {
     boardType: BoardType;
     numPlayers: number;
     playerTypes: LocalPlayerType[];
+    /** Computer level for every seat. Without it, the player's current levels are kept. */
+    aiDifficulty?: number;
   };
 }
 
@@ -137,6 +139,7 @@ export const QUICK_START_PRESETS: QuickStartPreset[] = [
       boardType: 'square8',
       numPlayers: 2,
       playerTypes: ['human', 'ai', 'human', 'human'],
+      aiDifficulty: 2,
     },
   },
   // ===== sq8 presets (5) =====
@@ -228,6 +231,7 @@ export const QUICK_START_PRESETS: QuickStartPreset[] = [
       boardType: 'hex8',
       numPlayers: 2,
       playerTypes: ['human', 'ai', 'human', 'human'],
+      aiDifficulty: 2,
     },
   },
   {
@@ -551,7 +555,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           </h1>
           <p className="text-sm text-slate-400">
             {isLoggedIn
-              ? 'Play on a local board or start a hosted game with a clock.'
+              ? 'Play on a local board or start a hosted game with a clock. With auto-save on, recordings of local games may sync to the server.'
               : 'Play in this browser. Guest games with auto-save enabled are stored on this device.'}
           </p>
           {!isLoggedIn && <GuestReplays />}
@@ -594,7 +598,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
             <h2 className="text-lg font-semibold text-white">Choose a preset</h2>
             <p className="text-xs text-slate-400 mt-1">
               {isLoggedIn
-                ? 'Click a preset to start a game immediately (backend first, then local fallback).'
+                ? 'Choose a preset to start a game with your current clock setting.'
                 : 'Click a preset to launch a local sandbox game immediately.'}
             </p>
           </div>
@@ -992,7 +996,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               <div className="space-y-2">
                 <p className="text-xs text-slate-400">
                   {!clockEnabled
-                    ? 'Untimed games run on a local board and are not saved to your account.'
+                    ? 'Untimed games run on a local board.'
                     : isLoggedIn
                       ? 'With a human in the first seat and computers in the other seats, we try to save this game to your account. Other setups and offline games run on a local board.'
                       : 'No account required. This starts a local sandbox game instantly in your browser.'}

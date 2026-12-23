@@ -28,24 +28,10 @@ describe('AI difficulty ladder (canonical mapping)', () => {
         profileId: 'ringrift_best_sq8_2p',
       },
       7: { aiType: AIType.MCTS, randomness: 0.0, thinkTime: 7500, profileId: 'v1-mcts-7' },
-      8: {
-        aiType: AIType.MCTS,
-        randomness: 0.0,
-        thinkTime: 9600,
-        profileId: 'ringrift_best_sq8_2p',
-      },
-      9: {
-        aiType: AIType.GUMBEL_MCTS,
-        randomness: 0.0,
-        thinkTime: 12600,
-        profileId: 'ringrift_best_sq8_2p',
-      },
-      10: {
-        aiType: AIType.GUMBEL_MCTS,
-        randomness: 0.0,
-        thinkTime: 16000,
-        profileId: 'ringrift_best_sq8_2p',
-      },
+      // Levels 8-10: the level 7 search with 1.5x / 2x / 3x its time.
+      8: { aiType: AIType.MCTS, randomness: 0.0, thinkTime: 14400, profileId: 'v1-mcts-7' },
+      9: { aiType: AIType.MCTS, randomness: 0.0, thinkTime: 19200, profileId: 'v1-mcts-7' },
+      10: { aiType: AIType.MCTS, randomness: 0.0, thinkTime: 28800, profileId: 'v1-mcts-7' },
     };
 
     for (let difficulty = 1; difficulty <= 10; difficulty += 1) {

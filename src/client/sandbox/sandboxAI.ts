@@ -49,7 +49,7 @@ import {
   isSandboxAiParityModeEnabled,
 } from '../../shared/utils/envFlags';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
-import { recordSandboxAiDiagnostics, type SandboxAiDecisionSource } from './sandboxAiDiagnostics';
+import { captureSandboxAiRecorder, type SandboxAiDecisionSource } from './sandboxAiDiagnostics';
 import { SandboxTurnCancelled } from '../utils/aiOpponent';
 import { tryRequestSandboxAIMove } from './sandboxServiceMove';
 
@@ -144,11 +144,22 @@ function applyStalemateLadder(state: GameState): number | undefined {
   return players[0]?.playerNumber;
 }
 
-// Module-level counter tracking consecutive AI turns that leave the
-// sandbox GameState hash unchanged while the same AI player remains
-// to move. Used as a structural stall detector in dev/test builds.
-let sandboxConsecutiveNoopAITurns = 0;
-let sandboxStallLoggingSuppressed = false;
+// Engines can be interleaved or replay the same game ID. Do not let one
+// engine's safety stop silence another or keep a retired engine alive.
+interface StallState {
+  consecutiveNoops: number;
+  loggingSuppressed: boolean;
+}
+let stalls = new WeakMap<object, StallState>();
+
+function stallStateFor(owner: object): StallState {
+  let state = stalls.get(owner);
+  if (!state) {
+    state = { consecutiveNoops: 0, loggingSuppressed: false };
+    stalls.set(owner, state);
+  }
+  return state;
+}
 
 function clampDifficulty(raw: number | undefined, fallback: number): number {
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
@@ -160,8 +171,7 @@ function clampDifficulty(raw: number | undefined, fallback: number): number {
  * isolation between test cases that run multiple sandbox AI turns.
  */
 export function resetSandboxAIStallCounters(): void {
-  sandboxConsecutiveNoopAITurns = 0;
-  sandboxStallLoggingSuppressed = false;
+  stalls = new WeakMap();
 }
 
 interface SandboxAITurnTraceEntry {
@@ -212,10 +222,8 @@ declare global {
  * used for debugging AI stalls. In non-browser builds this returns
  * null so the rest of the code can no-op.
  *
- * NOTE: The stall-diagnostics flag still guards additional console
- * logging and warning spam, but the trace buffer itself is now always
- * available so that "Copy AI trace" never returns an empty array in
- * normal dev runs.
+ * Called only when stall diagnostics are enabled. The array identifies
+ * the board whose turns may be recorded in it.
  */
 function getSandboxTraceBuffer(): SandboxAITurnTraceEntry[] | null {
   if (typeof window === 'undefined') {
@@ -231,6 +239,8 @@ function getSandboxTraceBuffer(): SandboxAITurnTraceEntry[] | null {
 }
 
 export interface SandboxAIHooks {
+  /** Stable engine identity when a new hooks object is built for each turn. */
+  readonly stallOwner?: object;
   opponents?: () => import('../utils/aiOpponent').SandboxOpponents | undefined;
   getPlayerStacks(playerNumber: number, board: BoardState): RingStack[];
   hasAnyLegalMoveOrCaptureFrom(from: Position, playerNumber: number, board: BoardState): boolean;
@@ -610,14 +620,16 @@ export function selectSandboxMovementMove(
  *     chain_capture phase.
  */
 export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIRng): Promise<void> {
+  const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
+  const stall = stallStateFor(hooks.stallOwner ?? hooks);
   // If we've exceeded the maximum consecutive no-op threshold, stop
   // executing AI turns to prevent infinite stalls and log spam.
-  if (sandboxConsecutiveNoopAITurns >= SANDBOX_NOOP_MAX_THRESHOLD) {
-    if (!sandboxStallLoggingSuppressed && SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED) {
+  if (stall.consecutiveNoops >= SANDBOX_NOOP_MAX_THRESHOLD) {
+    if (!stall.loggingSuppressed && SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED) {
       console.error(
-        `[Sandbox AI] Stopping AI execution after ${sandboxConsecutiveNoopAITurns} consecutive no-op turns. Game is stalled.`
+        `[Sandbox AI] Stopping AI execution after ${stall.consecutiveNoops} consecutive no-op turns. Game is stalled.`
       );
-      sandboxStallLoggingSuppressed = true;
+      stall.loggingSuppressed = true;
     }
     return;
   }
@@ -627,6 +639,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
   // are directly comparable.
   const policy = hooks.opponents?.();
   const signal = policy?.signal;
+  const traceBuffer = SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED ? getSandboxTraceBuffer() : null;
   const beforeStateForHistory = hooks.getGameState();
   const beforeHashForHistory = hashGameState(beforeStateForHistory);
 
@@ -703,7 +716,6 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // Jan 10, 2026: Default to max difficulty (10) for optimal play
     const aiDifficulty = hooks.getAIDifficulty?.(current.playerNumber);
     const effectiveDifficulty = clampDifficulty(aiDifficulty, 10);
-    debugAiDifficultyRequested = effectiveDifficulty;
 
     // RR-CANON-R075. The sandbox adapter supplies mandatory bookkeeping
     // when there is no interactive action. Record it before asking an engine
@@ -720,6 +732,10 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         return;
       }
     }
+
+    // Required phase records are not opponent decisions. Leave the last
+    // service diagnostic intact until an engine is actually consulted.
+    debugAiDifficultyRequested = effectiveDifficulty;
 
     // Service-backed sandbox AI: when available, request a canonical move from
     // the backend which proxies to the Python AI service. This enables the
@@ -802,6 +818,9 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
         debugAiDecisionSource = 'mismatch';
         debugServiceError = 'service_move_not_in_candidates';
+      } else if (policy?.localAfterMove(current.id) !== undefined) {
+        // A consented local opponent can play without a service request.
+        debugAiDecisionSource = 'local';
       } else {
         debugAiDecisionSource = 'unavailable';
         debugServiceError = 'service_unavailable';
@@ -936,7 +955,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
       if (
         SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED &&
-        !sandboxStallLoggingSuppressed &&
+        !stall.loggingSuppressed &&
         placementCandidates.length > 0
       ) {
         // eslint-disable-next-line no-console
@@ -999,7 +1018,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
         if (
           SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED &&
-          !sandboxStallLoggingSuppressed &&
+          !stall.loggingSuppressed &&
           !eliminated &&
           beforeElimHash === afterElimHash &&
           afterElimState.gameStatus === 'active'
@@ -1045,7 +1064,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         return false;
       })();
 
-      if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+      if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
         // eslint-disable-next-line no-console
         console.log(
           '[Sandbox AI Debug] Ring supply calculation:',
@@ -1064,7 +1083,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       // still skip placement if they have legal moves from existing stacks and
       // the aggregate reports that skipping is legal.
       if (maxAvailableGlobal <= 0) {
-        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
           console.warn(
             '[Sandbox AI Debug] maxAvailableGlobal <= 0, checking for skip_placement option'
           );
@@ -1109,7 +1128,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
         if (
           SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED &&
-          !sandboxStallLoggingSuppressed &&
+          !stall.loggingSuppressed &&
           !eliminated &&
           beforeElimHash === afterElimHash &&
           afterElimState.gameStatus === 'active'
@@ -1181,7 +1200,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         }
       }
 
-      if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+      if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
         // eslint-disable-next-line no-console
         console.log(
           '[Sandbox AI Debug] After multi-ring filtering:',
@@ -1234,7 +1253,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
         if (
           SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED &&
-          !sandboxStallLoggingSuppressed &&
+          !stall.loggingSuppressed &&
           !eliminated &&
           beforeElimHash === afterElimHash &&
           afterElimState.gameStatus === 'active'
@@ -1263,7 +1282,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         ? chooseLocalMoveFromCandidates(current.playerNumber, gameState, candidates, rng)
         : selectMoveWithDifficulty(current.playerNumber, gameState, candidates, rng, aiDifficulty);
 
-      if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+      if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
         // eslint-disable-next-line no-console
         console.log(
           '[Sandbox AI Debug] Move selection result:',
@@ -1532,7 +1551,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
                 moveNumber: gameState.history.length + 1,
               } as Move;
 
-              if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+              if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
                 console.debug(
                   '[Sandbox AI Debug] territory_processing fallback: applying eliminate_rings_from_stack',
                   {
@@ -1549,7 +1568,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
                 hooks.setLastAIMove(lastAIMove);
                 return;
               } catch (e) {
-                if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+                if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
                   console.error(
                     '[Sandbox AI Debug] territory_processing elimination fallback failed',
                     e
@@ -1571,7 +1590,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             moveNumber,
           } as Move;
 
-          if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+          if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
             console.debug(
               '[Sandbox AI Debug] territory_processing fallback: applying no_territory_action'
             );
@@ -1583,7 +1602,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             hooks.setLastAIMove(lastAIMove);
             return;
           } catch (e) {
-            if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+            if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
               console.error('[Sandbox AI Debug] no_territory_action fallback failed', e);
             }
           }
@@ -1614,7 +1633,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
                 moveNumber: gameState.history.length + 1,
               } as Move;
 
-              if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+              if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
                 console.debug(
                   '[Sandbox AI Debug] line_processing fallback: applying eliminate_rings_from_stack',
                   {
@@ -1631,7 +1650,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
                 hooks.setLastAIMove(lastAIMove);
                 return;
               } catch (e) {
-                if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+                if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
                   console.error(
                     '[Sandbox AI Debug] line_processing elimination fallback failed',
                     e
@@ -1653,7 +1672,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             moveNumber,
           } as Move;
 
-          if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+          if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
             console.debug('[Sandbox AI Debug] line_processing fallback: applying no_line_action');
           }
 
@@ -1663,7 +1682,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             hooks.setLastAIMove(lastAIMove);
             return;
           } catch (e) {
-            if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+            if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
               console.error('[Sandbox AI Debug] no_line_action fallback failed', e);
             }
           }
@@ -1713,7 +1732,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         : [];
 
       if (forcedEliminationMoves.length === 0) {
-        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
           console.warn(
             '[Sandbox AI Debug] forced_elimination phase but no forced_elimination moves; attempting manual fallback',
             {
@@ -1787,7 +1806,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         // to pick one. Fall back to a simple deterministic/RNG-based choice so
         // that stall detection will always observe progress in forced_elimination
         // states where hasForcedEliminationAction === true.
-        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
           console.warn(
             '[Sandbox AI Debug] selectMoveWithDifficulty returned null for forced_elimination; falling back to direct selection',
             {
@@ -1946,7 +1965,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
         const afterElimState = hooks.getGameState();
         const afterElimHash = hashGameState(afterElimState);
 
-        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !sandboxStallLoggingSuppressed) {
+        if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && !stall.loggingSuppressed) {
           if (
             !eliminated &&
             beforeElimHash === afterElimHash &&
@@ -2194,9 +2213,9 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
     // If phase changed (e.g. forced_elimination -> ring_placement) or player changed,
     // it's progress even if hash somehow collided (unlikely) or if we want to be extra safe.
     if (!signal?.aborted && stateUnchanged && samePlayer && samePhase && stillActive) {
-      sandboxConsecutiveNoopAITurns += 1;
+      stall.consecutiveNoops += 1;
     } else {
-      sandboxConsecutiveNoopAITurns = 0;
+      stall.consecutiveNoops = 0;
     }
 
     // Global safety net: if we observe a sustained sequence of no-op AI
@@ -2206,7 +2225,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       stateUnchanged &&
       samePlayer &&
       stillActive &&
-      sandboxConsecutiveNoopAITurns >= SANDBOX_NOOP_STALL_THRESHOLD
+      stall.consecutiveNoops >= SANDBOX_NOOP_STALL_THRESHOLD
     ) {
       const isActiveNoMoves = isANMState(afterStateForHistory);
       const allPlayersAI =
@@ -2240,8 +2259,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             winner,
           };
           hooks.setGameState(stalled);
-          sandboxStallLoggingSuppressed = true;
-        } else if (!sandboxStallLoggingSuppressed && SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED) {
+          stall.loggingSuppressed = true;
+        } else if (!stall.loggingSuppressed && SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED) {
           // ANM for current player but victory says game isn't over - another
           // player still has legal moves. Log this case but do NOT force
           // completion; let the turn/phase machinery advance to the next player.
@@ -2252,12 +2271,12 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
               boardType: afterStateForHistory.boardType,
               currentPlayer: afterStateForHistory.currentPlayer,
               currentPhase: afterStateForHistory.currentPhase,
-              consecutiveNoopAITurns: sandboxConsecutiveNoopAITurns,
+              consecutiveNoopAITurns: stall.consecutiveNoops,
             }
           );
           // Suppress further logging for this stall situation but don't end game
         }
-      } else if (!sandboxStallLoggingSuppressed && SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED) {
+      } else if (!stall.loggingSuppressed && SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED) {
         // Hash-based stall window was reached but ANM(state) is false:
         // the active player still has some legal action according to
         // the global action summary. This indicates an internal AI or
@@ -2273,18 +2292,18 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             boardType: afterStateForHistory.boardType,
             currentPlayer: afterStateForHistory.currentPlayer,
             currentPhase: afterStateForHistory.currentPhase,
-            consecutiveNoopAITurns: sandboxConsecutiveNoopAITurns,
+            consecutiveNoopAITurns: stall.consecutiveNoops,
             allPlayersAI,
             globalActionsSummary: summary,
           }
         );
-        sandboxStallLoggingSuppressed = true;
+        stall.loggingSuppressed = true;
       }
     }
 
-    if (SANDBOX_AI_STALL_DIAGNOSTICS_ENABLED && debugIsAiTurn) {
-      const traceBuffer = getSandboxTraceBuffer();
-      if (traceBuffer) {
+    // Even a turn without a cancellation signal can outlive its board.
+    if (traceBuffer && debugIsAiTurn && !signal?.aborted) {
+      if (traceBuffer === window.__RINGRIFT_SANDBOX_TRACE__) {
         const turnEntry: SandboxAITurnTraceEntry = {
           kind: 'ai_turn',
           timestamp: Date.now(),
@@ -2303,7 +2322,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
           placementCandidateCount: debugPlacementCandidateCount ?? undefined,
           forcedEliminationAttempted: debugForcedEliminationAttempted || undefined,
           forcedEliminationEliminated: debugForcedEliminationEliminated || undefined,
-          consecutiveNoopAITurns: sandboxConsecutiveNoopAITurns || undefined,
+          consecutiveNoopAITurns: stall.consecutiveNoops || undefined,
           aiDecisionSource: debugAiDecisionSource,
           aiDifficultyRequested: debugAiDifficultyRequested ?? undefined,
           serviceAiType:
@@ -2370,7 +2389,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
           stateUnchanged &&
           samePlayer &&
           stillActive &&
-          sandboxConsecutiveNoopAITurns >= SANDBOX_NOOP_STALL_THRESHOLD
+          stall.consecutiveNoops >= SANDBOX_NOOP_STALL_THRESHOLD
         ) {
           const stallEntry: SandboxAITurnTraceEntry = {
             ...turnEntry,
@@ -2381,12 +2400,12 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             traceBuffer.splice(0, traceBuffer.length - MAX_SANDBOX_TRACE_ENTRIES);
           }
 
-          if (!sandboxStallLoggingSuppressed) {
+          if (!stall.loggingSuppressed) {
             console.warn('[Sandbox AI Stall Detector] Detected potential AI stall', {
               boardType: turnEntry.boardType,
               playerNumber: turnEntry.playerNumber,
               currentPhase: turnEntry.currentPhaseAfter,
-              consecutiveNoopAITurns: sandboxConsecutiveNoopAITurns,
+              consecutiveNoopAITurns: stall.consecutiveNoops,
             });
           }
         }
@@ -2397,7 +2416,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       debugIsAiTurn &&
       debugPlayerNumber !== null &&
       debugBoardType !== null &&
-      debugAiDifficultyRequested !== null
+      debugAiDifficultyRequested !== null &&
+      !signal?.aborted
     ) {
       recordSandboxAiDiagnostics({
         timestamp: Date.now(),

@@ -34,7 +34,8 @@ class Worker:
 
 
 def request():
-    state = create_initial_state(BoardType.SQUARE8, 2)
+    # Hexagonal level 7 is a cached search (MCTS) that needs no network file.
+    state = create_initial_state(BoardType.HEXAGONAL, 2)
     state.id = str(uuid4())
     return main.MoveRequest(game_state=state, player_number=1, difficulty=7)
 

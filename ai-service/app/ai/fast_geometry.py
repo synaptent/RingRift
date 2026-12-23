@@ -206,10 +206,15 @@ class FastGeometry:
             parts = key.split(",")
             self._coords_square19[key] = (int(parts[0]), int(parts[1]), None)
 
-        # Hex
+        # Hex (HEXAGONAL)
         for key in self._all_keys_hex:
             parts = key.split(",")
             self._coords_hex[key] = (int(parts[0]), int(parts[1]), int(parts[2]))
+
+        # Hex8 (radius-4)
+        for key in self._all_keys_hex8:
+            parts = key.split(",")
+            self._coords_hex8[key] = (int(parts[0]), int(parts[1]), int(parts[2]))
 
     def _build_offset_tables(self) -> None:
         """Pre-compute offset results for all (key, direction, distance) combinations.
@@ -240,7 +245,7 @@ class FastGeometry:
                     else:
                         self._offset_square19[(key, dir_idx, dist)] = None
 
-        # Hex
+        # Hex (HEXAGONAL)
         directions_hex = self.HEX_DIRECTIONS
         for key in self._all_keys_hex:
             x, y, z = self._coords_hex[key]
@@ -258,6 +263,23 @@ class FastGeometry:
                     else:
                         self._offset_hex[(key, dir_idx, dist)] = None
 
+        # Hex8 (radius-4)
+        for key in self._all_keys_hex8:
+            x, y, z = self._coords_hex8[key]
+            for dir_idx, (dx, dy, dz) in enumerate(directions_hex):
+                for dist in (1, 2, 3):
+                    nx = x + dx * dist
+                    ny = y + dy * dist
+                    nz = z + dz * dist
+                    if (
+                        abs(nx) <= self.HEX8_RADIUS
+                        and abs(ny) <= self.HEX8_RADIUS
+                        and abs(nz) <= self.HEX8_RADIUS
+                    ):
+                        self._offset_hex8[(key, dir_idx, dist)] = f"{nx},{ny},{nz}"
+                    else:
+                        self._offset_hex8[(key, dir_idx, dist)] = None
+
     def get_adjacent_keys(self, key: str, board_type) -> list[str]:
         """Get pre-computed adjacent position keys.
 
@@ -268,7 +290,17 @@ class FastGeometry:
         Returns:
             List of adjacent position keys (empty list if key not found)
         """
-        # Handle both BoardType enum and string for flexibility
+        # Fast enum dispatch avoids string formatting in evaluation hot loops
+        if board_type is BoardType.SQUARE8:
+            return self._adjacency_square8.get(key, [])
+        if board_type is BoardType.SQUARE19:
+            return self._adjacency_square19.get(key, [])
+        if board_type is BoardType.HEXAGONAL:
+            return self._adjacency_hex.get(key, [])
+        if board_type is BoardType.HEX8:
+            return self._adjacency_hex8.get(key, [])
+
+        # String fallback for flexibility
         bt = str(board_type).lower().replace("boardtype.", "")
         if bt == "square8":
             return self._adjacency_square8.get(key, [])
@@ -276,6 +308,8 @@ class FastGeometry:
             return self._adjacency_square19.get(key, [])
         elif bt in ("hexagonal", "hex"):
             return self._adjacency_hex.get(key, [])
+        elif bt == "hex8":
+            return self._adjacency_hex8.get(key, [])
         return []
 
     def get_all_board_keys(self, board_type: BoardType) -> list[str]:

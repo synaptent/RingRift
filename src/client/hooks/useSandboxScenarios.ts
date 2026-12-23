@@ -212,6 +212,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       // Exit replay mode if active
       setIsInReplayMode(false);
       setReplayState(null);
+      setReplayAnimation(null);
 
       // Note: Move replay for self-play scenarios is handled by the parent
       // after receiving the onScenarioLoaded callback
@@ -266,9 +267,13 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       setLastLoadedScenario(null);
       originalScenarioRef.current = null;
 
-      // Exit replay mode
+      // Exit replay and history-viewing modes cleanly
       setIsInReplayMode(false);
       setReplayState(null);
+      setReplayAnimation(null);
+      setIsViewingHistory(false);
+      setHistoryViewIndex(0);
+      setHasHistorySnapshots(true);
 
       toast.success(`Forked from move ${moveIndex}`);
       onStateVersionChange?.();
@@ -299,6 +304,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
     setHasHistorySnapshots(true);
     setIsInReplayMode(false);
     setReplayState(null);
+    setReplayAnimation(null);
   }, []);
 
   return {
@@ -378,9 +384,12 @@ export function extractChainCapturePath(gameState: GameState | null): Position[]
       path.unshift(move.to);
     }
 
-    // If this is the first capture in the chain, add the starting position
-    if (move.type === 'overtaking_capture' && move.from) {
-      path.unshift(move.from);
+    // If this is the first capture in the chain, add the starting position and stop
+    if (move.type === 'overtaking_capture') {
+      if (move.from) {
+        path.unshift(move.from);
+      }
+      break;
     }
   }
 

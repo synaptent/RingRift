@@ -32,8 +32,12 @@ export const CellInfoToast: React.FC<CellInfoToastProps> = ({
   onDismiss,
   autoDismissMs = 3000,
 }) => {
-  // Auto-dismiss after timeout
+  // Auto-dismiss after timeout when a positive finite duration is provided
   useEffect(() => {
+    if (!Number.isFinite(autoDismissMs) || autoDismissMs <= 0) {
+      return;
+    }
+
     const timer = setTimeout(() => {
       onDismiss();
     }, autoDismissMs);
@@ -120,7 +124,10 @@ export const CellInfoToast: React.FC<CellInfoToastProps> = ({
           {/* Dismiss button */}
           <button
             type="button"
-            onClick={onDismiss}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDismiss();
+            }}
             className="flex-shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition touch-manipulation"
             aria-label="Dismiss cell info"
           >

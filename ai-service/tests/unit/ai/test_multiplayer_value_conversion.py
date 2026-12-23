@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from app.ai.inference_evidence import observe_search
 from app.ai.multiplayer_value import root_value_from_mover_value
 from app.models import AIConfig, GameState, MoveType
 
@@ -313,3 +314,11 @@ def test_mcts_finished_game_is_plus_or_minus_one_in_3p(winner, expected):
     ai._mp_num_players, ai._mp_value_ref = 3, 0.7
     state = SimpleNamespace(game_status="completed", winner=winner, current_player=1, players=[1, 2, 3])
     assert ai._terminal_leaf_side_value(state, use_vector_head=False) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_unusable_network_value_is_neutral_and_recorded(num_players, bad):
+    with observe_search() as evidence:
+        assert root_value_from_mover_value(bad, True, num_players) == 0.0
+    assert evidence.failure == "neural_inference_failed"

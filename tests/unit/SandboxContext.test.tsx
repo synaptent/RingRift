@@ -24,6 +24,12 @@ import {
 } from '../../src/client/contexts/SandboxContext';
 import type { GameState, BoardType, Position, PlayerChoice } from '../../src/shared/types/game';
 
+import { useSandboxDiagnostics } from '../../src/client/hooks/useSandboxDiagnostics';
+import {
+  getSandboxAiDiagnostics,
+  recordSandboxAiDiagnostics,
+} from '../../src/client/sandbox/sandboxAiDiagnostics';
+
 // Mock ClientSandboxEngine
 const mockGetGameState = jest.fn();
 const mockGetVictoryResult = jest.fn();
@@ -334,6 +340,73 @@ describe('SandboxContext', () => {
     });
   });
 
+  describe('AI metadata after switching games', () => {
+    const original = window.__RINGRIFT_SANDBOX_AI_META__;
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    const entry = (playerNumber: number) => ({
+      timestamp: Date.now(),
+      gameId: 'reused',
+      boardType: 'square8' as const,
+      numPlayers: 4,
+      playerNumber,
+      requestedDifficulty: 5,
+      source: 'service' as const,
+    });
+    beforeEach(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      window.__RINGRIFT_SANDBOX_AI_META__ = {};
+    });
+    afterEach(() => {
+      if (original) window.__RINGRIFT_SANDBOX_AI_META__ = original;
+      else delete window.__RINGRIFT_SANDBOX_AI_META__;
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    });
+
+    it.each([true, false])(
+      'keeps the finished report until the next board starts (trace=%s)',
+      async (enabled) => {
+        mockIsSandboxDiagnostics.mockReturnValue(enabled);
+        const { result } = renderHook(
+          () => {
+            const sandbox = useSandbox();
+            const { actions } = useSandboxDiagnostics(sandbox.getSandboxGameState());
+            return { sandbox, actions };
+          },
+          { wrapper: SandboxProvider }
+        );
+        function start(count: number) {
+          act(() => {
+            result.current.sandbox.initLocalSandboxEngine({
+              boardType: 'square8',
+              numPlayers: count,
+              playerTypes: Array<LocalPlayerType>(count).fill('ai'),
+              interactionHandler: { requestChoice: jest.fn() },
+            });
+          });
+        }
+        start(4);
+        for (const seat of [1, 2, 3, 4]) recordSandboxAiDiagnostics(entry(seat));
+        const oldStore = getSandboxAiDiagnostics();
+        const oldJson = JSON.stringify(oldStore, null, 2);
+        act(() => result.current.sandbox.resetSandboxEngine());
+        await result.current.actions.copyAiMeta();
+        expect(writeText).toHaveBeenLastCalledWith(oldJson);
+
+        start(2);
+        await result.current.actions.copyAiMeta();
+        expect(writeText).toHaveBeenLastCalledWith('{}');
+        expect(getSandboxAiDiagnostics()).not.toBe(oldStore);
+        const fresh = { ...entry(2), numPlayers: 2, requestedDifficulty: 7 };
+        recordSandboxAiDiagnostics(fresh);
+        await result.current.actions.copyAiMeta();
+        expect(writeText).toHaveBeenLastCalledWith(JSON.stringify({ 2: fresh }, null, 2));
+        expect(JSON.stringify(oldStore, null, 2)).toBe(oldJson);
+      }
+    );
+  });
+
   describe('AI player integration', () => {
     it('should initialize AI players when configured', () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -587,6 +660,171 @@ describe('SandboxContext', () => {
   });
 
   describe('Stall watchdog', () => {
+    describe('AI stall ownership', () => {
+      function watch(first: 'human' | 'ai', service = false) {
+        const { result } = renderHook(() => useSandbox(), { wrapper: SandboxProvider });
+        const state = {
+          id: 'board',
+          gameStatus: 'active',
+          currentPlayer: 1,
+          players: [
+            { playerNumber: 1, type: first, aiProfile: { mode: 'service', difficulty: 10 } },
+            {
+              playerNumber: 2,
+              type: 'ai',
+              aiProfile: service ? { mode: 'service', difficulty: 4 } : undefined,
+            },
+          ],
+          moveHistory: [] as number[],
+        };
+        mockGetGameState.mockImplementation(() => ({ ...state }));
+        const create = () =>
+          result.current.initLocalSandboxEngine({
+            boardType: 'square8',
+            numPlayers: 2,
+            playerTypes: [first, 'ai'],
+            interactionHandler: { requestChoice: jest.fn() },
+          });
+        act(() => {
+          create();
+          result.current.setSandboxLastProgressAt(Date.now());
+        });
+        function advance(ms: number) {
+          act(() => {
+            jest.advanceTimersByTime(ms);
+          });
+          return result.current.sandboxStallWarning;
+        }
+        return { state, advance, create, result };
+      }
+
+      it.each([false, true])(
+        'excludes human thinking time for the next AI (service %s)',
+        (service) => {
+          const { state, advance } = watch('human', service);
+          expect(advance(60000)).toBeNull();
+          state.currentPlayer = 2;
+          expect(advance(1000)).toBeNull();
+          expect(advance(service ? 37000 : 8000)).toBeNull();
+          expect(advance(1000)).toMatch(/Potential AI stall/);
+          state.currentPlayer = 1;
+          expect(advance(1000)).toBeNull();
+        }
+      );
+
+      it('does not charge the next local AI for a long service turn', () => {
+        const { state, advance } = watch('ai');
+        expect(advance(60000)).toBeNull();
+        state.currentPlayer = 2;
+        expect(advance(1000)).toBeNull();
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        state.gameStatus = 'completed';
+        expect(advance(1000)).toBeNull();
+      });
+
+      it('restarts the window on recorded progress by the same AI, even on a mutable board', () => {
+        const { state, advance } = watch('human');
+        state.currentPlayer = 2;
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        state.moveHistory.push(1);
+        expect(advance(1000)).toBeNull();
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+      });
+
+      it('preserves independent diagnostics during a healthy AI handoff', () => {
+        const { state, advance, result } = watch('ai');
+        expect(advance(1000)).toBeNull();
+        act(() => {
+          result.current.setSandboxStallWarning('Structural diagnostic');
+        });
+        state.currentPlayer = 2;
+        expect(advance(1000)).toBe('Structural diagnostic');
+      });
+
+      it('retires the old warning and progress when returning to setup', () => {
+        const { state, advance, result } = watch('human');
+        state.currentPlayer = 2;
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        act(() => result.current.resetSandboxEngine());
+        expect(result.current.sandboxLastProgressAt).toBeNull();
+        expect(result.current.sandboxStallWarning).toBeNull();
+      });
+
+      describe('stall trace', () => {
+        const prior = window.__RINGRIFT_SANDBOX_TRACE__;
+        const stall = {
+          kind: 'stall',
+          timestamp: 1000,
+          boardType: 'square8',
+          playerNumber: 1,
+          currentPhaseBefore: 'movement',
+          currentPhaseAfter: 'movement',
+          gameStatusBefore: 'active',
+          gameStatusAfter: 'active',
+          beforeHash: 'unchanged',
+          afterHash: 'unchanged',
+          lastAIMoveType: null,
+          lastAIMovePlayer: null,
+        } as const;
+
+        beforeEach(() => {
+          mockIsSandboxDiagnostics.mockReturnValue(true);
+          window.__RINGRIFT_SANDBOX_TRACE__ = [];
+        });
+
+        afterEach(() => {
+          if (prior) window.__RINGRIFT_SANDBOX_TRACE__ = prior;
+          else delete window.__RINGRIFT_SANDBOX_TRACE__;
+        });
+
+        it('does not display or export a stall left by an earlier provider', () => {
+          const oldTrace = [stall];
+          window.__RINGRIFT_SANDBOX_TRACE__ = oldTrace;
+          const { advance } = watch('ai');
+          expect(advance(1000)).toBeNull();
+          expect(window.__RINGRIFT_SANDBOX_TRACE__).toEqual([]);
+          expect(oldTrace).toEqual([stall]);
+        });
+
+        it('ignores an unobserved stall on reset and accepts a new one on restart', () => {
+          const { advance, create, result } = watch('ai');
+          window.__RINGRIFT_SANDBOX_TRACE__?.push(stall);
+          act(() => result.current.resetSandboxEngine());
+          expect(advance(1000)).toBeNull();
+          act(() => {
+            create();
+          });
+          expect(advance(1000)).toBeNull();
+          window.__RINGRIFT_SANDBOX_TRACE__?.push({ ...stall });
+          expect(advance(1000)).toMatch(/stall detected by diagnostics/);
+          act(() => result.current.setSandboxStallWarning(null));
+          expect(advance(2000)).toBeNull();
+        });
+
+        it('does not surface a stall superseded by a successful turn before polling', () => {
+          const { advance } = watch('ai');
+          window.__RINGRIFT_SANDBOX_TRACE__?.push(stall, {
+            ...stall,
+            kind: 'ai_turn',
+            afterHash: 'advanced',
+            timestamp: 1001,
+          });
+          expect(advance(1000)).toBeNull();
+        });
+      });
+
+      it('does not carry progress or a warning to a replacement board', () => {
+        const { state, advance, create, result } = watch('human');
+        state.currentPlayer = 2;
+        expect(advance(9000)).toMatch(/Potential AI stall/);
+        act(() => {
+          create();
+        });
+        expect(result.current.sandboxLastProgressAt).toBeNull();
+        expect(advance(1000)).toBeNull();
+      });
+    });
+
     it('allows a full level 10 request window but still diagnoses an overdue turn', () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <SandboxProvider>{children}</SandboxProvider>

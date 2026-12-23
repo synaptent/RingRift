@@ -460,27 +460,8 @@ export class CanonicalReplayEngine {
    * Builds scores from current game state since VictoryResult doesn't include them.
    */
   private convertVictoryResultToGameResult(victory: VictoryResult): GameResult | null {
-    if (!victory.isGameOver || victory.winner === undefined) {
+    if (!victory.isGameOver) {
       return null;
-    }
-
-    const ringsEliminated: Record<number, number> = {};
-    const territorySpaces: Record<number, number> = {};
-    const ringsRemaining: Record<number, number> = {};
-
-    // Build scores from current state
-    for (const player of this.currentState.players) {
-      ringsEliminated[player.playerNumber] = player.eliminatedRings ?? 0;
-      territorySpaces[player.playerNumber] = player.territorySpaces ?? 0;
-      ringsRemaining[player.playerNumber] = player.ringsInHand ?? 0;
-    }
-
-    // Count rings on board per player
-    for (const stack of this.currentState.board.stacks.values()) {
-      const controlling = stack.controllingPlayer;
-      if (controlling !== undefined) {
-        ringsRemaining[controlling] = (ringsRemaining[controlling] || 0) + stack.stackHeight;
-      }
     }
 
     // Map orchestrator reasons to game result reasons
@@ -489,16 +470,23 @@ export class CanonicalReplayEngine {
       territory_control: 'territory_control',
       last_player_standing: 'last_player_standing',
       game_completed: 'game_completed',
+      draw: 'draw',
+      resignation: 'resignation',
+      timeout: 'timeout',
+      abandonment: 'abandonment',
     };
 
+    const reason = reasonMap[victory.reason || ''] || 'game_completed';
+    if (victory.winner === undefined && reason !== 'draw') {
+      return null;
+    }
+
     return {
-      winner: victory.winner,
-      reason: reasonMap[victory.reason || ''] || 'game_completed',
-      finalScore: {
-        ringsEliminated,
-        territorySpaces,
-        ringsRemaining,
-      },
+      ...(victory.winner !== undefined ? { winner: victory.winner } : {}),
+      reason,
+      // Delegate to canonical scorePosition so buried rings in mixed stacks are
+      // credited to their actual ring owner rather than stack.controllingPlayer.
+      finalScore: scorePosition(this.currentState),
     };
   }
 }

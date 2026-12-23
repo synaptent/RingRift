@@ -10,7 +10,7 @@ that:
   - Encourages a clear dataset naming convention under data/training/.
   - Defaults to **board-aware policy encoding** for square boards (required for
     v3 training); pass --legacy-maxn-encoding to force the older MAX_N layout.
-  - Archives any existing output NPZ before rebuilding (opt out with --append).
+  - Archives the existing NPZ when its replacement is published (opt out with --append).
   - Supports all board types (square8, square19, hexagonal) and player counts (2, 3, 4).
 
 It does not change the underlying NPZ layout, which remains compatible with
@@ -36,7 +36,6 @@ Usage examples (from ai-service/):
 import argparse
 import os
 import sys
-import time
 from pathlib import Path
 
 from export_replay_dataset import main as export_main  # type: ignore[import]
@@ -122,13 +121,6 @@ def run_export(
 
     os.makedirs(str(output_path.parent), exist_ok=True)
 
-    if output_path.exists() and not append:
-        archived = Path(
-            f"{output_path.as_posix()}.archived_{time.strftime('%Y%m%d_%H%M%S')}"
-        )
-        output_path.rename(archived)
-        print(f"[build-canonical-dataset] archived existing output -> {archived}", file=sys.stderr)
-
     argv = [
         "--db",
         str(db_path),
@@ -148,7 +140,7 @@ def run_export(
         argv.append("--board-aware-encoding")
 
     # Delegate to the existing export_replay_dataset CLI main.
-    return export_main(argv)
+    return export_main(argv, archive_existing=not append)
 
 
 def main(argv: list[str] | None = None) -> int:

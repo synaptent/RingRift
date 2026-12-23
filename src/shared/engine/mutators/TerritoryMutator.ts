@@ -1,3 +1,4 @@
+import { positionKeys, storedPosition } from '../positionKeys';
 import { GameState, ProcessTerritoryAction, EliminateStackAction } from '../types';
 import { positionToString } from '../../types/game';
 import { eliminateFromStack, type EliminationContext } from '../aggregates/EliminationAggregate';
@@ -38,48 +39,25 @@ export function mutateProcessTerritory(
 
   // 1. Determine border markers for this region
   const borderMarkers = getBorderMarkerPositionsForRegion(newState.board, region.spaces);
-  const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
+  const processedKeys = new Set<string>();
 
-  // 2. Process each space in the region
-  for (const pos of region.spaces) {
-    const key = positionToString(pos);
-
-    // Eliminate any stack inside the region
-    const stack = newState.board.stacks.get(key);
-    if (stack) {
-      internalEliminations += stack.stackHeight;
-      newState.board.stacks.delete(key);
+  // A region and its border may use different encodings of the same hex cell.
+  for (const pos of [...region.spaces, ...borderMarkers]) {
+    const keys = positionKeys(pos, state.board.type);
+    if (keys.some((key) => processedKeys.has(key))) continue;
+    for (const key of keys) {
+      processedKeys.add(key);
+      newState.board.markers.delete(key);
+      const stack = newState.board.stacks.get(key);
+      if (stack) {
+        internalEliminations += stack.stackHeight;
+        newState.board.stacks.delete(key);
+      }
     }
-
-    // Remove any marker at this position
-    newState.board.markers.delete(key);
-
-    // Collapse the space to the processing player's territory
-    newState.board.collapsedSpaces.set(key, player);
-    territoryGain++;
-  }
-
-  // 3. Collapse all border markers to the processing player's territory
-  for (const pos of borderMarkers) {
-    const key = positionToString(pos);
-    if (regionKeySet.has(key)) {
-      // Skip if already processed as region space
-      continue;
+    if (!keys.some((key) => newState.board.collapsedSpaces.has(key))) {
+      newState.board.collapsedSpaces.set(positionToString(pos), player);
+      territoryGain++;
     }
-
-    // Remove any marker at this position
-    newState.board.markers.delete(key);
-
-    // Remove any stack at this position (defensive)
-    const stack = newState.board.stacks.get(key);
-    if (stack) {
-      internalEliminations += stack.stackHeight;
-      newState.board.stacks.delete(key);
-    }
-
-    // Collapse the space to the processing player's territory
-    newState.board.collapsedSpaces.set(key, player);
-    territoryGain++;
   }
 
   // 4. Remove the territory entry since it's now collapsed
@@ -110,7 +88,8 @@ export function mutateProcessTerritory(
 }
 
 export function mutateEliminateStack(state: GameState, action: EliminateStackAction): GameState {
-  const key = positionToString(action.stackPosition);
+  const stackPosition = storedPosition(state.board.stacks, action.stackPosition, state.board.type);
+  const key = positionToString(stackPosition);
   const stack = state.board.stacks.get(key);
 
   if (!stack) {
@@ -125,15 +104,21 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
   const eliminationContext: EliminationContext =
     (action.eliminationContext as EliminationContext) ?? 'forced';
 
+  // For recovery buried-ring extraction (RR-CANON-R113), the recovering player
+  // (action.playerId) extracts their own buried ring from a stack controlled by
+  // another player (topRingOwner !== action.playerId).
+  const creditedPlayer = eliminationContext === 'recovery' ? action.playerId : topRingOwner;
+
   // DELEGATE TO EliminationAggregate for canonical elimination semantics
   // Per RR-CANON-R022, R122, R145, R100:
   // - 'line': Eliminate exactly ONE ring from the top (any controlled stack is eligible)
   // - 'territory': Eliminate entire cap (any controlled stack eligible, including height-1)
   // - 'forced': Eliminate entire cap (any controlled stack is eligible)
+  // - 'recovery': Extract 1 buried ring belonging to action.playerId
   const eliminationResult = eliminateFromStack({
     context: eliminationContext,
-    player: topRingOwner,
-    stackPosition: action.stackPosition,
+    player: creditedPlayer,
+    stackPosition,
     board: state.board,
   });
 
@@ -154,14 +139,14 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
   };
 
   // Update player's eliminatedRings count
-  const player = newState.players.find((p) => p.playerNumber === topRingOwner);
+  const player = newState.players.find((p) => p.playerNumber === creditedPlayer);
   if (player) {
     player.eliminatedRings += eliminationResult.ringsEliminated;
   }
 
-  // Update total rings eliminated
+  // Update total rings eliminated (guard undefined against NaN)
   newState.totalRingsEliminated =
-    (state as GameState & { totalRingsEliminated: number }).totalRingsEliminated +
+    ((state as GameState & { totalRingsEliminated?: number }).totalRingsEliminated || 0) +
     eliminationResult.ringsEliminated;
 
   newState.lastMoveAt = new Date();

@@ -141,3 +141,43 @@ def test_hex_visible_stacks_uses_cube_keys_for_evaluator() -> None:
     visible = evaluator._get_visible_stacks(Position(x=0, y=0, z=0), state)
     assert len(visible) == 1
     assert visible[0].position == stack.position
+
+
+def test_fast_geometry_hex8_adjacency_coords_and_offsets() -> None:
+    geo = FastGeometry.get_instance()
+
+    # 1. Canonical hex8 board keys (radius-4 -> 61 cells)
+    keys = geo.get_all_board_keys(BoardType.HEX8)
+    assert len(keys) == 61
+    assert "0,0,0" in keys
+    assert "4,0,-4" in keys
+
+    # 2. get_adjacent_keys must return 6 neighbors for origin and 3 for corners
+    # for both BoardType.HEX8 enum and "hex8" string forms.
+    origin_adj = geo.get_adjacent_keys("0,0,0", BoardType.HEX8)
+    assert len(origin_adj) == 6
+    assert set(origin_adj) == {
+        "1,0,-1",
+        "-1,0,1",
+        "0,1,-1",
+        "0,-1,1",
+        "1,-1,0",
+        "-1,1,0",
+    }
+    assert geo.get_adjacent_keys("0,0,0", "hex8") == origin_adj
+
+    corner_adj = geo.get_adjacent_keys("4,0,-4", BoardType.HEX8)
+    assert len(corner_adj) == 3
+    assert set(corner_adj) == {"3,0,-3", "4,-1,-3", "3,1,-4"}
+
+    # 3. get_coords must return actual cube coordinates (not default (0, 0, 0))
+    assert geo.get_coords("2,-1,-1", BoardType.HEX8) == (2, -1, -1)
+    assert geo.get_coords("-4,4,0", BoardType.HEX8) == (-4, 4, 0)
+
+    # 4. offset_key_fast must populate distances 1..3 within radius-4 bounds and None outside
+    # HEX_DIRECTIONS[0] is (1, 0, -1)
+    assert geo.offset_key_fast("0,0,0", 0, 1, BoardType.HEX8) == "1,0,-1"
+    assert geo.offset_key_fast("0,0,0", 0, 2, BoardType.HEX8) == "2,0,-2"
+    assert geo.offset_key_fast("0,0,0", 0, 3, BoardType.HEX8) == "3,0,-3"
+    assert geo.offset_key_fast("2,0,-2", 0, 2, BoardType.HEX8) == "4,0,-4"
+    assert geo.offset_key_fast("2,0,-2", 0, 3, BoardType.HEX8) is None

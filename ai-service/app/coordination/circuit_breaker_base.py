@@ -307,9 +307,10 @@ class CircuitBreakerBase(ABC):
         """
         effective_opens = circuit.consecutive_opens
 
-        # TTL decay: reduce effective_opens based on time since last close
+        # Reopening already applied closed time to the stored count.
         if (
-            circuit.last_closed_at is not None
+            circuit.state == CircuitState.CLOSED
+            and circuit.last_closed_at is not None
             and effective_opens > 0
             and self.config.backoff_decay_interval > 0
         ):
@@ -338,6 +339,7 @@ class CircuitBreakerBase(ABC):
                 circuit.state = CircuitState.HALF_OPEN
                 circuit.half_open_at = time.time()
                 circuit.half_open_calls = 0
+                circuit.success_count = 0
 
     def _notify_state_change(
         self, target: str, old_state: CircuitState, new_state: CircuitState
@@ -595,22 +597,22 @@ class CircuitBreakerBase(ABC):
             target: Target identifier
         """
         with self._lock:
-            if target in self._circuits:
-                old_state = self._circuits[target].state
-                self._circuits[target] = self._create_circuit_data()
-                self._notify_state_change(target, old_state, CircuitState.CLOSED)
-                logger.info(f"[CircuitBreakerBase] Reset circuit for {target}")
+            if target not in self._circuits:
+                return
+            old_state = self._circuits[target].state
+            self._circuits[target] = self._create_circuit_data()
+        self._notify_state_change(target, old_state, CircuitState.CLOSED)
+        logger.info(f"[CircuitBreakerBase] Reset circuit for {target}")
 
     def reset_all(self) -> None:
         """Reset all circuits to CLOSED state."""
         with self._lock:
-            for target in list(self._circuits.keys()):
-                old_state = self._circuits[target].state
+            previous = [(target, data.state) for target, data in self._circuits.items()]
+            for target, _ in previous:
                 self._circuits[target] = self._create_circuit_data()
-                self._notify_state_change(target, old_state, CircuitState.CLOSED)
-            logger.info(
-                f"[CircuitBreakerBase] Reset all circuits ({len(self._circuits)} targets)"
-            )
+        for target, old_state in previous:
+            self._notify_state_change(target, old_state, CircuitState.CLOSED)
+        logger.info(f"[CircuitBreakerBase] Reset all circuits ({len(previous)} targets)")
 
     def force_open(self, target: str) -> None:
         """Force circuit open for a target (manual intervention).
@@ -624,7 +626,7 @@ class CircuitBreakerBase(ABC):
             circuit.state = CircuitState.OPEN
             circuit.opened_at = time.time()
             self._set_jitter_offset(circuit)
-            self._notify_state_change(target, old_state, CircuitState.OPEN)
+        self._notify_state_change(target, old_state, CircuitState.OPEN)
 
     def force_close(self, target: str) -> None:
         """Force circuit closed for a target (manual intervention).
@@ -640,7 +642,7 @@ class CircuitBreakerBase(ABC):
             circuit.opened_at = None
             circuit.half_open_at = None
             circuit.jitter_offset = 0.0
-            self._notify_state_change(target, old_state, CircuitState.CLOSED)
+        self._notify_state_change(target, old_state, CircuitState.CLOSED)
 
     def force_reset(self, target: str) -> None:
         """Force reset a circuit to CLOSED state with all counters cleared.
@@ -663,8 +665,8 @@ class CircuitBreakerBase(ABC):
             circuit.half_open_calls = 0
             circuit.jitter_offset = 0.0
 
-            self._notify_state_change(target, old_state, CircuitState.CLOSED)
-            logger.info(f"[CircuitBreakerBase] Force reset circuit for {target}")
+        self._notify_state_change(target, old_state, CircuitState.CLOSED)
+        logger.info(f"[CircuitBreakerBase] Force reset circuit for {target}")
 
     def decay_old_circuits(self, ttl_seconds: float = 3600.0) -> dict[str, list[str]]:
         """Automatically reset circuits that have been open for too long.
@@ -693,7 +695,6 @@ class CircuitBreakerBase(ABC):
                 if circuit.state == CircuitState.OPEN and circuit.opened_at:
                     elapsed = now - circuit.opened_at
                     if elapsed > ttl_seconds:
-                        old_state = circuit.state
                         circuit.state = CircuitState.CLOSED
                         circuit.failure_count = 0
                         circuit.consecutive_opens = 0
@@ -708,12 +709,13 @@ class CircuitBreakerBase(ABC):
                             circuit.last_probe_at = None
                             circuit.consecutive_successful_probes = 0
                         decayed.append(target)
-                        self._notify_state_change(target, old_state, CircuitState.CLOSED)
                         logger.info(
                             f"[CircuitBreakerBase] TTL decay reset circuit for {target} "
                             f"(was open for {elapsed:.0f}s, threshold: {ttl_seconds:.0f}s)"
                         )
 
+        for target in decayed:
+            self._notify_state_change(target, CircuitState.OPEN, CircuitState.CLOSED)
         if decayed:
             logger.info(
                 f"[CircuitBreakerBase] TTL decay: reset {len(decayed)}/{checked} circuits"
@@ -1218,31 +1220,36 @@ class OperationCircuitBreaker(CircuitBreakerBase):
             if circuit.state != CircuitState.OPEN:
                 return circuit.state == CircuitState.CLOSED
 
+            if probe_func is None:
+                return False
+            opened_at = circuit.opened_at
+
             # Check tier timing for escalated circuits
             if isinstance(circuit, OperationCircuitData):
                 if not self._should_probe_in_tier(circuit):
                     return False
                 circuit.last_probe_at = time.time()
 
-        # Run probe outside lock
-        if probe_func:
-            try:
-                probe_success = probe_func(target)
-            except (ConnectionError, TimeoutError, OSError, RuntimeError):
-                probe_success = False
-        else:
-            probe_success = False  # No probe function = no recovery
+        try:
+            if not probe_func(target):
+                return False
+        except (ConnectionError, TimeoutError, OSError, RuntimeError):
+            return False
 
-        if probe_success:
-            with self._lock:
-                old_state = circuit.state
-                circuit.state = CircuitState.HALF_OPEN
-                circuit.half_open_at = time.time()
-                circuit.half_open_calls = 0
-                self._notify_state_change(target, old_state, CircuitState.HALF_OPEN)
-            return True
-
-        return False
+        with self._lock:
+            # A reset or newer opening invalidates the previous probe.
+            if self._circuits.get(target) is not circuit:
+                return False
+            if circuit.state != CircuitState.OPEN:
+                return circuit.state == CircuitState.CLOSED
+            if circuit.opened_at != opened_at:
+                return False
+            circuit.state = CircuitState.HALF_OPEN
+            circuit.half_open_at = time.time()
+            circuit.half_open_calls = 0
+            circuit.success_count = 0
+        self._notify_state_change(target, CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return True
 
     def is_permanently_open(self, target: str) -> bool:
         """Check if circuit is at maximum escalation tier.
@@ -1441,11 +1448,12 @@ class OperationCircuitBreakerRegistry:
         total_checked = 0
 
         with self._breaker_lock:
-            for op_type, breaker in self._breakers.items():
-                result = breaker.decay_old_circuits(ttl_seconds)
-                results[op_type] = result
-                total_decayed += len(result.get("decayed", []))
-                total_checked += result.get("checked", 0)
+            breakers = list(self._breakers.items())
+        for op_type, breaker in breakers:
+            result = breaker.decay_old_circuits(ttl_seconds)
+            results[op_type] = result
+            total_decayed += len(result.get("decayed", []))
+            total_checked += result.get("checked", 0)
 
         if total_decayed > 0:
             logger.info(
@@ -1573,13 +1581,12 @@ def decay_all_circuit_breakers(ttl_seconds: float = 3600.0) -> dict[str, Any]:
     # Decay transport-level circuits
     transport_decayed = []
     transport_checked = 0
-    now = time.time()
-
     with _transport_lock:
-        for key, breaker in _transport_breakers.items():
-            result = breaker.decay_old_circuits(ttl_seconds)
-            transport_checked += result.get("checked", 0)
-            transport_decayed.extend(result.get("decayed", []))
+        transports = list(_transport_breakers.values())
+    for breaker in transports:
+        result = breaker.decay_old_circuits(ttl_seconds)
+        transport_checked += result.get("checked", 0)
+        transport_decayed.extend(result.get("decayed", []))
 
     results["transport_breakers"] = {
         "decayed": transport_decayed,

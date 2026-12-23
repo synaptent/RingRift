@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import { VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
+import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
@@ -104,6 +105,19 @@ function renderGameHeader(gameState: GameState) {
   );
 }
 
+// Mounted once per AI decision. Ordinary socket updates keep the same timer.
+function HostedAIProgress({ player }: { player: GameState['players'][number] }) {
+  const [startedAt] = useState(Date.now);
+  return (
+    <AIThinkTimeProgress
+      isAiThinking
+      thinkingStartedAt={startedAt}
+      aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
+      aiPlayerName={player.username || `AI-${player.playerNumber}`}
+    />
+  );
+}
+
 export interface BackendGameHostProps {
   /** Game id from the route (e.g. /game/:gameId or /spectate/:gameId) */
   gameId: string;
@@ -136,6 +150,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     declineRematch,
     rematchGameId,
     rematchLastStatus,
+    aiFallbackStatus,
   } = useGame();
 
   // ConnectionShell: own connection lifecycle & status for the backend game
@@ -201,6 +216,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // ================== Extracted Hook: Game Status ==================
   const gameStatus = useBackendGameStatus({
     gameId,
+    viewerId: user?.id,
     gameState,
     victoryState,
     routeGameId,
@@ -221,7 +237,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   } = gameStatus;
 
   // ================== Extracted Hook: Chat ==================
-  const chat = useBackendChat(backendChatMessages, sendChatMessage);
+  const chat = useBackendChat(backendChatMessages, sendChatMessage, {
+    gameId: routeGameId,
+    viewerId: user?.id,
+  });
   const { chatInput, setChatInput, messages: chatMessages, handleSubmit: handleChatSubmit } = chat;
 
   // Help / controls overlay
@@ -238,162 +257,24 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     ].join('|')
   );
 
-  // Sidebar density: keep advanced diagnostics available without overwhelming
-  // new players. Persist preference locally per browser.
-  const backendAdvancedSidebarStorageKey = 'ringrift_backend_sidebar_show_advanced';
-  const [showAdvancedSidebarPanels, setShowAdvancedSidebarPanels] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return localStorage.getItem(backendAdvancedSidebarStorageKey) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        backendAdvancedSidebarStorageKey,
-        showAdvancedSidebarPanels ? 'true' : 'false'
-      );
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [backendAdvancedSidebarStorageKey, showAdvancedSidebarPanels]);
-
-  // Movement grid overlay: visual aid showing movement paths from selected position
-  const backendMovementGridStorageKey = 'ringrift_backend_show_movement_grid';
-  const [showMovementGrid, setShowMovementGrid] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendMovementGridStorageKey);
-      // Default to true if not set
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendMovementGridStorageKey, showMovementGrid ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [backendMovementGridStorageKey, showMovementGrid]);
-
-  const handleToggleMovementGrid = useCallback(() => {
-    setShowMovementGrid((prev) => !prev);
-  }, []);
-
-  // Valid targets overlay: highlights valid move destinations
-  const backendValidTargetsStorageKey = 'ringrift_backend_show_valid_targets';
-  const [showValidTargets, setShowValidTargets] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendValidTargetsStorageKey);
-      // Default to true if not set (essential for gameplay)
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendValidTargetsStorageKey, showValidTargets ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [backendValidTargetsStorageKey, showValidTargets]);
-
-  const handleToggleValidTargets = useCallback((next: boolean) => {
-    setShowValidTargets(next);
-  }, []);
-
-  // Coordinate labels: toggleable with localStorage persistence
-  const backendCoordLabelsStorageKey = 'ringrift_backend_show_coord_labels';
-  const [showCoordinateLabels, setShowCoordinateLabels] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendCoordLabelsStorageKey);
-      // Default to true if not set (better UX for new players)
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendCoordLabelsStorageKey, showCoordinateLabels ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [showCoordinateLabels]);
-
-  const handleToggleCoordinateLabels = useCallback(() => {
-    setShowCoordinateLabels((prev) => !prev);
-  }, []);
-
-  // Line overlays: toggleable with localStorage persistence
-  const backendLineOverlaysStorageKey = 'ringrift_backend_show_line_overlays';
-  const [showLineOverlays, setShowLineOverlays] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendLineOverlaysStorageKey);
-      // Default to true if not set
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(backendLineOverlaysStorageKey, showLineOverlays ? 'true' : 'false');
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [showLineOverlays]);
-
-  const handleToggleLineOverlays = useCallback(() => {
-    setShowLineOverlays((prev) => !prev);
-  }, []);
-
-  // Territory region overlays: toggleable with localStorage persistence
-  const backendTerritoryOverlaysStorageKey = 'ringrift_backend_show_territory_overlays';
-  const [showTerritoryRegionOverlays, setShowTerritoryRegionOverlays] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true; // Default on
-    try {
-      const stored = localStorage.getItem(backendTerritoryOverlaysStorageKey);
-      // Default to true if not set
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        backendTerritoryOverlaysStorageKey,
-        showTerritoryRegionOverlays ? 'true' : 'false'
-      );
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [showTerritoryRegionOverlays]);
-
-  const handleToggleTerritoryOverlays = useCallback(() => {
-    setShowTerritoryRegionOverlays((prev) => !prev);
-  }, []);
+  const { value: showAdvancedSidebarPanels, change: setShowAdvancedSidebarPanels } =
+    useDisplayPreference('ringrift_backend_sidebar_show_advanced', false);
+  const { value: showMovementGrid, toggle: handleToggleMovementGrid } = useDisplayPreference(
+    'ringrift_backend_show_movement_grid',
+    true
+  );
+  const { value: showValidTargets, change: handleToggleValidTargets } = useDisplayPreference(
+    'ringrift_backend_show_valid_targets',
+    true
+  );
+  const { value: showCoordinateLabels, toggle: handleToggleCoordinateLabels } =
+    useDisplayPreference('ringrift_backend_show_coord_labels', true);
+  const { value: showLineOverlays, toggle: handleToggleLineOverlays } = useDisplayPreference(
+    'ringrift_backend_show_line_overlays',
+    true
+  );
+  const { value: showTerritoryRegionOverlays, toggle: handleToggleTerritoryOverlays } =
+    useDisplayPreference('ringrift_backend_show_territory_overlays', true);
 
   // Square rank from bottom: always true for square boards (not user-configurable)
   const squareRankFromBottom = true;
@@ -405,20 +286,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayerName =
     currentPlayerForAnnouncements?.username || `Player ${gameState?.currentPlayer ?? 1}`;
   const playing = gameState?.gameStatus === 'active' && !victoryState;
-
-  // Map victory reason to the type expected by GameAnnouncements
-  const mapVictoryCondition = (
-    reason: string | undefined
-  ): 'elimination' | 'territory' | 'last_player_standing' => {
-    switch (reason) {
-      case 'ring_elimination':
-        return 'elimination';
-      case 'territory_control':
-        return 'territory';
-      default:
-        return 'last_player_standing';
-    }
-  };
 
   const announcements: Omit<GameStateAnnouncementOptions, 'announce' | 'timeRemaining'> = {
     ...(playing && {
@@ -434,7 +301,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         ? gameState?.players.find((p) => p.playerNumber === victoryState.winner)?.username ||
           `Player ${victoryState.winner}`
         : undefined,
-    victoryCondition: victoryState ? mapVictoryCondition(victoryState.reason) : undefined,
+    victoryCondition: victoryState?.reason,
     isWinner:
       victoryState?.winner !== undefined &&
       gameState?.players.find((p) => p.playerNumber === victoryState.winner)?.id === user?.id,
@@ -446,37 +313,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const isPlayer = !!myPlayer;
   const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
-  // AI think time tracking - show progress when AI is thinking
-  const [aiThinkingStartedAt, setAiThinkingStartedAt] = useState<number | null>(null);
-
-  // Derive if current player is AI and game is active
-  const isAiThinking = useMemo(() => {
-    if (!gameState || gameState.gameStatus !== 'active') return false;
-    if (!currentPlayer) return false;
-    // Check if current player is AI type
-    if (currentPlayer.type !== 'ai' || currentPlayer.aiProfile?.mode === 'local_heuristic')
-      return false;
-    // Don't show think time during pending human decisions
-    if (pendingChoice || aiFallback?.offerId) return false;
-    return true;
-  }, [gameState, currentPlayer, pendingChoice, aiFallback]);
-
-  // Get AI player info for display
-  const aiPlayerInfo = useMemo(() => {
-    if (!isAiThinking || !currentPlayer) return null;
-    const difficulty = currentPlayer.aiProfile?.difficulty ?? currentPlayer.aiDifficulty ?? 5;
-    const name = currentPlayer.username || `AI-${currentPlayer.playerNumber}`;
-    return { difficulty, name };
-  }, [isAiThinking, currentPlayer]);
-
-  // Track when AI turn begins - set timestamp when AI starts thinking
-  useEffect(() => {
-    if (isAiThinking && !aiThinkingStartedAt) {
-      setAiThinkingStartedAt(Date.now());
-    } else if (!isAiThinking && aiThinkingStartedAt) {
-      setAiThinkingStartedAt(null);
-    }
-  }, [isAiThinking, aiThinkingStartedAt]);
+  // Hide the search timer while someone answers a choice or fallback offer.
+  const thinkingAI =
+    gameState?.gameStatus === 'active' &&
+    currentPlayer?.type === 'ai' &&
+    currentPlayer.aiProfile?.mode !== 'local_heuristic' &&
+    !pendingChoice &&
+    !aiFallback?.offerId
+      ? currentPlayer
+      : null;
 
   // Sound effects for game events (phase changes, turns, moves, game end)
   useGameSoundEffects({
@@ -541,16 +386,20 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       return `Waiting for ${currentPlayer.username || `Player ${currentPlayer.playerNumber}`}...`;
     }
 
-    // Surface an explicit warning when the server has indicated that the
-    // current player's decision is approaching auto-resolution.
+    // Phase warnings can arrive without a choice dialog. A warning that
+    // names a prompt, however, must never replace the next prompt's instructions.
+    const warning = decisionPhaseTimeoutWarning?.data;
     if (
-      decisionPhaseTimeoutWarning &&
-      decisionPhaseTimeoutWarning.data.playerNumber === currentPlayer.playerNumber
+      warning &&
+      warning.gameId === gameId &&
+      warning.phase === gameState.currentPhase &&
+      warning.playerNumber === currentPlayer.playerNumber &&
+      (warning.choiceId === undefined ||
+        (warning.choiceId === pendingChoice?.id &&
+          warning.playerNumber === pendingChoice.playerNumber))
     ) {
-      const seconds = Math.max(1, Math.round(decisionPhaseTimeoutWarning.data.remainingMs / 1000));
-      return `This decision will be auto-resolved in about ${seconds} second${
-        seconds === 1 ? '' : 's'
-      } if you do not respond.`;
+      // The event records a single time sample. Only the countdown ticks.
+      return 'Respond now or this decision will be auto-resolved.';
     }
 
     switch (gameState.currentPhase) {
@@ -597,15 +446,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
   }, [routeGameId, setFatalGameError]);
 
-  // When a rematch has been accepted and the server provides a new gameId,
-  // navigate to the fresh backend game route. The GameProvider connection
-  // shell will tear down the old WebSocket and establish a new one based
-  // on the updated :gameId route param.
+  // Rematch events go to the whole room, including spectators. Only a
+  // seated player still viewing the original game should follow the offer.
+  const canRematch = !!user?.id && isPlayer && gameId === routeGameId;
   useEffect(() => {
-    if (rematchGameId) {
+    if (canRematch && rematchGameId && rematchGameId !== routeGameId) {
       navigate(`/game/${rematchGameId}`);
     }
-  }, [rematchGameId, navigate]);
+  }, [canRematch, rematchGameId, routeGameId, navigate]);
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
@@ -903,11 +751,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [submitMove]);
 
   // Early-loading states
+  const joinActions = (
+    <div className="mt-4 flex gap-2">
+      {!isConnecting && routeGameId && (
+        <Button type="button" onClick={connection.reconnect}>
+          Retry
+        </Button>
+      )}
+      <Button type="button" variant="secondary" onClick={() => navigate('/lobby')}>
+        Lobby
+      </Button>
+    </div>
+  );
+
   if (isConnecting && !gameState) {
     return (
       <div className="container mx-auto px-4 py-8">
         <h1 className="text-2xl font-bold mb-2">Connecting to game…</h1>
         <p className="text-sm text-gray-500">Game ID: {routeGameId}</p>
+        {joinActions}
       </div>
     );
   }
@@ -951,6 +813,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <h1 className="text-2xl font-bold mb-2">Unable to load game</h1>
         <p className="text-sm text-red-400">{error}</p>
         <p className="text-xs text-gray-500">Game ID: {routeGameId}</p>
+        {joinActions}
       </div>
     );
   }
@@ -960,6 +823,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <div className="container mx-auto px-4 py-8">
         <h1 className="text-2xl font-bold mb-2">Game not available</h1>
         <p className="text-sm text-gray-500">No game state received from server.</p>
+        {joinActions}
       </div>
     );
   }
@@ -1225,7 +1089,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         {reconnectionBanner}
 
         {!victoryState && aiFallback && (
-          <OpponentNotice fallback={aiFallback} userId={user?.id} respond={respondToAIFallback} />
+          <OpponentNotice
+            fallback={aiFallback}
+            status={aiFallbackStatus}
+            userId={user?.id}
+            respond={respondToAIFallback}
+          />
         )}
 
         {/* Opponent disconnection banner - shown when opponents have disconnected but game continues */}
@@ -1347,17 +1216,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           }
           onClose={dismissVictoryModal}
           onReturnToLobby={() => navigate('/lobby')}
-          onRequestRematch={() => {
-            requestRematch();
-          }}
-          onAcceptRematch={(requestId) => {
-            acceptRematch(requestId);
-          }}
-          onDeclineRematch={(requestId) => {
-            declineRematch(requestId);
-          }}
-          rematchStatus={rematchStatus}
-          currentUserId={user?.id}
+          {...(canRematch && {
+            onRequestRematch: requestRematch,
+            onAcceptRematch: acceptRematch,
+            onDeclineRematch: declineRematch,
+          })}
+          {...(canRematch && rematchStatus && { rematchStatus })}
+          {...(user?.id && { currentUserId: user.id })}
         />
 
         <main className="flex flex-col lg:flex-row lg:gap-2 gap-4">
@@ -1380,12 +1245,17 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                     </div>
                   )}
                 </div>
-                {isAiThinking && aiThinkingStartedAt && aiPlayerInfo && (
-                  <AIThinkTimeProgress
-                    isAiThinking
-                    thinkingStartedAt={aiThinkingStartedAt}
-                    aiDifficulty={aiPlayerInfo.difficulty}
-                    aiPlayerName={aiPlayerInfo.name}
+                {thinkingAI && (
+                  <HostedAIProgress
+                    key={[
+                      gameState.id,
+                      thinkingAI.playerNumber,
+                      thinkingAI.id,
+                      gameState.currentPhase,
+                      gameState.moveHistory.length,
+                      gameState.history?.length,
+                    ].join(':')}
+                    player={thinkingAI}
                   />
                 )}
               </>
@@ -1497,7 +1367,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               } as PartialMove);
             }}
             onToggleSystemEventsInLog={() => setShowSystemEventsInLog((prev) => !prev)}
-            onAdvancedPanelsToggle={(open) => setShowAdvancedSidebarPanels(open)}
+            onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
             onHistoryError={(err) => {
               console.warn('Failed to load game history:', err.message);
             }}

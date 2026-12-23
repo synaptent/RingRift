@@ -9,6 +9,7 @@ This module provides faster region detection by:
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -151,6 +152,17 @@ class RegionCache:
     # Keep immutable cell indices. The actor may change the returned Territory.
     key: tuple | None = None
     regions: tuple[tuple[frozenset[int], int], ...] = ()
+
+
+_THREAD_CACHE = threading.local()
+
+
+def thread_region_cache() -> RegionCache:
+    """The calling thread's RegionCache (its two fields are not written atomically)."""
+    cache = getattr(_THREAD_CACHE, "regions", None)
+    if cache is None:
+        cache = _THREAD_CACHE.regions = RegionCache()
+    return cache
 
 
 def _normalize_key_for_hex(key: str, board_type: str) -> str:

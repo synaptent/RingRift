@@ -23,6 +23,7 @@ Usage:
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 import torch
@@ -64,6 +65,85 @@ EDGE_ATTR_IDX = {
 }
 
 
+_MIN_NODE_FEATURE_DIM = len(NODE_FEATURE_IDX)
+
+
+@lru_cache(maxsize=16)
+def _cached_square_topology(board_size: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build and cache static 4-connected square grid topology."""
+    edges: list[list[int]] = []
+    dir_indices: list[int] = []
+    dir_map = (
+        (-1, 0, EDGE_ATTR_IDX["direction_left"]),
+        (1, 0, EDGE_ATTR_IDX["direction_right"]),
+        (0, -1, EDGE_ATTR_IDX["direction_up"]),
+        (0, 1, EDGE_ATTR_IDX["direction_down"]),
+    )
+
+    for y in range(board_size):
+        row_offset = y * board_size
+        for x in range(board_size):
+            node_idx = row_offset + x
+            for dx, dy, dir_idx in dir_map:
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < board_size and 0 <= ny < board_size:
+                    edges.append([node_idx, ny * board_size + nx])
+                    dir_indices.append(dir_idx)
+
+    if not edges:
+        return torch.zeros((2, 0), dtype=torch.long), torch.zeros(0, 12)
+
+    edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
+    num_edges = len(edges)
+    edge_attr = torch.zeros(num_edges, 12)
+    edge_attr[:, EDGE_ATTR_IDX["connected"]] = 1.0
+    edge_attr[torch.arange(num_edges), torch.tensor(dir_indices, dtype=torch.long)] = 1.0
+    return edge_index, edge_attr
+
+
+@lru_cache(maxsize=16)
+def _cached_hex_topology(
+    radius: int,
+) -> tuple[dict[tuple[int, int, int], int], torch.Tensor, torch.Tensor]:
+    """Build and cache static 6-connected hexagonal grid topology."""
+    pos_to_idx: dict[tuple[int, int, int], int] = {}
+    for x in range(-radius, radius + 1):
+        for y in range(-radius, radius + 1):
+            z = -x - y
+            if abs(z) <= radius:
+                pos_to_idx[(x, y, z)] = len(pos_to_idx)
+
+    hex_directions = (
+        (1, -1, 0),   # direction 0
+        (1, 0, -1),   # direction 1
+        (0, 1, -1),   # direction 2
+        (-1, 1, 0),   # direction 3
+        (-1, 0, 1),   # direction 4
+        (0, -1, 1),   # direction 5
+    )
+
+    edges: list[list[int]] = []
+    dir_indices: list[int] = []
+    base_dir = EDGE_ATTR_IDX["direction_hex_0"]
+
+    for (x, y, z), node_idx in pos_to_idx.items():
+        for dir_i, (dx, dy, dz) in enumerate(hex_directions):
+            neighbor_idx = pos_to_idx.get((x + dx, y + dy, z + dz))
+            if neighbor_idx is not None:
+                edges.append([node_idx, neighbor_idx])
+                dir_indices.append(base_dir + dir_i)
+
+    if not edges:
+        return pos_to_idx, torch.zeros((2, 0), dtype=torch.long), torch.zeros(0, 12)
+
+    edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
+    num_edges = len(edges)
+    edge_attr = torch.zeros(num_edges, 12)
+    edge_attr[:, EDGE_ATTR_IDX["connected"]] = 1.0
+    edge_attr[torch.arange(num_edges), torch.tensor(dir_indices, dtype=torch.long)] = 1.0
+    return pos_to_idx, edge_index, edge_attr
+
+
 def board_to_graph(
     game_state: GameState,
     player_number: int,
@@ -85,8 +165,15 @@ def board_to_graph(
         Tuple of:
         - node_features: (num_nodes, node_feature_dim) tensor
         - edge_index: (2, num_edges) connectivity tensor
-        - edge_attr: (num_edges, 8) edge attribute tensor
+        - edge_attr: (num_edges, 12) edge attribute tensor
     """
+    if board_size <= 0:
+        raise ValueError(f"board_size must be positive, got {board_size}")
+    if node_feature_dim < _MIN_NODE_FEATURE_DIM:
+        raise ValueError(
+            f"node_feature_dim must be >= {_MIN_NODE_FEATURE_DIM}, got {node_feature_dim}"
+        )
+
     num_nodes = board_size * board_size
     node_features = torch.zeros(num_nodes, node_feature_dim)
 
@@ -130,7 +217,7 @@ def board_to_graph(
         set_feature(x, y, NODE_FEATURE_IDX["has_marker"], 1.0)
         if marker.player == player_number:
             set_feature(x, y, NODE_FEATURE_IDX["marker_is_player"], 1.0)
-        else:
+        elif marker.player != 0:
             set_feature(x, y, NODE_FEATURE_IDX["marker_is_opponent"], 1.0)
 
     # Encode collapsed spaces
@@ -147,33 +234,8 @@ def board_to_graph(
         elif owner != 0:
             set_feature(x, y, NODE_FEATURE_IDX["collapsed_by_opponent"], 1.0)
 
-    # Build edge index: 4-connectivity for square grids
-    edges = []
-    edge_attrs = []
-    dir_map = {
-        (-1, 0): EDGE_ATTR_IDX["direction_left"],
-        (1, 0): EDGE_ATTR_IDX["direction_right"],
-        (0, -1): EDGE_ATTR_IDX["direction_up"],
-        (0, 1): EDGE_ATTR_IDX["direction_down"],
-    }
-
-    for y in range(board_size):
-        for x in range(board_size):
-            node_idx = y * board_size + x
-            for (dx, dy), dir_idx in dir_map.items():
-                nx, ny = x + dx, y + dy
-                if 0 <= nx < board_size and 0 <= ny < board_size:
-                    neighbor_idx = ny * board_size + nx
-                    edges.append([node_idx, neighbor_idx])
-                    edge_attr = torch.zeros(12)  # Extended for hex directions
-                    edge_attr[EDGE_ATTR_IDX["connected"]] = 1.0
-                    edge_attr[dir_idx] = 1.0
-                    edge_attrs.append(edge_attr)
-
-    edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
-    edge_attr = torch.stack(edge_attrs) if edge_attrs else torch.zeros(0, 12)
-
-    return node_features, edge_index, edge_attr
+    edge_index, edge_attr = _cached_square_topology(board_size)
+    return node_features, edge_index.clone(), edge_attr.clone()
 
 
 def board_to_graph_hex(
@@ -199,17 +261,15 @@ def board_to_graph_hex(
         - edge_index: (2, num_edges) connectivity tensor
         - edge_attr: (num_edges, 12) edge attribute tensor
     """
-    # Generate all valid hex positions using cube coordinates
-    positions = []
-    pos_to_idx = {}
-    for x in range(-radius, radius + 1):
-        for y in range(-radius, radius + 1):
-            z = -x - y
-            if abs(z) <= radius:
-                pos_to_idx[(x, y, z)] = len(positions)
-                positions.append((x, y, z))
+    if radius < 0:
+        raise ValueError(f"radius must be non-negative, got {radius}")
+    if node_feature_dim < _MIN_NODE_FEATURE_DIM:
+        raise ValueError(
+            f"node_feature_dim must be >= {_MIN_NODE_FEATURE_DIM}, got {node_feature_dim}"
+        )
 
-    num_nodes = len(positions)
+    pos_to_idx, edge_index, edge_attr = _cached_hex_topology(radius)
+    num_nodes = len(pos_to_idx)
     node_features = torch.zeros(num_nodes, node_feature_dim)
 
     board = game_state.board
@@ -219,8 +279,11 @@ def board_to_graph_hex(
         try:
             parts = key.split(",")
             if len(parts) == 3:
-                return int(parts[0]), int(parts[1]), int(parts[2])
-            elif len(parts) == 2:
+                x, y, z = int(parts[0]), int(parts[1]), int(parts[2])
+                if x + y + z != 0:
+                    return None
+                return x, y, z
+            if len(parts) == 2:
                 # Axial to cube conversion
                 q, r = int(parts[0]), int(parts[1])
                 return q, r, -q - r
@@ -230,8 +293,8 @@ def board_to_graph_hex(
 
     def set_feature(pos: tuple[int, int, int], idx: int, value: float = 1.0) -> None:
         """Set a feature for the node at hex position."""
-        if pos in pos_to_idx:
-            node_idx = pos_to_idx[pos]
+        node_idx = pos_to_idx.get(pos)
+        if node_idx is not None:
             node_features[node_idx, idx] = value
 
     # Encode stacks
@@ -262,7 +325,7 @@ def board_to_graph_hex(
         set_feature(pos, NODE_FEATURE_IDX["has_marker"], 1.0)
         if marker.player == player_number:
             set_feature(pos, NODE_FEATURE_IDX["marker_is_player"], 1.0)
-        else:
+        elif marker.player != 0:
             set_feature(pos, NODE_FEATURE_IDX["marker_is_opponent"], 1.0)
 
     # Encode collapsed spaces
@@ -277,40 +340,12 @@ def board_to_graph_hex(
         elif owner != 0:
             set_feature(pos, NODE_FEATURE_IDX["collapsed_by_opponent"], 1.0)
 
-    # Build edge index: 6-connectivity for hex grids
-    # Cube coordinate directions for hex adjacency
-    hex_directions = [
-        (1, -1, 0),   # direction 0
-        (1, 0, -1),   # direction 1
-        (0, 1, -1),   # direction 2
-        (-1, 1, 0),   # direction 3
-        (-1, 0, 1),   # direction 4
-        (0, -1, 1),   # direction 5
-    ]
-
-    edges = []
-    edge_attrs = []
-
-    for (x, y, z), node_idx in pos_to_idx.items():
-        for dir_i, (dx, dy, dz) in enumerate(hex_directions):
-            neighbor = (x + dx, y + dy, z + dz)
-            if neighbor in pos_to_idx:
-                neighbor_idx = pos_to_idx[neighbor]
-                edges.append([node_idx, neighbor_idx])
-                edge_attr = torch.zeros(12)
-                edge_attr[EDGE_ATTR_IDX["connected"]] = 1.0
-                edge_attr[EDGE_ATTR_IDX["direction_hex_0"] + dir_i] = 1.0
-                edge_attrs.append(edge_attr)
-
-    edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
-    edge_attr = torch.stack(edge_attrs) if edge_attrs else torch.zeros(0, 12)
-
-    return node_features, edge_index, edge_attr
+    return node_features, edge_index.clone(), edge_attr.clone()
 
 
 __all__ = [
-    "NODE_FEATURE_IDX",
     "EDGE_ATTR_IDX",
+    "NODE_FEATURE_IDX",
     "board_to_graph",
     "board_to_graph_hex",
 ]

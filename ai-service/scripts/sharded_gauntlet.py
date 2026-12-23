@@ -43,13 +43,13 @@ def create_model_ai(model_path: str, board_type: BoardType, player_number: int, 
         nn_model_id=model_path,
         policy_temperature=0.1 if not use_mcts else 1.0,
         allow_fresh_weights=False,
+        gumbel_simulation_budget=64 if use_mcts else None,  # Lower budget for faster games
     )
     if use_mcts:
         return GumbelMCTSAI(
             player_number=player_number,
             config=config,
             board_type=board_type,
-            simulation_budget=64,  # Lower budget for faster games
         )
     return PolicyOnlyAI(
         player_number=player_number,

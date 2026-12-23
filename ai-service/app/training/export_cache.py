@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from dataclasses import asdict, dataclass
@@ -35,6 +36,23 @@ from app.utils.checksum_utils import compute_string_checksum
 from app.utils.paths import DATA_DIR, ensure_dir
 
 EXPORT_CACHE_DIR = ensure_dir(DATA_DIR / "export_cache")
+
+
+# Bump when eligibility or export semantics change, invalidating previously accepted outputs.
+EXPORT_CONTEXT_VERSION = 1
+
+
+def _context_token(options: dict[str, Any]) -> str:
+    return json.dumps([EXPORT_CONTEXT_VERSION, options], sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _ordered_paths(paths: list[str]) -> list[str]:
+    return [os.path.normpath(os.path.abspath(path)) for path in paths]
+
+
+def _file_identity(path: Path) -> list[int]:
+    info = path.stat()
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
 
 
 @dataclass
@@ -58,8 +76,17 @@ class ExportCacheEntry:
     # Track max game ID per DB for faster delta queries
     max_game_ids: dict[str, int] | None = None
 
+    export_context: str | None = None
+    ordered_db_paths: list[str] | None = None
+    output_identity: list[int] | None = None
+    source_identity: str | None = None
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.export_context is None:
+            for key in ("export_context", "ordered_db_paths", "output_identity", "source_identity"):
+                del data[key]
+        return data
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ExportCacheEntry:
@@ -221,6 +248,10 @@ def _get_cache_key(
     # Use a hash of the normalized output path plus feature context.
     output_norm = os.path.normpath(os.path.abspath(output_path))
     key_parts = [f"{board_type}_{num_players}p_{output_norm}"]
+    if num_players > 2:
+        # Dec 2026: 3p/4p labels come from the replayed result. Files exported
+        # before that must not count as up to date.
+        key_parts.append("replayed_outcome")
     if history_length is not None:
         key_parts.append(f"h{int(history_length)}")
     if feature_version is not None:
@@ -253,6 +284,22 @@ class ExportCache:
     def __init__(self, cache_dir: Path | None = None):
         self.cache_dir = cache_dir or EXPORT_CACHE_DIR
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def capture_sources(db_paths: list[str]) -> str:
+        """Capture main and nonempty WAL files before loading. Empty means unverifiable."""
+        identities = []
+        try:
+            for name in _ordered_paths(db_paths):
+                main = _file_identity(Path(name))
+                try:
+                    wal = _file_identity(Path(name + "-wal"))
+                except FileNotFoundError:
+                    wal = None
+                identities.append((name, main, wal if wal and wal[0] else None))
+        except OSError:
+            return ""
+        return json.dumps(identities, separators=(",", ":"))
 
     def _load_cache_entry(self, cache_key: str) -> ExportCacheEntry | None:
         """Load a cache entry by key."""
@@ -289,6 +336,8 @@ class ExportCache:
         encoder_version: str | None = None,
         include_heuristics: bool | None = None,
         full_heuristics: bool | None = None,
+        *,
+        export_context: dict[str, Any] | None = None,
     ) -> bool:
         """Check if export is needed or if cached output is still valid.
 
@@ -325,6 +374,22 @@ class ExportCache:
         entry = self._load_cache_entry(cache_key)
         if entry is None:
             return True
+
+        if export_context is not None:
+            if entry.export_context != _context_token(export_context):
+                return True
+            if entry.ordered_db_paths != _ordered_paths(db_paths):
+                return True
+            if not entry.source_identity or entry.source_identity != self.capture_sources(db_paths):
+                return True
+            identity = entry.output_identity
+            if not isinstance(identity, list) or any(type(value) is not int for value in identity):
+                return True
+            try:
+                if identity != _file_identity(output):
+                    return True
+            except OSError:
+                return True
 
         # Check output file hasn't been modified externally
         current_output_mtime = output.stat().st_mtime
@@ -385,6 +450,10 @@ class ExportCache:
         full_heuristics: bool | None = None,
         # January 2026: Delta detection - track exported game IDs
         track_game_ids: bool = True,
+        *,
+        export_context: dict[str, Any] | None = None,
+        source_snapshot: str | None = None,
+        output_identity: list[int] | None = None,
     ) -> None:
         """Record a completed export to the cache.
 
@@ -395,9 +464,18 @@ class ExportCache:
             num_players: Number of players
             samples_exported: Number of samples in the export
             games_exported: Number of games exported
+            output_identity: With export_context, bind this record to the publisher's
+                [size, mtime_ns, ctime_ns, inode] or skip if the output has changed.
             track_game_ids: If True, collect and store game IDs for delta detection
             Other args: Export configuration parameters
         """
+        if export_context is not None:
+            current = self.capture_sources(db_paths)
+            if not current or (source_snapshot is not None and current != source_snapshot):
+                logging.getLogger(__name__).warning("Skipping cache record: sources missing or changed during export")
+                return
+            source_snapshot = current
+
         cache_key = _get_cache_key(
             board_type,
             num_players,
@@ -419,11 +497,6 @@ class ExportCache:
                 db_path_norm = os.path.normpath(os.path.abspath(db_path))
                 db_sources[db_path_norm] = _get_db_stats(db_path)
 
-        # Get output stats
-        output = Path(output_path)
-        output_size = output.stat().st_size if output.exists() else 0
-        output_mtime = output.stat().st_mtime if output.exists() else 0
-
         # January 2026: Collect game IDs for delta detection
         exported_game_ids: dict[str, list[str]] | None = None
         max_game_ids: dict[str, int] | None = None
@@ -443,6 +516,23 @@ class ExportCache:
                     exported_game_ids[db_path_norm] = game_ids
                     max_game_ids[db_path_norm] = max_id
 
+        # Get output stats
+        output = Path(output_path)
+        published = output_identity.copy() if export_context is not None and output_identity is not None else None
+        if published is not None:
+            try:
+                current_output = _file_identity(output)
+            except OSError:
+                current_output = None
+            if current_output != published:
+                logging.getLogger(__name__).warning("Skipping cache record: published output changed or missing")
+                return
+            output_size = published[0]
+            output_mtime = published[1] / 1_000_000_000
+        else:
+            output_size = output.stat().st_size if output.exists() else 0
+            output_mtime = output.stat().st_mtime if output.exists() else 0
+
         entry = ExportCacheEntry(
             output_path=os.path.normpath(os.path.abspath(output_path)),
             board_type=board_type,
@@ -459,6 +549,13 @@ class ExportCache:
             exported_game_ids=exported_game_ids,
             max_game_ids=max_game_ids,
         )
+
+        if export_context is not None and (published is not None or output.is_file()):
+            entry.export_context = _context_token(export_context)
+            entry.ordered_db_paths = _ordered_paths(db_paths)
+            # A later replacement must invalidate this entry, never inherit it.
+            entry.output_identity = published if published is not None else _file_identity(output)
+            entry.source_identity = source_snapshot
 
         self._save_cache_entry(cache_key, entry)
 
@@ -701,6 +798,12 @@ class ExportCache:
 
         db_path_norm = os.path.normpath(os.path.abspath(db_path))
 
+        # A delta cannot attest to the full export's source policy.
+        entry.export_context = None
+        entry.ordered_db_paths = None
+        entry.output_identity = None
+        entry.source_identity = None
+
         # Update exported game IDs
         if entry.exported_game_ids is None:
             entry.exported_game_ids = {}
@@ -869,6 +972,8 @@ def needs_export(
     encoder_version: str | None = None,
     include_heuristics: bool | None = None,
     full_heuristics: bool | None = None,
+    *,
+    export_context: dict[str, Any] | None = None,
 ) -> bool:
     """Check if export is needed using the default cache."""
     return get_export_cache().needs_export(
@@ -885,6 +990,7 @@ def needs_export(
         encoder_version=encoder_version,
         include_heuristics=include_heuristics,
         full_heuristics=full_heuristics,
+        export_context=export_context,
     )
 
 
@@ -906,6 +1012,10 @@ def record_export(
     full_heuristics: bool | None = None,
     # January 2026: Delta detection
     track_game_ids: bool = True,
+    *,
+    export_context: dict[str, Any] | None = None,
+    source_snapshot: str | None = None,
+    output_identity: list[int] | None = None,
 ) -> None:
     """Record an export using the default cache."""
     get_export_cache().record_export(
@@ -924,6 +1034,9 @@ def record_export(
         include_heuristics=include_heuristics,
         full_heuristics=full_heuristics,
         track_game_ids=track_game_ids,
+        export_context=export_context,
+        source_snapshot=source_snapshot,
+        output_identity=output_identity,
     )
 
 

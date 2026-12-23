@@ -70,6 +70,7 @@ TRAIN_LR = 3e-4
 EVAL_GAMES = 2
 EVAL_BUDGET = 32
 QUICK_FIXTURE_GAMES = 8
+GENERATED_QUICK_FIXTURE = "quick_test.jsonl"
 
 # Supported checkpoint naming families across the canonical CNN variants.
 # The smoke test should validate that a trained checkpoint looks like a real
@@ -265,7 +266,7 @@ def test_export(r: TestResult, jsonl_path: Path, npz_path: Path):
     if proc.returncode != 0:
         r.fail(
             f"jsonl_to_npz.py failed (exit {proc.returncode})",
-            f"stderr: {proc.stderr[-500:]}",
+            f"stdout: {proc.stdout[-800:]} stderr: {proc.stderr[-500:]}",
         )
         return
 
@@ -293,6 +294,18 @@ def test_export(r: TestResult, jsonl_path: Path, npz_path: Path):
         r.fail(f"Only {len(features)} samples (expected >50 from {SELFPLAY_GAMES} games)",
                "Export may be dropping most positions")
         return
+
+    if jsonl_path.name == GENERATED_QUICK_FIXTURE:
+        # The quick fixture is single-config and the CLI samples every decision.
+        # A minimum shape alone can miss a dropped game in a mixed batch.
+        with jsonl_path.open() as records:
+            expected_rows = sum(
+                1 for line in records if line.strip()
+                for move in json.loads(line)["moves"] if move.get("policy_target", True)
+            )
+        if len(features) != expected_rows:
+            r.fail(f"Quick fixture exported {len(features)} of {expected_rows} decisions")
+            return
 
     # Assert: features shape matches (N, 40, 9, 9) for hex8 v2
     expected_shape = (EXPECTED_FEATURE_CHANNELS, EXPECTED_BOARD_H, EXPECTED_BOARD_W)
@@ -782,29 +795,28 @@ def _detect_state_dict_groups(state_dict: dict[str, Any]) -> dict[str, str]:
 
 def _find_or_create_quick_jsonl(tmpdir: Path) -> Path:
     """For --quick mode: find an existing JSONL or generate a deterministic one."""
-    quick_path = tmpdir / "quick_test.jsonl"
-
-    # Try existing test fixtures
     test_fixtures = [
         PROJECT_ROOT / "tests" / "fixtures" / "selfplay_hex8_2p.jsonl",
         PROJECT_ROOT / "data" / "selfplay" / "regression_test.jsonl",
     ]
-    for fixture in test_fixtures:
-        if fixture.exists() and fixture.stat().st_size > 1024:
-            shutil.copy2(fixture, quick_path)
-            logger.info(f"  Using existing test fixture: {fixture}")
-            return quick_path
-
-    logger.info(
-        "  No test fixture found, generating %d deterministic random games...",
-        QUICK_FIXTURE_GAMES,
-    )
-    try:
-        _write_quick_fixture_jsonl(quick_path)
-    except Exception as e:
-        logger.warning(f"  Quick JSONL generation failed: {e}")
-        logger.warning("  Cannot proceed without test data")
-    return quick_path
+    # A valid prefix can pass the export checks. Publish only after the writer
+    # has closed successfully and the entire requested batch is present.
+    with tempfile.TemporaryDirectory(dir=tmpdir) as staging:
+        for fixture in test_fixtures:
+            if fixture.is_file() and fixture.stat().st_size > 1024:
+                staged = Path(staging) / fixture.name
+                shutil.copy2(fixture, staged)
+                logger.info("  Using existing test fixture: %s", fixture)
+                break
+        else:
+            logger.info("  Generating %d deterministic random games...", QUICK_FIXTURE_GAMES)
+            staged = Path(staging) / GENERATED_QUICK_FIXTURE
+            _write_quick_fixture_jsonl(staged)
+            with staged.open() as records:
+                count = sum(1 for line in records if line.strip())
+            if count != QUICK_FIXTURE_GAMES:
+                raise RuntimeError(f"Generated {count} games, expected {QUICK_FIXTURE_GAMES}")
+        return staged.replace(tmpdir / staged.name)
 
 
 def _write_quick_fixture_jsonl(path: Path) -> None:
@@ -838,32 +850,36 @@ def _write_quick_fixture_jsonl(path: Path) -> None:
             state = env.reset(seed=1234 + game_idx)
             initial_state = state.model_dump(by_alias=True, exclude_none=True, mode="json")
             moves: list[dict[str, Any]] = []
-            move_count = 0
-
-            while state.game_status == GameStatus.ACTIVE and move_count < 200:
+            # Record every automatic transition, including a possible winning
+            # payment. These moves affect the board but are not policy labels.
+            while state.game_status == GameStatus.ACTIVE:
                 legal = env.legal_moves()
                 if not legal:
-                    break
+                    raise RuntimeError(f"Quick fixture {game_idx} has no legal decision")
                 move = rng.choice(legal)
                 phase = (
                     state.current_phase.value
                     if hasattr(state.current_phase, "value")
                     else str(state.current_phase)
                 )
-                moves.append(serialize_move(move, phase, move_count + 1))
-                state, _, done, _ = env.step(move)
-                move_count += 1
+                moves.append(serialize_move(move, phase, len(moves) + 1))
+                state, _, done, info = env.step(move)
+                for automatic in info["auto_generated_moves"]:
+                    payload = serialize_move(automatic, "", len(moves) + 1)
+                    payload["policy_target"] = False
+                    moves.append(payload)
                 if done:
                     break
 
-            winner = state.winner if state.game_status == GameStatus.COMPLETED else None
+            if state.game_status != GameStatus.COMPLETED:
+                raise RuntimeError(f"Quick fixture {game_idx} did not reach a completed game")
             record = {
                 "game_id": str(uuid.uuid4()),
                 "board_type": BOARD_TYPE,
                 "num_players": NUM_PLAYERS,
-                "winner": winner,
+                "winner": state.winner,
                 "status": state.game_status.value,
-                "num_moves": move_count,
+                "num_moves": len(moves),
                 "moves": moves,
                 "initial_state": initial_state,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1170,7 +1186,10 @@ def main() -> None:
         # Test 2: JSONL -> NPZ Export
         # ---------------------------------------------------------------
         logger.info("\n[TEST 2] JSONL -> NPZ Export")
-        test_export(jsonl_path, npz_path)
+        export_result = test_export(jsonl_path, npz_path)
+        if args.quick and not export_result.passed:
+            logger.error("  Refusing to train on an unverified quick export")
+            sys.exit(1)
 
         # ---------------------------------------------------------------
         # Test 3: Training

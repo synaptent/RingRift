@@ -115,8 +115,16 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
 
   const resolvedChoiceViewModel: ChoiceViewModel = choiceViewModel ?? getChoiceViewModel(choice);
 
-  const totalTimeoutMs = typeof choice.timeoutMs === 'number' ? choice.timeoutMs : null;
-  const countdownMs = typeof timeRemainingMs === 'number' ? Math.max(0, timeRemainingMs) : null;
+  const totalTimeoutMs =
+    typeof choice.timeoutMs === 'number' &&
+    Number.isFinite(choice.timeoutMs) &&
+    choice.timeoutMs > 0
+      ? choice.timeoutMs
+      : null;
+  const countdownMs =
+    typeof timeRemainingMs === 'number' && Number.isFinite(timeRemainingMs)
+      ? Math.max(0, timeRemainingMs)
+      : null;
   const countdownSeconds = countdownMs !== null ? Math.ceil(countdownMs / 1000) : null;
   const progressPercent =
     totalTimeoutMs && countdownMs !== null

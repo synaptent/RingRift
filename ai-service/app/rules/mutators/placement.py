@@ -9,6 +9,8 @@ from app.models import GameState, Move, MoveType
 from app.rules.interfaces import Mutator
 from app.rules.placement import apply_place_ring_py
 
+_DEFAULT_APPLY_PLACE_RING = apply_place_ring_py
+
 
 class PlacementMutator(Mutator):
     """Mutator that applies PLACE_RING moves to game state.
@@ -39,11 +41,15 @@ class PlacementMutator(Mutator):
         if move.type != MoveType.PLACE_RING:
             return
 
-        # Work on a deep copy to avoid mutating the caller's state via
-        # the intermediate engine call. Copy the resulting canonical
-        # GameState back field-by-field, as in CaptureMutator.
-        working_state = state.model_copy(deep=True)
-        outcome = apply_place_ring_py(working_state, move)
+        # apply_place_ring_py delegates to GameEngine.apply_move, which already
+        # treats its input state as immutable and returns a fresh GameState.
+        # Avoid a redundant full GameState.model_copy(deep=True) unless patched.
+        target_state = (
+            state
+            if apply_place_ring_py is _DEFAULT_APPLY_PLACE_RING
+            else state.model_copy(deep=True)
+        )
+        outcome = apply_place_ring_py(target_state, move)
 
         next_state = outcome.next_state
         for field_name in type(state).model_fields:

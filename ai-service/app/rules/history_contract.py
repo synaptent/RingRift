@@ -28,6 +28,62 @@ ALWAYS_VALID_MOVE_TYPES: tuple[str, ...] = (
 )
 
 
+_PHASE_MOVE_CONTRACT: dict[CanonicalPhase, tuple[str, ...]] = {
+    "ring_placement": (
+        "place_ring",
+        "skip_placement",
+        # RR‑CANON‑R075: forced no‑op when no placement is possible.
+        "no_placement_action",
+        # Pie rule (2‑player): Player 2 may swap sides after P1's first placement.
+        "swap_sides",
+    ),
+    "movement": (
+        "move_stack",
+        "overtaking_capture",
+        # RR‑CANON‑R110–R115: recovery action when eligible.
+        "recovery_slide",
+        # RR-CANON-R115: recovery-eligible players may skip recovery to preserve buried rings.
+        "skip_recovery",
+        # RR‑CANON‑R075: forced no‑op when no movement/capture is possible.
+        "no_movement_action",
+    ),
+    "capture": (
+        "overtaking_capture",
+        "skip_capture",
+    ),
+    "chain_capture": (
+        "continue_capture_segment",
+    ),
+    "line_processing": (
+        "process_line",
+        "choose_line_option",
+        "no_line_action",
+        # RR-CANON-R123: line elimination is a separate move
+        "eliminate_rings_from_stack",
+    ),
+    "territory_processing": (
+        "choose_territory_option",
+        "eliminate_rings_from_stack",
+        "skip_territory_processing",
+        "no_territory_action",
+    ),
+    "forced_elimination": (
+        "forced_elimination",
+    ),
+}
+
+_PHASE_ALLOWED_SETS: dict[str, frozenset[str]] = {
+    phase: frozenset(moves) for phase, moves in _PHASE_MOVE_CONTRACT.items()
+}
+
+_ALWAYS_VALID_MOVE_TYPE_SET: frozenset[str] = frozenset(ALWAYS_VALID_MOVE_TYPES)
+
+_MOVE_TYPE_TO_PHASE: dict[str, str] = {}
+for _phase in reversed(list(_PHASE_MOVE_CONTRACT.keys())):
+    for _move_type in _PHASE_MOVE_CONTRACT[_phase]:  # type: ignore[literal-required]
+        _MOVE_TYPE_TO_PHASE[_move_type] = _phase
+
+
 def phase_move_contract() -> dict[CanonicalPhase, tuple[str, ...]]:
     """
     Canonical mapping from phase -> allowed move types for recordings.
@@ -37,49 +93,7 @@ def phase_move_contract() -> dict[CanonicalPhase, tuple[str, ...]]:
     non‑canonical for parity/recording purposes even if legacy engines
     might still accept them.
     """
-    return {
-        "ring_placement": (
-            "place_ring",
-            "skip_placement",
-            # RR‑CANON‑R075: forced no‑op when no placement is possible.
-            "no_placement_action",
-            # Pie rule (2‑player): Player 2 may swap sides after P1's first placement.
-            "swap_sides",
-        ),
-        "movement": (
-            "move_stack",
-            "overtaking_capture",
-            # RR‑CANON‑R110–R115: recovery action when eligible.
-            "recovery_slide",
-            # RR-CANON-R115: recovery-eligible players may skip recovery to preserve buried rings.
-            "skip_recovery",
-            # RR‑CANON‑R075: forced no‑op when no movement/capture is possible.
-            "no_movement_action",
-        ),
-        "capture": (
-            "overtaking_capture",
-            "skip_capture",
-        ),
-        "chain_capture": (
-            "continue_capture_segment",
-        ),
-        "line_processing": (
-            "process_line",
-            "choose_line_option",
-            "no_line_action",
-            # RR-CANON-R123: line elimination is a separate move
-            "eliminate_rings_from_stack",
-        ),
-        "territory_processing": (
-            "choose_territory_option",
-            "eliminate_rings_from_stack",
-            "skip_territory_processing",
-            "no_territory_action",
-        ),
-        "forced_elimination": (
-            "forced_elimination",
-        ),
-    }
+    return dict(_PHASE_MOVE_CONTRACT)
 
 
 def _move_type_to_phase_map() -> dict[str, str]:
@@ -91,13 +105,7 @@ def _move_type_to_phase_map() -> dict[str, str]:
     that appear in multiple phases (e.g. 'overtaking_capture' in both
     movement and capture), we return the most common/primary phase.
     """
-    contract = phase_move_contract()
-    result: dict[str, str] = {}
-    # Process in reverse priority order so earlier phases win for ambiguous types.
-    for phase in reversed(list(contract.keys())):
-        for move_type in contract[phase]:  # type: ignore[literal-required]
-            result[move_type] = phase
-    return result
+    return dict(_MOVE_TYPE_TO_PHASE)
 
 
 def derive_phase_from_move_type(move_type: str) -> str:
@@ -106,7 +114,9 @@ def derive_phase_from_move_type(move_type: str) -> str:
 
     Returns empty string if the move_type is not in the canonical contract.
     """
-    return _move_type_to_phase_map().get(move_type, "")
+    if not isinstance(move_type, str):
+        return ""
+    return _MOVE_TYPE_TO_PHASE.get(move_type, "")
 
 
 @dataclass(frozen=True)
@@ -128,19 +138,18 @@ def validate_canonical_move(phase: str | None, move_type: str) -> CanonicalMoveC
     - Terminal game_over never admits a move.
     """
     raw_phase = (phase or "").strip()
-    contract = phase_move_contract()
 
     if raw_phase == "game_over":
         return CanonicalMoveCheckResult(False, raw_phase, "move_after_game_over")
 
-    if move_type in ALWAYS_VALID_MOVE_TYPES:
+    if move_type in _ALWAYS_VALID_MOVE_TYPE_SET:
         if not raw_phase:
             return CanonicalMoveCheckResult(
                 ok=False,
                 effective_phase="",
                 reason=f"missing_phase_for_meta_move:{move_type}",
             )
-        if raw_phase not in contract:
+        if raw_phase not in _PHASE_ALLOWED_SETS:
             return CanonicalMoveCheckResult(
                 ok=False,
                 effective_phase=raw_phase,
@@ -157,14 +166,14 @@ def validate_canonical_move(phase: str | None, move_type: str) -> CanonicalMoveC
             reason=f"non_canonical_move_type:{move_type}",
         )
 
-    if eff_phase not in contract:
+    allowed = _PHASE_ALLOWED_SETS.get(eff_phase)
+    if allowed is None:
         return CanonicalMoveCheckResult(
             ok=False,
             effective_phase=eff_phase,
             reason=f"non_canonical_phase:{eff_phase}",
         )
 
-    allowed = contract[eff_phase]  # type: ignore[index]
     if move_type not in allowed:
         return CanonicalMoveCheckResult(
             ok=False,

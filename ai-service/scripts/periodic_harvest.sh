@@ -102,12 +102,15 @@ if [ $ADDED_GAMES -ge $MIN_NEW_GAMES_FOR_TRAINING ]; then
     NPZ_OUTPUT="$TRAINING_DIR/accumulated_square8_2p_${TIMESTAMP}.npz"
     log "Converting to NPZ: $NPZ_OUTPUT"
 
-    python scripts/jsonl_to_npz.py \
-        --input "$ACCUMULATED" \
-        --output "$NPZ_OUTPUT" \
-        --board-type square8 \
-        --num-players 2 \
-        --sample-every 1 2>&1 | tee -a "$LOG_FILE"
+    (
+        set -o pipefail
+        python scripts/jsonl_to_npz.py \
+            --input "$ACCUMULATED" \
+            --output "$NPZ_OUTPUT" \
+            --board-type square8 \
+            --num-players 2 \
+            --sample-every 1 2>&1 | tee -a "$LOG_FILE"
+    ) || exit 1
 
     if [ -f "$NPZ_OUTPUT" ]; then
         log "NPZ conversion complete: $(ls -lh "$NPZ_OUTPUT" | awk '{print $5}')"

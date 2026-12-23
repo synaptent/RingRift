@@ -19,10 +19,19 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useCallback } from 'react';
-import type { Position } from '../../shared/types/game';
+import { useState, useCallback, useEffect, useRef } from 'react';
+import type { GameState, Position } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
+import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
+
+function canInteractWithRingPlacement(state: GameState): boolean {
+  if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') {
+    return false;
+  }
+  const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
+  return !!player && player.type !== 'ai' && player.ringsInHand > 0;
+}
 
 export interface RingPlacementCountPromptState {
   position: Position;
@@ -70,6 +79,46 @@ export function useSandboxRingPlacement({
 
   const [ringPlacementCountPrompt, setRingPlacementCountPrompt] =
     useState<RingPlacementCountPromptState | null>(null);
+  const isMountedRef = useRef(true);
+  const latestEngineRef = useRef<ClientSandboxEngine | null>(sandboxEngine);
+  const placementInFlightRef = useRef(false);
+
+  latestEngineRef.current = sandboxEngine;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const executePlacement = useCallback(
+    (engine: ClientSandboxEngine, pos: Position, count: number) => {
+      if (placementInFlightRef.current) {
+        return;
+      }
+      placementInFlightRef.current = true;
+
+      void (async () => {
+        try {
+          const placed = await engine.tryPlaceRings(pos, count);
+          if (!placed || !isMountedRef.current || latestEngineRef.current !== engine) {
+            return;
+          }
+
+          setSelected(pos);
+          const targets = engine.getValidLandingPositionsForCurrentPlayer(pos);
+          setValidTargets(targets);
+          bumpSandboxTurn();
+        } catch (err) {
+          console.error('Failed to place rings in sandbox', err);
+        } finally {
+          placementInFlightRef.current = false;
+        }
+      })();
+    },
+    [setSelected, setValidTargets, bumpSandboxTurn]
+  );
 
   const closeRingPlacementCountPrompt = useCallback(() => {
     setRingPlacementCountPrompt(null);
@@ -78,27 +127,26 @@ export function useSandboxRingPlacement({
   const confirmRingPlacementCountPrompt = useCallback(
     (count: number) => {
       const engine = sandboxEngine;
-      const prompt = ringPlacementCountPrompt;
+      const prompt = externalPrompt ?? ringPlacementCountPrompt;
       if (!engine || !prompt) {
         setRingPlacementCountPrompt(null);
         return;
       }
 
+      if (!Number.isInteger(count) || !prompt.legalCounts.includes(count)) {
+        return;
+      }
+
+      const state = engine.getGameState();
+      if (!canInteractWithRingPlacement(state)) {
+        setRingPlacementCountPrompt(null);
+        return;
+      }
+
       setRingPlacementCountPrompt(null);
-
-      void (async () => {
-        const placed = await engine.tryPlaceRings(prompt.position, count);
-        if (!placed) {
-          return;
-        }
-
-        setSelected(prompt.position);
-        const targets = engine.getValidLandingPositionsForCurrentPlayer(prompt.position);
-        setValidTargets(targets);
-        bumpSandboxTurn();
-      })();
+      executePlacement(engine, prompt.position, count);
     },
-    [sandboxEngine, ringPlacementCountPrompt, setSelected, setValidTargets, bumpSandboxTurn]
+    [sandboxEngine, externalPrompt, ringPlacementCountPrompt, executePlacement]
   );
 
   /**
@@ -113,7 +161,7 @@ export function useSandboxRingPlacement({
   const handleCellDoubleClick = useCallback(
     (pos: Position) => {
       const engine = sandboxEngine;
-      if (!engine) return;
+      if (!engine || placementInFlightRef.current) return;
 
       // Use external prompt check if available, otherwise use internal state
       const activePrompt = externalPrompt ?? ringPlacementCountPrompt;
@@ -122,41 +170,24 @@ export function useSandboxRingPlacement({
       }
 
       const state = engine.getGameState();
-      if (state.currentPhase !== 'ring_placement') {
-        return;
-      }
-
-      const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
-      if (!player || player.ringsInHand <= 0) {
+      if (!canInteractWithRingPlacement(state)) {
         return;
       }
 
       const counts = engine.getLegalPlacementCounts(pos);
       if (!counts.length) return;
       const desired = counts.includes(2) ? 2 : counts[0];
-      void (async () => {
-        const placed = await engine.tryPlaceRings(pos, desired);
-        if (!placed) {
-          return;
-        }
-
-        // After a successful placement, we are now in the movement step for
-        // this player, and the placed/updated stack must move. Highlight its
-        // legal landing targets so the user can complete the turn.
-        setSelected(pos);
-        const targets = engine.getValidLandingPositionsForCurrentPlayer(pos);
-        setValidTargets(targets);
-        bumpSandboxTurn();
-      })();
+      // After a successful placement, we are now in the movement step for
+      // this player, and the placed/updated stack must move. Highlight its
+      // legal landing targets so the user can complete the turn.
+      executePlacement(engine, pos, desired);
     },
     [
       sandboxEngine,
       externalPrompt,
       ringPlacementCountPrompt,
       recoveryChoicePromptOpen,
-      setSelected,
-      setValidTargets,
-      bumpSandboxTurn,
+      executePlacement,
     ]
   );
 
@@ -168,7 +199,7 @@ export function useSandboxRingPlacement({
   const handleCellContextMenu = useCallback(
     (pos: Position) => {
       const engine = sandboxEngine;
-      if (!engine) return;
+      if (!engine || placementInFlightRef.current) return;
 
       // Use external prompt check if available, otherwise use internal state
       const activePrompt = externalPrompt ?? ringPlacementCountPrompt;
@@ -177,33 +208,19 @@ export function useSandboxRingPlacement({
       }
 
       const state = engine.getGameState();
-      if (state.currentPhase !== 'ring_placement') {
+      if (!canInteractWithRingPlacement(state)) {
         return;
       }
 
       const board = state.board;
       const key = positionToString(pos);
       const stack = board.stacks.get(key);
-      const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
-      if (!player || player.ringsInHand <= 0) {
-        return;
-      }
 
       const isOccupied = !!stack && stack.rings.length > 0;
       const legalCounts = engine.getLegalPlacementCounts(pos);
       if (!legalCounts.length) return;
       if (legalCounts.length === 1) {
-        void (async () => {
-          const placed = await engine.tryPlaceRings(pos, legalCounts[0]);
-          if (!placed) {
-            return;
-          }
-
-          setSelected(pos);
-          const targets = engine.getValidLandingPositionsForCurrentPlayer(pos);
-          setValidTargets(targets);
-          bumpSandboxTurn();
-        })();
+        executePlacement(engine, pos, legalCounts[0]);
         return;
       }
 
@@ -220,9 +237,7 @@ export function useSandboxRingPlacement({
       externalPrompt,
       ringPlacementCountPrompt,
       recoveryChoicePromptOpen,
-      setSelected,
-      setValidTargets,
-      bumpSandboxTurn,
+      executePlacement,
     ]
   );
 

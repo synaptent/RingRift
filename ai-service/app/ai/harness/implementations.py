@@ -16,6 +16,53 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_MIN_GUMBEL_BUDGET = 10
+_MAX_GUMBEL_BUDGET = 5000
+
+
+def _build_ai_config(
+    config: HarnessConfig,
+    *,
+    include_think_time: bool = True,
+    include_gumbel_budget: bool = False,
+    use_neural_net: bool | None = None,
+    nn_model_id: str | None = None,
+) -> Any:
+    """Build AIConfig from HarnessConfig without keyword-collision crashes.
+
+    Merges `config.extra` over harness defaults so caller overrides in `extra`
+    never raise `TypeError: got multiple values for keyword argument`, and maps
+    `config.simulations` to `AIConfig.gumbel_simulation_budget` (which was
+    previously silently dropped as unknown kwarg `simulations`).
+    """
+    from ...models import AIConfig
+
+    kwargs: dict[str, Any] = {
+        "difficulty": config.difficulty,
+        "num_players": config.num_players,
+    }
+    if config.board_type is not None:
+        kwargs["board_type"] = (
+            config.board_type.value
+            if hasattr(config.board_type, "value")
+            else str(config.board_type)
+        )
+    if include_think_time:
+        kwargs["think_time"] = config.think_time_ms
+    if include_gumbel_budget and config.simulations is not None:
+        kwargs["gumbel_simulation_budget"] = max(
+            _MIN_GUMBEL_BUDGET, min(_MAX_GUMBEL_BUDGET, int(config.simulations))
+        )
+    if use_neural_net is not None:
+        kwargs["use_neural_net"] = use_neural_net
+    if nn_model_id is not None:
+        kwargs["nn_model_id"] = nn_model_id
+
+    if config.extra:
+        kwargs.update(config.extra)
+
+    return AIConfig(**kwargs)
+
 
 class GumbelMCTSHarness(AIHarness):
     """Harness for Gumbel MCTS with Sequential Halving."""
@@ -25,18 +72,18 @@ class GumbelMCTSHarness(AIHarness):
     requires_policy_head = True
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..gumbel_mcts_ai import GumbelMCTSAI
 
-        # Pass model_path via nn_model_id in config (not as direct parameter)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
-            simulations=self.config.simulations,
-            nn_model_id=self.config.model_path,  # Jan 2026: Fix - use config field
-            **self.config.extra,
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
+            include_gumbel_budget=True,
+            nn_model_id=self.config.model_path,
         )
-        ai = GumbelMCTSAI(player_number, ai_config, board_type=self.config.board_type)
+        kwargs: dict[str, Any] = {}
+        if self.config.board_type is not None:
+            kwargs["board_type"] = self.config.board_type
+        ai = GumbelMCTSAI(player_number, ai_config, **kwargs)
         return ai
 
     def _select_move_impl(
@@ -105,20 +152,22 @@ class GPUGumbelHarness(AIHarness):
         self._neural_net: Any = None  # Cached neural net for search()
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..tensor_gumbel_tree import GPUGumbelMCTS, GPUGumbelMCTSConfig
 
         # Create neural net for evaluation (cached for search calls)
-        # Pass model_path via nn_model_id in config (not as direct parameter)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
-            simulations=self.config.simulations,
-            nn_model_id=self.config.model_path,  # Jan 2026: Fix - use config field
-            **self.config.extra,
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
+            include_gumbel_budget=True,
+            nn_model_id=self.config.model_path,
         )
         from ..neural_net import NeuralNetAI
-        self._neural_net = NeuralNetAI(player_number, ai_config, board_type=self.config.board_type)
+        self._neural_net = NeuralNetAI(
+            player_number,
+            ai_config,
+            board_type=self.config.board_type,
+            num_players=self.config.num_players,
+        )
 
         # Create GPU MCTS config
         gpu_config = GPUGumbelMCTSConfig(
@@ -189,16 +238,15 @@ class MinimaxHarness(AIHarness):
     max_players = 4
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..minimax_ai import MinimaxAI
 
         use_nn = self.config.model_type in (ModelType.NEURAL_NET, ModelType.NNUE)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
+        nn_model_ref = (self.config.model_path or self.config.model_id or None) if use_nn else None
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
             use_neural_net=use_nn,
-            nn_model_id=self.config.model_id if use_nn else None,
-            **self.config.extra,
+            nn_model_id=nn_model_ref,
         )
         ai = MinimaxAI(player_number, ai_config)
         return ai
@@ -243,15 +291,15 @@ class MaxNHarness(AIHarness):
     max_players = 4
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..maxn_ai import MaxNAI
 
         use_nn = self.config.model_type in (ModelType.NEURAL_NET, ModelType.NNUE)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
+        nn_model_ref = (self.config.model_path or self.config.model_id or None) if use_nn else None
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
             use_neural_net=use_nn,
-            **self.config.extra,
+            nn_model_id=nn_model_ref,
         )
         ai = MaxNAI(player_number, ai_config)
         return ai
@@ -296,15 +344,15 @@ class BRSHarness(AIHarness):
     max_players = 4
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..maxn_ai import BRSAI
 
         use_nn = self.config.model_type in (ModelType.NEURAL_NET, ModelType.NNUE)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
+        nn_model_ref = (self.config.model_path or self.config.model_id or None) if use_nn else None
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
             use_neural_net=use_nn,
-            **self.config.extra,
+            nn_model_id=nn_model_ref,
         )
         ai = BRSAI(player_number, ai_config)
         return ai
@@ -335,16 +383,17 @@ class PolicyOnlyHarness(AIHarness):
     requires_policy_head = True
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..policy_only_ai import PolicyOnlyAI
 
-        # Pass model_path via nn_model_id in config (not as direct parameter)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            nn_model_id=self.config.model_path,  # Jan 2026: Fix - use config field
-            **self.config.extra,
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=False,
+            nn_model_id=self.config.model_path,
         )
-        ai = PolicyOnlyAI(player_number, ai_config, board_type=self.config.board_type)
+        kwargs: dict[str, Any] = {}
+        if self.config.board_type is not None:
+            kwargs["board_type"] = self.config.board_type
+        ai = PolicyOnlyAI(player_number, ai_config, **kwargs)
         return ai
 
     def _select_move_impl(
@@ -379,17 +428,16 @@ class DescentHarness(AIHarness):
     requires_policy_head = True
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..descent_ai import DescentAI
 
-        # Pass model_path via nn_model_id in config (not as direct parameter)
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
-            nn_model_id=self.config.model_path,  # Jan 2026: Fix - use config field
-            **self.config.extra,
+        # DescentAI accepts (player_number, config, memory_config=None) —
+        # board_type is supplied via AIConfig rather than a constructor kwarg.
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
+            nn_model_id=self.config.model_path,
         )
-        ai = DescentAI(player_number, ai_config, board_type=self.config.board_type)
+        ai = DescentAI(player_number, ai_config)
         return ai
 
     def _select_move_impl(
@@ -417,13 +465,11 @@ class HeuristicHarness(AIHarness):
     requires_policy_head = False
 
     def _create_underlying_ai(self, player_number: int) -> Any:
-        from ...models import AIConfig
         from ..heuristic_ai import HeuristicAI
 
-        ai_config = AIConfig(
-            difficulty=self.config.difficulty,
-            think_time=self.config.think_time_ms,
-            **self.config.extra,
+        ai_config = _build_ai_config(
+            self.config,
+            include_think_time=True,
         )
         ai = HeuristicAI(player_number, ai_config)
         return ai

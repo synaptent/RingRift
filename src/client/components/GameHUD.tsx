@@ -10,7 +10,7 @@ import {
 import { ConnectionStatus } from '../contexts/GameContext';
 import { Button } from './ui/Button';
 import { Tooltip } from './ui/Tooltip';
-import { getCountdownSeverity } from '../utils/countdown';
+import { formatDecisionCountdown, getCountdownSeverity } from '../utils/countdown';
 import { getTurnProgress } from '../adapters/gameViewModels';
 import type {
   HUDViewModel,
@@ -51,16 +51,8 @@ import {
 function DecisionPhaseBanner({ vm }: { vm: HUDDecisionPhaseViewModel }) {
   const { label, description, timeRemainingMs, showCountdown, isServerCapped } = vm;
 
-  let countdownLabel: string | null = null;
-  if (showCountdown && timeRemainingMs !== null) {
-    const totalSeconds = Math.max(0, Math.floor(timeRemainingMs / 1000));
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    countdownLabel = `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  }
-
-  const severity =
-    showCountdown && timeRemainingMs !== null ? getCountdownSeverity(timeRemainingMs) : null;
+  const countdownLabel = showCountdown ? formatDecisionCountdown(timeRemainingMs) : null;
+  const severity = countdownLabel === null ? null : getCountdownSeverity(timeRemainingMs);
 
   const pillBgClass =
     severity === 'critical'
@@ -162,11 +154,11 @@ export interface GameHUDViewModelProps {
   viewModel: HUDViewModel;
   /** Additional GameState needed for time control display */
   timeControl?: TimeControl | undefined;
+  /** No hosted game connection, including for signed-in sandbox players. */
+  isSandbox?: boolean;
   /**
-   * Optional flag used by sandbox hosts to indicate that this game is
-   * running entirely as a local sandbox (no backend game session).
-   * When true, the HUD surfaces a small non-intrusive banner so users
-   * understand why features like matchmaking or persistence are absent.
+   * Guest sandbox without a hosted game session. Recording storage and
+   * optional requests for AI moves or evaluations are separate concerns.
    */
   isLocalSandboxOnly?: boolean;
   /**
@@ -1370,6 +1362,7 @@ export function GameHUD(props: GameHUDProps) {
       onShowBoardControls,
       hideVictoryConditions,
       isLocalSandboxOnly,
+      isSandbox,
       rulesUxContext,
     } = props;
 
@@ -1379,6 +1372,7 @@ export function GameHUD(props: GameHUDProps) {
         {...(timeControl !== undefined ? { timeControl } : {})}
         {...(onShowBoardControls ? { onShowBoardControls } : {})}
         {...(hideVictoryConditions !== undefined ? { hideVictoryConditions } : {})}
+        {...(isSandbox !== undefined ? { isSandbox } : {})}
         {...(isLocalSandboxOnly !== undefined ? { isLocalSandboxOnly } : {})}
         {...(rulesUxContext ? { rulesUxContext } : {})}
       />
@@ -1616,6 +1610,7 @@ function GameHUDFromViewModel({
   onShowBoardControls,
   hideVictoryConditions = false,
   isLocalSandboxOnly = false,
+  isSandbox = isLocalSandboxOnly,
   rulesUxContext,
 }: {
   viewModel: HUDViewModel;
@@ -1623,6 +1618,7 @@ function GameHUDFromViewModel({
   onShowBoardControls?: (() => void) | undefined;
   hideVictoryConditions?: boolean;
   isLocalSandboxOnly?: boolean;
+  isSandbox?: boolean;
   rulesUxContext?: GameHUDViewModelProps['rulesUxContext'];
 }) {
   const {
@@ -1680,10 +1676,11 @@ function GameHUDFromViewModel({
         ? 'text-amber-300'
         : 'text-rose-300';
 
+  const decisionTime = decisionPhase?.showCountdown
+    ? formatDecisionCountdown(decisionPhase.timeRemainingMs)
+    : null;
   const decisionSeverity =
-    decisionPhase && decisionPhase.showCountdown && decisionPhase.timeRemainingMs !== null
-      ? getCountdownSeverity(decisionPhase.timeRemainingMs)
-      : null;
+    decisionTime === null ? null : getCountdownSeverity(decisionPhase?.timeRemainingMs);
 
   const { currentTopic, isOpen, showTopic, hideTopic } = useTeachingOverlay();
 
@@ -1997,13 +1994,6 @@ function GameHUDFromViewModel({
     }
   }, [isOpen]);
 
-  function formatMsAsClock(ms: number): string {
-    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  }
-
   return (
     <div className="w-full max-w-4xl mx-auto mb-4" data-testid="game-hud">
       {/* Local sandbox-only banner: surfaced by SandboxGameHost when backend
@@ -2020,12 +2010,10 @@ function GameHUDFromViewModel({
               !
             </span>
             <div className="flex flex-col">
-              <span className="font-semibold">
-                You&apos;re not logged in; this game runs as a local sandbox only.
-              </span>
+              <span className="font-semibold">You&apos;re not logged in.</span>
               <span className="text-[11px] text-slate-300/80">
-                Moves, AI, and analysis stay in this browser session and are not saved to your
-                account.
+                Guest auto-saves stay in this browser. Online AI moves and analysis may send your
+                position to the server.
               </span>
             </div>
           </div>
@@ -2066,19 +2054,21 @@ function GameHUDFromViewModel({
         </div>
       )}
 
-      {/* Connection Status - hidden in local sandbox since always connected */}
-      {!isLocalSandboxOnly && (
+      {/* Sandbox play has no hosted connection. Board help is still available. */}
+      {(!isSandbox || onShowBoardControls) && (
         <div className="flex items-center justify-between text-xs text-slate-300 mb-3">
-          <div className={`font-semibold ${connectionColor}`}>
-            Connection: {connectionLabel}
-            {isConnectionStale && (
-              <span className="ml-1 text-[11px] text-amber-200">
-                (no recent updates from server)
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {spectatorCount > 0 && !isSpectator && (
+          {!isSandbox && (
+            <div className={`font-semibold ${connectionColor}`}>
+              Connection: {connectionLabel}
+              {isConnectionStale && (
+                <span className="ml-1 text-[11px] text-amber-200">
+                  (no recent updates from server)
+                </span>
+              )}
+            </div>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            {!isSandbox && spectatorCount > 0 && !isSpectator && (
               <span
                 className="text-[11px] text-slate-400 flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/60 border border-slate-700"
                 title={`${spectatorCount} ${spectatorCount === 1 ? 'person' : 'people'} watching`}
@@ -2194,10 +2184,8 @@ function GameHUDFromViewModel({
               </span>
               <span className="truncate">
                 {decisionPhase.isLocalActor
-                  ? `Your decision timer: ${formatMsAsClock(decisionPhase.timeRemainingMs ?? 0)}`
-                  : `Time left for ${decisionPhase.actingPlayerName}'s decision: ${formatMsAsClock(
-                      decisionPhase.timeRemainingMs ?? 0
-                    )}`}
+                  ? `Your decision timer: ${decisionTime}`
+                  : `Time left for ${decisionPhase.actingPlayerName}'s decision: ${decisionTime}`}
               </span>
             </span>
           </div>

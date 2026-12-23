@@ -1,5 +1,6 @@
+import { storedKey } from '../positionKeys';
 import { GameState, ProcessLineAction, ChooseLineRewardAction, ValidationResult } from '../types';
-import { positionToString, BoardType, MarkerInfo } from '../../types/game';
+import { positionToString, BoardType, MarkerInfo, Position } from '../../types/game';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 
 /**
@@ -16,6 +17,14 @@ function getMarkerPlayer(marker: number | MarkerInfo | undefined): number | unde
     return marker;
   }
   return marker.player;
+}
+
+function canonicalPosKey(pos: Position, isHex: boolean): string {
+  if (isHex) {
+    const z = typeof pos.z === 'number' ? pos.z : -pos.x - pos.y;
+    return `${pos.x},${pos.y},${z}`;
+  }
+  return positionToString(pos);
 }
 
 export function validateProcessLine(state: GameState, action: ProcessLineAction): ValidationResult {
@@ -45,8 +54,7 @@ export function validateProcessLine(state: GameState, action: ProcessLineAction)
   // Per RR-CANON-R120: "Each pi currently contains a marker of P (no stacks, no collapsed spaces)."
   // Verify that markers actually exist at the line positions on the board.
   for (const pos of line.positions) {
-    const key = positionToString(pos);
-    const marker = state.board.markers.get(key);
+    const marker = state.board.markers.get(storedKey(state.board.markers, pos, state.board.type));
     const markerPlayer = getMarkerPlayer(marker);
     if (markerPlayer === undefined) {
       return {
@@ -97,8 +105,7 @@ export function validateChooseLineReward(
   // Per RR-CANON-R120: "Each pi currently contains a marker of P (no stacks, no collapsed spaces)."
   // Verify that markers actually exist at the line positions on the board.
   for (const pos of line.positions) {
-    const key = positionToString(pos);
-    const marker = state.board.markers.get(key);
+    const marker = state.board.markers.get(storedKey(state.board.markers, pos, state.board.type));
     const markerPlayer = getMarkerPlayer(marker);
     if (markerPlayer === undefined) {
       return {
@@ -116,20 +123,16 @@ export function validateChooseLineReward(
     }
   }
 
-  // Effective threshold depends on board + player count. The current engine
-  // GameState type does not carry per-game rulesOptions (those are host-level),
-  // but the only active variant (2p 8x8 → 4-in-a-row) is determined purely by
-  // boardType and number of players.
+  // Effective threshold depends on board + player count (and rulesOptions if present).
   const requiredLength = getEffectiveLineLengthThreshold(
     state.board.type as BoardType,
-    state.players.length
+    state.players.length,
+    state.rulesOptions
   );
 
-  // 5. Option Validity Check
-  if (line.length === requiredLength) {
-    // Exact length lines MUST be fully collapsed (Option 1 equivalent, but implicit)
-    // The action type might be CHOOSE_LINE_REWARD but effectively it's forced
-    // However, if the client sends MINIMUM_COLLAPSE for an exact length line, that's invalid.
+  // 6. Option Validity Check
+  if (line.length <= requiredLength) {
+    // Exact-length (or non-overlength) lines MUST NOT choose MINIMUM_COLLAPSE.
     if (action.selection === 'MINIMUM_COLLAPSE') {
       return {
         valid: false,
@@ -156,34 +159,28 @@ export function validateChooseLineReward(
       };
     }
 
-    // Verify all selected positions are actually part of the line
-    const linePosKeys = new Set(line.positions.map((p) => positionToString(p)));
+    // Verify all selected positions are actually part of the line and map to indices
+    const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
+    const lineIndexByKey = new Map<string, number>();
+    for (let i = 0; i < line.positions.length; i++) {
+      lineIndexByKey.set(canonicalPosKey(line.positions[i], isHex), i);
+    }
+
+    const indices: number[] = [];
     for (const pos of action.collapsedPositions) {
-      if (!linePosKeys.has(positionToString(pos))) {
+      const idx = lineIndexByKey.get(canonicalPosKey(pos, isHex));
+      if (idx === undefined) {
         return {
           valid: false,
           reason: 'Selected position is not part of the line',
           code: 'INVALID_POSITION',
         };
       }
+      indices.push(idx);
     }
 
-    // Verify selected positions are consecutive
-    // This is complex to validate purely from positions without re-deriving the line geometry.
-    // However, since we know they are part of the line (which is straight), we can check adjacency.
-    // Or simpler: check if they form a subset of the line array which is contiguous.
-    // But line.positions might not be sorted in order.
-    // Assuming line.positions IS sorted/ordered (it should be from detection logic),
-    // we can check if the selected indices are consecutive.
-
-    // For now, we'll assume the engine's line detection provides ordered positions.
-    // We can map selected positions to indices in the line.
-    const indices = action.collapsedPositions
-      .map((pos) => {
-        const key = positionToString(pos);
-        return line.positions.findIndex((p) => positionToString(p) === key);
-      })
-      .sort((a, b) => a - b);
+    // Verify selected positions are consecutive (also rejects duplicates)
+    indices.sort((a, b) => a - b);
 
     for (let i = 0; i < indices.length - 1; i++) {
       if (indices[i + 1] !== indices[i] + 1) {

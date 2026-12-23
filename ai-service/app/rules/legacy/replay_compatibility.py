@@ -163,8 +163,8 @@ def replay_with_legacy_fallback(
 
         normalized_record = copy.deepcopy(game_record)
 
-        # Normalize initial state
-        if "initial_state" in normalized_record:
+        # Normalize initial state (only when represented as a mutable dict)
+        if isinstance(normalized_record.get("initial_state"), dict):
             normalize_legacy_state(normalized_record["initial_state"])
 
         # Normalize moves
@@ -182,8 +182,6 @@ def replay_with_legacy_fallback(
 
     # Try replay with legacy-compatible settings
     try:
-        from app._game_engine_legacy import GameEngine
-
         final_state = _replay_with_legacy_engine(normalized_record)
 
         logger.warning(
@@ -228,11 +226,55 @@ def replay_with_legacy_fallback(
         )
 
 
-def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
-    """Internal helper to replay using the legacy GameEngine.
+def _coerce_legacy_move(
+    move_data: dict[str, object],
+    index: int,
+    default_player: int,
+):
+    """Normalize a legacy or canonical move dict into a validated Move."""
+    import contextlib
 
-    This is a minimal implementation for games that cannot be replayed
-    with the canonical rules. It uses the legacy GameEngine directly.
+    from app.models import Move, MoveType
+    from app.rules.legacy.move_type_aliases import convert_legacy_move_type
+
+    move_type_str = str(move_data.get("move_type") or move_data.get("type") or "")
+    with contextlib.suppress(ValueError, KeyError):
+        move_type_str = convert_legacy_move_type(move_type_str, warn=False)
+
+    try:
+        move_type = MoveType(move_type_str.lower())
+    except ValueError:
+        logger.warning(f"Unknown move type '{move_type_str}' at index {index}")
+        return None
+
+    payload: dict[str, object] = dict(move_data)
+    payload["id"] = str(move_data.get("id") or f"legacy-{index + 1}")
+    payload["type"] = move_type
+    payload["player"] = int(move_data.get("player", default_player))
+
+    if "from_pos" not in payload and "from" not in payload and "from_position" in move_data:
+        payload["from_pos"] = move_data["from_position"]
+    if "to" not in payload and "to_position" in move_data:
+        payload["to"] = move_data["to_position"]
+    if (
+        "capture_target" not in payload
+        and "captureTarget" not in payload
+        and "target_position" in move_data
+    ):
+        payload["capture_target"] = move_data["target_position"]
+    if "move_number" not in payload and "moveNumber" not in payload:
+        payload["move_number"] = index + 1
+
+    return Move.model_validate(payload)
+
+
+def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
+    """Internal helper to replay a normalized legacy game record.
+
+    This constructs the starting state from ``initial_state`` when provided (or
+    via ``create_initial_state`` from ``board_type``/``num_players``), coerces
+    legacy move dicts/aliases into canonical ``Move`` objects, and replays them
+    via ``GameEngine.apply_move(..., trace_mode=True)``.
 
     Args:
         game_record: Normalized game record dictionary
@@ -243,62 +285,46 @@ def _replay_with_legacy_engine(game_record: ReplayRecord) -> GameState:
     Raises:
         Exception: If replay fails
     """
-    from app._game_engine_legacy import GameEngine
+    from app.game_engine import GameEngine
     from app.models import BoardType, GameState
+    from app.training.initial_state import create_initial_state
 
     # Extract game configuration
-    board_type_str = game_record.get("board_type", "square8")
-    num_players = game_record.get("num_players", 2)
+    raw_board_type = game_record.get("board_type", "square8")
+    num_players = int(game_record.get("num_players", 2))
 
-    # Convert board type string to enum
-    try:
-        board_type = BoardType(board_type_str.lower())
-    except ValueError:
-        board_type = BoardType.SQUARE8
+    # Convert board type string/enum to BoardType
+    if isinstance(raw_board_type, BoardType):
+        board_type = raw_board_type
+    else:
+        try:
+            board_type = BoardType(str(raw_board_type).lower())
+        except ValueError:
+            board_type = BoardType.SQUARE8
 
-    # Initialize game engine
-    engine = GameEngine()
-    state = engine.new_game(
-        board_type=board_type,
-        num_players=num_players,
-    )
+    # Resolve starting state from explicit initial_state when available
+    raw_initial = game_record.get("initial_state")
+    if isinstance(raw_initial, GameState):
+        state = raw_initial
+    elif isinstance(raw_initial, dict) and {"board", "players"}.issubset(raw_initial):
+        state = GameState.model_validate(raw_initial)
+    else:
+        state = create_initial_state(
+            board_type=board_type,
+            num_players=num_players,
+        )
 
     # Apply moves
     moves = game_record.get("moves", [])
     for i, move_data in enumerate(moves):
         if isinstance(move_data, dict):
-            # Convert move dict to Move object
-            from app.models import Move, MoveType
-
-            move_type_str = move_data.get("move_type") or move_data.get("type") or ""
-            try:
-                from app.rules.legacy.move_type_aliases import convert_legacy_move_type
-
-                move_type_str = convert_legacy_move_type(move_type_str, warn=False)
-            except (ValueError, KeyError):
-                # Fall back to raw move type if conversion fails
-                pass
-            try:
-                move_type = MoveType(move_type_str.lower())
-            except ValueError:
-                logger.warning(f"Unknown move type '{move_type_str}' at index {i}")
+            move = _coerce_legacy_move(move_data, i, state.current_player)
+            if move is None:
                 continue
-
-            move = Move(
-                move_type=move_type,
-                player=move_data.get("player", state.current_player),
-                from_position=move_data.get("from_position") or move_data.get("from"),
-                to_position=move_data.get("to_position") or move_data.get("to"),
-                ring_index=move_data.get("ring_index"),
-                target_position=move_data.get("target_position"),
-                line_id=move_data.get("line_id"),
-                territory_id=move_data.get("territory_id"),
-            )
-
-            state = engine.apply_move(state, move)
+            state = GameEngine.apply_move(state, move, trace_mode=True)
         else:
             # Already a Move object
-            state = engine.apply_move(state, move_data)
+            state = GameEngine.apply_move(state, move_data, trace_mode=True)
 
     return state
 
