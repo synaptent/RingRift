@@ -107,7 +107,26 @@ async function sendViaMock(options: EmailOptions): Promise<boolean> {
  * - 'smtp': SMTP server (not yet implemented)
  * - 'mock': Log only (default for development)
  */
+function hasHeaderInjection(value: string): boolean {
+  return /[\r\n]/.test(value);
+}
+
+function getNormalizedPublicClientUrl(): string {
+  return config.server.publicClientUrl.trim().replace(/\/+$/, '');
+}
+
 export const sendEmail = async (options: EmailOptions): Promise<boolean> => {
+  if (
+    typeof options.to !== 'string' ||
+    !options.to.trim() ||
+    hasHeaderInjection(options.to) ||
+    typeof options.subject !== 'string' ||
+    hasHeaderInjection(options.subject)
+  ) {
+    logger.error('Invalid email recipient or subject');
+    return false;
+  }
+
   const provider = config.email.provider;
 
   if (config.isProduction && provider !== 'ses') {
@@ -130,7 +149,11 @@ export const sendEmail = async (options: EmailOptions): Promise<boolean> => {
  * Send verification email
  */
 export const sendVerificationEmail = async (email: string, token: string): Promise<boolean> => {
-  const verificationLink = `${config.server.publicClientUrl}/verify-email?token=${encodeURIComponent(token)}`;
+  if (typeof token !== 'string' || !token.trim()) {
+    logger.error('Verification email token is required');
+    return false;
+  }
+  const verificationLink = `${getNormalizedPublicClientUrl()}/verify-email?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,
@@ -149,7 +172,11 @@ export const sendVerificationEmail = async (email: string, token: string): Promi
  * Send password reset email
  */
 export const sendPasswordResetEmail = async (email: string, token: string): Promise<boolean> => {
-  const resetLink = `${config.server.publicClientUrl}/reset-password?token=${encodeURIComponent(token)}`;
+  if (typeof token !== 'string' || !token.trim()) {
+    logger.error('Password reset email token is required');
+    return false;
+  }
+  const resetLink = `${getNormalizedPublicClientUrl()}/reset-password?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,
