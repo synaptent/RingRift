@@ -95,18 +95,18 @@ export const DIFFICULTY_DESCRIPTORS: readonly DifficultyDescriptor[] = [
   {
     id: 9,
     name: 'Elite',
-    shortDescription: 'The D7 search with twice its thinking time.',
+    shortDescription: 'A longer search, with twice the thinking time of D7.',
     detailedDescription:
-      'D9 plays the same way as D7 on your board. Expect about 20 to 30 seconds for each decision.',
+      'On two-player hex8, D9 uses Gumbel tree search with the trained model. On other boards it plays the same way as D7. Expect about 20 to 30 seconds for each decision.',
     recommendedAudience: 'Patient players',
     notes: 'Experimental and unrated. This level is outside the calibration study.',
   },
   {
     id: 10,
     name: 'Max Challenge',
-    shortDescription: 'The D7 search with three times its thinking time.',
+    shortDescription: 'The longest search, with three times the thinking time of D7.',
     detailedDescription:
-      'Expect about 25 to 45 seconds for each decision, and a single turn can involve several. The strength difference from D7 through D9 is still being tested.',
+      'D10 uses the D9 search with more time. Expect about 25 to 45 seconds for each decision, and a single turn can involve several. The strength difference from D7 through D9 is still being tested.',
     recommendedAudience: 'Patient players',
     notes: 'Unrated. This level is outside the calibration study.',
   },

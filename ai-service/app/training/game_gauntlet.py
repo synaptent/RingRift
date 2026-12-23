@@ -37,6 +37,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.rules.core import effective_move_cap
 from app.training.env import get_theoretical_max_moves
 from app.utils.parallel_defaults import get_parallel_games_default
 
@@ -1482,6 +1483,7 @@ def play_single_game(
                     )
 
     move_count = 0
+    max_moves = effective_move_cap(max_moves, state)
     recorder_closed = False
     try:
         while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
