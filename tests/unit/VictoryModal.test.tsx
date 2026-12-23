@@ -478,6 +478,59 @@ describe('VictoryModal', () => {
     expect(title).toHaveClass('text-red-400');
   });
 
+  describe('viewer result', () => {
+    it.each([
+      ['user1', true, false, 'text-green-400'],
+      ['user2', false, true, 'text-red-400'],
+      ['spectator', false, false, 'text-slate-100'],
+      [undefined, false, false, 'text-slate-100'],
+    ] as const)(
+      'reflects only a seated result in the host model for %s',
+      (currentUserId, userWon, userLost, titleColorClass) => {
+        const players = createTestPlayers();
+        const model = toVictoryViewModel(
+          createGameResult(1, 'ring_elimination'),
+          players,
+          createTestGameState(players),
+          { currentUserId }
+        );
+        expect(model).toMatchObject({
+          userWon,
+          userLost,
+          titleColorClass,
+          winner: { playerNumber: 1 },
+        });
+        render(
+          <VictoryModal
+            isOpen
+            viewModel={model}
+            onClose={mockOnClose}
+            onReturnToLobby={mockOnReturnToLobby}
+          />
+        );
+        expect(screen.getByText(/Alice Wins!/)).toHaveClass(titleColorClass);
+      }
+    );
+
+    it.each([true, false])(
+      'keeps an unseated signed-in viewer neutral with raw results (sandbox %s)',
+      (isSandbox) => {
+        render(
+          <VictoryModal
+            isOpen
+            currentUserId="observer"
+            isSandbox={isSandbox}
+            players={createTestPlayers()}
+            gameResult={createGameResult(1, 'ring_elimination')}
+            onClose={mockOnClose}
+            onReturnToLobby={mockOnReturnToLobby}
+          />
+        );
+        expect(screen.getByText(/Alice Wins!/)).toHaveClass('text-slate-100');
+      }
+    );
+  });
+
   it('should close modal on Escape key', () => {
     const players = createTestPlayers();
     const gameResult = createGameResult(1, 'ring_elimination');
@@ -535,6 +588,74 @@ describe('VictoryModal', () => {
     // First row is header, second row should be winner (Bob/player2)
     expect(rows[1]).toHaveTextContent('Bob');
     expect(rows[1]).toHaveTextContent('👑');
+  });
+
+  describe('prebuilt result details', () => {
+    function show(reason: GameResult['reason'], winner?: number) {
+      const players = createTestPlayers();
+      const state = createTestGameState(players);
+      state.boardType = state.board.type = 'hex8';
+      state.board.size = 9;
+      state.territoryVictoryMinimum = 31;
+      state.victoryThreshold = 18;
+      state.lpsRoundsRequired = 2;
+      const result = createGameResult(winner, reason);
+      if (reason === 'ring_elimination') result.finalScore.ringsEliminated[1] = 19;
+      if (reason === 'territory_control') result.finalScore.territorySpaces[1] = 32;
+      const viewModel = toVictoryViewModel(result, players, state);
+      render(
+        <VictoryModal
+          isOpen
+          viewModel={viewModel}
+          onClose={mockOnClose}
+          onReturnToLobby={mockOnReturnToLobby}
+        />
+      );
+      return screen.getByRole('img', { name: 'trophy' });
+    }
+
+    it('distinguishes a structural stalemate from a ring win', () => {
+      expect(show('game_completed', 1)).toHaveTextContent('🧱');
+      expect(screen.queryByText('Ring Elimination Victory')).toBeNull();
+    });
+
+    it('explains the actual territory score and required minimum', () => {
+      expect(show('territory_control', 1)).toHaveTextContent('🏰');
+      expect(screen.getByText(/held at least 31 territory spaces/)).toBeVisible();
+      expect(screen.getByText('32 cells')).toBeVisible();
+      expect(screen.getByText('10 cells')).toBeVisible();
+    });
+
+    it('distinguishes the ring target from the winning and total scores', () => {
+      show('ring_elimination', 1);
+      expect(screen.getByText(/reached the ring elimination target of 18 rings/)).toBeVisible();
+      expect(screen.getByText('Rings eliminated:').parentElement).toHaveTextContent('19');
+      expect(screen.getByText('Total eliminated:').parentElement).toHaveTextContent('27');
+    });
+
+    it('uses the configured number of standing rounds', () => {
+      expect(show('last_player_standing', 1)).toHaveTextContent('👑');
+      expect(screen.getByText(/for 2 consecutive full rounds, or/)).toBeVisible();
+    });
+
+    it.each([
+      ['draw', '🤝'],
+      ['abandonment', '🚪'],
+    ] as const)('does not celebrate a winnerless %s', (reason, icon) => {
+      const trophy = show(reason);
+      expect(document.querySelector('.confetti-particle')).toBeNull();
+      expect(trophy).toHaveTextContent(icon);
+      expect(screen.queryByText(/Victory by Abandonment/)).toBeNull();
+      if (reason === 'draw') expect(screen.getByText('Game Drawn')).toBeVisible();
+    });
+
+    it.each([
+      ['resignation', '🏳️', 'Victory by Resignation'],
+      ['timeout', '⏰', 'Victory by Timeout'],
+    ] as const)('presents the recorded %s', (reason, icon, heading) => {
+      expect(show(reason, 1)).toHaveTextContent(icon);
+      expect(screen.getByText(heading)).toBeVisible();
+    });
   });
 
   it('should render correctly when provided a prebuilt VictoryViewModel', () => {

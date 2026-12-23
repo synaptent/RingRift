@@ -1,7 +1,123 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ResignButton } from '../../../src/client/components/ResignButton';
+
+import { toast } from 'react-hot-toast';
+import { gameApi } from '../../../src/client/services/api';
+import { useBackendGameStatus } from '../../../src/client/hooks/useBackendGameStatus';
+import { createTestGameState } from '../../utils/fixtures';
+
+jest.mock('../../../src/client/services/api', () => ({ gameApi: { leaveGame: jest.fn() } }));
+jest.mock('../../../src/client/utils/rulesUxTelemetry', () => ({ sendRulesUxEvent: jest.fn() }));
+jest.mock('react-hot-toast', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+
+describe('resign intent', () => {
+  const leave = jest.mocked(gameApi.leaveGame);
+  const first = { gameId: 'first', viewerId: 'viewer', routeGameId: 'first' };
+  const second = { ...first, gameId: 'second', routeGameId: 'second' };
+  function useStatus(props: typeof first) {
+    return useBackendGameStatus({
+      ...props,
+      gameState: createTestGameState({ id: props.gameId }),
+      victoryState: null,
+      weirdStateType: 'none',
+      weirdStateFirstSeenAt: null,
+      weirdStateResignReported: new Set(),
+      markWeirdStateResignReported: jest.fn(),
+    });
+  }
+  function Control(props: typeof first) {
+    const game = useStatus(props);
+    return (
+      <ResignButton
+        isConfirmOpen={game.isResignConfirmOpen}
+        onConfirmOpenChange={game.setIsResignConfirmOpen}
+        isResigning={game.isResigning}
+        onResign={game.handleResign}
+      />
+    );
+  }
+  beforeEach(() => {
+    jest.clearAllMocks();
+    leave.mockReset().mockResolvedValue(undefined);
+  });
+
+  it.each([second, { ...first, viewerId: 'other' }])(
+    'closes confirmation on a change to $gameId for $viewerId',
+    (props) => {
+      const { rerender } = render(<Control {...first} />);
+      fireEvent.click(screen.getByTestId('resign-button'));
+      rerender(<Control {...first} />);
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      rerender(<Control {...props} />);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ignores outdated commands and waits for the active room to match the route', async () => {
+    const { result, rerender } = renderHook(useStatus, { initialProps: first });
+    const retired = result.current;
+    rerender({ ...first, routeGameId: 'second' });
+    await act(async () => {
+      await result.current.handleResign();
+    });
+    rerender(second);
+    await act(async () => {
+      retired.setIsResignConfirmOpen(true);
+      await retired.handleResign();
+    });
+    expect(leave).not.toHaveBeenCalled();
+    expect(result.current.isResignConfirmOpen).toBe(false);
+    await act(async () => {
+      await result.current.handleResign();
+    });
+    expect(leave).toHaveBeenCalledWith('second', 'active');
+  });
+
+  it('sends once on rapid confirmation, allows a retry after rejection and resets for a rematch', async () => {
+    leave.mockRejectedValueOnce(new Error('offline'));
+    const { result, rerender } = renderHook(useStatus, { initialProps: first });
+    await act(async () => {
+      await Promise.all([result.current.handleResign(), result.current.handleResign()]);
+    });
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(result.current.isResigning).toBe(false);
+    await act(async () => {
+      await result.current.handleResign();
+    });
+    expect(leave).toHaveBeenCalledTimes(2);
+    expect(result.current.isResigning).toBe(true);
+    rerender(second);
+    expect(result.current.isResigning).toBe(false);
+  });
+
+  it.each(['resolve', 'reject'])(
+    'discards a late %s after entering a different game',
+    async (outcome) => {
+      let finish!: () => void;
+      leave.mockReturnValueOnce(
+        new Promise<void>((resolve, reject) => {
+          finish = () => (outcome === 'resolve' ? resolve() : reject(new Error('old game')));
+        })
+      );
+      const { result, rerender } = renderHook(useStatus, { initialProps: first });
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.handleResign();
+      });
+      rerender(second);
+      await act(async () => {
+        finish();
+        await pending;
+      });
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(result.current.isResigning).toBe(false);
+    }
+  );
+});
 
 describe('ResignButton', () => {
   it('renders resign button', () => {

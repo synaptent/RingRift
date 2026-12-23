@@ -383,6 +383,8 @@ def _rank_values_by_player(final_state: GameState, num_players: int) -> dict[int
         return {p: 0.0 for p in range(1, num_players + 1)}
 
     winner = getattr(final_state, "winner", None)
+    if num_players == 2:
+        return {p: _value_from_winner(winner, p, 2) for p in (1, 2)}
     players = getattr(final_state, "players", []) or []
     scores_by_player: dict[int, tuple[int, int]] = {}
     for player in players:
@@ -565,6 +567,28 @@ def _gpu_selfplay_scalar_value(
     return _value_from_winner(winner, perspective, num_players)
 
 
+def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int) -> GameState:
+    """Assign labels only from the replay, never from an unverified stored snapshot."""
+    from app.models import GameStatus
+    from app.training.export_core import resolve_multiplayer_outcome
+
+    stored = record.get("winner")
+    if type(seats) is not int or seats not in (2, 3, 4):
+        raise ValueError("Invalid number of seats")
+    if stored is not None and (type(stored) is not int or not 0 <= stored <= seats):
+        raise ValueError("Invalid recorded winner")
+    if state.winner is not None and (type(state.winner) is not int or not 0 <= state.winner <= seats):
+        raise ValueError("Invalid replayed winner")
+    if seats > 2:
+        resolved, reason = resolve_multiplayer_outcome(state, stored, seats)
+        if resolved is None:
+            raise ValueError(f"No usable multiplayer result: {reason}")
+        return resolved
+    if state.game_status != GameStatus.COMPLETED:
+        raise ValueError("No completed two-player result")
+    return state
+
+
 def _process_gpu_selfplay_record(
     record: dict[str, Any],
     encoder: NeuralNetAI,
@@ -609,7 +633,6 @@ def _process_gpu_selfplay_record(
     # Extract data from record
     initial_state_dict = record.get("initial_state")
     moves_list = record.get("moves", [])
-    winner = record.get("winner", 0)
     num_players = record.get("num_players", 2)
     board_type_str = record.get("board_type", "square8")
 
@@ -665,14 +688,8 @@ def _process_gpu_selfplay_record(
     move_dicts = moves_list  # Keep original for mcts_policy
     total_moves = len(moves)
 
-    value_targets = _compute_gpu_selfplay_value_targets(
-        initial_state,
-        moves,
-        winner,
-        num_players,
-        record=record,
-    )
-    values_vec = value_targets.values_vec
+    # Delay labels until every move, including skipped policy rows, has replayed.
+    perspectives: list[int] = []
 
     # Replay game and extract features with proper policy targets
     current_state = initial_state
@@ -694,8 +711,8 @@ def _process_gpu_selfplay_record(
                 # GPU selfplay JSONL has complete bookkeeping moves - apply directly
                 # trace_mode=True handles any phase coercion needed
                 current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
-            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
-                break  # Stop on error
+            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError) as exc:
+                raise ValueError(f"GPU bookkeeping failed at move {move_idx}") from exc
             continue
 
         if not _should_train_on_move(move_dict):
@@ -705,8 +722,8 @@ def _process_gpu_selfplay_record(
                 if len(history_frames) > history_length + 1:
                     history_frames.pop(0)
                 current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
-            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
-                break
+            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError) as exc:
+                raise ValueError(f"GPU bookkeeping failed at move {move_idx}") from exc
             continue
 
         try:
@@ -728,14 +745,6 @@ def _process_gpu_selfplay_record(
                     history_frames.pop(0)
                 current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
                 continue
-
-            # Value from perspective of current player
-            value = _gpu_selfplay_scalar_value(
-                value_targets,
-                winner,
-                current_state.current_player,
-                num_players,
-            )
 
             # Phase string
             phase_str = (
@@ -785,8 +794,7 @@ def _process_gpu_selfplay_record(
             # Store sample with proper policy target
             features_list.append(stacked)
             globals_list.append(globals_vec)
-            values_list.append(float(value))
-            values_mp_list.append(values_vec.copy())
+            perspectives.append(current_state.current_player)
             num_players_list.append(num_players)
             policy_indices_list.append(policy_idx)
             policy_values_list.append(policy_val)
@@ -809,13 +817,19 @@ def _process_gpu_selfplay_record(
             # Apply move for next iteration (trace_mode for GPU selfplay format)
             current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
 
-        except Exception as e:
-            # Stop on error - state may be desynced
-            import sys
-            print(f"DEBUG: Exception at move {move_idx}: {type(e).__name__}: {e}", file=sys.stderr)
-            import traceback
-            traceback.print_exc()
-            break
+        except Exception as exc:
+            raise ValueError(f"GPU replay failed at move {move_idx}") from exc
+
+    resolved = _verified_jsonl_outcome(current_state, record, num_players)
+    if num_players == 2:
+        values_vec = np.asarray(_compute_multi_player_values_from_winner(resolved.winner, 2), dtype=np.float32)
+    else:
+        values_vec = _rank_aware_targets_from_final_state(resolved, num_players).values_vec
+    for perspective in perspectives:
+        if type(perspective) is not int or not 1 <= perspective <= num_players:
+            raise ValueError("Invalid sample seat")
+        values_list.append(float(values_vec[perspective - 1]))
+        values_mp_list.append(values_vec.copy())
 
     return (features_list, globals_list, values_list, values_mp_list,
             num_players_list, policy_indices_list, policy_values_list,
@@ -1606,6 +1620,13 @@ def process_jsonl_file(
                 board_size = record.get("board_size")
                 initial_state_dict = "__create_fresh__"  # Marker for fallback
 
+            # All columns are appended in place. Roll back the entire current game on
+            # a late encoding, bookkeeping, or second-pass replay failure.
+            columns = (features_list, globals_list, values_list, values_mp_list, num_players_list,
+                       policy_indices_list, policy_values_list, move_numbers_list, total_game_moves_list,
+                       phases_list, heuristics_list)
+            starts = [len(column) for column in columns]
+            previous_count = stats.positions_extracted
             try:
                 # GPU selfplay mode: use simplified processing without FSM validation
                 if gpu_selfplay_mode:
@@ -1665,17 +1686,12 @@ def process_jsonl_file(
                 current_state = initial_state
                 history_frames: list[np.ndarray] = []
 
-                # Compute final state for value targets
-                # Replay until we hit an error, use that as "final" state
+                # A successful prefix is not a completed game.
                 final_state = initial_state
-                moves_succeeded = 0
                 for move in moves:
-                    try:
-                        final_state = GameEngine.apply_move(final_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
-                        moves_succeeded += 1
-                    except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
-                        # Stop at first error - state is now desynced
-                        break
+                    final_state = GameEngine.apply_move(final_state, move, trace_mode=False, recorded_replay=True)
+                final_state = _verified_jsonl_outcome(final_state, record, num_players)
+                moves_succeeded = len(moves)
 
                 min_moves_threshold = int(os.environ.get("RINGRIFT_MIN_MOVES", "6"))
                 if moves_succeeded < min_moves_threshold:
@@ -1688,8 +1704,7 @@ def process_jsonl_file(
                     dtype=np.float32,
                 )
 
-                # Only process up to moves_succeeded moves
-                for move_idx, (move, move_dict) in enumerate(zip(moves[:moves_succeeded], move_dicts[:moves_succeeded])):
+                for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
                     # Get move type for phase completion
                     move_type_for_phase = move.type if isinstance(move.type, MoveType) else _move_type_from_str(str(move.type))
 
@@ -1730,6 +1745,8 @@ def process_jsonl_file(
                         continue
 
                     # Value from perspective of current player
+                    if type(current_state.current_player) is not int or not 1 <= current_state.current_player <= num_players:
+                        raise ValueError("Invalid sample seat")
                     value = value_from_final_ranking(
                         final_state, current_state.current_player, num_players
                     )
@@ -1806,6 +1823,9 @@ def process_jsonl_file(
                 stats.games_processed += 1
 
             except Exception as e:
+                for column, start in zip(columns, starts):
+                    del column[start:]
+                stats.positions_extracted = previous_count
                 stats.games_skipped_error += 1
                 if stats.games_skipped_error <= 3:
                     import traceback

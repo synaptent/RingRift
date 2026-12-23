@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useEffectEvent } from 'react';
+import type { GameResult } from '../../shared/types/game';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -17,6 +18,7 @@ export type AnnouncementPriority = 'high' | 'medium' | 'low';
  */
 export type AnnouncementCategory =
   | 'victory' // Game over announcements - highest priority, assertive
+  | 'game_over' // Draw or another winnerless ending
   | 'defeat' // Player eliminated - high priority, assertive
   | 'your_turn' // It's the player's turn - high priority, polite
   | 'turn_change' // Someone else's turn - medium priority, polite
@@ -42,15 +44,16 @@ interface CategoryConfig {
 
 const CATEGORY_CONFIG: Record<AnnouncementCategory, CategoryConfig> = {
   victory: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
+  game_over: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   defeat: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
-  your_turn: { priority: 'high', politeness: 'polite', debounceMs: 500 },
-  turn_change: { priority: 'medium', politeness: 'polite', debounceMs: 500 },
+  your_turn: { priority: 'high', politeness: 'polite', debounceMs: 0 },
+  turn_change: { priority: 'medium', politeness: 'polite', debounceMs: 0 },
   phase_transition: { priority: 'medium', politeness: 'polite', debounceMs: 300 },
   move: { priority: 'low', politeness: 'polite', debounceMs: 200 },
   capture: { priority: 'medium', politeness: 'polite', debounceMs: 200 },
   line_formed: { priority: 'medium', politeness: 'polite', debounceMs: 300 },
   territory: { priority: 'medium', politeness: 'polite', debounceMs: 300 },
-  timer_warning: { priority: 'high', politeness: 'assertive', debounceMs: 5000 },
+  timer_warning: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   selection: { priority: 'low', politeness: 'polite', debounceMs: 100 },
   error: { priority: 'high', politeness: 'assertive', debounceMs: 0 },
   info: { priority: 'low', politeness: 'polite', debounceMs: 200 },
@@ -95,6 +98,21 @@ export interface ScreenReaderAnnouncerProps {
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
+
+// Keep the two abbreviated labels accepted by earlier callers.
+type VictoryCondition = GameResult['reason'] | 'elimination' | 'territory';
+
+const winPhrases: Record<Exclude<VictoryCondition, 'draw'>, string> = {
+  ring_elimination: 'by ring elimination',
+  elimination: 'by ring elimination',
+  territory_control: 'by territory control',
+  territory: 'by territory control',
+  last_player_standing: 'as last player standing',
+  timeout: 'on time',
+  resignation: 'by resignation',
+  abandonment: 'by abandonment',
+  game_completed: 'after a structural stalemate',
+};
 
 /**
  * Generate announcements for common game events.
@@ -181,17 +199,20 @@ export const GameAnnouncements = {
 
   /** Announce victory */
   victory: (
-    winnerName: string,
-    condition: 'elimination' | 'territory' | 'last_player_standing',
+    winnerName: string | undefined,
+    condition: VictoryCondition,
     isYou: boolean
   ): string => {
-    const conditionText =
-      condition === 'elimination'
-        ? 'by ring elimination'
-        : condition === 'territory'
-          ? 'by territory control'
-          : 'as last player standing';
+    if (condition === 'draw') return 'Game over. The game ended in a draw.';
+    if (!winnerName) {
+      if (condition === 'abandonment') return 'Game over. The game was abandoned.';
+      if (condition === 'game_completed')
+        return 'Game over. The game ended in a structural stalemate.';
+      return 'Game over.';
+    }
 
+    const conditionText = winPhrases[condition];
+    if (typeof conditionText !== 'string') return 'Game over.';
     if (isYou) {
       return `Victory! You won the game ${conditionText}!`;
     }
@@ -299,38 +320,45 @@ export function ScreenReaderAnnouncer({
   const [currentPoliteness, setCurrentPoliteness] = useState<'polite' | 'assertive'>('polite');
   const [isFirst, setIsFirst] = useState(true);
   const prevMessageRef = useRef<string>('');
-  const isProcessingRef = useRef(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const notifySpoken = useEffectEvent((id: string) => onAnnouncementSpoken?.(id));
 
-  // Process queue announcements
+  // Only a higher priority can interrupt an item still in the queue. In
+  // particular, merging another queue can introduce older items of equal rank.
+  const active = queue?.find((item) => item.id === activeId);
+  const first = queue?.reduce<QueuedAnnouncement | undefined>(
+    (best, item) => (!best || comparePriority(item, best) < 0 ? item : best),
+    undefined
+  );
+  const next = active && active.priority === first?.priority ? active : first;
+  const nextId = next?.id;
+  const nextMessage = next?.message;
+  const nextPoliteness = next?.politeness;
+
+  // An emptied queue must release the live region. Leave standalone messages
+  // alone when this component has never displayed a queued item.
   useEffect(() => {
-    if (!queue || queue.length === 0 || isProcessingRef.current) return;
+    if (nextId === undefined && activeId !== null) {
+      setActiveId(null);
+      setCurrentMessage('');
+    }
+  }, [nextId, activeId]);
 
-    // Sort queue by priority
-    const sortedQueue = [...queue].sort(comparePriority);
-    const nextAnnouncement = sortedQueue[0];
-
-    if (!nextAnnouncement) return;
-
-    isProcessingRef.current = true;
-
-    // Set the announcement
-    setCurrentMessage(nextAnnouncement.message);
-    setCurrentPoliteness(nextAnnouncement.politeness);
+  // Queue updates and callback replacements must not move the current
+  // message between live regions or restart its display time.
+  useEffect(() => {
+    if (nextId === undefined || nextMessage === undefined || nextPoliteness === undefined) return;
+    setActiveId(nextId);
+    setCurrentMessage(nextMessage);
+    setCurrentPoliteness(nextPoliteness);
     setIsFirst((prev) => !prev);
 
-    // Notify that announcement was spoken
     const timeoutId = setTimeout(() => {
-      onAnnouncementSpoken?.(nextAnnouncement.id);
-      isProcessingRef.current = false;
-      // Clear message after speaking
+      notifySpoken(nextId);
       setCurrentMessage('');
     }, 1000);
-
-    return () => {
-      clearTimeout(timeoutId);
-      isProcessingRef.current = false;
-    };
-  }, [queue, onAnnouncementSpoken]);
+    return () => clearTimeout(timeoutId);
+  }, [nextId, nextMessage, nextPoliteness]);
 
   // Handle simple message prop (backward compatibility)
   useEffect(() => {
@@ -483,7 +511,21 @@ export function useGameAnnouncements() {
       timestamp: now,
     };
 
-    setQueue((prev) => [...prev, announcement]);
+    // A turn describes the current owner. A fast handover must replace a
+    // pending prompt even when both turns belong to opponents.
+    const endsGame = category === 'game_over' || category === 'victory' || category === 'defeat';
+    const replacesTurn = endsGame || category === 'turn_change' || category === 'your_turn';
+    // The countdown already emits at most once per threshold. Keep the
+    // latest warning even if the server shortens the decision window.
+    const replacesWarning = endsGame || category === 'timer_warning';
+    setQueue((prev) => {
+      const pending = prev.filter((item) => {
+        if (replacesTurn && (item.category === 'turn_change' || item.category === 'your_turn'))
+          return false;
+        return !(replacesWarning && item.category === 'timer_warning');
+      });
+      return [...pending, announcement];
+    });
   }, []);
 
   const removeAnnouncement = useCallback((id: string) => {
@@ -542,7 +584,7 @@ export interface GameStateAnnouncementOptions {
   /** Winner name (when game is over) */
   winnerName?: string;
   /** Victory condition */
-  victoryCondition?: 'elimination' | 'territory' | 'last_player_standing';
+  victoryCondition?: VictoryCondition;
   /** Whether the local user is the winner */
   isWinner?: boolean;
   /** Announce function from useGameAnnouncements */
@@ -564,23 +606,22 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
     announce,
   } = options;
 
-  const prevTurnRef = useRef<boolean | undefined>(undefined);
+  const prevTurnRef = useRef<string | undefined>(undefined);
   const prevPhaseRef = useRef<string | undefined>(undefined);
   const prevTimeWarningRef = useRef<number | null>(null);
   const prevGameOverRef = useRef<boolean | undefined>(undefined);
 
   // Announce turn changes
   useEffect(() => {
-    if (isYourTurn !== prevTurnRef.current && isYourTurn !== undefined) {
-      if (currentPlayerName) {
-        announce(
-          GameAnnouncements.turnChange(currentPlayerName, isYourTurn),
-          isYourTurn ? 'your_turn' : 'turn_change'
-        );
-      }
+    const prompt =
+      !isGameOver && currentPlayerName && isYourTurn !== undefined
+        ? GameAnnouncements.turnChange(currentPlayerName, isYourTurn)
+        : undefined;
+    if (prompt && prompt !== prevTurnRef.current) {
+      announce(prompt, isYourTurn ? 'your_turn' : 'turn_change');
     }
-    prevTurnRef.current = isYourTurn;
-  }, [isYourTurn, currentPlayerName, announce]);
+    prevTurnRef.current = prompt;
+  }, [isGameOver, isYourTurn, currentPlayerName, announce]);
 
   // Announce phase transitions
   useEffect(() => {
@@ -592,9 +633,13 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
 
   // Announce timer warnings
   useEffect(() => {
-    if (timeRemaining === null || timeRemaining === undefined) return;
+    if (isGameOver || timeRemaining == null || timeRemaining > 60_000) {
+      prevTimeWarningRef.current = null;
+      return;
+    }
 
-    const seconds = Math.floor(timeRemaining / 1000);
+    // Match ChoiceDialog's visible countdown, including fractional seconds.
+    const seconds = Math.ceil(Math.max(0, timeRemaining) / 1000);
     const warningThresholds = [60, 30, 10, 5];
 
     for (const threshold of warningThresholds) {
@@ -604,17 +649,17 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
         break;
       }
     }
-  }, [timeRemaining, announce]);
+  }, [isGameOver, timeRemaining, announce]);
 
   // Announce game over
   useEffect(() => {
-    if (isGameOver && !prevGameOverRef.current && winnerName && victoryCondition !== undefined) {
+    if (isGameOver && !prevGameOverRef.current && victoryCondition !== undefined) {
       announce(
         GameAnnouncements.victory(winnerName, victoryCondition, isWinner ?? false),
-        isWinner ? 'victory' : 'defeat'
+        !winnerName || victoryCondition === 'draw' ? 'game_over' : isWinner ? 'victory' : 'defeat'
       );
     }
-    prevGameOverRef.current = isGameOver;
+    prevGameOverRef.current = isGameOver && victoryCondition !== undefined;
   }, [isGameOver, winnerName, victoryCondition, isWinner, announce]);
 }
 

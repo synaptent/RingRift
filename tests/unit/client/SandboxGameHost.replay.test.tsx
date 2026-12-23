@@ -32,6 +32,7 @@ const mockStoreGame = jest.fn().mockResolvedValue({ success: true, totalMoves: 1
 const mockStoreGameLocally = jest.fn();
 const mockGetPendingCount = jest.fn();
 const mockGameSyncTriggerSync = jest.fn();
+let mockIsReplayConfigured = false;
 let mockGameSyncSubscribeCallback: ((state: any) => void) | null = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -131,7 +132,10 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
 
 jest.mock('../../../src/client/services/ReplayService', () => ({
   __esModule: true,
-  getReplayService: () => ({ storeGame: mockStoreGame, isConfigured: () => false }),
+  getReplayService: () => ({
+    storeGame: mockStoreGame,
+    isConfigured: () => mockIsReplayConfigured,
+  }),
 }));
 
 jest.mock('../../../src/client/contexts/SandboxContext', () => ({
@@ -413,6 +417,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     mockStoreGameLocally.mockReset();
     mockGetPendingCount.mockReset();
     mockGameSyncTriggerSync.mockReset();
+    mockIsReplayConfigured = false;
     replayPanelProps = null;
     mockGameSyncSubscribeCallback = null;
   });
@@ -634,6 +639,11 @@ describe('SandboxGameHost - Replay & Autosave', () => {
 
   it('handles autosave failures from ReplayService.storeGame without breaking sandbox UI', async () => {
     const players = createPlayers();
+    const activeState = createSandboxGameState({
+      players,
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
     const completedState = createSandboxGameState({
       players,
       currentPhase: 'movement',
@@ -652,9 +662,10 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       },
     };
 
+    let completed = false;
     const engine = {
-      getGameState: jest.fn(() => completedState),
-      getVictoryResult: jest.fn(() => victoryResult),
+      getGameState: jest.fn(() => (completed ? completedState : activeState)),
+      getVictoryResult: jest.fn(() => (completed ? victoryResult : null)),
       getGameEndExplanation: jest.fn(() => null),
     };
 
@@ -665,7 +676,15 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       sandboxEngine: engine,
     });
 
-    render(
+    const { rerender } = render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    completed = true;
+    mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+    rerender(
       <MemoryRouter>
         <SandboxGameHost />
       </MemoryRouter>
@@ -681,6 +700,11 @@ describe('SandboxGameHost - Replay & Autosave', () => {
 
   it('falls back to local storage on autosave failure and surfaces saved-local + pending sync UI', async () => {
     const players = createPlayers();
+    const activeState = createSandboxGameState({
+      players,
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
     const completedState = createSandboxGameState({
       players,
       currentPhase: 'movement',
@@ -699,13 +723,15 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       },
     };
 
+    let completed = false;
     const engine = {
-      getGameState: jest.fn(() => completedState),
-      getVictoryResult: jest.fn(() => victoryResult),
+      getGameState: jest.fn(() => (completed ? completedState : activeState)),
+      getVictoryResult: jest.fn(() => (completed ? victoryResult : null)),
       getGameEndExplanation: jest.fn(() => null),
     };
 
     mockStoreGame.mockRejectedValueOnce(new Error('service down'));
+    mockIsReplayConfigured = true;
     mockStoreGameLocally.mockResolvedValueOnce({ success: true, id: 'local-123' });
     mockGetPendingCount.mockResolvedValueOnce(1);
 
@@ -714,7 +740,15 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       sandboxEngine: engine,
     });
 
-    render(
+    const { rerender } = render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    completed = true;
+    mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+    rerender(
       <MemoryRouter>
         <SandboxGameHost />
       </MemoryRouter>

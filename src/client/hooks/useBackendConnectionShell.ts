@@ -20,9 +20,11 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useGameConnection } from './useGameConnection';
 import type { ConnectionStatus } from '../contexts/GameContext';
+
+const FIRST_BOARD_WAIT_MS = 10_000;
 
 /**
  * State returned by the useBackendConnectionShell hook.
@@ -75,16 +77,36 @@ export function useBackendConnectionShell(routeGameId: string): BackendConnectio
     };
   }, [routeGameId, connectToGame, disconnect]);
 
+  // The socket connects before it joins the room. Allow the first
+  // snapshot to arrive before offering Retry. Never retry automatically.
+  const waitingRoom = status === 'connected' && !gameId && !error ? routeGameId : null;
+  const [expiredRoom, setExpiredRoom] = useState<string | null>(null);
+  useEffect(() => {
+    if (expiredRoom !== null) {
+      if (waitingRoom !== expiredRoom) setExpiredRoom(null);
+      return;
+    }
+    if (!waitingRoom) return;
+    const timer = window.setTimeout(() => setExpiredRoom(waitingRoom), FIRST_BOARD_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [waitingRoom, expiredRoom]);
+
   return {
     routeGameId,
     gameId,
     connectionStatus: status,
-    isConnecting,
+    isConnecting: isConnecting || (!!waitingRoom && waitingRoom !== expiredRoom),
     error,
     lastHeartbeatAt,
     reconnect: () => {
       if (!routeGameId) {
         return;
+      }
+      // A connected socket can still be waiting for its first board.
+      // Release that join before retrying or GameContext deduplicates it.
+      if (status === 'connected' && !gameId) {
+        setExpiredRoom(null);
+        disconnect();
       }
       void connectToGame(routeGameId);
     },

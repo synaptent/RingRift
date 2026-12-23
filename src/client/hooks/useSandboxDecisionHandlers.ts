@@ -20,7 +20,7 @@
  */
 
 import { useRecoveryChoice } from './useRecoveryChoice';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
@@ -80,50 +80,97 @@ export function useSandboxDecisionHandlers({
   } = useSandbox();
 
   const recovery = useRecoveryChoice(sandboxEngine, sandboxStateVersion);
-  const [territoryRegionPrompt, setTerritoryRegionPrompt] =
-    useState<TerritoryRegionPromptState | null>(null);
+  const [regionDialog, setRegionDialog] = useState<{
+    prompt: TerritoryRegionPromptState;
+    choice: PlayerChoice;
+    engine: typeof sandboxEngine;
+    resolve: NonNullable<typeof choiceResolverRef.current>;
+  } | null>(null);
+  const activeDialog = useRef(regionDialog);
 
-  const closeTerritoryRegionPrompt = useCallback(() => {
-    setTerritoryRegionPrompt(null);
+  useLayoutEffect(() => {
+    // The same region and choice IDs can occur again, even on a different board.
+    if (
+      regionDialog &&
+      (regionDialog.engine !== sandboxEngine ||
+        regionDialog.choice !== sandboxPendingChoice ||
+        regionDialog.resolve !== choiceResolverRef.current ||
+        sandboxCaptureChoice)
+    ) {
+      setRegionDialog(null);
+      return;
+    }
+    activeDialog.current = regionDialog;
+    return () => {
+      activeDialog.current = null;
+    };
+  }, [regionDialog, sandboxEngine, sandboxPendingChoice, sandboxCaptureChoice, choiceResolverRef]);
+
+  const answeredPayment = useRef<PlayerChoice | null>(null);
+  const followUp = useRef<number | null>(null);
+  const cancelFollowUp = useCallback(() => {
+    if (followUp.current !== null) {
+      window.clearTimeout(followUp.current);
+      followUp.current = null;
+    }
   }, []);
+  useLayoutEffect(() => cancelFollowUp, [sandboxEngine, cancelFollowUp]);
 
-  const confirmTerritoryRegionPrompt = useCallback(
-    (selectedOption: {
-      regionId: string;
-      size: number;
-      representativePosition: Position;
-      moveId: string;
-    }) => {
-      if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') {
-        setTerritoryRegionPrompt(null);
-        return;
-      }
+  const scheduleFollowUp = useCallback(
+    (answered: PlayerChoice) => {
+      // Clear this choice now. The engine can ask again before the next
+      // tick, even with the same timestamp-based ID.
+      const capture = answered.type === 'capture_direction';
+      if (!capture) setSandboxPendingChoice((pending) => (pending === answered ? null : pending));
 
-      const currentChoice = sandboxPendingChoice;
-      const resolver = choiceResolverRef.current;
-      if (resolver) {
-        resolver({
-          choiceId: currentChoice.id,
-          playerNumber: currentChoice.playerNumber,
-          choiceType: currentChoice.type,
-          selectedOption,
-        } as PlayerChoiceResponseFor<PlayerChoice>);
-      }
-      choiceResolverRef.current = null;
-      setTerritoryRegionPrompt(null);
-      window.setTimeout(() => {
-        setSandboxPendingChoice(null);
-        setSandboxStateVersion((v) => v + 1);
+      cancelFollowUp();
+      followUp.current = window.setTimeout(() => {
+        followUp.current = null;
+        if (choiceResolverRef.current) return;
+
+        if (capture) bumpSandboxTurn();
+        else setSandboxStateVersion((v) => v + 1);
         maybeRunSandboxAiIfNeeded();
       }, 0);
     },
     [
-      sandboxPendingChoice,
+      cancelFollowUp,
       choiceResolverRef,
       setSandboxPendingChoice,
+      bumpSandboxTurn,
       setSandboxStateVersion,
       maybeRunSandboxAiIfNeeded,
     ]
+  );
+
+  const closeTerritoryRegionPrompt = useCallback(() => {
+    if (!regionDialog || activeDialog.current !== regionDialog) return;
+    activeDialog.current = null;
+    setRegionDialog(null);
+  }, [regionDialog]);
+
+  const confirmTerritoryRegionPrompt = useCallback(
+    (selectedOption: TerritoryRegionOption) => {
+      if (
+        !regionDialog ||
+        activeDialog.current !== regionDialog ||
+        choiceResolverRef.current !== regionDialog.resolve ||
+        !regionDialog.prompt.options.includes(selectedOption)
+      )
+        return;
+
+      const { choice, resolve } = regionDialog;
+      closeTerritoryRegionPrompt();
+      choiceResolverRef.current = null;
+      resolve({
+        choiceId: choice.id,
+        playerNumber: choice.playerNumber,
+        choiceType: choice.type,
+        selectedOption,
+      } as PlayerChoiceResponseFor<PlayerChoice>);
+      scheduleFollowUp(choice);
+    },
+    [regionDialog, choiceResolverRef, closeTerritoryRegionPrompt, scheduleFollowUp]
   );
 
   /**
@@ -149,6 +196,17 @@ export function useSandboxDecisionHandlers({
 
         let selectedOption: (typeof options)[number] | undefined;
 
+        const openDialog = (matches: TerritoryRegionOption[]) => {
+          const resolve = choiceResolverRef.current;
+          if (!resolve) return;
+          setRegionDialog({
+            prompt: { options: matches, clickedPosition: pos },
+            choice: currentChoice,
+            engine: sandboxEngine,
+            resolve,
+          });
+        };
+
         // RR-FIX-2026-01-12: First try to match using option.spaces directly.
         // This is more reliable than looking up from territories map which may be stale.
         const optionsWithSpaces = options.filter(
@@ -164,10 +222,7 @@ export function useSandboxDecisionHandlers({
             selectedOption = matchingBySpaces[0];
           } else if (matchingBySpaces.length > 1) {
             // Multiple regions overlap at this cell - show disambiguation prompt
-            setTerritoryRegionPrompt({
-              options: matchingBySpaces,
-              clickedPosition: pos,
-            });
+            openDialog(matchingBySpaces);
             return true;
           }
           // If no match via spaces, selectedOption remains undefined - fall through to territories lookup
@@ -196,10 +251,7 @@ export function useSandboxDecisionHandlers({
 
             // If multiple regions overlap at this cell, show disambiguation prompt
             if (matchingOptions.length > 1) {
-              setTerritoryRegionPrompt({
-                options: matchingOptions,
-                clickedPosition: pos,
-              });
+              openDialog(matchingOptions);
               return true;
             }
 
@@ -241,11 +293,7 @@ export function useSandboxDecisionHandlers({
             } as PlayerChoiceResponseFor<PlayerChoice>);
           }
           choiceResolverRef.current = null;
-          window.setTimeout(() => {
-            setSandboxPendingChoice(null);
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
         }
         return true;
       }
@@ -256,37 +304,27 @@ export function useSandboxDecisionHandlers({
         const options = (currentChoice.options ?? []) as Array<{ stackPosition: Position }>;
         const matching = options.find((opt) => positionsEqual(opt.stackPosition, pos));
 
+        // A second click before React commits the answer must not turn a
+        // just-resolved live choice into a direct move.
+        if (answeredPayment.current === currentChoice) return true;
+
+        // Restored territory payments have a visual choice but no waiting
+        // promise. Let the ordinary phase handler apply the legal move.
+        const resolver = choiceResolverRef.current;
+        if (!resolver || !options.length) return false;
         if (matching) {
-          const resolver = choiceResolverRef.current;
-          if (resolver) {
-            resolver({
-              choiceId: currentChoice.id,
-              playerNumber: currentChoice.playerNumber,
-              choiceType: currentChoice.type,
-              selectedOption: matching,
-            } as PlayerChoiceResponseFor<PlayerChoice>);
-          }
+          answeredPayment.current = currentChoice;
           choiceResolverRef.current = null;
-          window.setTimeout(() => {
-            setSandboxPendingChoice(null);
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
-          return true;
+          resolver({
+            choiceId: currentChoice.id,
+            playerNumber: currentChoice.playerNumber,
+            choiceType: currentChoice.type,
+            selectedOption: matching,
+          } as PlayerChoiceResponseFor<PlayerChoice>);
+          scheduleFollowUp(currentChoice);
         }
-
-        // RR-FIX-2026-01-12: If there are valid options with a resolver waiting, block
-        // fall-through to prevent normal movement handling from interfering. Only return
-        // false when options are empty (stale choice) to allow phase handler fallback.
-        if (options.length > 0 && choiceResolverRef.current) {
-          // User clicked elsewhere while elimination choice is active.
-          // Block the click - they must click on a highlighted elimination target.
-          // The UI should be showing valid targets via decisionHighlights.
-          return true;
-        }
-
-        // Options empty or no resolver - allow phase handler fallback via getValidMoves()
-        return false;
+        // A live prompt blocks unrelated clicks until the player pays.
+        return true;
       }
 
       // Handle capture_direction choice
@@ -309,10 +347,7 @@ export function useSandboxDecisionHandlers({
           setSandboxCaptureChoice(null);
           setSandboxCaptureTargets([]);
 
-          window.setTimeout(() => {
-            bumpSandboxTurn();
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
         }
         return true;
       }
@@ -346,11 +381,7 @@ export function useSandboxDecisionHandlers({
             } as PlayerChoiceResponseFor<PlayerChoice>);
           }
           choiceResolverRef.current = null;
-          window.setTimeout(() => {
-            setSandboxPendingChoice(null);
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          }, 0);
+          scheduleFollowUp(currentChoice);
           return true;
         }
         // Click was not on a highlighted segment, let other handlers try
@@ -364,17 +395,14 @@ export function useSandboxDecisionHandlers({
       sandboxPendingChoice,
       sandboxCaptureChoice,
       choiceResolverRef,
-      setSandboxPendingChoice,
       setSandboxCaptureChoice,
       setSandboxCaptureTargets,
-      setSandboxStateVersion,
-      maybeRunSandboxAiIfNeeded,
-      bumpSandboxTurn,
+      scheduleFollowUp,
     ]
   );
 
   return {
-    territoryRegionPrompt,
+    territoryRegionPrompt: regionDialog?.prompt ?? null,
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
     ...recovery,

@@ -211,8 +211,10 @@ export class SocketGameConnection implements GameConnection {
     this.setStatus('disconnected');
   }
 
+  // Socket.IO retains the socket and can queue emits during reconnection.
+  // Moves and decisions belong to the current board and must not be queued.
   submitMove(move: Move): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('submitMove called without active socket/game');
       return;
     }
@@ -250,7 +252,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   submitMoveById(moveId: string): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('submitMoveById called without active socket/game');
       return;
     }
@@ -264,7 +266,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('respondToChoice called without active socket/game');
       return;
     }
@@ -290,10 +292,10 @@ export class SocketGameConnection implements GameConnection {
     }
   }
 
-  sendChatMessage(text: string): void {
-    if (!this.socket || !this._gameId) {
+  sendChatMessage(text: string): boolean {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('sendChatMessage called without active socket/game');
-      return;
+      return false;
     }
 
     const payload = {
@@ -302,10 +304,11 @@ export class SocketGameConnection implements GameConnection {
     } as ChatMessagePayload;
 
     this.socket.emit('chat_message', payload);
+    return true;
   }
 
   requestRematch(): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('requestRematch called without active socket/game');
       return;
     }
@@ -318,7 +321,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   respondToRematch(requestId: string, accept: boolean): void {
-    if (!this.socket) {
+    if (!this.socket?.connected) {
       console.warn('respondToRematch called without active socket');
       return;
     }
