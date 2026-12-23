@@ -20,17 +20,19 @@ Usage:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
 
 if TYPE_CHECKING:
-    from torch.optim import Optimizer
     from torch.cuda.amp import GradScaler
+    from torch.optim import Optimizer
 
 logger = logging.getLogger(__name__)
+_MP_SCALAR_FALLBACK_WARNED = False
 
 
 # =============================================================================
@@ -114,6 +116,38 @@ class TrainStepConfig:
     validate_policy_targets: bool = True
     log_interval: int = 500
 
+    def __post_init__(self) -> None:
+        def _chk_nonneg(name: str, val: Any, max_val: float | None = None) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"{name} must be a finite number, got {val!r}")
+            f = float(val)
+            if not math.isfinite(f) or f < 0.0:
+                raise ValueError(f"{name} must be finite and >= 0, got {val!r}")
+            if max_val is not None and f > max_val:
+                raise ValueError(f"{name} must be <= {max_val}, got {f}")
+            return f
+
+        def _chk_pos_int(name: str, val: Any) -> int:
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"{name} must be an int >= 1, got {val!r}")
+            return val
+
+        self.policy_weight = _chk_nonneg("policy_weight", self.policy_weight)
+        self.value_weight = _chk_nonneg("value_weight", self.value_weight)
+        self.rank_dist_weight = _chk_nonneg("rank_dist_weight", self.rank_dist_weight)
+        self.entropy_weight = _chk_nonneg("entropy_weight", self.entropy_weight)
+        self.policy_label_smoothing = _chk_nonneg(
+            "policy_label_smoothing", self.policy_label_smoothing, max_val=1.0
+        )
+        self.outcome_weight_scale = _chk_nonneg("outcome_weight_scale", self.outcome_weight_scale)
+        self.gradient_clip_max_norm = _chk_nonneg(
+            "gradient_clip_max_norm", self.gradient_clip_max_norm
+        )
+        self.num_players = _chk_pos_int("num_players", self.num_players)
+        self.gradient_accumulation_steps = _chk_pos_int(
+            "gradient_accumulation_steps", self.gradient_accumulation_steps
+        )
+
 
 @dataclass
 class TrainStepContext:
@@ -123,13 +157,13 @@ class TrainStepContext:
     """
 
     model: nn.Module
-    optimizer: "Optimizer"
+    optimizer: Optimizer
     device: torch.device
     config: TrainStepConfig
 
     # Optional components
     value_criterion: nn.Module | None = None
-    grad_scaler: "GradScaler | None" = None
+    grad_scaler: GradScaler | None = None
     adaptive_clipper: Any | None = None
     gradient_surgeon: Any | None = None
     training_breaker: Any | None = None
@@ -371,6 +405,12 @@ def validate_policy_targets(
     Raises:
         ValueError: If targets are severely denormalized
     """
+    if torch.any(~torch.isfinite(policy_targets)):
+        raise ValueError(
+            f"Policy targets contain NaN/Inf at batch {batch_idx}. "
+            f"Check data export pipeline."
+        )
+
     if not torch.any(valid_mask):
         return
 
@@ -384,7 +424,7 @@ def validate_policy_targets(
             f"Expected sum=1.0, got: min={target_sums.min():.6f}, "
             f"max={target_sums.max():.6f}, num_bad={len(bad_sums)}/{len(target_sums)}"
         )
-        if target_sums.min() < 0.5 or target_sums.max() > 1.5:
+        if not torch.all(torch.isfinite(target_sums)) or target_sums.min() < 0.5 or target_sums.max() > 1.5:
             raise ValueError(
                 f"Policy targets severely denormalized at batch {batch_idx}. "
                 f"Check data export pipeline."
@@ -465,6 +505,7 @@ def compute_value_loss(
         effective_num_players = num_players if num_players is not None else 2
         return multi_player_value_loss(value_pred, value_targets, effective_num_players)
     else:
+        global _MP_SCALAR_FALLBACK_WARNED
         # Scalar training uses only the first value head
         # Mar 2026: Warn when multi-player data (num_players > 2) is trained without
         # multi-player loss enabled, since this silently discards other players' value signals.
@@ -472,7 +513,7 @@ def compute_value_loss(
             effective_np = num_players if isinstance(num_players, int) else (
                 int(num_players.max().item()) if num_players is not None else 2
             )
-            if effective_np > 2 and not getattr(compute_value_loss, "_mp_warned", False):
+            if effective_np > 2 and not _MP_SCALAR_FALLBACK_WARNED:
                 logger.warning(
                     "Training %dp data with use_multi_player_loss=False: "
                     "value targets reduced to player 1 only (shape %s -> [:, 0]). "
@@ -480,14 +521,17 @@ def compute_value_loss(
                     effective_np,
                     list(value_targets.shape),
                 )
-                compute_value_loss._mp_warned = True  # type: ignore[attr-defined]
+                _MP_SCALAR_FALLBACK_WARNED = True
+            value_targets_scalar = value_targets[:, 0]
+        else:
+            value_targets_scalar = value_targets
         if value_pred.ndim == 2:
             value_pred_scalar = value_pred[:, 0]
         else:
             value_pred_scalar = value_pred
         return value_criterion(
             value_pred_scalar.reshape(-1),
-            value_targets.reshape(-1),
+            value_targets_scalar.reshape(-1),
         )
 
 
@@ -524,10 +568,15 @@ def compute_policy_loss(
     if masked_policy_kl is not None:
         policy_loss = masked_policy_kl(policy_log_probs, policy_targets)
     else:
-        # Fallback: manual KL computation
+        # Fallback: manual KL computation (avoid 0 * -inf = NaN on masked logits)
         valid_mask = policy_targets.sum(dim=1) > 0
         if valid_mask.any():
-            policy_loss = -(policy_targets[valid_mask] * policy_log_probs[valid_mask]).sum(dim=1).mean()
+            safe_prod = torch.where(
+                policy_targets[valid_mask] > 0,
+                policy_targets[valid_mask] * policy_log_probs[valid_mask],
+                torch.zeros_like(policy_log_probs[valid_mask]),
+            )
+            policy_loss = -safe_prod.sum(dim=1).mean()
         else:
             policy_loss = torch.tensor(0.0, device=device)
 
@@ -542,7 +591,12 @@ def compute_policy_loss(
             outcome_weights = 1.0 + config.outcome_weight_scale * outcome_signal.sign()
             outcome_weights = outcome_weights.clamp(min=0.1)
 
-        per_sample_policy = -(policy_targets * policy_log_probs).sum(dim=1)
+        # Avoid 0 * -inf = NaN when policy_log_probs has -inf from masked_log_softmax
+        per_sample_policy = -torch.where(
+            policy_targets > 0,
+            policy_targets * policy_log_probs,
+            torch.zeros_like(policy_log_probs),
+        ).sum(dim=1)
         valid_mask = policy_targets.sum(dim=1) > 0
         if valid_mask.any():
             policy_loss = (per_sample_policy[valid_mask] * outcome_weights[valid_mask]).mean()
@@ -614,8 +668,9 @@ def run_backward(
             if context.training_breaker:
                 context.training_breaker.record_failure("batch_processing", e)
 
-            # Clear gradients and memory
+            # Clear gradients, reset accumulation counter, and free memory
             context.optimizer.zero_grad(set_to_none=True)
+            context.accumulation_counter = 0
             if context.device.type == 'cuda':
                 torch.cuda.empty_cache()
             return False
@@ -684,6 +739,9 @@ def step_optimizer(
             logger.warning(f"CUDA error in optimizer step at batch {batch_idx}: {e}")
             if context.training_breaker:
                 context.training_breaker.record_failure("batch_processing", e)
+            context.optimizer.zero_grad(set_to_none=True)
+            if context.device.type == 'cuda':
+                torch.cuda.empty_cache()
             return None
         else:
             raise
@@ -755,15 +813,19 @@ def run_training_step(
         batch.policy_targets, config.policy_label_smoothing, policy_valid_mask
     )
 
-    # Zero gradients at start of accumulation window
-    if batch_idx % config.gradient_accumulation_steps == 0:
+    # Zero gradients only at the true start of each accumulation window
+    # (using accumulation_counter instead of batch_idx avoids wiping accumulated
+    # gradients when an earlier batch in the window was skipped).
+    if context.accumulation_counter == 0:
         context.optimizer.zero_grad()
 
     # Forward pass with optional mixed precision
     amp_enabled = config.use_mixed_precision and device.type == 'cuda'
     with torch.amp.autocast('cuda', enabled=amp_enabled, dtype=config.amp_dtype):
         # Check if model accepts heuristics
-        model_accepts_heuristics = config.model_version in ('v5', 'v5-gnn', 'v5-heavy')
+        model_accepts_heuristics = config.model_version in (
+            'v5', 'v5-gnn', 'v5-heavy', 'v5-heavy-large', 'v5-heavy-xl', 'v6', 'v6-xl'
+        )
 
         # Forward pass
         if model_accepts_heuristics and batch.heuristics is not None:
@@ -778,11 +840,16 @@ def run_training_step(
             value_pred, policy_pred = out[:2]
             rank_dist_pred = None
 
-        # Check for NaN/Inf
+        # Check for NaN/Inf in policy or value predictions before loss/backward
         if torch.any(torch.isnan(policy_pred)) or torch.any(torch.isinf(policy_pred)):
             return TrainStepResult(
                 loss=0.0, value_loss=0.0, policy_loss=0.0,
                 skipped=True, error="NaN/Inf in policy predictions"
+            )
+        if torch.any(torch.isnan(value_pred)) or torch.any(torch.isinf(value_pred)):
+            return TrainStepResult(
+                loss=0.0, value_loss=0.0, policy_loss=0.0,
+                skipped=True, error="NaN/Inf in value predictions"
             )
 
         # Compute losses
@@ -823,14 +890,21 @@ def run_training_step(
 
         # Total loss
         loss = losses.total
+        if not torch.isfinite(loss):
+            return TrainStepResult(
+                loss=0.0, value_loss=0.0, policy_loss=0.0,
+                skipped=True, error="Non-finite total loss"
+            )
 
-        # Scale for gradient accumulation
+        # Scale for gradient accumulation (both total loss and per-task losses for surgery)
         accum_steps = config.gradient_accumulation_steps
+        task_losses = losses.as_dict() if context.gradient_surgeon else None
         if accum_steps > 1:
             loss = loss / accum_steps
+            if task_losses is not None:
+                task_losses = {k: v / accum_steps for k, v in task_losses.items()}
 
     # Backward pass
-    task_losses = losses.as_dict() if context.gradient_surgeon else None
     if not run_backward(loss, task_losses, context, batch_idx):
         return TrainStepResult(
             loss=0.0, value_loss=0.0, policy_loss=0.0,
@@ -844,7 +918,7 @@ def run_training_step(
         loss=float(loss.item()) * accum_steps,  # Un-scale for reporting
         value_loss=float(value_loss.item()),
         policy_loss=float(policy_loss.item()),
-        rank_loss=float(losses.rank_loss.item()) if losses.rank_loss else None,
+        rank_loss=float(losses.rank_loss.item()) if losses.rank_loss is not None else None,
         grad_norm=grad_norm,
         skipped=False,
     )
