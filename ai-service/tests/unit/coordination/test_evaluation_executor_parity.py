@@ -16,6 +16,13 @@ import pytest
 from app.coordination.evaluation_daemon import EvaluationConfig, EvaluationDaemon
 
 
+@pytest.fixture(autouse=True)
+def _governor_always_grants():
+    """The real governor refuses evaluations when the test machine has little free RAM."""
+    with patch("app.utils.coordinator_governor.get_governor", return_value=MagicMock()):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_compute_elo_from_gauntlet_preserves_zero_wins_and_guards_nan_bounds():
     """Explicit wins=0 must NOT be overwritten by win_rate*games, and NaN/over-bound values must not corrupt Elo."""
