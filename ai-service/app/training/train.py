@@ -1499,7 +1499,7 @@ def train_model(
                         policy_targets, (0, pad_size), value=0.0
                     )
 
-                policy_valid_mask = policy_targets.sum(dim=1) > 0
+                policy_valid_mask = loss_guard.policy_mask(policy_targets, i)
 
                 # Phase 1 Diagnostics: Validate policy target normalization
                 if torch.any(policy_valid_mask):
@@ -1512,11 +1512,6 @@ def train_model(
                             f"max={target_sums.max():.6f}, "
                             f"num_bad={len(bad_sums)}/{len(target_sums)}"
                         )
-                        if target_sums.min() < 0.5 or target_sums.max() > 1.5:
-                            raise ValueError(
-                                f"Policy targets severely denormalized at batch {i}. "
-                                f"Check data export pipeline."
-                            )
 
                 # Apply label smoothing to policy targets if configured
                 # smoothed = (1 - eps) * target + eps * uniform
@@ -1541,7 +1536,6 @@ def train_model(
                     # Apply smoothing: (1-eps)*target + eps*uniform_over_valid
                     policy_targets = (1 - eps) * policy_targets + eps * uniform_over_valid
 
-                # Gradient accumulation: only zero grad at start of accumulation window
                 # Dynamic batch scheduling: calculate accumulation steps from batch scheduler
                 base_accumulation = getattr(config, 'gradient_accumulation_steps', 1)
                 if enhancements_manager is not None and enhancements_manager._batch_scheduler is not None:
@@ -1717,9 +1711,10 @@ def train_model(
                         # value_targets > 0 → winning position → weight > 1
                         # value_targets < 0 → losing position → weight < 1
                         with torch.no_grad():
-                            if value_targets.ndim == 2:
-                                # Multi-player: use mean value per sample
-                                outcome_signal = value_targets.mean(dim=1)
+                            if value_targets.ndim == 2 and value_targets.size(1) > 1:
+                                # Absolute seat values do not identify the actor. Keep
+                                # weights neutral instead of taking the sign of roundoff.
+                                outcome_signal = torch.zeros_like(value_targets[:, 0])
                             else:
                                 outcome_signal = value_targets.reshape(-1)
 
@@ -2085,6 +2080,8 @@ def train_model(
                             scaler.update()
                         else:
                             optimizer.step()
+                        # The next window's first batch may be skipped by the breaker.
+                        optimizer.zero_grad(set_to_none=True)
                         has_pending_grads = False
                         # Record successful batch processing
                         if training_breaker:

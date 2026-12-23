@@ -47,6 +47,23 @@ class LossGuard:
         """Synchronize an early exit that would bypass the loss check."""
         return bool(self._maximum(int(condition)))
 
+    def policy_mask(self, targets: torch.Tensor, step: int) -> torch.Tensor:
+        """Reject broken targets together before DDP forward. All-zero rows are value-only."""
+        sums = targets.sum(dim=1)
+        valid = sums > 0
+        severe = valid & ((sums < 0.5) | (sums > 1.5))
+        # A NaN row would otherwise look like a missing policy. Also reject negative
+        # entries, including those that cancel to a plausible row sum.
+        invalid = bool((~torch.isfinite(sums) | severe).any() | (targets < 0).any())
+        if self.any_rank(invalid):
+            if not invalid:
+                raise ValueError(f"Peer received invalid policy targets at batch {step}")
+            raise ValueError(
+                f"Policy targets severely denormalized, negative or non-finite at batch {step}. "
+                "Check data export pipeline."
+            )
+        return valid
+
     def check(self, loss: torch.Tensor, step: int) -> str | None:
         """Return the shared anomaly kind or raise on every worker if a detector halts."""
         local = _Vote.OK

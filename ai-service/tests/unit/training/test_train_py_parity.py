@@ -646,3 +646,54 @@ class TestFeedbackAndSchedulerGuards:
         )
 
         assert ma.optimizer.param_groups[0]["lr"] == pytest.approx(0.01)
+
+
+def test_skipped_window_start_does_not_reuse_stepped_gradients(tmp_path: Path) -> None:
+    config = TrainConfig(board_type=BoardType.SQUARE8, epochs_per_iter=1, batch_size=2)
+    config.use_prefetch = False
+    config.gradient_accumulation_steps = 2
+    data = TensorDataset(torch.zeros(8, 4, 8, 8), torch.zeros(8, 4), torch.ones(8), torch.zeros(8, 8))
+    loader = DataLoader(data, batch_size=2)
+    support = _make_run_support()
+    allowed = iter([True, True, False, True])
+    support.training_breaker = MagicMock()
+    support.training_breaker.can_execute.side_effect = lambda key: (
+        next(allowed) if key == "batch_processing" else True
+    )
+    model = _TinyValuePolicyModel()
+    pending = []
+
+    def observe(module, inputs):
+        if module.training:
+            pending.append(module.val_head.bias.grad is not None)
+
+    model.register_forward_pre_hook(observe)
+    _run_patched_train(
+        tmp_path,
+        config=config,
+        model=model,
+        pipeline=_make_mock_pipeline(train_loader=loader, val_loader=loader),
+        run_support=support,
+    )
+    # The first two batches accumulate normally. Batch 2 is blocked before
+    # the window reset, so batch 3 must start without the previous update.
+    assert pending == [False, True, False]
+
+
+@pytest.mark.parametrize("mass", [float("nan"), float("inf"), 0.2, 2.0])
+def test_bad_policy_target_stops_before_forward(tmp_path: Path, mass: float) -> None:
+    config = TrainConfig(board_type=BoardType.SQUARE8, epochs_per_iter=1, batch_size=2)
+    config.use_prefetch = False
+    policy = torch.zeros(2, 8)
+    policy[1, 0] = mass
+    data = TensorDataset(torch.zeros(2, 4, 8, 8), torch.zeros(2, 4), torch.ones(2), policy)
+    loader = DataLoader(data, batch_size=2)
+    model = _TinyValuePolicyModel()
+    with patch.object(model, "forward", side_effect=AssertionError("forward reached")):
+        with pytest.raises(ValueError, match="Policy targets"):
+            _run_patched_train(
+                tmp_path,
+                config=config,
+                model=model,
+                pipeline=_make_mock_pipeline(train_loader=loader, val_loader=loader),
+            )

@@ -42,6 +42,18 @@ def _check_workers(rank, rendezvous):
         guard = LossGuard(detector, multi_rank=True, device=device)
         assert guard.any_rank(rank == 1)
         assert not guard.any_rank(False)
+        targets = torch.tensor([[0.0, 0.0], [0.5, 0.5]])
+        assert guard.policy_mask(targets, 0).tolist() == [False, True]
+        for step, bad in enumerate(([float("nan"), 0], [0.1, 0], [2, 0], [-1, 2], [float("inf"), 0])):
+            batch = targets.clone()
+            if rank == step % 2:
+                batch[1] = torch.tensor(bad)
+            message = "Policy targets" if rank == step % 2 else "Peer received"
+            with pytest.raises(ValueError, match=message):
+                guard.policy_mask(batch, step)
+        # The healthy peer also raised and both can still enter a fresh vote.
+        assert guard.policy_mask(targets, 5).tolist() == [False, True]
+
         for step in range(10):
             assert guard.check(torch.tensor(1.0 + step % 2), step) is None
 

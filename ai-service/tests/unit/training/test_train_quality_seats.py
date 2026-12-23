@@ -65,3 +65,33 @@ def test_quality_value_loss_uses_active_seats(loss_parts, players, prediction, t
     }
     exec(quality, scope)
     assert scope["value_loss"].item() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("values", "weights"),
+    [
+        ([1.0, -1.0], [1.5, 0.5]),
+        ([[1.0], [-1.0]], [1.5, 0.5]),
+        ([[1, -1, 0, 0], [0, 1, -1, 0]], [1.0, 1.0]),
+        ([[1, 1 / 3, -1, -1 / 3], [-1, -1 / 3, 1, 1 / 3]], [1.0, 1.0]),
+    ],
+)
+def test_outcome_weight_requires_an_actor_relative_value(values, weights):
+    source = Path(__file__).resolve().parents[3] / "app/training/train.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    (branch,) = (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "enable_outcome_weighted_policy and outcome_weight_scale > 0"
+    )
+    scope = {
+        "torch": torch,
+        "enable_outcome_weighted_policy": True,
+        "outcome_weight_scale": 0.5,
+        "value_targets": torch.tensor(values, dtype=torch.float32),
+        "policy_targets": torch.ones(2, 1),
+        "policy_log_probs": -torch.ones(2, 1),
+    }
+    exec(compile(ast.Module(body=[branch], type_ignores=[]), str(source), "exec"), scope)
+    torch.testing.assert_close(scope["outcome_weights"], torch.tensor(weights))
