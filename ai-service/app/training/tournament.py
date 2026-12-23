@@ -14,6 +14,7 @@ from typing import Any
 from app.ai.descent_ai import DescentAI
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardState, BoardType, GamePhase, GameState, GameStatus, Player, TimeControl
+from app.rules.core import effective_move_cap
 from app.utils.progress_reporter import SoakProgressReporter
 
 # Model cache for memory-efficient model sharing (2025-12)
@@ -299,7 +300,8 @@ class Tournament:
         move_count = 0
         termination_reason = None
 
-        while state.game_status == GameStatus.ACTIVE and move_count < self.max_moves:
+        move_cap = effective_move_cap(self.max_moves, state)
+        while state.game_status == GameStatus.ACTIVE and move_count < move_cap:
             current_player = state.current_player
             ai = ais.get(current_player)
 
@@ -324,7 +326,7 @@ class Tournament:
         winner = state.winner
         if winner is None and state.game_status == GameStatus.ACTIVE:
             # Game exited without natural completion - determine winner by tiebreaker
-            if move_count >= self.max_moves:
+            if move_count >= move_cap:
                 termination_reason = "max_moves"
 
             # Use ring count + territory as tiebreaker
