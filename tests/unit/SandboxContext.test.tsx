@@ -103,7 +103,7 @@ describe('SandboxContext', () => {
       expect(result.current.config).toEqual({
         numPlayers: 2,
         boardType: 'square8',
-        playerTypes: ['human', 'human', 'ai', 'ai'],
+        playerTypes: ['human', 'ai', 'ai', 'ai'],
         aiDifficulties: [
           DEFAULT_AI_DIFFICULTY,
           DEFAULT_AI_DIFFICULTY,
@@ -301,7 +301,7 @@ describe('SandboxContext', () => {
       expect(originalConfig).toEqual({
         numPlayers: 2,
         boardType: 'square8',
-        playerTypes: ['human', 'human', 'ai', 'ai'],
+        playerTypes: ['human', 'ai', 'ai', 'ai'],
         aiDifficulties: [
           DEFAULT_AI_DIFFICULTY,
           DEFAULT_AI_DIFFICULTY,

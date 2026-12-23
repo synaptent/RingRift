@@ -33,7 +33,7 @@ export class RegisterPage {
     this.confirmPasswordInput = page.getByLabel('Confirm password');
     this.createAccountButton = page.getByRole('button', { name: /create account/i });
     this.loginLink = page.getByRole('link', { name: /log in/i });
-    this.sandboxLink = page.getByRole('link', { name: /play local sandbox game/i });
+    this.sandboxLink = page.getByRole('link', { name: 'Play', exact: true });
     this.errorMessage = page.locator('.text-red-300');
   }
 
@@ -115,7 +115,7 @@ export class RegisterPage {
   async registerAndWaitForHome(email: string, username: string, password: string): Promise<void> {
     await this.register(email, username, password);
     await this.page.waitForURL('**/', { timeout: 30_000 });
-    await expect(this.page.getByRole('button', { name: /logout/i })).toBeVisible({
+    await expect(this.page.getByRole('button', { name: /sign out/i })).toBeVisible({
       timeout: 10_000,
     });
   }

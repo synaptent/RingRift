@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { goToSandbox, registerAndLogin } from './helpers/test-utils';
+import {
+  goToSandbox,
+  registerAndLogin,
+  startSharedDeviceGame,
+  startComputerGame,
+} from './helpers/test-utils';
 import { GamePage } from './pages';
 
 /**
@@ -23,7 +28,7 @@ test.describe('Sandbox host E2E', () => {
     // Navigate to the sandbox pre-game setup.
     await goToSandbox(page);
 
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startSharedDeviceGame(page);
 
     // Prefer the happy path where the sandbox host creates a real backend game
     // and navigates to /game/:gameId on success, but tolerate environments
@@ -71,11 +76,8 @@ test.describe('Sandbox host E2E', () => {
     await goToSandbox(page);
 
     // A hosted game requires a human, a service opponent and a running clock.
-    const player2 = page.getByText('Player 2', { exact: true }).locator('..').locator('..');
-    await player2.getByRole('button', { name: 'Computer' }).click();
-    await page.getByRole('combobox', { name: /^Difficulty:/ }).selectOption('2');
     await expect(page.getByRole('checkbox', { name: 'Use game clock' })).toBeChecked();
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startComputerGame(page, 2);
 
     // Require navigation to /game/:gameId.
     await page.waitForURL('**/game/**', { timeout: 30_000 });
@@ -95,14 +97,14 @@ test.describe('Sandbox host E2E', () => {
     await goToSandbox(page);
 
     // Launch a local sandbox game (fallback is acceptable here).
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startSharedDeviceGame(page);
 
     // Either we navigated to /game/:id (backend) or remained on /sandbox.
     // For the rules-lab overlays we specifically want the local sandbox host.
     if (page.url().includes('/game/')) {
       // Go back to sandbox explicitly.
       await goToSandbox(page);
-      await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+      await startSharedDeviceGame(page);
     }
 
     // Wait for a sandbox board to be visible.

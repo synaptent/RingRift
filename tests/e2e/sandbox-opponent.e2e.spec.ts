@@ -60,7 +60,7 @@ test('slow opponent check can be cancelled with the keyboard before a game start
     await route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.goto('/sandbox');
-  const start = page.getByRole('button', { name: /Human vs AI/i }).first();
+  const start = page.getByRole('button', { name: 'Start game' });
   await start.click();
   try {
     await expect.poll(() => requests).toBe(1);
