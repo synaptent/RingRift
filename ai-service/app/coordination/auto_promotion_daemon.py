@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import logging
 import math
 import os
@@ -44,74 +43,19 @@ from app.config.coordination_defaults import PromotionGameDefaults
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import parse_config_key
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
+from app.coordination.promotion_value_guards import (
+    _coerce_finite_float,
+    _coerce_non_negative_int,
+    _escape_sql_like,
+    _file_sha256,
+    _is_valid_win_rate,
+    _sanitize_json_value,
+)
 from app.utils.game_discovery import count_games_for_config
 
 logger = logging.getLogger(__name__)
 
 _MAX_PROMOTION_HISTORY = 500
-
-
-def _coerce_finite_float(value: Any) -> float | None:
-    """Coerce value to a finite float, rejecting bools, None, NaN, and Inf."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return None
-    return result if math.isfinite(result) else None
-
-
-def _is_valid_win_rate(value: Any) -> float | None:
-    """Coerce win rate to a finite float in [0.0, 1.0], or return None if invalid."""
-    rate = _coerce_finite_float(value)
-    if rate is None or rate < 0.0 or rate > 1.0:
-        return None
-    return rate
-
-
-def _coerce_non_negative_int(value: Any) -> int:
-    """Coerce game counts to a non-negative int, safely ignoring None/NaN/bool."""
-    if value is None or isinstance(value, bool):
-        return 0
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return 0
-    if not math.isfinite(numeric) or numeric < 0:
-        return 0
-    return int(numeric)
-
-
-def _escape_sql_like(value: str) -> str:
-    """Escape SQLite LIKE metacharacters (\\, %, _) for ESCAPE '\\'."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _sanitize_json_value(value: Any) -> Any:
-    """Recursively replace non-finite floats with None for strict RFC-8259 JSON."""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {k: _sanitize_json_value(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_json_value(v) for v in value]
-    if isinstance(value, tuple):
-        return [_sanitize_json_value(v) for v in value]
-    return value
-
-
-def _file_sha256(path: Path, chunk_size: int = 65536) -> str:
-    """Compute SHA256 hex digest of a file."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(chunk_size)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
-
 
 # January 26, 2026 (P4): Elo velocity gate - import Elo trend function
 try:
