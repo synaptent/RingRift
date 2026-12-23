@@ -6,8 +6,8 @@ improving MCTS search quality and decision-making.
 """
 from __future__ import annotations
 
-
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,7 +86,7 @@ class ValueCalibrator:
         Args:
             num_bins: Number of bins for calibration analysis
         """
-        self.num_bins = num_bins
+        self.num_bins = max(1, int(num_bins))
         self.predictions: list[float] = []
         self.outcomes: list[float] = []
         self._temperature = 1.0
@@ -104,7 +104,11 @@ class ValueCalibrator:
 
     def add_batch(self, predictions: list[float], outcomes: list[float]):
         """Add a batch of prediction-outcome pairs."""
-        assert len(predictions) == len(outcomes)
+        if len(predictions) != len(outcomes):
+            raise ValueError(
+                f"predictions and outcomes must have the same length "
+                f"({len(predictions)} != {len(outcomes)})"
+            )
         self.predictions.extend(predictions)
         self.outcomes.extend(outcomes)
 
@@ -123,20 +127,26 @@ class ValueCalibrator:
         if not self.predictions:
             return CalibrationReport(ece=0.0, mce=0.0, overconfidence=0.0)
 
-        predictions = np.array(self.predictions)
-        outcomes = np.array(self.outcomes)
+        predictions = np.asarray(self.predictions, dtype=np.float64)
+        outcomes = np.asarray(self.outcomes, dtype=np.float64)
+        finite_mask = np.isfinite(predictions) & np.isfinite(outcomes)
+        predictions = predictions[finite_mask]
+        outcomes = outcomes[finite_mask]
+
+        if predictions.size == 0:
+            return CalibrationReport(ece=0.0, mce=0.0, overconfidence=0.0)
 
         # Convert from [-1, 1] to [0, 1] for calibration analysis
-        pred_probs = (predictions + 1) / 2
-        outcome_probs = (outcomes + 1) / 2
+        pred_probs = np.clip((predictions + 1.0) / 2.0, 0.0, 1.0)
+        outcome_probs = np.clip((outcomes + 1.0) / 2.0, 0.0, 1.0)
 
         # Create bins
         bin_boundaries = np.linspace(0, 1, self.num_bins + 1)
         bins = []
 
         for i in range(self.num_bins):
-            lower = bin_boundaries[i]
-            upper = bin_boundaries[i + 1]
+            lower = float(bin_boundaries[i])
+            upper = float(bin_boundaries[i + 1])
 
             mask = (pred_probs >= lower) & (pred_probs < upper)
             if i == self.num_bins - 1:  # Include upper bound in last bin
@@ -151,21 +161,21 @@ class ValueCalibrator:
             bins.append(bin_obj)
 
         # Compute ECE (Expected Calibration Error)
-        total = len(predictions)
-        ece = sum(bin.count * bin.calibration_error for bin in bins) / total
+        total = int(predictions.size)
+        ece = float(sum(bin.count * bin.calibration_error for bin in bins) / total)
 
         # Compute MCE (Maximum Calibration Error)
-        mce = max(bin.calibration_error for bin in bins if bin.count > 0)
+        mce = float(max((bin.calibration_error for bin in bins if bin.count > 0), default=0.0))
 
         # Compute overconfidence
         # Positive = overconfident (predicts more extreme than outcomes)
         # Negative = underconfident
-        pred_extremity = np.mean(np.abs(predictions))
-        outcome_extremity = np.mean(np.abs(outcomes))
-        overconfidence = pred_extremity - outcome_extremity
+        pred_extremity = float(np.mean(np.abs(predictions)))
+        outcome_extremity = float(np.mean(np.abs(outcomes)))
+        overconfidence = float(pred_extremity - outcome_extremity)
 
         # Compute Brier score
-        brier_score = np.mean((pred_probs - outcome_probs) ** 2)
+        brier_score = float(np.mean((pred_probs - outcome_probs) ** 2))
 
         # Create reliability diagram data
         reliability_diagram = {
@@ -203,30 +213,41 @@ class ValueCalibrator:
         if not self.predictions:
             return 1.0
 
-        predictions = np.array(self.predictions)
-        outcomes = np.array(self.outcomes)
+        predictions = np.asarray(self.predictions, dtype=np.float64)
+        outcomes = np.asarray(self.outcomes, dtype=np.float64)
+        finite_mask = np.isfinite(predictions) & np.isfinite(outcomes)
+        predictions = predictions[finite_mask]
+        outcomes = outcomes[finite_mask]
+        if predictions.size == 0:
+            return 1.0
+
+        low = max(1e-3, float(temp_range[0])) if math.isfinite(temp_range[0]) else 0.5
+        high = max(low, float(temp_range[1])) if math.isfinite(temp_range[1]) else max(low, 2.0)
+        steps = max(1, int(num_steps))
 
         best_temp = 1.0
         best_nll = float('inf')
 
-        for temp in np.linspace(temp_range[0], temp_range[1], num_steps):
+        for temp in np.linspace(low, high, steps):
+            if not math.isfinite(temp) or temp <= 0.0:
+                continue
             # Apply temperature scaling
             scaled_preds = np.tanh(np.arctanh(np.clip(predictions, -0.999, 0.999)) / temp)
 
             # Convert to probabilities
-            pred_probs = (scaled_preds + 1) / 2
-            outcome_probs = (outcomes + 1) / 2
+            pred_probs = np.clip((scaled_preds + 1.0) / 2.0, 0.0, 1.0)
+            outcome_probs = np.clip((outcomes + 1.0) / 2.0, 0.0, 1.0)
 
             # Compute negative log-likelihood
             eps = 1e-7
-            nll = -np.mean(
+            nll = float(-np.mean(
                 outcome_probs * np.log(pred_probs + eps) +
-                (1 - outcome_probs) * np.log(1 - pred_probs + eps)
-            )
+                (1.0 - outcome_probs) * np.log(1.0 - pred_probs + eps)
+            ))
 
-            if nll < best_nll:
+            if math.isfinite(nll) and nll < best_nll:
                 best_nll = nll
-                best_temp = temp
+                best_temp = float(temp)
 
         self._temperature = best_temp
         return best_temp
@@ -259,7 +280,9 @@ class ValueCalibrator:
 
     @temperature.setter
     def temperature(self, value: float):
-        self._temperature = max(0.1, min(10.0, value))
+        if not math.isfinite(value):
+            return
+        self._temperature = max(0.1, min(10.0, float(value)))
 
 
 class PlattScaler:
@@ -276,7 +299,7 @@ class PlattScaler:
 
     def fit(self, predictions: list[float], outcomes: list[float],
             learning_rate: float = 0.01, max_iterations: int = 1000,
-            tolerance: float = 1e-6) -> 'PlattScaler':
+            tolerance: float = 1e-6) -> PlattScaler:
         """
         Fit Platt scaling parameters using gradient descent.
 
@@ -290,22 +313,37 @@ class PlattScaler:
         Returns:
             Self for chaining
         """
-        # Convert to numpy
-        f = np.array(predictions)
-        y = (np.array(outcomes) + 1) / 2  # Convert to [0, 1]
+        if len(predictions) != len(outcomes):
+            raise ValueError(
+                f"predictions and outcomes must have the same length "
+                f"({len(predictions)} != {len(outcomes)})"
+            )
+
+        # Convert to numpy and drop non-finite samples
+        f = np.asarray(predictions, dtype=np.float64)
+        y = np.asarray(outcomes, dtype=np.float64)
+        finite_mask = np.isfinite(f) & np.isfinite(y)
+        f = f[finite_mask]
+        y = np.clip((y[finite_mask] + 1.0) / 2.0, 0.0, 1.0)
+
+        if f.size == 0:
+            self.a = 1.0
+            self.b = 0.0
+            self._fitted = False
+            return self
 
         # Initialize parameters
         a = 1.0
         b = 0.0
 
         for _iteration in range(max_iterations):
-            # Compute probabilities
-            z = a * f + b
-            p = 1 / (1 + np.exp(-z))
+            # Compute probabilities with overflow-safe clipping
+            z = np.clip(a * f + b, -500.0, 500.0)
+            p = 1.0 / (1.0 + np.exp(-z))
 
             # Compute gradients (negative log-likelihood)
-            grad_a = np.mean((p - y) * f)
-            grad_b = np.mean(p - y)
+            grad_a = float(np.mean((p - y) * f))
+            grad_b = float(np.mean(p - y))
 
             # Update parameters
             a_new = a - learning_rate * grad_a
@@ -313,12 +351,13 @@ class PlattScaler:
 
             # Check convergence
             if abs(a_new - a) < tolerance and abs(b_new - b) < tolerance:
+                a, b = a_new, b_new
                 break
 
             a, b = a_new, b_new
 
-        self.a = a
-        self.b = b
+        self.a = float(a)
+        self.b = float(b)
         self._fitted = True
 
         return self
@@ -333,9 +372,11 @@ class PlattScaler:
         Returns:
             Calibrated prediction (-1 to 1)
         """
-        z = self.a * prediction + self.b
-        p = 1 / (1 + np.exp(-z))
-        return float(2 * p - 1)  # Convert back to [-1, 1]
+        if not math.isfinite(prediction):
+            return 0.0
+        z = float(np.clip(self.a * prediction + self.b, -500.0, 500.0))
+        p = 1.0 / (1.0 + math.exp(-z))
+        return float(2.0 * p - 1.0)  # Convert back to [-1, 1]
 
     def calibrate_batch(self, predictions: list[float]) -> list[float]:
         """Calibrate a batch of predictions."""
@@ -354,28 +395,53 @@ class IsotonicCalibrator:
         self.y_values: list[float] = []
         self._fitted = False
 
-    def fit(self, predictions: list[float], outcomes: list[float]) -> 'IsotonicCalibrator':
+    def fit(self, predictions: list[float], outcomes: list[float]) -> IsotonicCalibrator:
         """
         Fit isotonic regression.
 
         Uses Pool Adjacent Violators algorithm.
         """
-        # Sort by prediction
-        sorted_pairs = sorted(zip(predictions, outcomes, strict=False))
-        preds = [p[0] for p in sorted_pairs]
-        outs = [p[1] for p in sorted_pairs]
+        if len(predictions) != len(outcomes):
+            raise ValueError(
+                f"predictions and outcomes must have the same length "
+                f"({len(predictions)} != {len(outcomes)})"
+            )
+
+        # Sort finite (prediction, outcome) pairs and aggregate duplicate x values
+        finite_pairs = [
+            (float(p), float(o))
+            for p, o in zip(predictions, outcomes, strict=True)
+            if math.isfinite(p) and math.isfinite(o)
+        ]
+        if not finite_pairs:
+            self.x_values = []
+            self.y_values = []
+            self._fitted = False
+            return self
+
+        finite_pairs.sort(key=lambda pair: pair[0])
+
+        preds: list[float] = []
+        y: list[float] = []
+        weights: list[float] = []
+        for x_val, y_val in finite_pairs:
+            if preds and x_val == preds[-1]:
+                w = weights[-1]
+                y[-1] = (y[-1] * w + y_val) / (w + 1.0)
+                weights[-1] = w + 1.0
+            else:
+                preds.append(x_val)
+                y.append(y_val)
+                weights.append(1.0)
 
         # Pool Adjacent Violators
         n = len(preds)
-        y = list(outs)
-        weights = [1.0] * n
-
         i = 0
         while i < n - 1:
             if y[i] > y[i + 1]:
                 # Pool adjacent violators
-                combined_y = (y[i] * weights[i] + y[i + 1] * weights[i + 1]) / (weights[i] + weights[i + 1])
                 combined_weight = weights[i] + weights[i + 1]
+                combined_y = (y[i] * weights[i] + y[i + 1] * weights[i + 1]) / combined_weight
 
                 y[i] = combined_y
                 weights[i] = combined_weight
@@ -383,9 +449,7 @@ class IsotonicCalibrator:
                 # Remove the pooled element
                 y.pop(i + 1)
                 weights.pop(i + 1)
-                preds_list = list(preds)
-                preds_list.pop(i + 1)
-                preds = preds_list
+                preds.pop(i + 1)
                 n -= 1
 
                 # Go back and check again
@@ -404,21 +468,23 @@ class IsotonicCalibrator:
         """
         Calibrate a single prediction using linear interpolation.
         """
-        if not self._fitted or not self.x_values:
+        if not self._fitted or not self.x_values or not math.isfinite(prediction):
             return prediction
 
         # Handle edge cases
         if prediction <= self.x_values[0]:
-            return self.y_values[0]
+            return float(self.y_values[0])
         if prediction >= self.x_values[-1]:
-            return self.y_values[-1]
+            return float(self.y_values[-1])
 
         # Find interval and interpolate
         for i in range(len(self.x_values) - 1):
             if self.x_values[i] <= prediction <= self.x_values[i + 1]:
-                # Linear interpolation
-                t = (prediction - self.x_values[i]) / (self.x_values[i + 1] - self.x_values[i])
-                return self.y_values[i] + t * (self.y_values[i + 1] - self.y_values[i])
+                dx = self.x_values[i + 1] - self.x_values[i]
+                if dx <= 0.0:
+                    return float(self.y_values[i])
+                t = (prediction - self.x_values[i]) / dx
+                return float(self.y_values[i] + t * (self.y_values[i + 1] - self.y_values[i]))
 
         return prediction
 
@@ -435,9 +501,9 @@ class GamePhaseCalibrator:
     """
 
     def __init__(self, num_phases: int = 3):
-        self.num_phases = num_phases
+        self.num_phases = max(1, int(num_phases))
         self.phase_calibrators: dict[int, ValueCalibrator] = {
-            i: ValueCalibrator() for i in range(num_phases)
+            i: ValueCalibrator() for i in range(self.num_phases)
         }
         self.phase_boundaries = [20, 50]  # Move thresholds
 
@@ -445,7 +511,7 @@ class GamePhaseCalibrator:
         """Determine game phase from move number."""
         for i, boundary in enumerate(self.phase_boundaries):
             if move_number < boundary:
-                return i
+                return min(i, self.num_phases - 1)
         return self.num_phases - 1
 
     def add_sample(self, prediction: float, outcome: float, move_number: int):
@@ -479,7 +545,7 @@ class CalibrationTracker:
     """
 
     def __init__(self, window_size: int = 1000):
-        self.window_size = window_size
+        self.window_size = max(1, int(window_size))
         self.history: list[CalibrationReport] = []
         self.running_predictions: list[float] = []
         self.running_outcomes: list[float] = []
@@ -513,7 +579,9 @@ class CalibrationTracker:
             'ece': [r.ece for r in self.history],
             'mce': [r.mce for r in self.history],
             'overconfidence': [r.overconfidence for r in self.history],
-            'temperature': [r.optimal_temperature for r in self.history if r.optimal_temperature]
+            'temperature': [
+                r.optimal_temperature for r in self.history if r.optimal_temperature is not None
+            ]
         }
 
     def is_well_calibrated(self, ece_threshold: float = 0.05) -> bool:
@@ -647,7 +715,7 @@ def main() -> None:
     print("\nGenerating reliability diagram...")
     try:
         create_reliability_diagram(report, 'reliability_diagram.png')
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print(f"Could not create diagram: {e}")
 
     # Test phase-specific calibration
