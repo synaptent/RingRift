@@ -34,8 +34,13 @@ January 2026: Created for automated promotion pipeline.
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import logging
+import math
+import os
 import shutil
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -86,6 +91,17 @@ class AutoPromotionCriteria:
         3: 1350,
         4: 1300,
     })
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.wilson_confidence, (int, float))
+            or isinstance(self.wilson_confidence, bool)
+            or not math.isfinite(self.wilson_confidence)
+            or not (0.0 < self.wilson_confidence < 1.0)
+        ):
+            raise ValueError(
+                f"wilson_confidence must be strictly between 0 and 1, got {self.wilson_confidence!r}"
+            )
 
 
 class PromotionCriterion(str, Enum):
@@ -287,7 +303,7 @@ class AutoPromotionEngine:
                 num_players=num_players,
                 games=games,
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[AutoPromotion] Gauntlet evaluation failed: {e}")
             return PromotionResult(
                 decision=PromotionDecision(
@@ -328,8 +344,18 @@ class AutoPromotionEngine:
                 sync_to_cluster=sync_to_cluster,
             )
             result.promoted_path = promoted_path
-            self._emit_promotion_event("MODEL_AUTO_PROMOTED", result)
-            logger.info(f"[AutoPromotion] Model promoted: {decision.reason}")
+            if promoted_path is not None:
+                self._emit_promotion_event("MODEL_AUTO_PROMOTED", result)
+                logger.info(f"[AutoPromotion] Model promoted: {decision.reason}")
+            else:
+                result.decision = PromotionDecision(
+                    approved=False,
+                    reason=f"Promotion approved ({decision.reason}) but execution failed",
+                    criterion_met=decision.criterion_met,
+                    details=decision.details,
+                )
+                self._emit_promotion_event("MODEL_PROMOTION_REJECTED", result)
+                logger.error(f"[AutoPromotion] {result.decision.reason}")
         else:
             self._emit_promotion_event("MODEL_PROMOTION_REJECTED", result)
             logger.info(f"[AutoPromotion] Promotion rejected: {decision.reason}")
@@ -406,13 +432,27 @@ class AutoPromotionEngine:
                     if results.games_vs_heuristic > 0:
                         results.win_rate_vs_heuristic = results.wins_vs_heuristic / results.games_vs_heuristic
 
-        # Fall back to aggregate stats if opponent_results not available
-        if results.games_vs_random == 0 and hasattr(raw_result, "total_games"):
-            # Use total stats as approximation (when opponent breakdown unavailable)
-            results.games_vs_random = raw_result.total_games // 2
-            results.wins_vs_random = int(raw_result.total_wins * 0.6)  # Assume random is easier
-            results.games_vs_heuristic = raw_result.total_games // 2
-            results.wins_vs_heuristic = raw_result.total_wins - results.wins_vs_random
+        # Fall back to aggregate stats only if neither opponent breakdown was populated
+        if (
+            results.games_vs_random == 0
+            and results.games_vs_heuristic == 0
+            and hasattr(raw_result, "total_games")
+            and raw_result.total_games > 0
+        ):
+            total_games = int(raw_result.total_games)
+            total_wins = max(0, min(int(getattr(raw_result, "total_wins", 0)), total_games))
+            results.games_vs_random = total_games // 2
+            results.games_vs_heuristic = total_games - results.games_vs_random
+            # Allocate ~60% of wins to random, clamped strictly within [0, games_vs_*]
+            wins_random = min(results.games_vs_random, round(total_wins * 0.6))
+            wins_heuristic = min(results.games_vs_heuristic, total_wins - wins_random)
+            leftover = total_wins - wins_random - wins_heuristic
+            if leftover > 0:
+                add_random = min(leftover, results.games_vs_random - wins_random)
+                wins_random += add_random
+                wins_heuristic += leftover - add_random
+            results.wins_vs_random = wins_random
+            results.wins_vs_heuristic = wins_heuristic
             if results.games_vs_random > 0:
                 results.win_rate_vs_random = results.wins_vs_random / results.games_vs_random
             if results.games_vs_heuristic > 0:
@@ -430,10 +470,10 @@ class AutoPromotionEngine:
             confidence=self.criteria.wilson_confidence,
         )
 
-        # Get estimated Elo from raw result
-        if hasattr(raw_result, "estimated_elo") and raw_result.estimated_elo:
+        # Get estimated Elo from raw result (preserve 0.0 as valid numeric Elo)
+        if hasattr(raw_result, "estimated_elo") and raw_result.estimated_elo is not None:
             results.estimated_elo = raw_result.estimated_elo
-        elif hasattr(raw_result, "elo") and raw_result.elo:
+        elif hasattr(raw_result, "elo") and raw_result.elo is not None:
             results.estimated_elo = raw_result.elo
 
         logger.info(
@@ -460,14 +500,16 @@ class AutoPromotionEngine:
             Heuristic Elo rating (default: 1200)
         """
         try:
-            from app.training.elo_service import EloService, get_elo_service
+            from app.training.elo_service import get_elo_service
             elo_service = get_elo_service()
             config_key = f"{board_type}_{num_players}p"
             heuristic_id = f"heuristic:{config_key}"
-            rating = await elo_service.get_rating(heuristic_id, config_key)
-            if rating and hasattr(rating, "rating"):
-                return rating.rating
-        except Exception as e:
+            rating = elo_service.get_rating(heuristic_id, board_type, num_players)
+            if inspect.isawaitable(rating):
+                rating = await rating
+            if rating is not None and hasattr(rating, "rating") and math.isfinite(rating.rating):
+                return float(rating.rating)
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[AutoPromotion] Could not get heuristic Elo: {e}")
 
         # Default heuristic Elo based on player count
@@ -517,6 +559,14 @@ class AutoPromotionEngine:
             "heuristic_floor": floors["heuristic"],
         }
 
+        # GATE 0: Reject non-finite estimated Elo (NaN would otherwise bypass '< min_elo')
+        if not math.isfinite(results.estimated_elo):
+            return PromotionDecision(
+                approved=False,
+                reason=f"Invalid non-finite estimated Elo: {results.estimated_elo!r}",
+                details=details,
+            )
+
         # GATE 1: Check minimum absolute Elo
         if results.estimated_elo < min_elo:
             return PromotionDecision(
@@ -525,8 +575,8 @@ class AutoPromotionEngine:
                 details=details,
             )
 
-        # CRITERION 1: Elo parity (neural >= heuristic)
-        elo_parity = results.estimated_elo >= heuristic_elo
+        # CRITERION 1: Elo parity (neural >= heuristic, requiring finite heuristic Elo)
+        elo_parity = math.isfinite(heuristic_elo) and results.estimated_elo >= heuristic_elo
         if elo_parity:
             return PromotionDecision(
                 approved=True,
@@ -537,8 +587,10 @@ class AutoPromotionEngine:
 
         # CRITERION 2: Win rate floors met (with statistical significance)
         # Use Wilson CI lower bounds instead of raw win rates for significance
-        random_floor_met = random_ci_lower >= floors["random"]
-        heuristic_floor_met = heuristic_ci_lower >= floors["heuristic"]
+        random_floor_met = math.isfinite(random_ci_lower) and random_ci_lower >= floors["random"]
+        heuristic_floor_met = (
+            math.isfinite(heuristic_ci_lower) and heuristic_ci_lower >= floors["heuristic"]
+        )
         win_rate_floors_met = random_floor_met and heuristic_floor_met
 
         if win_rate_floors_met:
@@ -589,20 +641,34 @@ class AutoPromotionEngine:
         config_key = f"{board_type}_{num_players}p"
         canonical_path = f"models/canonical_{board_type}_{num_players}p.pth"
 
+        tmp_path: Path | None = None
         try:
-            # Copy model to canonical path
+            # Copy model to canonical path atomically
             source = Path(model_path)
             dest = Path(canonical_path)
             dest.parent.mkdir(parents=True, exist_ok=True)
 
-            # Backup existing canonical if present
-            if dest.exists():
-                backup_path = dest.with_suffix(".pth.bak")
-                shutil.copy2(dest, backup_path)
-                logger.info(f"[AutoPromotion] Backed up existing canonical to {backup_path}")
+            if not source.exists():
+                raise FileNotFoundError(f"Source model not found: {source}")
 
-            shutil.copy2(source, dest)
-            logger.info(f"[AutoPromotion] Copied {source} -> {dest}")
+            if dest.exists() and source.resolve() == dest.resolve():
+                logger.info(f"[AutoPromotion] Source is already canonical path {dest}")
+            else:
+                # Backup existing canonical if present
+                if dest.exists():
+                    backup_path = dest.with_suffix(".pth.bak")
+                    shutil.copy2(dest, backup_path)
+                    logger.info(f"[AutoPromotion] Backed up existing canonical to {backup_path}")
+
+                tmp_path = dest.with_name(
+                    f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+                )
+                shutil.copy2(source, tmp_path)
+                with contextlib.suppress(OSError), open(tmp_path, "rb") as f:
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, dest)
+                tmp_path = None
+                logger.info(f"[AutoPromotion] Copied {source} -> {dest}")
 
             # Sync to cluster if requested
             if sync_to_cluster:
@@ -610,7 +676,9 @@ class AutoPromotionEngine:
 
             return str(dest)
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, shutil.Error) as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             logger.error(f"[AutoPromotion] Promotion execution failed: {e}")
             return None
 
@@ -628,10 +696,10 @@ class AutoPromotionEngine:
             daemon = get_distribution_daemon()
             if daemon:
                 await daemon.distribute_model(model_path, config_key)
-                logger.info(f"[AutoPromotion] Model synced to cluster")
+                logger.info("[AutoPromotion] Model synced to cluster")
         except ImportError:
             logger.debug("[AutoPromotion] Distribution daemon not available, skipping sync")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoPromotion] Cluster sync failed: {e}")
 
     def _emit_promotion_event(self, event_type: str, result: PromotionResult) -> None:
@@ -670,7 +738,7 @@ class AutoPromotionEngine:
             router.publish_sync(event_type, event_data, source="auto_promotion")
             logger.debug(f"[AutoPromotion] Emitted {event_type} event")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[AutoPromotion] Failed to emit event: {e}")
 
 
