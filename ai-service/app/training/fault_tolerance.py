@@ -6,8 +6,10 @@ Provides checkpointing, recovery, and fault handling for robust training.
 from __future__ import annotations
 
 
+import functools
 import json
 import logging
+import math
 import os
 import signal
 import threading
@@ -116,14 +118,16 @@ def retry_with_backoff(
     )
 
     def decorator(func: Callable[..., T]) -> Callable[..., T]:
+        @functools.wraps(func)
         def wrapper(*args, **kwargs) -> T:
+            effective_retries = max(0, max_retries)
             last_exception = None
-            for attempt in range(max_retries + 1):
+            for attempt in range(effective_retries + 1):
                 try:
                     return func(*args, **kwargs)
                 except exceptions as e:
                     last_exception = e
-                    if attempt == max_retries:
+                    if attempt == effective_retries:
                         raise
 
                     delay = min(
@@ -136,7 +140,7 @@ def retry_with_backoff(
                         delay = delay * (0.5 + random.random())
 
                     logger.warning(
-                        f"Attempt {attempt + 1}/{max_retries + 1} failed: {e}. "
+                        f"Attempt {attempt + 1}/{effective_retries + 1} failed: {e}. "
                         f"Retrying in {delay:.1f}s..."
                     )
 
@@ -207,7 +211,9 @@ def async_retry_with_backoff(
         get_operation_breaker = None
 
     def decorator(func):
+        @functools.wraps(func)
         async def wrapper(*args, **kwargs):
+            effective_retries = max(0, max_retries)
             last_exception = None
             breaker = None
 
@@ -215,7 +221,7 @@ def async_retry_with_backoff(
             if HAS_CIRCUIT_BREAKER and circuit_breaker_key:
                 breaker = get_operation_breaker(circuit_breaker_key)
 
-            for attempt in range(max_retries + 1):
+            for attempt in range(effective_retries + 1):
                 # Check circuit breaker before attempt
                 if breaker:
                     host = kwargs.get('host', args[0] if args else 'default')
@@ -238,7 +244,7 @@ def async_retry_with_backoff(
                         host = kwargs.get('host', args[0] if args else 'default')
                         breaker.record_failure(str(host), e)
 
-                    if attempt == max_retries:
+                    if attempt == effective_retries:
                         raise
 
                     delay = min(
@@ -251,7 +257,7 @@ def async_retry_with_backoff(
                         delay = delay * (0.5 + random.random())
 
                     logger.warning(
-                        f"Async attempt {attempt + 1}/{max_retries + 1} failed: {e}. "
+                        f"Async attempt {attempt + 1}/{effective_retries + 1} failed: {e}. "
                         f"Retrying in {delay:.1f}s..."
                     )
 
@@ -326,7 +332,7 @@ class RetryPolicy:
             "conservative": cls.CONSERVATIVE,
             "network": cls.NETWORK,
         }
-        return policies.get(name.lower(), cls.STANDARD)
+        return dict(policies.get(name.lower(), cls.STANDARD))
 
     @staticmethod
     def apply(policy: dict[str, Any], sync: bool = True):
@@ -510,12 +516,17 @@ class TrainingErrorHandler:
         """
         self._oom_count += 1
 
+        if current_batch_size <= self.min_batch_size:
+            raise NonRecoverableError(
+                f"Cannot reduce batch size below minimum ({self.min_batch_size})"
+            )
+
         new_size = max(
             self.min_batch_size,
             int(current_batch_size * self.batch_reduction_factor)
         )
 
-        if new_size == current_batch_size:
+        if new_size >= current_batch_size:
             raise NonRecoverableError(
                 f"Cannot reduce batch size below minimum ({self.min_batch_size})"
             )
@@ -547,8 +558,9 @@ class TrainingErrorHandler:
 
             def record_success(ctx_self):
                 ctx_self.success = True
+                if self._consecutive_failures > 0:
+                    self._total_recoveries += 1
                 self.reset_failure_count()
-                self._total_recoveries += 1 if self._consecutive_failures > 0 else 0
 
         ctx = StepContext()
 
@@ -874,9 +886,10 @@ class _LegacyCheckpointManager:
                 keep_ids.add(c.checkpoint_id)
 
         # Keep epoch checkpoints
-        for c in self.checkpoints:
-            if c.epoch % self.keep_every_n_epochs == 0:
-                keep_ids.add(c.checkpoint_id)
+        if self.keep_every_n_epochs > 0:
+            for c in self.checkpoints:
+                if c.epoch % self.keep_every_n_epochs == 0:
+                    keep_ids.add(c.checkpoint_id)
 
         # Keep most recent
         for c in self.checkpoints[-self.max_checkpoints:]:
@@ -956,8 +969,14 @@ class _LegacyCheckpointManager:
 
     def get_best_checkpoint(self, metric_name: str = 'loss',
                             lower_is_better: bool = True) -> CheckpointMetadata | None:
-        """Get the best checkpoint by a metric."""
-        valid_checkpoints = [c for c in self.checkpoints if metric_name in c.metrics]
+        """Get the best checkpoint by a metric (ignoring non-finite metric values)."""
+        valid_checkpoints = [
+            c
+            for c in self.checkpoints
+            if metric_name in c.metrics
+            and isinstance(c.metrics[metric_name], (int, float))
+            and math.isfinite(c.metrics[metric_name])
+        ]
         if not valid_checkpoints:
             return None
 
@@ -997,12 +1016,14 @@ class HeartbeatMonitor:
         self.last_heartbeat: datetime | None = None
         self.heartbeat_file: Path | None = None
         self._running = False
+        self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.RLock()
 
     def start(self, heartbeat_file: Path | None = None):
         """Start the heartbeat monitor."""
         self.heartbeat_file = heartbeat_file
+        self._stop_event.clear()
         self._running = True
         self.beat()
 
@@ -1012,8 +1033,10 @@ class HeartbeatMonitor:
     def stop(self):
         """Stop the heartbeat monitor."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5.0)
+            self._thread = None
 
     def beat(self):
         """Record a heartbeat."""
@@ -1034,7 +1057,8 @@ class HeartbeatMonitor:
     def _monitor_loop(self):
         """Monitor heartbeats and detect timeouts."""
         while self._running:
-            time.sleep(self.heartbeat_interval)
+            if self._stop_event.wait(max(0.0, self.heartbeat_interval)):
+                break
 
             with self._lock:
                 if self.last_heartbeat:
@@ -1054,12 +1078,14 @@ class HeartbeatMonitor:
             return False
 
         try:
-            with open(heartbeat_file) as f:
+            with open(heartbeat_file, encoding="utf-8") as f:
                 data = json.load(f)
+            if not isinstance(data, dict) or 'timestamp' not in data:
+                return False
             timestamp = datetime.fromisoformat(data['timestamp'])
             elapsed = (datetime.now() - timestamp).total_seconds()
             return elapsed < timeout
-        except (json.JSONDecodeError, KeyError, OSError):
+        except (json.JSONDecodeError, KeyError, OSError, ValueError, TypeError):
             return False
 
 
@@ -1235,12 +1261,20 @@ class FaultTolerantTrainer:
     def should_checkpoint(self) -> bool:
         """Check if a checkpoint should be saved."""
         # Check step interval
-        if self.progress.global_step > 0 and \
-           self.progress.global_step % self.checkpoint_interval_steps == 0:
+        if (
+            self.checkpoint_interval_steps > 0
+            and self.progress.global_step > 0
+            and self.progress.global_step % self.checkpoint_interval_steps == 0
+        ):
             return True
 
         # Check if epoch just completed
-        return bool(self.progress.batch_idx == 0 and self.progress.epoch > 0 and self.progress.epoch % self.checkpoint_interval_epochs == 0)
+        return bool(
+            self.checkpoint_interval_epochs > 0
+            and self.progress.batch_idx == 0
+            and self.progress.epoch > 0
+            and self.progress.epoch % self.checkpoint_interval_epochs == 0
+        )
 
     def update_progress(
         self,
@@ -1262,12 +1296,13 @@ class FaultTolerantTrainer:
         # Beat heartbeat
         self.heartbeat_monitor.beat()
 
-        # Track best metric
+        # Track best metric (ignoring non-finite values)
         if self.progress.best_metric_name in metrics:
             current = metrics[self.progress.best_metric_name]
-            if self.progress.best_metric is None or current < self.progress.best_metric:
-                self.progress.best_metric = current
-                self.progress.best_epoch = epoch
+            if isinstance(current, (int, float)) and math.isfinite(current):
+                if self.progress.best_metric is None or current < self.progress.best_metric:
+                    self.progress.best_metric = current
+                    self.progress.best_epoch = epoch
 
     def checkpoint_if_needed(
         self,
@@ -1300,6 +1335,8 @@ class FaultTolerantTrainer:
     def save_best_checkpoint(self, model_state: dict[str, Any],
                              metric_name: str, metric_value: float) -> CheckpointMetadata | None:
         """Save a checkpoint if this is the best metric so far."""
+        if not isinstance(metric_value, (int, float)) or not math.isfinite(metric_value):
+            return None
         if self.progress.best_metric is None or metric_value < self.progress.best_metric:
             self.progress.best_metric = metric_value
             self.progress.best_metric_name = metric_name
@@ -1309,7 +1346,7 @@ class FaultTolerantTrainer:
                 model_state=model_state,
                 progress=self.progress,
                 checkpoint_type=CheckpointType.BEST,
-                metrics={metric_name: metric_value, **self._current_metrics},
+                metrics={**self._current_metrics, metric_name: metric_value},
                 training_config=self._training_config
             )
         return None
@@ -1402,12 +1439,12 @@ class DistributedFaultHandler:
 
     def check_all_workers_alive(self, timeout: float | None = None) -> list[int]:
         """Check which workers are alive. Returns list of dead worker ranks."""
-        timeout = timeout or self.timeout
+        effective_timeout = self.timeout if timeout is None else timeout
         dead_workers = []
 
         for rank in range(self.world_size):
             heartbeat_file = self.coordinator_path / f"worker_{rank}_heartbeat.json"
-            if not HeartbeatMonitor.check_external_heartbeat(heartbeat_file, timeout):
+            if not HeartbeatMonitor.check_external_heartbeat(heartbeat_file, effective_timeout):
                 dead_workers.append(rank)
 
         return dead_workers
@@ -1418,16 +1455,18 @@ class DistributedFaultHandler:
 
         Returns True if all workers reached barrier, False on timeout.
         """
-        timeout = timeout or self.timeout
+        if not name or "/" in name or "\\" in name or ".." in name:
+            raise ValueError(f"Invalid barrier name: {name!r}")
+        effective_timeout = self.timeout if timeout is None else timeout
         barrier_file = self._barrier_dir / f"{name}_{self.rank}.barrier"
 
         # Signal arrival at barrier
-        with open(barrier_file, 'w') as f:
+        with atomic_write(barrier_file) as f:
             f.write(datetime.now().isoformat())
 
-        # Wait for all workers
-        start_time = time.time()
-        while time.time() - start_time < timeout:
+        # Wait for all workers (check at least once even if effective_timeout == 0)
+        start_time = time.monotonic()
+        while True:
             arrived = 0
             for rank in range(self.world_size):
                 rank_barrier = self._barrier_dir / f"{name}_{rank}.barrier"
@@ -1443,7 +1482,9 @@ class DistributedFaultHandler:
                             (self._barrier_dir / f"{name}_{rank}.barrier").unlink()
                 return True
 
-            time.sleep(0.1)
+            if time.monotonic() - start_time >= effective_timeout:
+                break
+            time.sleep(min(0.1, max(0.0, effective_timeout - (time.monotonic() - start_time))))
 
         logger.warning(f"Barrier {name} timed out")
         return False
