@@ -1167,16 +1167,17 @@ def test_serial_cache_belongs_to_publisher(publication, tmp_path, monkeypatch, c
     ["missing_globals", "missing_features", "truncated", "shape", "shape_without_mp", "create", "rebuild", "match",
      "late", "dangling"],
 )
-def test_serial_append_guard(tmp_path, publication, case):
+def test_serial_append_guard(tmp_path, publication, case, monkeypatch):
     """Isolate the existing-file join before staging, without encoding games."""
     np = pytest.importorskip("numpy")
     path = tmp_path / "output.npz"
     source = (ROOT / "scripts/export_replay_dataset.py").read_text()
     body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
-    start = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "write_mp")
-    end = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "max_policy_index")
-    # Include the entire join and check if execution reaches the next stage.
-    code = compile(ast.Module(body=body[start:end], type_ignores=[]), "serial_append", "exec")
+    monkeypatch.setitem(sys.modules, "app.utils.npz_publication", publication)
+    nodes = [n for n in body if isinstance(n, ast.Assign)
+             and ast.unparse(n.targets[0]) in ("existing_output", "expected_output")]
+    nodes += [n for n in body if isinstance(n, ast.If) and ast.unparse(n.test) == "append and existing_output"]
+    code = compile(ast.Module(body=nodes, type_ignores=[]), "serial_append", "exec")
 
     def arrays(markers, channels):
         rows = np.asarray(markers)
@@ -1203,13 +1204,13 @@ def test_serial_append_guard(tmp_path, publication, case):
         before = path.read_bytes(), path.stat().st_ino
 
     scope = {"np": np, "os": os, "output_path": str(path), "append": case != "rebuild"}
-    scope.update({f"{k}_arr": v for k, v in arrays([3, 4, 5], 40).items()})
+    scope["save_kwargs"] = arrays([3, 4, 5], 40)
     if case == "dangling":
         path.symlink_to("missing.npz")
         prior_link = path.lstat()
     if case in ("late", "dangling", "create", "rebuild", "match"):
         exec(code, scope)
-        assert scope["values_arr"].tolist() == ([1, 2, 3, 4, 5] if case == "match" else [3, 4, 5])
+        assert scope["save_kwargs"]["values"].tolist() == ([1, 2, 3, 4, 5] if case == "match" else [3, 4, 5])
     else:
         with pytest.raises(ValueError, match="--output") as caught:
             exec(code, scope)
@@ -1356,7 +1357,7 @@ def test_serial_append_validation(tmp_path, publication, monkeypatch, mode, faul
     moves = 3 if mode == "existing" and fault != "valid" else 5
     scope = dict(
         Path=Path, np=np, output_path=str(live), append=mode != "rebuild", existing_output=mode != "new",
-        publish_npz=publication.publish_npz, on_published=published.append,
+        publish_npz=publication.publish_npz, on_published=published.append, expected_output=None,
         write=lambda path: save(path, [1, 2, 3, 4, 5], moves),
     )
     if mode == "existing" and fault != "valid":
@@ -1500,3 +1501,95 @@ def test_cli_does_not_silently_shrink_requested_inputs(explicit):
     else:
         exec(prog, scope)
         assert scope["valid_db_paths"] == ["a"]
+
+
+@pytest.mark.parametrize("case", [
+    "match", "old_short", "new_short", "missing", "wrong_board", "damaged",
+    "replaced", "during_stage", "stale_checksums", "wrong_count", "ragged_policy",
+])
+def test_full_append_keeps_every_seat_and_metadata_row(publication, tmp_path, case):
+    import numpy as np
+
+    from app.training.data_quality import embed_checksums_in_save_kwargs
+
+    def rows(ids, time):
+        count = len(ids)
+        result = {k: np.asarray(ids) for k in (
+            "values", "move_numbers", "total_game_moves", "phases", "victory_types",
+            "engine_modes", "move_types", "opponent_elo", "generator_elo", "quality_score",
+            "opponent_types", "sample_weights", "timestamps"
+        )}
+        result.update(
+            features=np.zeros((count, 40, 8, 8)), globals=np.zeros((count, 7)),
+            policy_indices=np.zeros((count, 1), dtype=object),
+            policy_values=np.ones((count, 1), dtype=object),
+            values_mp=np.zeros((count, 4)), num_players=np.full(count, 3),
+            heuristics=np.zeros((count, 21)), board_type=np.asarray("square8"),
+            metadata=np.asarray(dict(game_count=1, newest_game_time=time, sample_count=count)),
+            max_policy_index=np.asarray(max(ids)),
+        )
+        return result
+
+    live = tmp_path / "live.npz"
+    prior, new = rows([8, 9], "2026-02-01"), rows([3, 4, 5], "2026-01-01")
+    if case == "old_short":
+        prior["timestamps"] = np.asarray([8])
+    if case == "new_short":
+        new["opponent_elo"] = np.asarray([3])
+    if case == "missing":
+        del new["heuristics"]
+    if case == "wrong_board":
+        prior["board_type"] = np.asarray("hex8")
+    if case == "wrong_count":
+        prior["metadata"].item()["sample_count"] = 8
+    if case == "ragged_policy":
+        new["policy_indices"] = np.ones((3, 2), dtype=object)
+        new["policy_values"] = np.full((3, 2), 0.5, dtype=object)
+    embed_checksums_in_save_kwargs(prior)
+    if case == "stale_checksums":
+        prior["values"][0] = 33
+    np.savez_compressed(live, **prior)
+    if case == "damaged":
+        live.write_bytes(live.read_bytes()[:-30])
+    before = live.read_bytes()
+    if case not in ("match", "replaced", "during_stage", "ragged_policy"):
+        with pytest.raises(ValueError, match="--output"):
+            publication.join_replay_rows(live, new)
+        assert live.read_bytes() == before
+        return
+    merged, expected = publication.join_replay_rows(live, new)
+    assert all(len(v) == 5 for v in merged.values() if v.ndim)
+    assert merged["metadata"].item() == dict(
+        sample_count=5, game_count=2, newest_game_time="2026-02-01"
+    )
+    assert merged["values"].tolist() == [8, 9, 3, 4, 5]
+    assert merged["opponent_types"].tolist() == [8, 9, 3, 4, 5]
+    assert merged["max_policy_index"].item() == 9
+    if case == "ragged_policy":
+        assert [len(r) for r in merged["policy_indices"]] == [1, 1, 2, 2, 2]
+
+    def replace():
+        replacement = tmp_path / "new"
+        replacement.write_bytes(b"other publisher")
+        os.replace(replacement, live)
+
+    def write(path):
+        with path.open("wb") as f:
+            np.savez_compressed(f, **embed_checksums_in_save_kwargs(merged))
+        if case == "during_stage":
+            replace()
+
+    def commit():
+        publication.publish_npz(live, write, lambda _: None, archive_existing=False, expected_output=expected)
+
+    if case in ("replaced", "during_stage"):
+        if case == "replaced":
+            replace()
+        with pytest.raises(publication.ExportBusyError):
+            commit()
+        assert live.read_bytes() == b"other publisher"
+    else:
+        commit()
+        with np.load(live) as data:
+            assert data["values"].tolist() == [8, 9, 3, 4, 5]
+    assert list(tmp_path.iterdir()) == [live]

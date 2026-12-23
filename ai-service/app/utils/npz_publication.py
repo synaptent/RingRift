@@ -86,6 +86,7 @@ def publish_npz(
     *,
     archive_existing: bool,
     require_absent: bool = False,
+    expected_output: os.stat_result | None = None,
     on_published: Callable[[os.stat_result], None] | None = None,
 ) -> Path | None:
     """Write and validate beside the destination. Write and validation failures must raise.
@@ -98,7 +99,12 @@ def publish_npz(
     It must not raise or perform cache I/O. Missing stats skip notification.
     """
     live = Path(output_path)
+    def check_input() -> None:
+        if expected_output is not None and _identity(live.lstat()) != _identity(expected_output):
+            raise ExportBusyError(f"Append input changed before publication: {live}")
+
     with _publication_lock(live):
+        check_input()
         # A killed writer can leave a partial file. Dataset scans must never see it as an NPZ.
         temp = live.parent / f".{uuid.uuid4().hex}.partial"
         try:
@@ -122,6 +128,9 @@ def publish_npz(
                 pinned = os.open(temp, os.O_RDONLY)
             if previous is not None and stat.S_ISREG(previous):
                 temp.chmod(previous & 0o777)
+            check_input()
+            if require_absent and os.path.lexists(live):
+                raise FileExistsError(f"Output {live} appeared during staging. Choose a new --output path.")
             archive = _archive(live) if archive_existing else None
             try:
                 os.replace(temp, live)
@@ -145,3 +154,66 @@ def publish_npz(
             if pinned is not None:
                 with contextlib.suppress(OSError):
                     os.close(pinned)
+
+
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.stat_result]:
+    """Combine two compatible serial exports. Refuse any lossy schema conversion."""
+    import json
+
+    import numpy as np
+
+    from app.training.data_quality import compute_array_checksum
+
+    live = Path(output_path)
+    try:
+        if not stat.S_ISREG(live.lstat().st_mode):
+            raise ValueError("Append requires a regular output file")
+        with live.open("rb") as stream, np.load(stream, allow_pickle=True) as old:
+            observed = os.fstat(stream.fileno())
+            if len(old.files) != len(set(old.files)) or set(old.files) - {"data_checksums"} != set(fresh):
+                raise ValueError("The existing and requested columns differ")
+            checks = json.loads(old["data_checksums"].item()) if "data_checksums" in old else None
+            if checks is not None and (not isinstance(checks, dict) or set(checks) != set(fresh)):
+                raise ValueError("Incomplete source checksums")
+            n_old, n_new = len(old["values"]), len(fresh["values"])
+            result = {}
+            for name, new in fresh.items():
+                prior = old[name]
+                if checks is not None and compute_array_checksum(prior) != checks[name]:
+                    raise ValueError(f"Checksum mismatch for {name}")
+                if new.ndim:
+                    if not prior.ndim or len(prior) != n_old or len(new) != n_new:
+                        raise ValueError(f"Misaligned sample counts in {name}")
+                    # Ragged object policies can become rectangular on a uniform batch.
+                    if name in ("policy_indices", "policy_values") and prior.shape[1:] != new.shape[1:]:
+                        combined = np.empty(n_old + n_new, dtype=object)
+                        combined[:n_old] = list(prior)
+                        combined[n_old:] = list(new)
+                        result[name] = combined
+                    else:
+                        result[name] = np.concatenate((prior, new), axis=0)
+                elif name == "metadata":
+                    first, second = prior.item(), new.item()
+                    if first["sample_count"] != n_old or second["sample_count"] != n_new:
+                        raise ValueError("Inconsistent sample metadata")
+                    times = [m.get("newest_game_time") for m in (first, second)]
+                    result[name] = np.asarray({
+                        **second, "sample_count": n_old + n_new,
+                        "game_count": first["game_count"] + second["game_count"],
+                        "newest_game_time": max((t for t in times if t), default=None),
+                    })
+                elif name == "max_policy_index":
+                    result[name] = np.maximum(prior, new)
+                elif np.array_equal(prior, new):
+                    result[name] = new
+                else:
+                    raise ValueError(f"Incompatible export metadata: {name}")
+            return result, observed
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot append to {live}. Nothing was published. Choose a new --output path. Cause: {exc}"
+        ) from exc

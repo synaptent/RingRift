@@ -1666,45 +1666,8 @@ def export_replay_dataset_multi(
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
-    write_mp = True
     existing_output = os.path.exists(output_path)
-    if existing_output and append:
-        try:
-            with np.load(output_path, allow_pickle=True) as data:
-                if "features" in data:
-                    existing_features = data["features"]
-                    existing_globals = data["globals"]
-                    existing_values = data["values"]
-                    existing_policy_indices = data["policy_indices"]
-                    existing_policy_values = data["policy_values"]
-
-                    has_mp = "values_mp" in data and "num_players" in data
-                    if has_mp:
-                        existing_values_mp = data["values_mp"]
-                        existing_num_players = data["num_players"]
-                        values_mp_arr = np.concatenate([existing_values_mp, values_mp_arr], axis=0)
-                        num_players_arr = np.concatenate([existing_num_players, num_players_arr], axis=0)
-                    else:
-                        write_mp = False
-
-                    features_arr = np.concatenate([existing_features, features_arr], axis=0)
-                    globals_arr = np.concatenate([existing_globals, globals_arr], axis=0)
-                    values_arr = np.concatenate([existing_values, values_arr], axis=0)
-                    policy_indices_arr = np.concatenate([existing_policy_indices, policy_indices_arr], axis=0)
-                    policy_values_arr = np.concatenate([existing_policy_values, policy_values_arr], axis=0)
-                    # Handle victory_types if present in existing data
-                    if "victory_types" in data:
-                        existing_victory_types = data["victory_types"]
-                        victory_types_arr = np.concatenate([existing_victory_types, victory_types_arr], axis=0)
-                    print(f"Appended to existing dataset at {output_path}; new total samples: {values_arr.shape[0]}")
-                else:
-                    raise ValueError("Existing dataset has no features array")
-        except Exception as exc:
-            # Append publishes without an archive. Never fall through with only the new rows.
-            raise ValueError(
-                f"Cannot append to {output_path}. Nothing was published and the existing file "
-                f"was left unchanged. Choose a new --output path. Cause: {exc}"
-            ) from exc
+    expected_output = None
 
     # Phase 5: Compute additional metadata for validation
     # Compute max policy index across all samples
@@ -1806,8 +1769,7 @@ def export_replay_dataset_multi(
         "policies_normalized": np.asarray(True),  # All policy values sum to 1.0
         "export_version": np.asarray("2.1"),  # Mark as having V3 encoder metadata
     })
-    if write_mp:
-        save_kwargs.update({"values_mp": values_mp_arr, "num_players": num_players_arr})
+    save_kwargs.update({"values_mp": values_mp_arr, "num_players": num_players_arr})
 
     # Validate spatial dimensions match expected board type
     actual_spatial = features_arr.shape[-1]
@@ -1844,6 +1806,12 @@ def export_replay_dataset_multi(
         "game_count": games_processed,
         "sample_count": len(features_arr),
     })
+
+    if append and existing_output:
+        from app.utils.npz_publication import join_replay_rows
+
+        save_kwargs, expected_output = join_replay_rows(output_path, save_kwargs)
+        features_arr = save_kwargs["features"]
 
     # Add data checksums for integrity verification (December 2025)
     save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
@@ -1917,6 +1885,7 @@ def export_replay_dataset_multi(
         validate,
         archive_existing=not append,
         require_absent=append and not existing_output,
+        expected_output=expected_output,
         on_published=on_published,
     )
     if archived is not None:
