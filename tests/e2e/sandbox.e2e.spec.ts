@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import {
   goToSandbox,
   openGameTools,
+  rememberDeveloperMode,
   registerAndLogin,
   startSharedDeviceGame,
   startComputerGame,
@@ -95,6 +96,7 @@ test.describe('Sandbox host E2E', () => {
   test('sandbox rules lab loads a curated territory scenario with developer tools on', async ({
     page,
   }) => {
+    await rememberDeveloperMode(page);
     // Navigate to the sandbox pre-game setup.
     await goToSandbox(page);
 
