@@ -9,8 +9,6 @@ interface EmailOptions {
   text: string;
   html?: string;
   kind: EmailKind;
-  /** The recipient already has an email with a link that still works. */
-  earlierLinkWorks?: boolean;
 }
 
 // Lazily initialized SES client
@@ -227,17 +225,12 @@ export const sendVerificationEmail = async (email: string, token: string): Promi
 /**
  * Send password reset email
  */
-export const sendPasswordResetEmail = async (
-  email: string,
-  token: string,
-  options: { earlierLinkWorks?: boolean } = {}
-): Promise<boolean> => {
+export const sendPasswordResetEmail = async (email: string, token: string): Promise<boolean> => {
   const resetLink = `${config.server.publicClientUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,
     kind: 'passwordReset',
-    earlierLinkWorks: options.earlierLinkWorks ?? false,
     subject: 'Reset your RingRift password',
     text: `You requested a password reset. Click the following link to reset your password: ${resetLink}\n\nThis link will expire in 1 hour. If you didn't request this, you can safely ignore this email.`,
     html: `

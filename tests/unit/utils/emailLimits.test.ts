@@ -8,7 +8,7 @@ const limits = { daily: 2, monthly: 3, perRecipientDaily: 10 };
 const day = (d: string) => new Date(`2026-12-${d}T23:59:00Z`);
 
 const reserve = (to: string, max = limits, now?: Date) =>
-  reserveEmailSend({ to, kind: 'passwordReset', earlierLinkWorks: true }, max, now);
+  reserveEmailSend({ to, kind: 'passwordReset' }, max, now);
 
 beforeEach(() => {
   __testResetEmailLimits();
@@ -26,8 +26,9 @@ it('applies the daily limit per UTC day and the monthly limit per UTC month', as
 
 it('counts differently written copies of one address together', async () => {
   const one = { ...limits, perRecipientDaily: 1 };
-  expect(await reserve('A@x.test', one, day('10'))).toBeNull();
-  expect(await reserve(' a@X.test', one, day('10'))).toBe('perRecipientDaily');
+  const send = (to: string) => reserveEmailSend({ to, kind: 'verification' }, one, day('10'));
+  expect(await send('A@x.test')).toBeNull();
+  expect(await send(' a@X.test')).toBe('perRecipientDaily');
 });
 
 it('counts in Redis without storing the address, and expires the counters', async () => {
@@ -54,17 +55,17 @@ it('still limits when Redis fails', async () => {
   expect(await reserve('a@x.test', limits, day('10'))).toBe('daily');
 });
 
-it('past the per-address limit, refuses a reset only while an earlier link works', async () => {
+it('past the per-address limit, sends one password reset an hour and nothing else', async () => {
   const roomy = { daily: 90, monthly: 2800, perRecipientDaily: 2 };
-  const reset = (earlierLinkWorks: boolean) =>
-    reserveEmailSend({ to: 'a@x.test', kind: 'passwordReset', earlierLinkWorks }, roomy, day('10'));
-  expect(await reset(false)).toBeNull();
-  expect(await reset(true)).toBeNull();
-  expect(await reset(true)).toBe('perRecipientDaily');
-  expect(await reset(false)).toBeNull();
-  expect(await reserveEmailSend({ to: 'a@x.test', kind: 'verification' }, roomy, day('10'))).toBe(
-    'perRecipientDaily'
-  );
+  const at = (time: string, kind: 'verification' | 'passwordReset' = 'passwordReset') =>
+    reserveEmailSend({ to: 'a@x.test', kind }, roomy, new Date(`2026-12-10T${time}:00Z`));
+  expect(await at('10:00')).toBeNull();
+  expect(await at('10:01')).toBeNull();
+  expect(await at('10:02', 'verification')).toBe('perRecipientDaily');
+  expect(await at('10:03')).toBeNull();
+  expect(await at('10:59')).toBe('perRecipientDaily');
+  expect(await at('11:00')).toBeNull();
+  expect(await at('11:30')).toBe('perRecipientDaily');
 });
 
 it('keeps a third of the allowance for password resets', async () => {

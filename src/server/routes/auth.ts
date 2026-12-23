@@ -125,11 +125,7 @@ async function deliverPasswordResetEmail(
     // Another request changed the token or the address in the meantime.
     if (issued.count === 0) return;
 
-    const earlierLinkWorks =
-      previous.passwordResetToken !== null &&
-      previous.passwordResetExpires !== null &&
-      previous.passwordResetExpires > new Date();
-    if (await sendPasswordResetEmail(user.email, resetToken, { earlierLinkWorks })) return;
+    if (await sendPasswordResetEmail(user.email, resetToken)) return;
 
     httpLogger.error(req, 'Failed to send password reset email', {
       userId: user.id,

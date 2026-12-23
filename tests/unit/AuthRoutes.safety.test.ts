@@ -331,8 +331,7 @@ describe('Auth HTTP routes safety regressions', () => {
       await flush();
       expect(mockSendPasswordResetEmail).toHaveBeenCalledWith(
         'known@example.com',
-        stored()?.passwordResetToken,
-        { earlierLinkWorks: false }
+        stored()?.passwordResetToken
       );
       expect(stored()?.passwordResetToken).toMatch(/^[0-9a-f]{64}$/);
     });
@@ -366,11 +365,7 @@ describe('Auth HTTP routes safety regressions', () => {
       });
       await forgot('known@example.com');
       await flush();
-      expect(mockSendPasswordResetEmail).toHaveBeenLastCalledWith(
-        'known@example.com',
-        expect.any(String),
-        { earlierLinkWorks: true }
-      );
+      expect(mockSendPasswordResetEmail).toHaveBeenCalledTimes(1);
       expect(stored()?.passwordResetToken).toBeNull();
     });
 

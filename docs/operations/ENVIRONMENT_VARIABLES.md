@@ -1776,9 +1776,9 @@ Resend's free plan allows 3,000.
 | Default  | `5`      |
 | Required | No       |
 
-Most emails sent through Resend to one address per UTC day. Past it, a password reset
-is still sent once the previous link has expired, so that others requesting resets
-cannot lock the owner out.
+Most emails sent through Resend to one address per UTC day. Past it, one
+password reset an hour is still sent, so that others requesting resets cannot lock
+the owner out.
 
 ### `AWS_SES_REGION`
 

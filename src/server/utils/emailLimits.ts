@@ -60,13 +60,15 @@ async function countSend(key: string, ttlSeconds: number, now: number): Promise<
  * cannot use up the shared allowance.
  *
  * Anyone can request a password reset for any address, so the per-address limit
- * must not lock its owner out: past the limit, a reset is refused only while an
- * earlier link still works, which slows it to one email per link lifetime.
+ * must not lock its owner out. Past it, one reset an hour still goes through:
+ * reset links work for an hour, so the owner always has a working one or can get
+ * one. This is counted here and not read from the account, because an account
+ * holder can clear their token by changing their address.
  *
  * @returns the limit that was reached, or null if the email may be sent
  */
 export async function reserveEmailSend(
-  email: { to: string; kind: EmailKind; earlierLinkWorks?: boolean },
+  email: { to: string; kind: EmailKind },
   limits: EmailLimits,
   now: Date = new Date()
 ): Promise<string | null> {
@@ -78,12 +80,19 @@ export async function reserveEmailSend(
     .update(email.to.trim().toLowerCase())
     .digest('hex');
 
-  const recipientLimit =
-    email.kind === 'passwordReset' && !email.earlierLinkWorks ? Infinity : limits.perRecipientDaily;
+  const recipientKey = `email_sent:to:${recipientHash}:${day}`;
+  if ((await countSend(recipientKey, 2 * DAY_SECONDS, now.getTime())) > limits.perRecipientDaily) {
+    const hour = now.toISOString().slice(0, 13);
+    const extraKey = `email_sent:extra:${recipientHash}:${hour}`;
+    if (
+      email.kind !== 'passwordReset' ||
+      (await countSend(extraKey, 2 * 60 * 60, now.getTime())) > 1
+    ) {
+      return 'perRecipientDaily';
+    }
+  }
 
-  const checks: Array<[name: string, key: string, ttlSeconds: number, limit: number]> = [
-    ['perRecipientDaily', `email_sent:to:${recipientHash}:${day}`, 2 * DAY_SECONDS, recipientLimit],
-  ];
+  const checks: Array<[name: string, key: string, ttlSeconds: number, limit: number]> = [];
   if (email.kind === 'verification') {
     checks.push(
       [
