@@ -41,8 +41,10 @@ See ai-service/docs/CONSOLIDATION_ROADMAP.md for consolidation context.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
@@ -111,6 +113,61 @@ class RegressionConfig:
 
     # Cooldown between regression events (seconds)
     cooldown_seconds: float = 300.0  # 5 minutes
+
+    # Maximum retained event history entries
+    max_event_history: int = 1000
+
+    def __post_init__(self) -> None:
+        elo_levels = (
+            self.elo_drop_minor,
+            self.elo_drop_moderate,
+            self.elo_drop_severe,
+            self.elo_drop_critical,
+        )
+        if any(not math.isfinite(v) or v < 0 for v in elo_levels):
+            raise ValueError("elo_drop thresholds must be finite and non-negative")
+        if not (
+            self.elo_drop_minor
+            <= self.elo_drop_moderate
+            <= self.elo_drop_severe
+            <= self.elo_drop_critical
+        ):
+            raise ValueError("elo_drop thresholds must be non-decreasing")
+
+        wr_levels = (
+            self.win_rate_drop_minor,
+            self.win_rate_drop_moderate,
+            self.win_rate_drop_severe,
+            self.win_rate_drop_critical,
+        )
+        if any(not math.isfinite(v) or v < 0 or v > 1.0 for v in wr_levels):
+            raise ValueError("win_rate_drop thresholds must be finite in [0, 1]")
+        if not (
+            self.win_rate_drop_minor
+            <= self.win_rate_drop_moderate
+            <= self.win_rate_drop_severe
+            <= self.win_rate_drop_critical
+        ):
+            raise ValueError("win_rate_drop thresholds must be non-decreasing")
+
+        if not math.isfinite(self.error_rate_threshold) or not (
+            0.0 <= self.error_rate_threshold <= 1.0
+        ):
+            raise ValueError("error_rate_threshold must be finite in [0, 1]")
+        if self.min_games_for_detection < 0:
+            raise ValueError("min_games_for_detection must be >= 0")
+        if self.consecutive_regressions_for_escalation < 1:
+            raise ValueError("consecutive_regressions_for_escalation must be >= 1")
+        if self.consecutive_regressions_force_action < self.consecutive_regressions_for_escalation:
+            raise ValueError(
+                "consecutive_regressions_force_action must be >= consecutive_regressions_for_escalation"
+            )
+        if not math.isfinite(self.detection_window_hours) or self.detection_window_hours <= 0:
+            raise ValueError("detection_window_hours must be finite and > 0")
+        if not math.isfinite(self.cooldown_seconds) or self.cooldown_seconds < 0:
+            raise ValueError("cooldown_seconds must be finite and >= 0")
+        if self.max_event_history < 1:
+            raise ValueError("max_event_history must be >= 1")
 
 
 @dataclass
@@ -194,9 +251,16 @@ class RegressionDetector:
         self._baselines: dict[str, dict[str, Any]] = {}
         self._consecutive_counts: dict[str, int] = {}
         self._last_event_times: dict[str, float] = {}
-        self._event_history: list[RegressionEvent] = []
+        self._event_history: deque[RegressionEvent] = deque(
+            maxlen=self.config.max_event_history
+        )
 
         logger.info("[RegressionDetector] Initialized with canonical thresholds")
+
+    @property
+    def listeners(self) -> tuple[RegressionListener, ...]:
+        """Read-only snapshot of registered regression listeners."""
+        return tuple(self._listeners)
 
     def set_event_bus(self, event_bus: EventBus) -> None:
         """Set the event bus for publishing regression events."""
@@ -224,9 +288,16 @@ class RegressionDetector:
 
         Should be called when a model is promoted or starts evaluation.
         """
+        if not math.isfinite(elo):
+            raise ValueError(f"Baseline elo must be finite, got {elo!r}")
+        if win_rate is not None and (not math.isfinite(win_rate) or not (0.0 <= win_rate <= 1.0)):
+            raise ValueError(f"Baseline win_rate must be finite in [0, 1], got {win_rate!r}")
+        if games < 0:
+            raise ValueError(f"Baseline games must be >= 0, got {games!r}")
+
         self._baselines[model_id] = {
-            "elo": elo,
-            "win_rate": win_rate,
+            "elo": float(elo),
+            "win_rate": float(win_rate) if win_rate is not None else None,
             "games": games,
             "timestamp": time.time(),
         }
@@ -258,6 +329,29 @@ class RegressionDetector:
         Returns:
             RegressionEvent if regression detected, None otherwise
         """
+        # Validate metric finiteness before any state transition so NaN/Inf cannot
+        # silently decrement consecutive_counts or emit false REGRESSION_CLEARED.
+        if not math.isfinite(current_elo):
+            raise ValueError(f"current_elo must be finite, got {current_elo!r}")
+        if baseline_elo is not None and not math.isfinite(baseline_elo):
+            raise ValueError(f"baseline_elo must be finite, got {baseline_elo!r}")
+        if current_win_rate is not None and (
+            not math.isfinite(current_win_rate) or not (0.0 <= current_win_rate <= 1.0)
+        ):
+            raise ValueError(
+                f"current_win_rate must be finite in [0, 1], got {current_win_rate!r}"
+            )
+        if baseline_win_rate is not None and (
+            not math.isfinite(baseline_win_rate) or not (0.0 <= baseline_win_rate <= 1.0)
+        ):
+            raise ValueError(
+                f"baseline_win_rate must be finite in [0, 1], got {baseline_win_rate!r}"
+            )
+        if error_rate is not None and (
+            not math.isfinite(error_rate) or not (0.0 <= error_rate <= 1.0)
+        ):
+            raise ValueError(f"error_rate must be finite in [0, 1], got {error_rate!r}")
+
         # Get baseline
         if baseline_elo is None:
             baseline = self._baselines.get(model_id, {})
@@ -269,10 +363,13 @@ class RegressionDetector:
         if games_played < self.config.min_games_for_detection:
             return None
 
-        # Check cooldown
-        last_event_time = self._last_event_times.get(model_id, 0)
-        if time.time() - last_event_time < self.config.cooldown_seconds:
-            return None
+        # Check cooldown (ignore negative elapsed from backward wall-clock skew)
+        now = time.time()
+        last_event_time = self._last_event_times.get(model_id)
+        if last_event_time is not None:
+            elapsed = now - last_event_time
+            if 0.0 <= elapsed < self.config.cooldown_seconds:
+                return None
 
         # Calculate drops
         elo_drop = baseline_elo - current_elo
@@ -395,7 +492,7 @@ class RegressionDetector:
         if win_rate_drop is not None and win_rate_drop > 0:
             reasons.append(f"Win rate dropped by {win_rate_drop*100:.1f}%")
 
-        if error_rate is not None and error_rate > self.config.error_rate_threshold:
+        if error_rate is not None and error_rate >= self.config.error_rate_threshold:
             reasons.append(f"Error rate at {error_rate*100:.1f}%")
 
         if consecutive > 1:
@@ -415,10 +512,10 @@ class RegressionDetector:
 
     def _notify_listeners(self, event: RegressionEvent) -> None:
         """Notify all registered listeners."""
-        for listener in self._listeners:
+        for listener in list(self._listeners):
             try:
                 listener.on_regression(event)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
                 logger.error(f"[RegressionDetector] Listener error: {e}")
 
     def _publish_to_event_bus(self, event: RegressionEvent) -> None:
@@ -456,7 +553,7 @@ class RegressionDetector:
                 context="regression_detector_specific",
             )
 
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
             logger.error(f"[RegressionDetector] Event bus publish error: {e}")
 
     def _publish_regression_cleared(self, model_id: str) -> None:
@@ -495,7 +592,7 @@ class RegressionDetector:
                 context="regression_detector",
             )
 
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
             logger.error(f"[RegressionDetector] Event bus publish error: {e}")
 
     def get_status(self, model_id: str) -> dict[str, Any]:

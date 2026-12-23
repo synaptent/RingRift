@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -80,6 +81,15 @@ class UniversalAI(BaseAI):
             policy_temperature: Temperature for policy sampling.
         """
         super().__init__(player_number, config)
+
+        if num_players not in (2, 3, 4):
+            raise ValueError(f"num_players must be in (2, 3, 4), got {num_players!r}")
+        if mcts_simulations <= 0:
+            raise ValueError(f"mcts_simulations must be > 0, got {mcts_simulations!r}")
+        if not math.isfinite(policy_temperature) or policy_temperature < 0.0:
+            raise ValueError(
+                f"policy_temperature must be finite and >= 0, got {policy_temperature!r}"
+            )
 
         self.board_type = board_type or config.board_type or BoardType.SQUARE8
         self.num_players = num_players
@@ -212,7 +222,7 @@ class UniversalAI(BaseAI):
             if self._encoder is None:
                 raise ValueError(f"No encoder available for board type {self.board_type}")
 
-        except Exception as e:
+        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
             logger.warning(f"Failed to get encoder: {e}, using NeuralNetAI fallback")
             # Fallback to NeuralNetAI which has built-in encoding
             from app.ai.neural_net import NeuralNetAI
@@ -236,7 +246,10 @@ class UniversalAI(BaseAI):
         Falls back to heuristic AI on any failure.
         """
         if self.loaded_model is None:
-            return self._fallback_ai.select_move(game_state)
+            move = self._fallback_ai.select_move(game_state)
+            if move is not None:
+                self.move_count += 1
+            return move
 
         arch = self.loaded_model.architecture
 
@@ -253,7 +266,7 @@ class UniversalAI(BaseAI):
                 self.move_count += 1
                 return move
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError, OSError) as e:
             logger.warning(f"UniversalAI: model failed, using fallback: {e}")
 
         # Fallback to heuristic
@@ -293,7 +306,10 @@ class UniversalAI(BaseAI):
                     else:
                         scalar = float(value.reshape(-1)[0].item())
                     # Scale to centipawn range
-                    return scalar * 10000
+                    scaled = scalar * 10000
+                    if not math.isfinite(scaled):
+                        raise ValueError(f"Non-finite NNUE evaluation: {scalar!r}")
+                    return scaled
             except (RuntimeError, ValueError, TypeError, ImportError) as e:
                 logger.debug(f"UniversalAI: NNUE evaluation failed, using heuristic fallback: {e}")
                 return original_evaluate(state)
@@ -345,7 +361,7 @@ class UniversalAI(BaseAI):
             # Temperature-scaled selection
             return self._sample_move(valid_moves, np.array(move_scores))
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
             logger.debug(f"NNUE policy failed: {e}")
             # Fall through to minimax
             return self._select_move_minimax(game_state)
@@ -405,7 +421,7 @@ class UniversalAI(BaseAI):
 
             return self._sample_move(valid_moves, np.array(move_scores))
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
             logger.debug(f"CNN policy failed: {e}")
             return self._fallback_ai.select_move(game_state)
 
@@ -416,24 +432,44 @@ class UniversalAI(BaseAI):
         if len(moves) == 0:
             return None
 
-        if self.policy_temperature <= 0.01:
-            # Greedy
-            best_idx = int(np.argmax(scores))
-        else:
-            # Softmax sampling
-            scores = scores / self.policy_temperature
-            scores = scores - np.max(scores)  # Stability
-            exp_scores = np.exp(scores)
-            probs = exp_scores / np.sum(exp_scores)
+        raw_scores = np.asarray(scores, dtype=np.float64).reshape(-1)
+        if len(raw_scores) != len(moves):
+            raise ValueError(
+                f"scores length ({len(raw_scores)}) must match moves length ({len(moves)})"
+            )
 
-            # Handle NaN or non-positive total
-            if np.any(np.isnan(probs)) or float(np.sum(probs)) <= 0.0:
-                probs = np.ones(len(moves)) / len(moves)
+        # If any score is +inf, pick deterministically/uniformly among +inf moves
+        pos_inf_mask = np.isposinf(raw_scores)
+        if np.any(pos_inf_mask):
+            inf_indices = np.flatnonzero(pos_inf_mask)
+            if self.policy_temperature <= 0.01 or len(inf_indices) == 1:
+                return moves[int(inf_indices[0])]
+            return moves[int(inf_indices[int(self.rng.random() * len(inf_indices))])]
+
+        finite_mask = np.isfinite(raw_scores)
+        if not np.any(finite_mask):
+            return moves[int(self.rng.random() * len(moves))]
+
+        if not math.isfinite(self.policy_temperature) or self.policy_temperature <= 0.01:
+            # Greedy among finite scores (never let NaN win argmax)
+            sanitized = np.where(finite_mask, raw_scores, -np.inf)
+            best_idx = int(np.argmax(sanitized))
+        else:
+            # Softmax sampling over finite entries only (non-finite get prob 0)
+            max_finite = float(np.max(raw_scores[finite_mask]))
+            shifted = np.where(finite_mask, (raw_scores - max_finite) / self.policy_temperature, -np.inf)
+            exp_scores = np.where(finite_mask, np.exp(np.clip(shifted, -700.0, 0.0)), 0.0)
+            total = float(np.sum(exp_scores))
+
+            if not math.isfinite(total) or total <= 0.0:
+                probs = np.where(finite_mask, 1.0 / float(np.sum(finite_mask)), 0.0)
+            else:
+                probs = exp_scores / total
 
             # Use BaseAI seeded self.rng for deterministic reproducibility
             r = self.rng.random()
             cumulative = 0.0
-            best_idx = len(moves) - 1
+            best_idx = int(np.flatnonzero(finite_mask)[-1])
             for i, p in enumerate(probs):
                 cumulative += float(p)
                 if r <= cumulative:
@@ -471,7 +507,11 @@ class UniversalAI(BaseAI):
 
             return pos_to_flat_index(pos, board_size, self.board_type)
         if hasattr(pos, "row") and hasattr(pos, "col"):
-            return int(pos.row) * board_size + int(pos.col)
+            row = int(pos.row)
+            col = int(pos.col)
+            if 0 <= row < board_size and 0 <= col < board_size:
+                return row * board_size + col
+            return -1
         return -1
 
     def _encode_move(self, move: Move, encoder, board=None) -> int:
@@ -524,8 +564,12 @@ class UniversalAI(BaseAI):
                         value = output[0] if isinstance(output, tuple) else output
                     if value.ndim >= 2 and value.shape[-1] > 1:
                         player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
-                        return float(value[0, player_idx].item())
-                    return float(value.reshape(-1)[0].item())
+                        result = float(value[0, player_idx].item())
+                    else:
+                        result = float(value.reshape(-1)[0].item())
+                    if not math.isfinite(result):
+                        raise ValueError(f"Non-finite NNUE evaluation: {result!r}")
+                    return result
             else:
                 # CNN models
                 encoder = self._get_encoder()
@@ -552,10 +596,14 @@ class UniversalAI(BaseAI):
                     # Handle multiplayer value
                     if value.ndim >= 2 and value.shape[-1] > 1:
                         player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
-                        return float(value[0, player_idx].item())
-                    return float(value.reshape(-1)[0].item())
+                        result = float(value[0, player_idx].item())
+                    else:
+                        result = float(value.reshape(-1)[0].item())
+                    if not math.isfinite(result):
+                        raise ValueError(f"Non-finite CNN evaluation: {result!r}")
+                    return result
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
             logger.debug(f"Evaluation failed: {e}")
 
         return self._fallback_ai.evaluate_position(game_state)
@@ -568,7 +616,7 @@ class UniversalAI(BaseAI):
         board_type: BoardType,
         num_players: int = 2,
         **kwargs,
-    ) -> "UniversalAI":
+    ) -> UniversalAI:
         """Factory method to create UniversalAI from a checkpoint path."""
         loader = UnifiedModelLoader()
         loaded = loader.load(checkpoint_path, board_type, num_players)
@@ -596,7 +644,7 @@ class UniversalAI(BaseAI):
         board_type: BoardType | None = None,
         num_players: int = 2,
         **kwargs,
-    ) -> "UniversalAI":
+    ) -> UniversalAI:
         """Create UniversalAI from a model path, inferring config from checkpoint."""
         return cls.from_checkpoint(
             model_path, player_number, board_type or BoardType.SQUARE8, num_players, **kwargs
