@@ -21,6 +21,7 @@ from __future__ import annotations
 
 
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -1512,12 +1513,9 @@ class MutableGameState:
         if not active_players:
             return
 
-        # If only one player remains, they win
-        if len(active_players) == 1:
-            self._winner = active_players[0]
-            self._game_status = GameStatus.COMPLETED
-            return
-
+        # A single active player here has a legal placement on a bare board
+        # (every other single-player case ended above), so the turn simply
+        # comes back to them.
         # Find next active player
         current_idx = (
             active_players.index(self._active_player)
@@ -1603,7 +1601,14 @@ class MutableGameState:
             return True
 
         active_players = self._get_active_player_numbers()
-        return len(active_players) <= 1
+        if len(active_players) > 1:
+            return False
+        # A lone player who can still place on a bare board is not done yet.
+        return bool(
+            self._stacks
+            or not active_players
+            or not self._has_any_legal_placement_on_bare_board(active_players[0])
+        )
 
     def get_winner(self) -> int | None:
         """Return winning player ID or None if not over/draw.
@@ -1635,13 +1640,14 @@ class MutableGameState:
         1. Ring elimination threshold (RR-CANON-R061)
         2. Territory victory (RR-CANON-R062-v2)
         3. Last player standing (all others eliminated)
-        4. Stalemate tiebreak ladder (territory → rings → markers → lowest)
+        4. Bare-board stalemate (RR-CANON-R173), when nobody can place
+
+        Seat departures (R185) need no handling: they exist only under
+        ``explicit-v2``, which ``from_immutable`` refuses.
 
         Returns:
             True if game is over, False otherwise.
         """
-        from app.rules.core import get_territory_victory_minimum
-
         # 1. Ring Elimination Victory (RR-CANON-R061)
         for ps in self._players.values():
             if ps.eliminated_rings >= self._victory_threshold:
@@ -1658,11 +1664,7 @@ class MutableGameState:
             for p_id in self._collapsed.values():
                 territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
 
-            # April 2026: Use BOARD_CONFIGS for correct total_spaces on hex boards.
-            # Was: board_size * board_size (wrong for hex: 9*9=81 instead of 61)
-            territory_minimum = get_territory_victory_minimum(
-                self._board_type, self._max_players
-            )
+            territory_minimum = self._state_territory_minimum()
 
             for pn, player_territory in territory_counts.items():
                 if player_territory < territory_minimum:
@@ -1675,107 +1677,65 @@ class MutableGameState:
                     self._game_status = GameStatus.COMPLETED
                     return True
 
-        # 3. Last Player Standing / bare-board structural terminality
-        active_players = self._get_active_player_numbers()
-
-        if len(active_players) == 1:
-            sole_player = active_players[0]
-
-            # Canonical early-LPS only applies while stacks remain. On a bare
-            # board, the remaining player may still be able to place rings; if
-            # so, the game is not terminal yet. If no legal placement exists,
-            # resolve via the structural-stalemate ladder rather than immediate
-            # LPS so territory / eliminated rings / markers remain decisive.
-            if self._stacks:
-                self._winner = sole_player
+        # 3. Early last player standing: applies only while stacks remain.
+        if self._stacks:
+            active_players = self._get_active_player_numbers()
+            if len(active_players) == 1:
+                self._winner = active_players[0]
                 self._game_status = GameStatus.COMPLETED
                 return True
+            return False
 
-            if self._has_any_legal_placement_on_bare_board(sole_player):
-                return False
+        # 4. Bare board: a stalemate unless a player holding rings can place
+        # one. Rings nobody can place count as eliminated.
+        holders = [pn for pn, ps in self._players.items() if ps.rings_in_hand > 0]
+        if any(self._has_any_legal_placement_on_bare_board(pn) for pn in holders):
+            return False
 
-            self._winner = self._resolve_stalemate_tiebreak()
-            self._game_status = GameStatus.COMPLETED
-            return True
+        self._winner = self._resolve_stalemate_tiebreak()
+        self._game_status = GameStatus.COMPLETED
+        return True
 
-        if len(active_players) == 0:
-            # All players eliminated — apply the canonical stalemate tiebreak
-            # ladder from VictoryAggregate.ts lines 506-592.
-            winner = self._resolve_stalemate_tiebreak()
-            self._winner = winner
-            self._game_status = GameStatus.COMPLETED
-            return True
+    def _state_territory_minimum(self) -> int:
+        """Same value as ``core.get_state_territory_victory_minimum``."""
+        from app.rules.core import get_territory_victory_minimum
 
-        return False
+        if isinstance(self._territory_victory_minimum, int):
+            return self._territory_victory_minimum
+        legacy = self._territory_victory_threshold
+        try:
+            derived = get_territory_victory_minimum(self._board_type, len(self._players))
+        except (KeyError, TypeError):
+            return legacy
+        return min(derived, legacy) if isinstance(legacy, int) else derived
 
-    def _resolve_stalemate_tiebreak(self) -> int:
-        """Apply the canonical 5-rung stalemate tiebreak ladder.
+    def _resolve_stalemate_tiebreak(self) -> int | None:
+        """Winner of a bare-board stalemate (RR-CANON-R173).
 
-        Matches VictoryAggregate.ts lines 506-592:
-        1. Most territory spaces
-        2. Most eliminated rings (including rings in hand)
-        3. Most markers on board
-        4. Last player to complete a valid turn action
-        5. Lowest player number (deterministic fallback)
+        Most territory, then most eliminated rings (rings still in hand count,
+        as nobody can place them), then most markers. Each step compares only
+        the players still tied. Last, the tied player who most recently
+        completed a turn action.
+
+        There is no seat-number fallback. If the move history shows no turn
+        action by a tied player, the engine raises; a search must not abort,
+        so this returns None (no winner).
         """
-        all_pn = list(range(1, self._max_players + 1))
+        from app.utils.victory_type import get_last_turn_actor
 
-        # Rung 1: Territory spaces
-        territory_counts: dict[int, int] = {}
-        if self._collapsed:
-            for p_id in self._collapsed.values():
-                territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-        max_territory = max((territory_counts.get(pn, 0) for pn in all_pn), default=0)
-        if max_territory > 0:
-            leaders = [pn for pn in all_pn if territory_counts.get(pn, 0) == max_territory]
-            if len(leaders) == 1:
-                return leaders[0]
-
-        # Rung 2: Eliminated rings (including rings in hand for global stalemate)
-        elim_scores: dict[int, int] = {}
-        for pn in all_pn:
-            ps = self._players.get(pn)
-            if ps:
-                elim_scores[pn] = ps.eliminated_rings + ps.rings_in_hand
-            else:
-                elim_scores[pn] = 0
-        max_elim = max(elim_scores.values(), default=0)
-        if max_elim > 0:
-            leaders = [pn for pn in all_pn if elim_scores[pn] == max_elim]
-            if len(leaders) == 1:
-                return leaders[0]
-
-        # Rung 3: Markers on board
-        marker_counts: dict[int, int] = {pn: 0 for pn in all_pn}
-        for marker in self._markers.values():
-            owner = marker.player
-            if owner in marker_counts:
-                marker_counts[owner] += 1
-        max_markers = max(marker_counts.values(), default=0)
-        if max_markers > 0:
-            leaders = [pn for pn in all_pn if marker_counts[pn] == max_markers]
-            if len(leaders) == 1:
-                return leaders[0]
-
-        # Rung 4: Last actor
-        last_actor = self._get_last_actor()
-        if last_actor is not None and last_actor in all_pn:
-            return last_actor
-
-        # Rung 5: Lowest player number (deterministic fallback)
-        return min(all_pn)
-
-    def _get_last_actor(self) -> int | None:
-        """Return the canonical last-actor fallback for stalemate resolution."""
-        if self._move_history:
-            last_move = self._move_history[-1]
-            if isinstance(last_move.player, int) and last_move.player > 0:
-                return last_move.player
-
-        if self._max_players <= 0 or self._active_player <= 0:
+        territory = Counter(self._collapsed.values())
+        markers = Counter(m.player for m in self._markers.values())
+        scores = {
+            pn: (territory[pn], ps.eliminated_rings + ps.rings_in_hand, markers[pn])
+            for pn, ps in self._players.items()
+        }
+        if not scores:
             return None
-
-        return self._max_players if self._active_player == 1 else self._active_player - 1
+        best = max(scores.values())
+        tied = [pn for pn, score in scores.items() if score == best]
+        if len(tied) == 1:
+            return tied[0]
+        return get_last_turn_actor(self._move_history, tied)
 
     def _has_any_legal_placement_on_bare_board(self, player_number: int) -> bool:
         """Check bare-board re-entry legality for the remaining player.
