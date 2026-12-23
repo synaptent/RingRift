@@ -574,7 +574,9 @@ class DescentAI(BaseAI):
         Routes to incremental (make/unmake) or legacy (immutable) search
         based on the use_incremental_search configuration.
         """
-        # No simulated thinking for Descent, we use the time for search.
+        # Swap, forced, random and immediate tactical moves can skip search.
+        # Do not expose an earlier root as this decision's training target.
+        self._last_root_state_key = None
 
         # Get all valid moves for this AI player via the rules engine
         check_search_cancelled()

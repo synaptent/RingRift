@@ -18,9 +18,12 @@ import asyncio
 import logging
 import time
 import uuid
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from app.training.search_policy import recording_policies
 
 if TYPE_CHECKING:
     pass
@@ -354,6 +357,7 @@ class EvaluationPlayHandlersMixin:
             move_count = 0
             max_moves = 500
             recorded_moves = []  # List of actual Move objects for training
+            recorded_policies = []
             termination_reason = "completed"
             recording_enabled = is_recording_enabled()
             tags = [
@@ -379,13 +383,13 @@ class EvaluationPlayHandlersMixin:
             )
             recorder = UnifiedGameRecorder(recording_config, state, game_id=match_id) if recording_enabled else None
 
-            try:
-                if recorder is not None:
-                    recorder.__enter__()
-
+            # A validation failure must abort the incremental writer. Finalize
+            # only after the entire loop exits normally.
+            with (recorder if recorder is not None else nullcontext()):
                 while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
                     current_player = state.current_player
 
+                    move_probs = slot_probs = None
                     requirement = GameEngine.get_phase_requirement(state, current_player)
                     if requirement is not None:
                         move = GameEngine.synthesize_bookkeeping_move(requirement, state)
@@ -398,30 +402,16 @@ class EvaluationPlayHandlersMixin:
                             current_ai = RandomAI(current_player, config)
                             ais[current_player] = current_ai
                         move = current_ai.select_move(state)
+                        if move is not None:
+                            move_probs, slot_probs = recording_policies(current_ai, state.board)
 
                     if move is None:
                         termination_reason = "no_move"
                         break
 
-                    # Get soft policy targets for training data
-                    move_probs = None
-                    if hasattr(current_ai, 'get_visit_distribution'):
-                        try:
-                            moves_dist, probs_dist = current_ai.get_visit_distribution()
-                            if moves_dist and probs_dist:
-                                move_probs = {}
-                                for mv, prob in zip(moves_dist, probs_dist, strict=False):
-                                    # Create move key in format: "{from_x},{from_y}->{to_x},{to_y}"
-                                    if hasattr(mv, 'to') and mv.to is not None:
-                                        move_key = f"{mv.to.x},{mv.to.y}"
-                                        if hasattr(mv, 'from_pos') and mv.from_pos is not None:
-                                            move_key = f"{mv.from_pos.x},{mv.from_pos.y}->{move_key}"
-                                        move_probs[move_key] = float(prob)
-                        except (ValueError, KeyError, IndexError, AttributeError):
-                            pass  # Silently ignore if visit distribution fails
-
                     # Record actual Move object for training
                     recorded_moves.append(move)
+                    recorded_policies.append(slot_probs)
 
                     state_before = state
                     state = engine.apply_move(state, move, trace_mode=True)
@@ -434,7 +424,7 @@ class EvaluationPlayHandlersMixin:
                             available_moves_count=None,
                             move_probs=move_probs,
                         )
-            finally:
+
                 if move_count >= max_moves and state.game_status == GameStatus.ACTIVE:
                     termination_reason = "max_moves"
 
@@ -457,10 +447,7 @@ class EvaluationPlayHandlersMixin:
                         "duration_sec": time_mod.time() - start_time,
                         "termination_reason": termination_reason,
                     }
-                    try:
-                        recorder.finalize(state, extra_metadata=extra_metadata)
-                    finally:
-                        recorder.__exit__(None, None, None)
+                    recorder.finalize(state, extra_metadata=extra_metadata)
 
             duration = time_mod.time() - start_time
 
@@ -481,6 +468,7 @@ class EvaluationPlayHandlersMixin:
                         initial_state=initial_state,
                         final_state=state,
                         moves=recorded_moves,
+                        policies=recorded_policies,
                         match_seed=match_seed,
                         agent_configs=agent_configs,
                     )
@@ -507,6 +495,7 @@ class EvaluationPlayHandlersMixin:
         moves: list,  # List of Move objects
         match_seed: int,
         agent_configs: list[dict] | None = None,  # Optional AI configs for metadata
+        policies: list[dict[int, float] | None] | None = None,
     ) -> None:
         """Save a tournament game to JSONL format for training.
 
@@ -578,6 +567,13 @@ class EvaluationPlayHandlersMixin:
                 tags=tags,
                 fsm_validated=None,  # Not FSM validated in tournament context
             )
+
+            if policies is not None:
+                records = [
+                    record.model_copy(update={"mcts_policy": target})
+                    for record, target in zip(game_record.moves, policies, strict=True)
+                ]
+                game_record = game_record.model_copy(update={"moves": records})
 
             # Use the canonical to_jsonl_line() method for proper serialization
             jsonl_line = game_record.to_jsonl_line()
