@@ -29,6 +29,16 @@ const [replayedSeed]: FixtureGame[] = JSON.parse(
 );
 export const games = original.map((g) => (g === deadPlacementGame ? replayedSeed : g));
 
+// Self-play soak game (seed 108053472). Move 123 lands on a marker and takes
+// player 1 to the ring threshold with a capture still open from the landing.
+// R170 judges victory after the whole turn, at move 126.
+export const [optionalCaptureGame]: FixtureGame[] = JSON.parse(
+  fs.readFileSync(
+    path.join(__dirname, '../fixtures/py-differential/square8-2p-108053472-r170.json'),
+    'utf8'
+  )
+);
+
 // The Python fixture pins each last position and winner. It omits the reason.
 // Pin the independently checked TS reasons for these specific seeds so a future
 // change cannot silently relabel a victory by reading the engine under test.
