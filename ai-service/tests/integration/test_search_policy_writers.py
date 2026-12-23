@@ -12,7 +12,7 @@ import pytest
 from app.ai.canonical_move_encoding import encode_move_for_board
 from app.ai.multi_game_gumbel import MultiGameGumbelRunner
 from app.game_engine import GameEngine
-from app.models import BoardType, GameStatus
+from app.models import BoardType, GamePhase, GameStatus, MoveType
 from app.training.initial_state import create_initial_state
 from app.training.search_policy import action_policy, recording_policies, search_key, visit_policy
 from scripts.jsonl_to_npz import _policy_target
@@ -82,6 +82,45 @@ def test_multi_game_writer(gpu_path):
         game.remaining_actions = actions[:1]
         runner._apply_best_move(game)
     assert_policy(game.moves_played[0]["mcts_policy"], state)
+
+
+@pytest.mark.parametrize("board", [BoardType.SQUARE8, BoardType.SQUARE19, BoardType.HEX8, BoardType.HEXAGONAL])
+@pytest.mark.parametrize("tensor", [False, True])
+def test_required_bookkeeping_policy_is_phase_specific(board, tensor):
+    from app.ai.tensor_gumbel_tree import MultiTreeMCTS, MultiTreeMCTSConfig
+
+    initial = create_initial_state(board, 2)
+    line = initial.model_copy(update={"current_phase": GamePhase.LINE_PROCESSING})
+    territory = initial.model_copy(update={"current_phase": GamePhase.TERRITORY_PROCESSING})
+    assert not GameEngine.get_valid_moves(line, line.current_player)
+    runner = MultiGameGumbelRunner(num_games=1, board_type=board, num_players=2, neural_net=None, device="cpu")
+    game = runner._init_game_search(0, line)
+    if tensor:
+        # The real tensor singleton branch runs without search or an accelerator.
+        runner._gpu_searcher = MultiTreeMCTS(MultiTreeMCTSConfig(device="cpu"))
+        runner._run_gpu_tree_search([game])
+    else:
+        runner._run_synchronized_search([game])
+        runner._apply_best_move(game)
+    [record] = game.moves_played
+    assert record["type"] == MoveType.NO_LINE_ACTION.value
+    required = GameEngine.synthesize_bookkeeping_move(GameEngine.get_phase_requirement(line, 1), line)
+    assert record["mcts_policy"] == {search_key(required): 1.0}
+    indices, weights = _policy_target(record, line)
+    assert indices.tolist() == [encode_move_for_board(required, line.board)]
+    assert weights.tolist() == [1.0]
+
+    other = GameEngine.synthesize_bookkeeping_move(GameEngine.get_phase_requirement(territory, 1), territory)
+    assert other.type == MoveType.NO_TERRITORY_ACTION
+    if board in (BoardType.HEX8, BoardType.HEXAGONAL):
+        # The shared special slot alone cannot establish legality.
+        assert encode_move_for_board(other, line.board) == indices[0]
+    wrong = dict(record, mcts_policy={search_key(required): 0.5, search_key(other): 0.5})
+    with pytest.raises(ValueError, match="Unmapped"):
+        _policy_target(wrong, line)
+    for invalid in (initial, territory, line.model_copy(update={"game_status": GameStatus.COMPLETED})):
+        with pytest.raises(ValueError, match="Unmapped"):
+            _policy_target(record, invalid)
 
 
 @pytest.mark.parametrize("width", [1, 2])

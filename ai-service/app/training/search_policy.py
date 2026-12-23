@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from app.models import BoardState, Move
+    from app.models import BoardState, GameState, Move
 
 
 def search_key(move: Move) -> str:
@@ -95,6 +95,23 @@ def record_policy(record: dict[str, Any], policy: dict[str, float]) -> None:
         record["mcts_policy"] = target
     else:
         record["policy_target"] = False
+
+
+def policy_moves(state: GameState) -> list[Move]:
+    """Recover the writer's legal actions from the position before the move.
+
+    RR-CANON-R076 leaves mandatory bookkeeping to the host. Only the
+    requirement for this phase may supply a move when the core has none.
+    """
+    from app.game_engine import GameEngine
+
+    moves = GameEngine.get_valid_moves(state, state.current_player)
+    if moves:
+        return moves
+    requirement = GameEngine.get_phase_requirement(state, state.current_player)
+    if requirement is None:
+        return []
+    return [GameEngine.synthesize_bookkeeping_move(requirement, state)]
 
 
 def policy_slots(choices: Iterable[tuple[Move, int]]) -> dict[tuple[str, int | None], int]:

@@ -90,7 +90,7 @@ from app.rules.serialization import deserialize_game_state
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
 from app.training.export_core import compute_multi_player_values as replay_values
 from app.training.export_core import merge_policy_targets, positive_policy_weights
-from app.training.search_policy import policy_slots
+from app.training.search_policy import policy_moves, policy_slots
 from app.utils.npz_publication import publish_npz
 
 try:
@@ -870,7 +870,7 @@ def _policy_target(move_dict: dict[str, Any], state: GameState) -> tuple[np.ndar
             if legal is None:
                 legal = policy_slots(
                     (candidate, encode_move_for_board(candidate, state.board))
-                    for candidate in GameEngine.get_valid_moves(state, state.current_player)
+                    for candidate in policy_moves(state)
                 )
             index = legal.get((key, None), INVALID_MOVE_INDEX)
         if not 0 <= index < get_policy_size_for_board(state.board.type):

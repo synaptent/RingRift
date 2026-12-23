@@ -243,7 +243,7 @@ from app.training.export_source_policy import (
     _metadata_dict_from_game_meta,
     source_is_eligible,
 )
-from app.training.search_policy import policy_slots
+from app.training.search_policy import policy_moves, policy_slots
 
 # Unified game discovery
 try:
@@ -1341,7 +1341,7 @@ def export_replay_dataset_multi(
                     encode = encode_move_for_board if use_board_aware_encoding else encoder.encode_move
                     key_map = policy_slots(
                         (candidate, encode(_normalize_hex_move_coords(candidate, board_type, size), norm_board))
-                        for candidate in GameEngine.get_valid_moves(state_before, state_before.current_player)
+                        for candidate in policy_moves(state_before)
                     )
                     indices, weights = [], []
                     for key, weight in soft_weights[move_index]:
