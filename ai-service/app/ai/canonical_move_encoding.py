@@ -44,6 +44,23 @@ _encoder_square19 = ActionEncoderSquare19()
 _encoder_hex8 = ActionEncoderHex(board_size=HEX8_BOARD_SIZE, policy_size=POLICY_SIZE_HEX8)
 _encoder_hexagonal = ActionEncoderHex(board_size=HEX_BOARD_SIZE, policy_size=P_HEX)
 
+_ENCODERS = {
+    BoardType.SQUARE8: _encoder_square8,
+    BoardType.SQUARE19: _encoder_square19,
+    BoardType.HEX8: _encoder_hex8,
+    BoardType.HEXAGONAL: _encoder_hexagonal,
+}
+
+
+class _BoardRef:
+    """Lightweight board view for MutableGameState without full conversion."""
+
+    __slots__ = ("size", "type")
+
+    def __init__(self, board_type: BoardType, board_size: int) -> None:
+        self.type = board_type
+        self.size = board_size
+
 
 def encode_move_for_board(
     move: Move,
@@ -59,27 +76,29 @@ def encode_move_for_board(
 
     Args:
         move: The move to encode
-        board: Board context for coordinate mapping (BoardState or GameState)
+        board: Board context for coordinate mapping (BoardState, GameState, or MutableGameState)
 
     Returns:
         Policy index in [0, policy_size) for the board type,
         or INVALID_MOVE_INDEX (-1) if the move cannot be encoded
     """
+    if board is None:
+        return INVALID_MOVE_INDEX
+
     if isinstance(board, GameState):
         board = board.board
+    elif not hasattr(board, "type"):
+        if hasattr(board, "board"):
+            board = board.board
+        elif hasattr(board, "board_type") and hasattr(board, "board_size"):
+            board = _BoardRef(board.board_type, board.board_size)  # type: ignore[assignment]
+        else:
+            return INVALID_MOVE_INDEX
 
-    board_type = board.type
-
-    if board_type == BoardType.SQUARE8:
-        return _encoder_square8.encode_move(move, board)
-    elif board_type == BoardType.SQUARE19:
-        return _encoder_square19.encode_move(move, board)
-    elif board_type == BoardType.HEX8:
-        return _encoder_hex8.encode_move(move, board)
-    elif board_type == BoardType.HEXAGONAL:
-        return _encoder_hexagonal.encode_move(move, board)
-    else:
+    encoder = _ENCODERS.get(board.type)
+    if encoder is None:
         return INVALID_MOVE_INDEX
+    return encoder.encode_move(move, board)
 
 
 def decode_move_for_board(
@@ -119,15 +138,7 @@ def get_encoder_for_board(board_type: BoardType):
     Returns:
         The action encoder instance for the board type
     """
-    if board_type == BoardType.SQUARE8:
-        return _encoder_square8
-    elif board_type == BoardType.SQUARE19:
-        return _encoder_square19
-    elif board_type == BoardType.HEX8:
-        return _encoder_hex8
-    elif board_type == BoardType.HEXAGONAL:
-        return _encoder_hexagonal
-    return None
+    return _ENCODERS.get(board_type)
 
 
 __all__ = [
