@@ -1,4 +1,5 @@
 import { config } from '../../src/server/config';
+import { serializeBoardState } from '../../src/shared/engine/contracts/serialization';
 import { markConnected } from '../../src/shared/stateMachines/connection';
 import { WebSocketInteractionHandler } from '../../src/server/game/WebSocketInteractionHandler';
 import { WebSocketServer } from '../../src/server/websocket/server';
@@ -819,6 +820,274 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(socket.join).toHaveBeenCalledTimes(1);
       expect(mockSession.maybePerformAITurn).toHaveBeenCalledTimes(1);
     });
+
+    const join = () => server.handleJoinGame(socket, gameId);
+    const boards = () =>
+      socket.emit.mock.calls.filter(([event]: [string]) => event === 'game_state');
+
+    it('coalesces concurrent returning joins through the locked callback', async () => {
+      const absent = jest.spyOn(
+        wsServer as unknown as { sendPendingAbsences: WebSocketServer['sendPendingAbsences'] },
+        'sendPendingAbsences'
+      );
+      const lock = jest.spyOn(server.sessionManager, 'withGameLock');
+      await Promise.all([join(), join()]);
+      expect(socket.join).toHaveBeenCalledTimes(1);
+      expect(lock).toHaveBeenCalledTimes(1);
+      expect(notice.mock.calls.map(([type]) => type)).toEqual(['player_reconnected']);
+      expect(boards()).toHaveLength(2);
+      expect(absent).toHaveBeenCalledTimes(1);
+      expect(mockSession.maybePerformAITurn).toHaveBeenCalledTimes(1);
+      expect(handler.resumeChoice).not.toHaveBeenCalled();
+    });
+
+    it('delivers one preview and one prompt to a concurrently joining decider', async () => {
+      socket.userId = userId;
+      await Promise.all([join(), join()]);
+      expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+      expect(socket.join).toHaveBeenCalledTimes(1);
+      expect(boards()).toHaveLength(1);
+      expect(mockSession.maybePerformAITurn).not.toHaveBeenCalled();
+    });
+
+    it('announces a new deciding seat exactly once if resume misses the deadline', async () => {
+      socket.userId = userId;
+      handler.resumeChoice.mockReturnValue(false);
+      await join();
+      expect(notice.mock.calls.map(([type]) => type)).toEqual(['player_joined']);
+      expect(socket.join).toHaveBeenCalledTimes(1);
+      expect(boards()).toHaveLength(2);
+      expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
+      expect(mockSession.maybePerformAITurn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['Access denied', 'Game not found', 'lookup', 'restore', 'lock', 'AI', 'prompt'])(
+      'releases just the newly joined membership on %s failure',
+      async (reason) => {
+        server.gameRooms.set(gameId, new Set(['other-tab']));
+        socket.join.mockImplementation(() => socket.rooms.add(gameId));
+        socket.leave.mockImplementation(() => socket.rooms.delete(gameId));
+        if (reason === 'prompt') {
+          socket.userId = userId;
+          handler.resumeChoice.mockImplementation(() => {
+            throw new Error(reason);
+          });
+        } else if (reason === 'lock') {
+          server.sessionManager.withGameLock = jest.fn().mockRejectedValue(new Error(reason));
+        } else if (reason === 'AI') {
+          mockSession.maybePerformAITurn.mockRejectedValueOnce(new Error(reason));
+        } else if (reason === 'restore') {
+          mockGetOrCreateSession.mockRejectedValueOnce(new Error(reason));
+        } else {
+          mockGameFindUnique.mockResolvedValueOnce({ status: 'active', player3Id: 'third' });
+          if (reason === 'lookup') mockGameFindUnique.mockRejectedValueOnce(new Error(reason));
+          else
+            mockGameFindUnique.mockResolvedValueOnce(
+              reason === 'Access denied' ? { allowSpectators: false, player1Id: userId } : null
+            );
+        }
+        await expect(join()).rejects.toThrow(reason);
+        expect(socket.leave).toHaveBeenCalledTimes(1);
+        expect(socket.leave).toHaveBeenCalledWith(gameId);
+        expect(socket.rooms.has(gameId)).toBe(false);
+        expect(server.gameRooms.get(gameId)).toEqual(new Set(['other-tab']));
+        expect(socket.gameId).toBeUndefined();
+        expect(server.playerConnectionStates.get(gameId + ':' + socket.userId)?.kind).not.toBe(
+          'connected'
+        );
+        // The failed attempt cannot block a later authorized join.
+        handler.pendingForPlayer.mockReturnValue(undefined);
+        server.sessionManager.withGameLock = async (_, run) => run();
+        await join();
+        expect(socket.rooms.has(gameId)).toBe(true);
+      }
+    );
+
+    it('does not evict a pre-existing subscription on a failed refresh', async () => {
+      socket.gameId = gameId;
+      socket.rooms.add(gameId);
+      server.gameRooms.set(gameId, new Set([socket.id]));
+      server.sessionManager.withGameLock = jest.fn().mockRejectedValue(new Error('refresh'));
+      await expect(join()).rejects.toThrow('refresh');
+      expect(socket.leave).not.toHaveBeenCalled();
+      expect(server.gameRooms.get(gameId)?.has(socket.id)).toBe(true);
+      expect(socket.gameId).toBe(gameId);
+    });
+
+    it('does not evict a newer join of the same socket after an explicit leave', async () => {
+      jest.spyOn(server.sessionManager, 'withGameLock').mockImplementationOnce(async () => {
+        await wsServer['handleLeaveGame'](socket, gameId);
+        handler.pendingForPlayer.mockReturnValue(undefined);
+        await join();
+        throw new Error('old callback');
+      });
+      await expect(join()).rejects.toThrow('old callback');
+      expect(socket.leave).toHaveBeenCalledTimes(1);
+      expect(server.gameRooms.get(gameId)?.has(socket.id)).toBe(true);
+      expect(socket.gameId).toBe(gameId);
+    });
+
+    it('preserves a later disconnect window if the original locked callback fails', async () => {
+      server.sessionManager.withGameLock = async () => {
+        wsServer['handleDisconnect'](socket);
+        throw new Error('after disconnect');
+      };
+      try {
+        await expect(join()).rejects.toThrow('after disconnect');
+        expect(server.pendingReconnections.get(key)).not.toBe(grace);
+        expect(server.playerConnectionStates.get(key)?.kind).toBe('disconnected_pending_reconnect');
+        expect(socket.leave).not.toHaveBeenCalled();
+      } finally {
+        clearTimeout(server.pendingReconnections.get(key)?.timeout);
+      }
+    });
+
+    it.each(['lookup', 'subscribe'])('cancels an untracked preview during %s', async (stage) => {
+      if (stage === 'lookup') {
+        mockGameFindUnique.mockImplementationOnce(async () => {
+          await wsServer['handleLeaveGame'](socket, gameId);
+          return { status: 'active', player3Id: 'third' };
+        });
+      } else {
+        socket.join.mockImplementationOnce(() => wsServer['handleLeaveGame'](socket, gameId));
+      }
+      await join();
+      expect(socket.join).toHaveBeenCalledTimes(stage === 'lookup' ? 0 : 1);
+      expect(socket.leave).toHaveBeenCalledTimes(stage === 'lookup' ? 0 : 1);
+      expect(socket.emit).not.toHaveBeenCalled();
+      expect(notice).not.toHaveBeenCalled();
+      expect(server.pendingReconnections.get(key)).toBe(grace);
+      expect(socket.gameId).toBeUndefined();
+      expect(server.gameRooms.has(gameId)).toBe(false);
+      expect(mockGetOrCreateSession).not.toHaveBeenCalled();
+    });
+
+    function observeOutgoing() {
+      type Listener = (event: string, message: unknown) => void;
+      const listeners = new Set<Listener>();
+      socket.onAnyOutgoing = (fn: Listener) => listeners.add(fn);
+      socket.offAnyOutgoing = (fn: Listener) => listeners.delete(fn);
+      socket.emit.mockImplementation((event: string, message: unknown) => {
+        for (const send of listeners) send(event, message);
+      });
+      return listeners;
+    }
+
+    it.each(['same', 'newer', 'another room'])(
+      'refreshes only if the latest room update did not cover the settled board (%s)',
+      async (mode) => {
+        const listeners = observeOutgoing();
+        server.sessionManager.withGameLock = async (_, run) => {
+          const gameState = {
+            ...state,
+            board: serializeBoardState(mockSession.getGameState().board),
+          };
+          const data = { gameId: mode === 'another room' ? 'elsewhere' : gameId, gameState };
+          socket.emit('game_state', { data });
+          if (mode === 'newer') state.currentPhase = 'movement';
+          return run();
+        };
+        await join();
+        expect(boards()).toHaveLength(mode === 'same' ? 2 : 3);
+        expect(listeners.size).toBe(0);
+        expect(mockSession.maybePerformAITurn).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each(['completed', 'abandoned'])(
+      'does not repeat room results or rematch offers after the preview becomes %s',
+      async (status) => {
+        observeOutgoing();
+        const result = { winner: 1, reason: 'ring_elimination' };
+        mockGetPendingRequest.mockReset();
+        const offer = {
+          id: 'offer',
+          gameId,
+          status: 'pending',
+          expiresAt: new Date(Date.now() + 5000),
+        };
+        mockGetPendingRequest.mockResolvedValue(offer);
+        server.sessionManager.withGameLock = async (_, run) => {
+          state.gameStatus = status;
+          mockSession.getFinalResult = () => result;
+          mockGameFindUnique.mockResolvedValueOnce({ status, player3Id: 'third' });
+          socket.emit('game_over', { data: { gameId, gameResult: result } });
+          if (status === 'completed') socket.emit('rematch_requested', offer);
+          return run();
+        };
+        await join();
+        expect(socket.emit.mock.calls.map(([event]: [string]) => event)).toEqual(
+          status === 'completed'
+            ? ['game_state', 'game_over', 'rematch_requested']
+            : ['game_state', 'game_over']
+        );
+        expect(mockGetPendingRequest).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['missed', 'during lookup'])(
+      'recovers a replaced session result and one offer (%s)',
+      async (when) => {
+        const listeners = observeOutgoing();
+        const offer = {
+          id: 'offer',
+          gameId,
+          status: 'pending',
+          expiresAt: new Date(Date.now() + 5000),
+        };
+        mockGetPendingRequest.mockReset().mockImplementationOnce(async () => {
+          if (when === 'during lookup') socket.emit('rematch_requested', offer);
+          return offer;
+        });
+        server.sessionManager.withGameLock = async (_, run) => {
+          mockGameFindUnique.mockResolvedValueOnce({ status: 'completed', player3Id: 'third' });
+          mockGetOrCreateSession.mockResolvedValueOnce({
+            ...mockSession,
+            getGameState: () => ({ ...state, gameStatus: 'completed' }),
+            getFinalResult: () => ({ winner: 1 }),
+          });
+          return run();
+        };
+        await join();
+        expect(socket.emit.mock.calls.map(([event]: [string]) => event)).toEqual([
+          'game_state',
+          'game_state',
+          'game_over',
+          'rematch_requested',
+        ]);
+        expect(listeners.size).toBe(0);
+      }
+    );
+
+    it.each(['queued expiry', 'elapsed window', 'during subscribe'])(
+      'keeps a deciding seat behind the lock after %s',
+      async (when) => {
+        pending.choice.playerNumber = 3;
+        handler.pendingForPlayer.mockImplementation((n: number) => (n === 3 ? pending : undefined));
+        const locks: Array<() => Promise<void>> = [];
+        server.sessionManager.withGameLock = async (_, run) => {
+          locks.push(run);
+        };
+        const expire = () => {
+          const status = server.playerConnectionStates.get(key);
+          if (status?.kind === 'disconnected_pending_reconnect') status.deadlineAt = Date.now();
+        };
+        if (when === 'queued expiry') wsServer['handleReconnectionTimeout'](gameId, 'third', 3);
+        else if (when === 'during subscribe') socket.join.mockImplementationOnce(expire);
+        else expire();
+        await join();
+        expect(handler.resumeChoice).not.toHaveBeenCalled();
+        expect(server.pendingReconnections.get(key)).toBe(grace);
+        expect(socket.emit).not.toHaveBeenCalled();
+        expect(locks).toHaveLength(when === 'queued expiry' ? 2 : 1);
+        if (when === 'queued expiry') {
+          await locks[0]();
+          expect(
+            mockSession.getInteractionHandler().cancelAllChoicesForPlayer
+          ).toHaveBeenCalledWith(3);
+        }
+      }
+    );
 
     it('does not reclaim the room if the peer left before the lock opened', async () => {
       server.sessionManager.withGameLock = async (_id: string, run: () => Promise<void>) => {

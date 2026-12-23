@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { personalLobbyRoom, notifyPersonalLobbies } from './personalLobby';
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
@@ -61,6 +62,7 @@ export interface AuthenticatedSocket extends Socket<ClientToServerEvents, Server
   userId?: string;
   username?: string;
   gameId?: string;
+  joiningGames?: Map<string, symbol>;
 }
 
 export class WebSocketServer {
@@ -1115,12 +1117,13 @@ export class WebSocketServer {
   /**
    * The move already owns the game lock. A returning opponent can see the
    * same public board as the room, but only the deciding seat gets a prompt.
-   * 'watching' continues through the normal locked join for the settled state.
+   * A preview continues through the lock, carrying its presence delivery status.
    */
   private async resumePendingChoice(
     socket: AuthenticatedSocket,
-    gameId: string
-  ): Promise<boolean | 'watching'> {
+    gameId: string,
+    isCurrent: () => boolean = () => true
+  ) {
     const userId = socket.userId;
     if (!userId || (socket.gameId && socket.gameId !== gameId)) return false;
     const session = this.sessionManager.getSession(gameId);
@@ -1144,13 +1147,21 @@ export class WebSocketServer {
       );
     };
 
+    // An expired window may already have abandonment queued behind this move.
+    // A first-time decider has no window and still needs the prompt to unblock it.
+    const canResume = () =>
+      grace
+        ? withinGrace()
+        : !this.pendingReconnections.has(key) &&
+          this.playerConnectionStates.get(key)?.kind !== 'disconnected_expired';
+    if (!canResume()) return false;
     let pending = handler.pendingForPlayer(number);
     let decider = number;
     let deciderId = userId;
     const watching = !pending;
     if (watching) {
       // Only restore a previously connected seat, never a new join or viewer.
-      if (!withinGrace()) return false;
+      if (!grace) return false;
       for (const other of state.players) {
         if (other.type !== 'human' || other.playerNumber === number) continue;
         pending = handler.pendingForPlayer(other.playerNumber);
@@ -1172,6 +1183,7 @@ export class WebSocketServer {
         },
       });
       if (
+        !isCurrent() ||
         game?.status !== 'active' ||
         ![game.player1Id, game.player2Id, game.player3Id, game.player4Id].includes(userId) ||
         !withinGrace() ||
@@ -1185,14 +1197,15 @@ export class WebSocketServer {
       return false;
     const choiceId = pending.choice.id;
 
-    const alreadyJoined = this.gameRooms.get(gameId)?.has(socket.id);
-    await socket.join(gameId);
+    const alreadyJoined = this.gameRooms.get(gameId)?.has(socket.id) || socket.rooms?.has(gameId);
+    if (!alreadyJoined) await socket.join(gameId);
     // The session, seat or outstanding decision can change across the awaits.
     const current = this.sessionManager.getSession(gameId);
     const latest = current === session ? session.getGameState() : undefined;
     const live =
       current?.getInteractionHandler() === handler ? handler.pendingForPlayer(decider) : undefined;
     if (
+      !isCurrent() ||
       socket.disconnected ||
       socket.userId !== userId ||
       (socket.gameId && socket.gameId !== gameId) ||
@@ -1205,11 +1218,11 @@ export class WebSocketServer {
       live.choice.id !== choiceId ||
       live.choice.gameId !== gameId ||
       live.choice.playerNumber !== decider ||
+      !canResume() ||
       (watching &&
-        (!withinGrace() ||
-          !latest.players.some(
-            (p) => p.type === 'human' && p.playerNumber === decider && p.id === deciderId
-          )))
+        !latest.players.some(
+          (p) => p.type === 'human' && p.playerNumber === decider && p.id === deciderId
+        ))
     ) {
       if (!alreadyJoined && !this.gameRooms.get(gameId)?.has(socket.id)) await socket.leave(gameId);
       return false;
@@ -1253,8 +1266,30 @@ export class WebSocketServer {
     this.sendPendingAbsences(socket, gameId, latest);
     // The choice can expire between the preview and the final deadline check.
     // The seat has already joined, so only refresh its settled board in that case.
-    if (watching || !handler.resumeChoice(number, live.choice.id, socket.id)) return 'watching';
+    if (watching || !handler.resumeChoice(number, live.choice.id, socket.id)) {
+      return this.observePreview(socket, gameId, !!reconnect);
+    }
     return true;
+  }
+
+  // Subscribe synchronously after sending the preview, before yielding to the
+  // owning move. Only suppress updates actually sent to this socket.
+  private observePreview(socket: AuthenticatedSocket, gameId: string, announced: boolean) {
+    const sent: { state?: GameState; result?: boolean; offer?: string } = {};
+    const remember = (
+      event: string,
+      message: { gameId?: string; id?: string; data?: { gameId: string; gameState: GameState } }
+    ) => {
+      if (event === 'game_state' && message?.data?.gameId === gameId) {
+        sent.state = message.data.gameState;
+      } else if (event === 'game_over' && message?.data?.gameId === gameId) {
+        sent.result = true;
+      } else if (event === 'rematch_requested' && message?.gameId === gameId && message.id) {
+        sent.offer = message.id;
+      }
+    };
+    socket.onAnyOutgoing?.(remember);
+    return { announced, sent, stop: () => socket.offAnyOutgoing?.(remember) };
   }
 
   private rematchPayload(request: RematchRequestDTO) {
@@ -1268,24 +1303,53 @@ export class WebSocketServer {
   }
 
   private async handleJoinGame(socket: AuthenticatedSocket, gameId: string) {
-    const originalRoom = socket.gameId;
+    // Socket.IO does not serialize event callbacks. Reserve before the first
+    // await, including the preview lookup, and distinguish a leave/rejoin.
+    const joins = (socket.joiningGames ??= new Map<string, symbol>());
+    if (joins.has(gameId)) return;
+    const attempt = Symbol();
+    joins.set(gameId, attempt);
     const owner = socket.userId;
-    const resumed = await this.resumePendingChoice(socket, gameId);
-    if (
-      resumed === true ||
-      socket.userId !== owner ||
-      (socket.gameId !== originalRoom && socket.gameId !== gameId)
-    )
-      return;
-    const watching = resumed === 'watching';
+    const current = () => joins.get(gameId) === attempt && socket.userId === owner;
+    const existing = this.gameRooms.get(gameId)?.has(socket.id) || socket.rooms?.has(gameId);
+    try {
+      await this.joinGameOnce(socket, gameId, current);
+    } catch (error) {
+      // A preview can fail during either the prompt or the locked callback.
+      // Never evict a prior subscription, another tab, or a later join.
+      if (
+        !existing &&
+        current() &&
+        socket.gameId === gameId &&
+        this.gameRooms.get(gameId)?.has(socket.id)
+      ) {
+        const key = gameId + ':' + owner;
+        const presence = this.playerConnectionStates.get(key);
+        await this.handleLeaveGame(socket, gameId);
+        if (
+          owner &&
+          presence?.kind === 'connected' &&
+          this.playerConnectionStates.get(key) === presence &&
+          !this.findLiveSocketIdForUser(owner, socket.id, gameId)
+        ) {
+          this.playerConnectionStates.delete(key);
+        }
+      }
+      throw error;
+    } finally {
+      if (joins.get(gameId) === attempt) joins.delete(gameId);
+    }
+  }
+
+  private async joinGameOnce(socket: AuthenticatedSocket, gameId: string, current: () => boolean) {
+    const originalRoom = socket.gameId;
+    const resumed = await this.resumePendingChoice(socket, gameId, current);
+    if (resumed === true || (!resumed && socket.gameId !== originalRoom)) return;
     const leftPreview = () =>
-      watching &&
-      (socket.disconnected ||
-        socket.userId !== owner ||
-        socket.gameId !== gameId ||
-        !this.gameRooms.get(gameId)?.has(socket.id));
-    // Wrap join logic in a lock to ensure consistent state when fetching/creating the engine
-    const returningSeat = await this.sessionManager.withGameLock(gameId, async () => {
+      !current() ||
+      socket.disconnected ||
+      (resumed && (socket.gameId !== gameId || !this.gameRooms.get(gameId)?.has(socket.id)));
+    const finishJoin = async () => {
       if (leftPreview()) return;
       const prisma = getDatabaseClient();
       if (!prisma) {
@@ -1303,6 +1367,7 @@ export class WebSocketServer {
         },
       });
 
+      if (leftPreview()) return;
       if (!game) {
         throw new Error('Game not found');
       }
@@ -1325,9 +1390,9 @@ export class WebSocketServer {
 
       // A failed restore or room subscribe must leave the grace period intact.
       if (socket.connected === false || leftPreview()) return;
-      if (!watching) await socket.join(gameId);
-      if (socket.disconnected) {
-        await socket.leave(gameId);
+      if (!resumed) await socket.join(gameId);
+      if (socket.disconnected || !current()) {
+        if (!this.gameRooms.get(gameId)?.has(socket.id)) await socket.leave(gameId);
         return;
       }
       // If this socket is switching from another game room without an explicit
@@ -1386,29 +1451,35 @@ export class WebSocketServer {
       };
 
       const aiFallback = session.getAIFallbackMeta?.();
-      socket.emit('game_state', {
-        type: 'game_update' as const,
-        data: {
-          gameId,
-          gameState: transportState as unknown as GameState,
-          validMoves:
-            isPlayer && gameState.gameStatus === 'active'
-              ? session.getValidMoves(gameState.currentPlayer)
-              : [],
-          ...(aiFallback && {
-            meta: { aiFallback },
-          }),
-        },
-        timestamp: new Date().toISOString(),
-      });
+      const delivered = resumed && resumed.sent;
+      if (
+        !delivered ||
+        (!delivered.result &&
+          (!delivered.state || !isDeepStrictEqual(delivered.state, transportState)))
+      ) {
+        socket.emit('game_state', {
+          type: 'game_update' as const,
+          data: {
+            gameId,
+            gameState: transportState as unknown as GameState,
+            validMoves:
+              isPlayer && gameState.gameStatus === 'active'
+                ? session.getValidMoves(gameState.currentPlayer)
+                : [],
+            ...(aiFallback && {
+              meta: { aiFallback },
+            }),
+          },
+          timestamp: new Date().toISOString(),
+        });
+      }
 
       // A returning peer already received the absences with the preview.
       // Subsequent disconnects and returns reach that socket through the room.
-      if (!watching) this.sendPendingAbsences(socket, gameId, gameState);
+      if (!resumed) this.sendPendingAbsences(socket, gameId, gameState);
 
-      // A rejoining player may have missed the room's original game_over.
-      // Deliver it to this socket only, without re-running completion.
-      const gameResult = session.getFinalResult?.();
+      // A replacement session may have a final result without a room broadcast.
+      const gameResult = !(delivered && delivered.result) && session.getFinalResult?.();
       if (gameResult && ['completed', 'abandoned'].includes(gameState.gameStatus)) {
         socket.emit('game_over', {
           type: 'game_over',
@@ -1432,7 +1503,7 @@ export class WebSocketServer {
           },
           timestamp: new Date().toISOString(),
         });
-      } else if (!watching) {
+      } else if (!resumed || !resumed.announced) {
         socket.to(gameId).emit('player_joined', {
           type: 'player_joined',
           data: {
@@ -1491,15 +1562,36 @@ export class WebSocketServer {
       return isPlayer && (game.status === 'completed' || game.status === 'finished')
         ? joiningUser
         : undefined;
-    });
+    };
 
+    try {
+      if (leftPreview()) return;
+      const returningSeat = await this.sessionManager.withGameLock(gameId, finishJoin);
+      if (!returningSeat || leftPreview() || (resumed && resumed.sent.offer)) return;
+      await this.restoreRematch(
+        socket,
+        gameId,
+        returningSeat,
+        (id) => current() && (!resumed || resumed.sent.offer !== id)
+      );
+    } finally {
+      if (resumed) resumed.stop();
+    }
+  }
+
+  private async restoreRematch(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    returningSeat: string,
+    shouldSend: (id: string) => boolean
+  ) {
     // A seat may have missed the original broadcast. Recover only the still-live
     // offer, outside the game lock and without restarting its deadline.
-    if (!returningSeat) return;
     try {
       const request = await getRematchService().getPendingRequest(gameId);
       if (
         request?.gameId === gameId &&
+        shouldSend(request.id) &&
         request.status === 'pending' &&
         request.expiresAt.getTime() > Date.now() &&
         socket.userId === returningSeat &&
@@ -1518,6 +1610,8 @@ export class WebSocketServer {
   }
 
   private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string) {
+    // Cancel an in-flight lookup even if the socket has not subscribed yet.
+    socket.joiningGames?.delete(gameId);
     const room = this.gameRooms.get(gameId);
     // Only the first departure from an actual subscription is an event.
     if (!room?.delete(socket.id)) return;
@@ -1542,7 +1636,8 @@ export class WebSocketServer {
       timestamp: new Date().toISOString(),
     });
 
-    if (socket.gameId === gameId) delete socket.gameId;
+    if (socket.gameId === gameId && !this.gameRooms.get(gameId)?.has(socket.id))
+      delete socket.gameId;
 
     logger.info('Player left game room', {
       userId: socket.userId,
