@@ -1,5 +1,5 @@
 import { apiPath } from '../utils/apiBase';
-import React, { useState, useRef, useEffect, FormEvent } from 'react';
+import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -8,7 +8,8 @@ import { InlineAlert } from '../components/ui/InlineAlert';
 export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const token = searchParams.get('token');
+  const rawToken = searchParams.get('token');
+  const token = rawToken?.trim() || null;
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -38,15 +39,16 @@ export default function ResetPasswordPage() {
       return;
     }
 
-    if (password.length < 8) {
+    // Mirrors ResetPasswordSchema.newPassword.min(8).max(128) in src/shared/validation/schemas.ts;
+    // the server would otherwise answer a generic "Invalid request". The installed Zod counts
+    // code points, not UTF-16 units, so spread the string to count the same way.
+    const codePointLength = [...password].length;
+    if (codePointLength < 8) {
       setError('Password must be at least 8 characters long.');
       return;
     }
 
-    // Mirrors ResetPasswordSchema.newPassword.max(128) in src/shared/validation/schemas.ts;
-    // the server would otherwise answer a generic "Invalid request". The installed Zod counts
-    // code points, not UTF-16 units, so spread the string to count the same way.
-    if ([...password].length > 128) {
+    if (codePointLength > 128) {
       setError('Password must be at most 128 characters');
       return;
     }
@@ -78,18 +80,25 @@ export default function ResetPasswordPage() {
       if (!isMounted.current) return;
 
       if (!response.ok) {
-        const errorCode = data.error?.code;
+        const errorCode =
+          data && typeof data === 'object' && typeof data.error?.code === 'string'
+            ? data.error.code
+            : undefined;
         const errorMessages: Record<string, string> = {
           AUTH_TOKEN_INVALID:
             'This reset link has expired or is invalid. Please request a new one.',
           AUTH_WEAK_PASSWORD: 'Password must be at least 8 characters long.',
           RATE_LIMIT_EXCEEDED: 'Too many attempts. Please wait before trying again.',
         };
-        setError(
-          (errorCode && errorMessages[errorCode]) ||
-            data.error?.message ||
-            'Failed to reset password. Please try again.'
-        );
+        const mappedMessage =
+          errorCode && Object.prototype.hasOwnProperty.call(errorMessages, errorCode)
+            ? errorMessages[errorCode]
+            : undefined;
+        const serverMessage =
+          data && typeof data === 'object' && typeof data.error?.message === 'string'
+            ? data.error.message
+            : undefined;
+        setError(mappedMessage || serverMessage || 'Failed to reset password. Please try again.');
         return;
       }
 
@@ -100,9 +109,12 @@ export default function ResetPasswordPage() {
         navigate('/login');
       }, 3000);
     } catch {
+      if (!isMounted.current) return;
       setError('Failed to reset password. Please try again.');
     } finally {
-      setIsSubmitting(false);
+      if (isMounted.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
