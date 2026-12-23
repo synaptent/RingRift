@@ -33,6 +33,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -44,6 +45,22 @@ from app.coordination.task_lifecycle_coordinator import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _validate_non_empty_id(value: str, name: str) -> str:
+    """Ensure a task/job/loader/eval/selfplay identifier is a non-empty string."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+    return value.strip()
 
 __all__ = [
     "HeartbeatSender",
@@ -141,6 +158,14 @@ class TrainingTaskTracker:
         Returns:
             TrainingTaskInfo for the registered job
         """
+        job_id = _validate_non_empty_id(job_id, "job_id")
+        if auto_heartbeat and (
+            not _is_finite_number(heartbeat_interval) or float(heartbeat_interval) <= 0.0
+        ):
+            raise ValueError(
+                f"heartbeat_interval must be a positive finite float, got {heartbeat_interval!r}"
+            )
+
         task_id = f"training:{job_id}"
         node = node_id or self.node_id
 
@@ -164,7 +189,9 @@ class TrainingTaskTracker:
             self._tasks[task_id] = info
 
         if auto_heartbeat:
-            self._start_heartbeat(task_id, heartbeat_interval)
+            self._start_heartbeat(task_id, float(heartbeat_interval))
+        else:
+            self._stop_heartbeat(task_id)
 
         logger.info(f"[TrainingTaskTracker] Registered job: {job_id} ({config_key})")
         return info
@@ -185,6 +212,7 @@ class TrainingTaskTracker:
         Returns:
             TrainingTaskInfo
         """
+        loader_id = _validate_non_empty_id(loader_id, "loader_id")
         task_id = f"data_loader:{loader_id}"
         node = node_id or self.node_id
 
@@ -225,6 +253,7 @@ class TrainingTaskTracker:
         Returns:
             TrainingTaskInfo
         """
+        eval_id = _validate_non_empty_id(eval_id, "eval_id")
         task_id = f"eval:{eval_id}"
         node = node_id or self.node_id
 
@@ -266,6 +295,10 @@ class TrainingTaskTracker:
         Returns:
             TrainingTaskInfo
         """
+        selfplay_id = _validate_non_empty_id(selfplay_id, "selfplay_id")
+        if isinstance(iteration, bool) or iteration < 0:
+            raise ValueError(f"iteration must be >= 0, got {iteration!r}")
+
         task_id = f"selfplay:{selfplay_id}"
         node = node_id or self.node_id
 
@@ -300,15 +333,23 @@ class TrainingTaskTracker:
         Returns:
             True if heartbeat was sent
         """
+        if step is not None and (isinstance(step, bool) or step < 0):
+            raise ValueError(f"step must be >= 0, got {step!r}")
+
         result = self._coordinator.update_heartbeat(task_id)
 
-        # Update local info
+        # Update local info (filtering non-finite metrics)
         with self._lock:
             if task_id in self._tasks:
                 if step is not None:
                     self._tasks[task_id].step = step
                 if metrics:
-                    self._tasks[task_id].metrics.update(metrics)
+                    clean_metrics = {
+                        k: float(v)
+                        for k, v in metrics.items()
+                        if _is_finite_number(v)
+                    }
+                    self._tasks[task_id].metrics.update(clean_metrics)
 
         return result
 
@@ -332,25 +373,38 @@ class TrainingTaskTracker:
         with self._lock:
             self._tasks.pop(task_id, None)
 
-        # Emit event to coordinator
+        # Emit event to coordinator (fault-isolated so bus failures never abort cleanup)
         try:
             from app.coordination.event_emission_helpers import safe_emit_event
 
             if success:
                 safe_emit_event(
                     "TASK_COMPLETED",
-                    {"task_id": task_id, "result": result or {}},
+                    {"task_id": task_id, "result": result if isinstance(result, dict) else {}},
                     context="task_lifecycle",
                 )
             else:
-                error = result.get("error", "Unknown error") if result else "Unknown error"
+                error = (
+                    result.get("error", "Unknown error")
+                    if isinstance(result, dict)
+                    else "Unknown error"
+                )
                 safe_emit_event(
                     "TASK_FAILED",
-                    {"task_id": task_id, "error": error},
+                    {"task_id": task_id, "error": str(error)},
                     context="task_lifecycle",
                 )
-        except ImportError:
-            pass
+        except (
+            ImportError,
+            RuntimeError,
+            OSError,
+            ConnectionError,
+            TimeoutError,
+            AttributeError,
+            ValueError,
+            TypeError,
+        ) as e:
+            logger.debug(f"[TrainingTaskTracker] Event emission failed for {task_id}: {e}")
 
         logger.info(f"[TrainingTaskTracker] Task completed: {task_id} (success={success})")
 
@@ -374,28 +428,41 @@ class TrainingTaskTracker:
             return list(self._tasks.values())
 
     def _start_heartbeat(self, task_id: str, interval: float) -> None:
-        """Start automatic heartbeat for a task."""
-        if task_id in self._heartbeat_threads:
-            return
-
-        sender = HeartbeatSender(
+        """Start automatic heartbeat for a task (replaces existing sender if interval changed)."""
+        old_sender: HeartbeatSender | None = None
+        new_sender = HeartbeatSender(
             task_id=task_id,
             tracker=self,
             interval=interval,
         )
-        sender.start()
-        self._heartbeat_threads[task_id] = sender
+        with self._lock:
+            existing = self._heartbeat_threads.get(task_id)
+            if existing is not None:
+                if existing.interval == interval and existing._running:
+                    return
+                old_sender = self._heartbeat_threads.pop(task_id, None)
+            self._heartbeat_threads[task_id] = new_sender
+
+        if old_sender is not None:
+            old_sender.stop()
+        new_sender.start()
 
     def _stop_heartbeat(self, task_id: str) -> None:
-        """Stop automatic heartbeat for a task."""
-        sender = self._heartbeat_threads.pop(task_id, None)
-        if sender:
+        """Stop automatic heartbeat for a task (joins thread outside lock)."""
+        with self._lock:
+            sender = self._heartbeat_threads.pop(task_id, None)
+        if sender is not None:
             sender.stop()
 
     def shutdown(self) -> None:
-        """Shutdown tracker and stop all heartbeats."""
-        for task_id in list(self._heartbeat_threads.keys()):
-            self._stop_heartbeat(task_id)
+        """Shutdown tracker, stop all heartbeats, and clear tracked tasks."""
+        with self._lock:
+            senders = list(self._heartbeat_threads.values())
+            self._heartbeat_threads.clear()
+            self._tasks.clear()
+
+        for sender in senders:
+            sender.stop()
 
         logger.info("[TrainingTaskTracker] Shutdown complete")
 
@@ -409,10 +476,13 @@ class HeartbeatSender:
         tracker: TrainingTaskTracker,
         interval: float = 30.0,
     ):
+        if not _is_finite_number(interval) or float(interval) <= 0.0:
+            raise ValueError(f"interval must be a positive finite float, got {interval!r}")
         self.task_id = task_id
         self.tracker = tracker
-        self.interval = interval
+        self.interval = float(interval)
         self._running = False
+        self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -420,6 +490,7 @@ class HeartbeatSender:
         if self._running:
             return
 
+        self._stop_event.clear()
         self._running = True
         self._thread = threading.Thread(
             target=self._heartbeat_loop,
@@ -429,24 +500,24 @@ class HeartbeatSender:
         self._thread.start()
 
     def stop(self) -> None:
-        """Stop heartbeat thread."""
+        """Stop heartbeat thread immediately."""
         self._running = False
-        if self._thread:
-            self._thread.join(timeout=2.0)
+        self._stop_event.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
 
     def _heartbeat_loop(self) -> None:
-        """Send heartbeats periodically."""
-        while self._running:
+        """Send heartbeats periodically until stopped."""
+        while self._running and not self._stop_event.is_set():
             try:
                 self.tracker.heartbeat(self.task_id)
-            except Exception as e:
+            except (RuntimeError, OSError, AttributeError, ValueError, TypeError, KeyError) as e:
                 logger.debug(f"[HeartbeatSender] Error: {e}")
 
-            # Sleep in small increments for faster shutdown
-            elapsed = 0.0
-            while elapsed < self.interval and self._running:
-                time.sleep(0.5)
-                elapsed += 0.5
+            if self._stop_event.wait(timeout=self.interval):
+                break
 
 
 # =============================================================================
@@ -454,22 +525,26 @@ class HeartbeatSender:
 # =============================================================================
 
 _training_tracker: TrainingTaskTracker | None = None
+_tracker_lock = threading.Lock()
 
 
 def get_training_task_tracker() -> TrainingTaskTracker:
     """Get the global training task tracker."""
     global _training_tracker
-    if _training_tracker is None:
-        _training_tracker = TrainingTaskTracker()
-    return _training_tracker
+    with _tracker_lock:
+        if _training_tracker is None:
+            _training_tracker = TrainingTaskTracker()
+        return _training_tracker
 
 
 def reset_training_task_tracker() -> None:
     """Reset the training task tracker (for testing)."""
     global _training_tracker
-    if _training_tracker:
-        _training_tracker.shutdown()
-    _training_tracker = None
+    with _tracker_lock:
+        tracker = _training_tracker
+        _training_tracker = None
+    if tracker is not None:
+        tracker.shutdown()
 
 
 def register_training_job(
@@ -590,7 +665,7 @@ def training_task_context(
     if task_type == TrainingTaskType.TRAINING_JOB:
         info = tracker.register_job(job_id=task_id, config_key=config_key, **kwargs)
     elif task_type == TrainingTaskType.DATA_LOADING:
-        info = tracker.register_data_loader(loader_id=task_id, config_key=config_key)
+        info = tracker.register_data_loader(loader_id=task_id, config_key=config_key, **kwargs)
     elif task_type == TrainingTaskType.EVALUATION:
         info = tracker.register_evaluation(eval_id=task_id, config_key=config_key, **kwargs)
     elif task_type == TrainingTaskType.SELFPLAY:
@@ -601,6 +676,6 @@ def training_task_context(
     try:
         yield info
         tracker.complete(info.task_id, success=True)
-    except Exception as e:
-        tracker.fail(info.task_id, str(e))
+    except BaseException as e:
+        tracker.fail(info.task_id, str(e) or type(e).__name__)
         raise
