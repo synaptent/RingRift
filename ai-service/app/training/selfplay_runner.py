@@ -1468,7 +1468,8 @@ class SelfplayRunner(ABC):
                 board_type=self.config.board_type,
                 num_players=self.config.num_players,
                 harness_type=harness_type,
-                winner_player=result.winner,
+                # GameState.winner is 1-based; record_selfplay_match takes a 0-based index
+                winner_player=(result.winner - 1) if result.winner else None,
                 game_length=result.num_moves,
                 duration_sec=result.duration_ms / 1000.0,
             )
