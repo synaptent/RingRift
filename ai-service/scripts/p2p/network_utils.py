@@ -369,6 +369,35 @@ class NetworkUtils:
         return {k for k, count in counts.items() if count > 1}
 
     @staticmethod
+    def _tailscale_interface_address(
+        network: "ipaddress.IPv4Network | ipaddress.IPv6Network",
+    ) -> str:
+        """Return this machine's address in ``network`` on a Tailscale interface.
+
+        Reads the interfaces directly. The macOS app does not put a ``tailscale``
+        command on PATH, and the hostname usually resolves to the LAN address, so
+        the two lookups below find nothing there. Only tunnel interfaces count:
+        some providers use the same IPv4 range for ordinary networks.
+        """
+        try:
+            import psutil
+
+            interfaces = psutil.net_if_addrs()
+        except (ImportError, OSError):
+            return ""
+        for name, addresses in interfaces.items():
+            if not name.startswith(("tailscale", "utun")):
+                continue
+            for entry in addresses:
+                try:
+                    ip = ipaddress.ip_address(entry.address.split("%")[0])
+                except ValueError:
+                    continue
+                if ip.version == network.version and ip in network:
+                    return str(ip)
+        return ""
+
+    @staticmethod
     def get_local_tailscale_ipv6() -> str:
         """Get local Tailscale IPv6 address if available.
 
@@ -379,6 +408,10 @@ class NetworkUtils:
             Tailscale IPv6 address (e.g., "fd7a:115c:a1e0:ab12:4843:cd96:6260:1234")
             or empty string if not available.
         """
+        address = NetworkUtils._tailscale_interface_address(TAILSCALE_IPV6_NETWORK)
+        if address:
+            return address
+
         import socket
         try:
             # Get all network interfaces
@@ -423,6 +456,10 @@ class NetworkUtils:
         Returns:
             Tailscale IPv4 address (e.g., "100.64.1.100") or empty string.
         """
+        address = NetworkUtils._tailscale_interface_address(TAILSCALE_CGNAT_NETWORK)
+        if address:
+            return address
+
         import socket
         try:
             for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
