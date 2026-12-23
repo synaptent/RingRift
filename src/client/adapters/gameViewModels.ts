@@ -621,7 +621,7 @@ function getAIDifficultyInfo(difficulty: number): {
 function getAITypeLabel(aiType?: string): string {
   switch (aiType) {
     case 'local':
-      return 'Weaker local AI';
+      return 'Weaker opponent';
     case 'random':
       return 'Random AI';
     case 'heuristic':

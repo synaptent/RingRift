@@ -864,8 +864,8 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockFallbackStatus = 'sending';
     const view = render(<BackendGameHost gameId="game-123" />);
     expect(screen.getByText(/Sending your choice/i)).toBeInTheDocument();
-    const retry = () => screen.getByRole('button', { name: 'Retry level 7' });
-    const local = () => screen.getByRole('button', { name: /Switch to weaker local AI/i });
+    const retry = () => screen.getByRole('button', { name: 'Try level 7 again' });
+    const local = () => screen.getByRole('button', { name: 'Play a weaker opponent' });
     expect(retry()).toBeDisabled();
     expect(local()).toBeDisabled();
     fireEvent.click(local());
@@ -873,7 +873,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     mockFallbackStatus = 'failed';
     view.rerender(<BackendGameHost gameId="game-123" />);
-    expect(screen.getByText(/Could not confirm your choice/i)).toBeInTheDocument();
+    expect(screen.getByText(/may not have gone through/i)).toBeInTheDocument();
     expect(retry()).toBeEnabled();
     expect(local()).toBeEnabled();
     fireEvent.click(retry());
@@ -881,8 +881,8 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     mockFallback = { ...mockFallback, hostId: 'other' };
     view.rerender(<BackendGameHost gameId="game-123" />);
-    expect(screen.queryByText(/Could not confirm your choice/i)).toBeNull();
-    expect(screen.getByText(/Waiting for the host/i)).toBeInTheDocument();
+    expect(screen.queryByText(/may not have gone through/i)).toBeNull();
+    expect(screen.getByText(/Waiting for the player who set up/i)).toBeInTheDocument();
   });
 
   describe('spectator rematch', () => {
@@ -1132,7 +1132,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    expect(screen.getByText(/Connection lost. Attempting to reconnect…/)).toBeInTheDocument();
+    expect(screen.getByText(/Connection lost. Reconnecting…/)).toBeInTheDocument();
   });
 
   it('shows invalid-move feedback when clicking an empty cell in movement phase', () => {

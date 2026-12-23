@@ -2358,7 +2358,6 @@ export const SandboxGameHost: React.FC = () => {
         {sandboxStallWarning && (
           <StatusBanner
             variant="warning"
-            title="Sandbox warning"
             actions={
               <>
                 {developerToolsEnabled && (
@@ -2367,7 +2366,6 @@ export const SandboxGameHost: React.FC = () => {
                     variant="outline"
                     size="sm"
                     onClick={diagnosticsActions.copyAiTrace}
-                    className="text-[11px] px-3 py-1"
                   >
                     Copy AI trace
                   </Button>
@@ -2377,14 +2375,13 @@ export const SandboxGameHost: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   onClick={() => setSandboxStallWarning(null)}
-                  className="text-[11px] px-3 py-1"
                 >
                   Dismiss
                 </Button>
               </>
             }
           >
-            <span className="text-xs">{sandboxStallWarning}</span>
+            {sandboxStallWarning}
           </StatusBanner>
         )}
 

@@ -97,7 +97,7 @@ test.describe('Resignation E2E Tests', () => {
 
     // Cancel button should be available
     const cancelButton = confirmDialog.locator('button').filter({
-      hasText: /cancel|no|back/i,
+      hasText: 'Keep playing',
     });
     await expect(cancelButton).toBeVisible();
   });
