@@ -99,6 +99,7 @@ from app.training.distributed import (
     setup_distributed,
 )
 from app.training.gradient_surgery import GradientSurgeon, GradientSurgeryConfig
+from app.training.loss_guard import LossGuard
 from app.training.loss_monitor import LossMonitor
 from app.training.model_factory import (
     prepare_training_model_artifacts,
@@ -1100,7 +1101,8 @@ def train_model(
     config_label = run_support.config_label
     loss_monitor = run_support.loss_monitor
     training_breaker = run_support.training_breaker
-    anomaly_detector = run_support.anomaly_detector
+    multi_rank = distributed and get_world_size() > 1
+    loss_guard = LossGuard(run_support.anomaly_detector, multi_rank=multi_rank, device=device)
     adaptive_clipper = run_support.adaptive_clipper
     fixed_clip_norm = run_support.fixed_clip_norm
     gradient_clip_mode = run_support.gradient_clip_mode
@@ -1137,7 +1139,11 @@ def train_model(
     try:
         for epoch in range(start_epoch, config.epochs_per_iter):
             # Circuit breaker check - skip training if circuit is open (2025-12)
-            if training_breaker and not training_breaker.can_execute("training_epoch"):
+            epoch_blocked = bool(training_breaker and not training_breaker.can_execute("training_epoch"))
+            if loss_guard.any_rank(epoch_blocked):
+                if multi_rank:
+                    # Rollback checkpoints are rank-local. Never reload just one worker.
+                    raise RuntimeError("Training epoch circuit open on a distributed worker")
                 logger.warning(f"Training circuit OPEN - skipping epoch {epoch} (recovering from failures)")
                 # Update circuit breaker state metric (1=open)
                 if HAS_PROMETHEUS and CIRCUIT_BREAKER_STATE and (not distributed or is_main_process()):
@@ -1376,8 +1382,11 @@ def train_model(
             has_pending_grads = False
 
             for i, batch_data in enumerate(train_data_iter):
-                # Circuit breaker check: skip batches if circuit is open (2025-12)
-                if training_breaker and not training_breaker.can_execute("batch_processing"):
+                batch_blocked = bool(training_breaker and not training_breaker.can_execute("batch_processing"))
+                if loss_guard.any_rank(batch_blocked):
+                    if multi_rank and has_pending_grads:
+                        optimizer.zero_grad(set_to_none=True)
+                        has_pending_grads = False
                     if i % 100 == 0:  # Log every 100th skipped batch
                         logger.debug(f"Batch {i} skipped: circuit breaker open for batch_processing")
                     continue
@@ -1610,7 +1619,10 @@ def train_model(
                         backbone_features = None
 
                     # Phase 1 Diagnostics: Detect numerical issues in policy predictions
-                    if torch.any(torch.isnan(policy_pred)) or torch.any(torch.isinf(policy_pred)):
+                    invalid_policy = not torch.isfinite(policy_pred).all()
+                    if loss_guard.any_rank(invalid_policy):
+                        if not invalid_policy:
+                            raise ValueError(f"Peer produced NaN/Inf in policy predictions at batch {i}")
                         nan_count = torch.isnan(policy_pred).sum().item()
                         inf_count = torch.isinf(policy_pred).sum().item()
                         non_nan = policy_pred[~torch.isnan(policy_pred)]
@@ -1967,39 +1979,34 @@ def train_model(
                         # Also scale individual losses for gradient surgery
                         task_losses = {k: v / accumulation_steps for k, v in task_losses.items()}
 
-                # Anomaly detection: check for NaN/Inf/spikes BEFORE backward & optimizer.step()
-                # so anomalous batches cannot corrupt weights or optimizer momentum buffers.
-                if anomaly_detector is not None:
-                    loss_val = loss.detach().item()
+                # All workers must agree before backward or any optimizer state change.
+                if multi_rank or loss_guard.detector is not None:
                     anomaly_step += 1
-                    if anomaly_detector.check_loss(loss_val, anomaly_step):
-                        anomaly_summary = anomaly_detector.get_summary()
-                        consecutive = anomaly_summary.get('consecutive_anomalies', 0)
-                        is_nan = loss_val != loss_val
-                        is_inf = not is_nan and (loss_val == float('inf') or loss_val == float('-inf'))
-                        anomaly_type = 'nan' if is_nan else ('inf' if is_inf else 'spike')
+                    anomaly_type = loss_guard.check(loss, anomaly_step)
+                    if anomaly_type:
+                        consecutive = loss_guard.consecutive
                         logger.warning(
                             f"Training anomaly detected at batch {i}: type={anomaly_type}, "
-                            f"total={anomaly_summary.get('total_anomalies', 0)}, "
-                            f"consecutive={consecutive}"
+                            f"total={loss_guard.total}, consecutive={consecutive}"
                         )
                         if HAS_PROMETHEUS and ANOMALY_DETECTIONS and (not distributed or is_main_process()):
                             ANOMALY_DETECTIONS.labels(config=config_label, type=anomaly_type).inc()
 
-                        if (is_nan or is_inf) and HAS_TRAINING_EVENTS and (not distributed or is_main_process()):
+                        if (
+                            anomaly_type in ("nan", "inf")
+                            and emit_training_loss_anomaly is not None
+                            and (not distributed or is_main_process())
+                        ):
                             try:
                                 import asyncio
-                                config_key = f"{config.board_type.value}_{num_players}p"
                                 loop = asyncio.get_running_loop()
-                                asyncio.ensure_future(emit_training_loss_anomaly(
-                                    config_key=config_key,
-                                    current_loss=0.0 if is_nan else loss_val,
+                                loop.create_task(emit_training_loss_anomaly(
+                                    config_key=config_label,
+                                    current_loss=float("inf") if anomaly_type == "inf" else 0.0,
                                     avg_loss=0.0,
                                     epoch=epoch + 1,
                                     anomaly_ratio=float('inf'),
                                     source="train.py",
-                                    anomaly_type=anomaly_type,
-                                    batch=i,
                                 ))
                             except RuntimeError:
                                 pass
@@ -2169,7 +2176,7 @@ def train_model(
             # Compute average training loss - call .item() only at end of epoch
             if distributed and dist_metrics is not None:
                 # Synchronize metrics across all processes
-                train_metrics = dist_metrics.reduce_and_reset(device=device)
+                train_metrics = dist_metrics.reduce_and_reset()
                 avg_train_loss = train_metrics.get('train_loss', 0.0)
             elif train_batches > 0:
                 # Single .item() call at end of epoch for accumulated tensor
@@ -2370,7 +2377,7 @@ def train_model(
 
             # Compute average validation loss - single .item() at end
             if distributed and dist_metrics is not None:
-                val_metrics = dist_metrics.reduce_and_reset(device=device)
+                val_metrics = dist_metrics.reduce_and_reset()
                 avg_val_loss = val_metrics.get('val_loss', 0.0)
             elif val_batches > 0:
                 avg_val_loss = (val_loss / val_batches).item()
