@@ -1,5 +1,7 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { HUDViewModel, PlayerViewModel } from '../../adapters/gameViewModels';
+import { useAccessibility } from '../../contexts/AccessibilityContext';
+import { pieceColors } from '../board/pieces';
 import { PlayerPanel } from './PlayerPanel';
 
 export interface GameTableProps {
@@ -24,6 +26,11 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
   const near = players.find((p) => p.playerNumber === nearPlayer) ?? players[0];
   const others = players.filter((p) => p !== near);
   const compact = players.length > 2;
+  const { colorVisionMode } = useAccessibility();
+  const turn = pieceColors(
+    players.find((p) => p.isCurrentPlayer)?.playerNumber ?? 1,
+    colorVisionMode
+  );
 
   const panel = (player: PlayerViewModel) => (
     <PlayerPanel
@@ -43,6 +50,7 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
   return (
     <div
       className="game-table"
+      style={{ '--turn': turn.face, '--on-turn': turn.on } as CSSProperties}
       data-testid="game-hud"
       data-connection={connectionStatus}
       data-moves={moveNumber}

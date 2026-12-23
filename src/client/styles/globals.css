@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import './looks.css';
+@import './alternate-looks.css';
 @import './board.css';
 @import './game.css';
 

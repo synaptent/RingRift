@@ -269,7 +269,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                       <span
                         aria-hidden="true"
                         className={clsx(
-                          'h-4 w-4 rounded-full',
+                          'h-4 w-4 rounded-full shadow-[0_0_0_2px_var(--color-rim)]',
                           ['bg-p1', 'bg-p2', 'bg-p3', 'bg-p4'][i]
                         )}
                       />

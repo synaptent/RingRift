@@ -1,3 +1,4 @@
+import { useLook } from '../../contexts/ThemeContext';
 import { HexSpaceArt, MarkerArt, StackArt } from '../board/pieces';
 
 const ROW = 50 * Math.sqrt(3);
@@ -45,6 +46,7 @@ const EDGE = Array.from({ length: 6 }, (_, i) => {
 }).join(' ');
 
 export function HeroBoardIllustration({ className }: { className?: string }) {
+  const flat = useLook() !== 'tabletop';
   const slab = { strokeWidth: 30, strokeLinejoin: 'round' as const };
   return (
     <svg
@@ -58,21 +60,25 @@ export function HeroBoardIllustration({ className }: { className?: string }) {
           <stop offset="1" stopColor="var(--color-wood-deep)" />
         </linearGradient>
       </defs>
-      <polygon
-        points={EDGE}
-        transform="translate(8 26)"
-        fill="#1a0d16"
-        stroke="#1a0d16"
-        opacity={0.55}
-        {...slab}
-      />
-      <polygon
-        points={EDGE}
-        transform="translate(0 13)"
-        fill="var(--color-wood-edge)"
-        stroke="var(--color-wood-edge)"
-        {...slab}
-      />
+      {!flat && (
+        <>
+          <polygon
+            points={EDGE}
+            transform="translate(8 26)"
+            fill="#1a0d16"
+            stroke="#1a0d16"
+            opacity={0.55}
+            {...slab}
+          />
+          <polygon
+            points={EDGE}
+            transform="translate(0 13)"
+            fill="var(--color-wood-edge)"
+            stroke="var(--color-wood-edge)"
+            {...slab}
+          />
+        </>
+      )}
       <polygon points={EDGE} fill="url(#hero-wood)" stroke="url(#hero-wood)" {...slab} />
       {SPACES.map(([q, r]) => {
         const [x, y] = place(q, r);

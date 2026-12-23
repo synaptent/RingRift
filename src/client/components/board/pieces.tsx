@@ -1,37 +1,18 @@
 import React from 'react';
-import { PLAYER_COLOR_PALETTES, type ColorVisionMode } from '../../utils/playerTheme';
+import { useLook } from '../../contexts/ThemeContext';
+import type { ColorVisionMode } from '../../utils/playerTheme';
+import { FlatMarker, FlatSelected, FlatSpace, FlatStack, FlatTarget } from './flatPieces';
+import { hexPoints, pieceColors } from './pieceShapes';
+
+export { hexPoints, pieceColors } from './pieceShapes';
 
 /**
  * The pieces, drawn in SVG. One unit is one hundredth of a space's width, so the
  * same drawing serves a board space, an illustration and a score panel.
+ *
+ * This file holds the Tabletop drawings, seen from the front of the table. The
+ * other looks see the board from above: flatPieces.tsx.
  */
-
-export interface PieceColors {
-  face: string;
-  side: string;
-  shine: string;
-  hole: string;
-}
-
-/** Colours for one player's pieces. Colour-vision palettes shade their own base colour. */
-export function pieceColors(player: number, mode: ColorVisionMode = 'normal'): PieceColors {
-  const seat = Math.min(4, Math.max(1, player));
-  const base = mode === 'normal' ? undefined : PLAYER_COLOR_PALETTES[mode]?.[seat - 1];
-  if (!base) {
-    return {
-      face: `var(--color-p${seat})`,
-      side: `var(--color-p${seat}-side)`,
-      shine: `var(--color-p${seat}-shine)`,
-      hole: `var(--color-p${seat}-hole)`,
-    };
-  }
-  return {
-    face: base,
-    side: `color-mix(in oklab, ${base} 70%, black)`,
-    shine: `color-mix(in oklab, ${base} 60%, white)`,
-    hole: `color-mix(in oklab, ${base} 45%, black)`,
-  };
-}
 
 const RING_W = 33;
 /** Vertical distance between two rings of a stack. Tall stacks close up. */
@@ -87,6 +68,10 @@ export function StackArt({
   mode?: ColorVisionMode | undefined;
   showHeight?: boolean;
 }) {
+  const look = useLook();
+  if (look !== 'tabletop') {
+    return <FlatStack x={x} y={y} look={look} mode={mode} rings={rings} showHeight={showHeight} />;
+  }
   const base = y + 9;
   const step = ringStep(rings.length);
   const top = base - (rings.length - 1) * step;
@@ -132,6 +117,10 @@ export function MarkerArt({
   player: number;
   mode?: ColorVisionMode | undefined;
 }) {
+  const look = useLook();
+  if (look !== 'tabletop') {
+    return <FlatMarker x={x} y={y} look={look} mode={mode} player={player} />;
+  }
   const c = pieceColors(player, mode);
   return (
     <g>
@@ -148,14 +137,6 @@ export function MarkerArt({
   );
 }
 
-/** Points of a hexagon with a corner at the top, as on the hex boards. */
-export function hexPoints(x: number, y: number, r: number): string {
-  return Array.from({ length: 6 }, (_, i) => {
-    const a = (Math.PI / 3) * i + Math.PI / 6;
-    return `${(x + r * Math.cos(a)).toFixed(1)},${(y + r * Math.sin(a)).toFixed(1)}`;
-  }).join(' ');
-}
-
 interface SpaceArtProps {
   x: number;
   y: number;
@@ -167,6 +148,10 @@ interface SpaceArtProps {
 
 /** One wooden space, or one that a player has claimed. */
 export function HexSpaceArt({ x, y, owner, mode }: SpaceArtProps) {
+  const look = useLook();
+  if (look !== 'tabletop') {
+    return <FlatSpace x={x} y={y} look={look} mode={mode} owner={owner} hex />;
+  }
   if (owner) {
     const c = pieceColors(owner, mode);
     return (
@@ -196,6 +181,10 @@ export function HexSpaceArt({ x, y, owner, mode }: SpaceArtProps) {
 
 /** The same space on a square board. */
 export function SquareSpaceArt({ x, y, owner, mode, dark }: SpaceArtProps) {
+  const look = useLook();
+  if (look !== 'tabletop') {
+    return <FlatSpace x={x} y={y} look={look} mode={mode} owner={owner} dark={dark} hex={false} />;
+  }
   if (owner) {
     const c = pieceColors(owner, mode);
     return (
@@ -255,6 +244,8 @@ export function SquareSpaceArt({ x, y, owner, mode, dark }: SpaceArtProps) {
  * 'open' is the small dot for a space to start from, when most of the board is on offer.
  */
 export function TargetArt({ kind }: { kind: 'open' | 'free' | 'marker' | 'stack' }) {
+  const look = useLook();
+  if (look !== 'tabletop') return <FlatTarget look={look} kind={kind} />;
   if (kind === 'stack') {
     return (
       <ellipse
@@ -300,6 +291,7 @@ export function SpaceNote({ text }: { text: string }) {
 
 /** The space or stack the player has picked. */
 export function SelectedArt({ onStack }: { onStack: boolean }) {
+  if (useLook() !== 'tabletop') return <FlatSelected onStack={onStack} />;
   return onStack ? (
     <ellipse cx={0} cy={18} rx={47} ry={29} fill="var(--color-mark)" />
   ) : (

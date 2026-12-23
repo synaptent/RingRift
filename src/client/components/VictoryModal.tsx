@@ -23,12 +23,13 @@ import {
 import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
+import { useLook } from '../contexts/ThemeContext';
 import type { GameReview } from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
-import { MarkerArt, RingArt } from './board/pieces';
+import { MarkerArt, RingArt, StackArt } from './board/pieces';
 import { BOARD_CHOICES } from './BoardPicker';
 import type { ColorVisionMode } from '../utils/playerTheme';
 
@@ -141,6 +142,16 @@ function WinnersStack({
   drop: boolean;
   mode: ColorVisionMode;
 }) {
+  const look = useLook();
+  if (look !== 'tabletop') {
+    return (
+      <svg viewBox="-50 -50 100 100" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
+        <g className={drop ? 'result-ring-drop' : undefined}>
+          <StackArt rings={rings} mode={mode} showHeight={false} />
+        </g>
+      </svg>
+    );
+  }
   return (
     <svg viewBox="-46 -46 92 92" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
       <ellipse cx={4} cy={35} rx={40} ry={9} fill="#000" opacity={0.22} />

@@ -58,7 +58,7 @@ function Progress({
       <span
         aria-hidden="true"
         className={clsx(
-          'col-span-2 h-1.5 overflow-hidden rounded-full bg-ground lg:h-2',
+          'col-span-2 h-1.5 overflow-hidden rounded-full bg-track lg:h-2',
           compact && 'max-lg:hidden'
         )}
       >
@@ -102,7 +102,7 @@ export function PlayerPanel({
       <div className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2">
         <span
           aria-hidden="true"
-          className="h-4 w-4 shrink-0 rounded-full"
+          className="h-4 w-4 shrink-0 rounded-full shadow-[0_0_0_2px_var(--color-rim)]"
           style={{ background: face }}
         />
         <span className="min-w-0 truncate font-display text-lg font-bold">{player.username}</span>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { positionToString, type Position } from '../../../shared/types/game';
+import { useLook } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import type { BoardLayout, BoardSpaceLayout } from './geometry';
 import { viewBoxOf } from './BoardSurface';
@@ -18,6 +19,7 @@ export function LastMoveTrace({
   layout: BoardLayout;
   path: readonly Position[];
 }) {
+  const flat = useLook() !== 'tabletop';
   const places = placesOf(layout, path);
   const end = places[places.length - 1];
   if (!end) return null;
@@ -41,7 +43,11 @@ export function LastMoveTrace({
             <circle cx={places[0].x} cy={places[0].y} r={24} strokeWidth={5} />
           </>
         )}
-        <ellipse cx={end.x} cy={end.y + 20} rx={45} ry={25} strokeWidth={5} />
+        {flat ? (
+          <circle cx={end.x} cy={end.y} r={48} strokeWidth={5} />
+        ) : (
+          <ellipse cx={end.x} cy={end.y + 20} rx={45} ry={25} strokeWidth={5} />
+        )}
       </g>
     </svg>
   );

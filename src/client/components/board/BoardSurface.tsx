@@ -1,4 +1,5 @@
 import React, { useId, useMemo } from 'react';
+import { useLook } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import { HEX_ROW, SLAB_EDGE, neighbourLines, type BoardLayout } from './geometry';
 import { HexSpaceArt, SquareSpaceArt } from './pieces';
@@ -8,6 +9,7 @@ export const viewBoxOf = ({ view }: BoardLayout): string =>
 
 /** The slab the spaces are cut into, lying on the table. */
 function Slab({ layout }: { layout: BoardLayout }) {
+  const flat = useLook() !== 'tabletop';
   const wood = `wood-${useId()}`;
   const face = `url(#${CSS_SAFE(wood)})`;
   const shape = (dy: number, fill: string, opacity = 1) => {
@@ -37,7 +39,7 @@ function Slab({ layout }: { layout: BoardLayout }) {
         y={-50 - frame + dy}
         width={side}
         height={side}
-        rx={26}
+        rx={flat ? 0 : 26}
         fill={fill}
         opacity={opacity}
       />
@@ -51,8 +53,8 @@ function Slab({ layout }: { layout: BoardLayout }) {
           <stop offset="1" stopColor="var(--color-wood-deep)" />
         </linearGradient>
       </defs>
-      {shape(SLAB_EDGE + 12, '#1a0d16', 0.45)}
-      {shape(SLAB_EDGE, 'var(--color-wood-edge)')}
+      {!flat && shape(SLAB_EDGE + 12, '#1a0d16', 0.45)}
+      {!flat && shape(SLAB_EDGE, 'var(--color-wood-edge)')}
       {shape(0, face)}
     </>
   );
