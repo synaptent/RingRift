@@ -12,7 +12,7 @@ export function ThemeSettingsPanel() {
           onClick={() => setTheme('dark')}
           className={`flex-1 px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${
             theme === 'dark'
-              ? 'bg-slate-700 border-emerald-500 text-white'
+              ? 'bg-slate-700 border-emerald-500 text-ink'
               : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
           }`}
         >
@@ -36,7 +36,7 @@ export function ThemeSettingsPanel() {
           onClick={() => setTheme('light')}
           className={`flex-1 px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${
             theme === 'light'
-              ? 'bg-slate-700 border-emerald-500 text-white'
+              ? 'bg-slate-700 border-emerald-500 text-ink'
               : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
           }`}
         >

@@ -133,7 +133,7 @@ export async function registerUser(
 export async function loginUser(page: Page, email: string, password: string): Promise<void> {
   await waitForApiReady(page);
   await page.goto('/login');
-  await expect(page.getByRole('heading', { name: /login/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
 
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);

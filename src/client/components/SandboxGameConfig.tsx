@@ -7,6 +7,7 @@ import { AIDifficultySelector, AIDifficultyBadge } from './AIDifficultySelector'
 import { getDifficultyDescriptor } from '../utils/difficultyUx';
 import { GuestReplays } from './GuestReplays';
 import { InlineAlert } from './ui/InlineAlert';
+import { BrandMark } from './ui/BrandMark';
 
 /**
  * Board preset configuration for display in the configuration UI
@@ -546,11 +547,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
       <header className="flex flex-col gap-2 sm:gap-3 sm:flex-row sm:items-baseline sm:justify-between">
         <div>
           <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold mb-1 flex items-center gap-2">
-            <img
-              src="/ringrift-icon.png"
-              alt="RingRift"
-              className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0"
-            />
+            <BrandMark className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0" />
             <span>RingRift – Start a Game (Sandbox)</span>
           </h1>
           <p className="text-sm text-slate-400">
@@ -595,7 +592,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         <div className="flex items-center justify-between mb-3">
           <div>
             <p className="text-xs uppercase tracking-wide text-slate-400">Quick Start</p>
-            <h2 className="text-lg font-semibold text-white">Choose a preset</h2>
+            <h2 className="text-lg font-semibold text-ink">Choose a preset</h2>
             <p className="text-xs text-slate-400 mt-1">
               {isLoggedIn
                 ? 'Choose a preset to start a game with your current clock setting.'
@@ -646,8 +643,8 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                           <span
                             className={`absolute -top-2 -right-2 px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wide ${
                               shouldHighlight
-                                ? 'bg-emerald-400 text-slate-950'
-                                : 'bg-emerald-500 text-slate-950'
+                                ? 'bg-accent text-on-accent'
+                                : 'bg-accent text-on-accent'
                             }`}
                           >
                             {shouldHighlight ? '✨ Start Here' : preset.badge}
@@ -703,7 +700,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               <div className="flex items-center justify-between mb-3">
                 <div>
                   <p className="text-xs uppercase tracking-wide text-slate-400">Scenarios</p>
-                  <h2 className="text-lg font-semibold text-white">Load a saved scenario</h2>
+                  <h2 className="text-lg font-semibold text-ink">Load a saved scenario</h2>
                 </div>
               </div>
               <p className="text-sm text-slate-400 mb-3">
@@ -725,7 +722,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               <div className="flex items-center justify-between mb-3">
                 <div>
                   <p className="text-xs uppercase tracking-wide text-slate-400">AI Training</p>
-                  <h2 className="text-lg font-semibold text-white">Browse self-play games</h2>
+                  <h2 className="text-lg font-semibold text-ink">Browse self-play games</h2>
                 </div>
               </div>
               <p className="text-sm text-slate-400 mb-3">
@@ -752,7 +749,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <p className="text-xs uppercase tracking-wide text-slate-400">Players</p>
-                    <h2 className="text-lg font-semibold text-white">Seats & control</h2>
+                    <h2 className="text-lg font-semibold text-ink">Seats & control</h2>
                   </div>
                   <div className="flex gap-2 text-xs">
                     {[2, 3, 4].map((count) => (
@@ -785,7 +782,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                       >
                         <div className="flex items-center justify-between gap-4">
                           <div className="flex-1 min-w-0">
-                            <p className="text-sm font-semibold text-white">Player {i + 1}</p>
+                            <p className="text-sm font-semibold text-ink">Player {i + 1}</p>
                             <p className="text-xs text-slate-300">
                               {type === 'ai' && difficultyDesc
                                 ? `AI • ${difficultyDesc.name.split('(')[0].trim()}`
@@ -812,7 +809,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                                     aria-pressed={isActive}
                                     className={`px-3 py-1 rounded-full border text-xs font-semibold transition ${
                                       isActive
-                                        ? 'border-white/80 text-white bg-white/10'
+                                        ? 'border-white/80 text-ink bg-white/10'
                                         : 'border-slate-600 text-slate-300 hover:border-slate-400'
                                     }`}
                                   >
@@ -860,7 +857,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <p className="text-xs uppercase tracking-wide text-slate-400">Board</p>
-                    <h2 className="text-lg font-semibold text-white">Choose a layout</h2>
+                    <h2 className="text-lg font-semibold text-ink">Choose a layout</h2>
                   </div>
                 </div>
 
@@ -874,7 +871,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                         onClick={() => onConfigChange({ boardType: preset.value })}
                         className={`p-4 text-left rounded-2xl border transition shadow-sm ${
                           isSelected
-                            ? 'border-emerald-400 bg-emerald-900/20 text-white'
+                            ? 'border-emerald-400 bg-emerald-900/20 text-ink'
                             : 'border-slate-600 bg-slate-900/60 text-slate-200 hover:border-slate-400'
                         }`}
                       >
@@ -893,7 +890,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
             <div className="p-5 rounded-2xl bg-slate-900/70 border border-slate-700 text-slate-100 shadow-lg space-y-4">
               <div>
                 <p className="text-xs uppercase tracking-wide text-slate-400">Summary</p>
-                <h2 className="text-xl font-bold text-white">{selectedBoardPreset.label}</h2>
+                <h2 className="text-xl font-bold text-ink">{selectedBoardPreset.label}</h2>
                 <p className="text-sm text-slate-300">{selectedBoardPreset.blurb}</p>
               </div>
 
@@ -921,7 +918,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               <div className="space-y-3 pt-3 border-t border-slate-700/50">
                 <div>
                   <p className="text-xs uppercase tracking-wide text-slate-400">Quick Rules</p>
-                  <h3 className="text-sm font-semibold text-white">What you need to know</h3>
+                  <h3 className="text-sm font-semibold text-ink">What you need to know</h3>
                 </div>
                 <div className="space-y-2 text-xs text-slate-300">
                   {BEGINNER_RULES_PRIMER.map((rule) => (

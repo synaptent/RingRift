@@ -388,7 +388,7 @@ export function SpectatorHUD({
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <span
-              className={`px-2 py-1 rounded text-xs font-medium ${phaseDisplay.colorClass} text-white`}
+              className={`px-2 py-1 rounded text-xs font-medium ${phaseDisplay.colorClass} text-ink`}
             >
               {phaseDisplay.icon} {phaseDisplay.label}
             </span>

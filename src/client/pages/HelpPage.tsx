@@ -10,6 +10,7 @@ import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { ButtonLink } from '../components/ui/ButtonLink';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { BrandMark } from '../components/ui/BrandMark';
 
 function searchText(text: string) {
   return text
@@ -55,11 +56,7 @@ export default function HelpPage() {
         <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
             <h1 className="text-2xl sm:text-3xl font-bold flex items-center gap-2">
-              <img
-                src="/ringrift-icon.png"
-                alt="RingRift"
-                className="w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0"
-              />
+              <BrandMark className="w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0" title="RingRift" />
               <span>Help & Rules</span>
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
@@ -98,7 +95,7 @@ export default function HelpPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search topics..."
-            className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
+            className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-ink placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
           />
         </div>
 

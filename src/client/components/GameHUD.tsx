@@ -318,7 +318,7 @@ function PhaseIndicator({
 
   return (
     <div
-      className={`${phase.colorClass} text-white px-4 py-3 rounded-xl shadow-lg ring-1 ring-white/10 transition-all duration-300 ease-out`}
+      className={`${phase.colorClass} text-ink px-4 py-3 rounded-xl shadow-lg ring-1 ring-white/10 transition-all duration-300 ease-out`}
       role="status"
       aria-live="polite"
       aria-label={phaseAriaLabel}
@@ -335,7 +335,7 @@ function PhaseIndicator({
             <div className="font-bold text-base tracking-tight">{phase.label}</div>
             <Tooltip content={tooltipContent}>
               <span
-                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/15 text-[10px] text-white font-medium hover:bg-white/25 hover:border-white/60 transition-colors cursor-help"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-white/40 bg-white/15 text-[10px] text-ink font-medium hover:bg-white/25 hover:border-white/60 transition-colors cursor-help"
                 aria-label="Phase details"
                 data-testid="phase-tooltip-trigger"
               >
@@ -343,7 +343,7 @@ function PhaseIndicator({
               </span>
             </Tooltip>
           </div>
-          <div className="text-sm text-white/85 mt-0.5">{phase.description}</div>
+          <div className="text-sm text-ink/85 mt-0.5">{phase.description}</div>
           {contextualHint && (
             <div
               className="mt-2 text-xs font-semibold bg-white/25 backdrop-blur-sm rounded-md px-2.5 py-1.5 inline-flex items-center gap-1.5 shadow-sm border border-white/20"
@@ -875,7 +875,7 @@ function Badge({
   return <span className={classes}>{children}</span>;
 }
 
-const PLAYER_COLOR_CLASSES = ['bg-emerald-500', 'bg-sky-500', 'bg-amber-500', 'bg-fuchsia-500'];
+const PLAYER_COLOR_CLASSES = ['bg-p1', 'bg-p2', 'bg-p3', 'bg-p4'];
 
 // ═══════════════════════════════════════════════════════════════════════════
 // View Model-based Player Card
@@ -1093,7 +1093,7 @@ function PlayerTimerFromVM({
   const severity = getCountdownSeverity(displayTime);
 
   // High contrast for visibility on dark HUD background
-  let timerClass = 'font-mono text-white font-semibold text-sm';
+  let timerClass = 'font-mono text-ink font-semibold text-sm';
   if (severity === 'warning') {
     timerClass = 'font-mono text-amber-300 font-bold text-sm';
   } else if (severity === 'critical') {
@@ -2197,7 +2197,7 @@ function GameHUDFromViewModel({
             <span
               className={
                 decisionPhase.statusChip.tone === 'attention'
-                  ? 'px-3 py-1 rounded-full bg-amber-500 text-slate-950 text-[11px] font-semibold shadow-sm shadow-amber-500/40 border border-amber-300'
+                  ? 'px-3 py-1 rounded-full bg-amber-500 text-on-accent text-[11px] font-semibold shadow-sm shadow-amber-500/40 border border-amber-300'
                   : 'px-3 py-1 rounded-full bg-sky-900/60 text-sky-100 text-[11px] font-medium border border-sky-500/60'
               }
               data-testid="hud-decision-status-chip"

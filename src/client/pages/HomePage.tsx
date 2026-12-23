@@ -6,6 +6,7 @@ import { useSiteStats } from '../hooks/useSiteStats';
 import { gameApi, GameSummary } from '../services/api';
 import { historyDate, historyResult, isCompletedPage } from '../utils/completedGames';
 import { WelcomeBanner } from '../components/WelcomeBanner';
+import { BrandMark } from '../components/ui/BrandMark';
 
 function copyWithSelection(url: string) {
   const textarea = document.createElement('textarea');
@@ -118,7 +119,7 @@ export default function HomePage() {
     <div className="container mx-auto px-4 py-10 space-y-8">
       <header className="space-y-2">
         <h1 className="text-4xl font-extrabold tracking-tight text-slate-50 flex items-center gap-3">
-          <img src="/ringrift-icon.png" alt="RingRift" className="w-10 h-10" />
+          <BrandMark className="w-10 h-10" />
           Welcome{user?.username ? `, ${user.username}` : ' to RingRift'}
         </h1>
         <p className="text-sm text-slate-400 max-w-2xl">
@@ -150,7 +151,7 @@ export default function HomePage() {
       >
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+            <h2 className="text-xl font-bold text-ink flex items-center gap-2">
               Play Now
               <svg
                 className="w-5 h-5 text-emerald-400"
@@ -189,7 +190,7 @@ export default function HomePage() {
           className="group relative overflow-hidden rounded-2xl border border-emerald-600/70 bg-gradient-to-br from-emerald-700 to-emerald-500 px-5 py-6 shadow-lg hover:shadow-emerald-500/20 hover:scale-[1.02] transition-all duration-200 focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
         >
           <div className="flex flex-col gap-2">
-            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-ink flex items-center gap-2">
               <svg
                 className="w-5 h-5 opacity-80"
                 fill="none"
@@ -332,7 +333,7 @@ function RecentGames({ userId }: { userId: string }) {
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-white">Recent Games</h2>
+        <h2 className="text-lg font-semibold text-ink">Recent Games</h2>
         <Link to="/history" className="text-sm text-sky-400 hover:text-sky-300 transition-colors">
           View all
         </Link>
@@ -360,7 +361,7 @@ function RecentGames({ userId }: { userId: string }) {
                 >
                   {won ? 'W' : drew ? 'D' : 'L'}
                 </span>
-                <span className="text-sm text-white">
+                <span className="text-sm text-ink">
                   {BOARD_LABELS[game.boardType] || game.boardType}
                 </span>
                 <span className="text-xs text-slate-500">{game.moveCount} moves</span>

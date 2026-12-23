@@ -124,14 +124,12 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       <div className="flex justify-between items-center mb-3">
         <h3 className="text-sm font-medium text-slate-300">Rating History</h3>
         <div className="flex items-center gap-2">
-          <span className="text-lg font-bold text-white">{displayedCurrentRating}</span>
+          <span className="text-lg font-bold text-ink">{displayedCurrentRating}</span>
           {latestChange !== 0 && (
             <span
               className={clsx(
                 'text-xs font-medium px-1.5 py-0.5 rounded',
-                latestChange > 0
-                  ? 'text-emerald-400 bg-emerald-900/30'
-                  : 'text-red-400 bg-red-900/30'
+                latestChange > 0 ? 'text-green-400 bg-green-900/30' : 'text-red-400 bg-red-900/30'
               )}
             >
               {latestChange > 0 ? '+' : ''}
@@ -145,8 +143,8 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
         {/* Gradient definition */}
         <defs>
           <linearGradient id="ratingGradient" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgb(16, 185, 129)" stopOpacity="0.3" />
-            <stop offset="100%" stopColor="rgb(16, 185, 129)" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.3" />
+            <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
           </linearGradient>
         </defs>
 
@@ -175,7 +173,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
         <path
           d={linePath}
           fill="none"
-          stroke="rgb(16, 185, 129)"
+          stroke="var(--color-accent)"
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -188,8 +186,8 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
             cx={point.x}
             cy={point.y}
             r="3"
-            fill="rgb(16, 185, 129)"
-            stroke="rgb(15, 23, 42)"
+            fill="var(--color-accent)"
+            stroke="var(--color-slate-900)"
             strokeWidth="2"
           />
         ))}

@@ -97,7 +97,7 @@ test.describe('Error Recovery - Network Failures', () => {
 
     // Page should still be usable after the transient failure. The login
     // heading is the stable recovery surface; an alert may also be present.
-    await expect(page.getByRole('heading', { name: /login/i })).toBeVisible({
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible({
       timeout: 10_000,
     });
   });
@@ -361,7 +361,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await expect
       .poll(
         async () =>
-          (await page.getByRole('heading', { name: /login/i }).isVisible()) ||
+          (await page.getByRole('heading', { name: 'Sign in', exact: true }).isVisible()) ||
           (await page.getByRole('alert').isVisible()),
         { timeout: 15_000 }
       )

@@ -6,6 +6,7 @@ import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { extractErrorMessage, extractErrorCode } from '../utils/errorReporting';
+import { BrandMark } from '../components/ui/BrandMark';
 
 export default function RegisterPage() {
   const { register } = useAuth();
@@ -86,16 +87,12 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 app-bg">
+    <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="container mx-auto px-2 sm:px-4 py-4 sm:py-8 space-y-4 sm:space-y-6">
         <header className="flex flex-col gap-2 sm:gap-3">
           <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold mb-1 flex items-center gap-2">
-            <img
-              src="/ringrift-icon.png"
-              alt="RingRift"
-              className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0"
-            />
-            <span>RingRift – Create Account</span>
+            <BrandMark className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0" />
+            <span>Create an account</span>
           </h1>
           <p className="text-sm text-slate-400">
             Register to play backend games, join the lobby, and track your stats. If you just want
@@ -113,7 +110,7 @@ export default function RegisterPage() {
           <section className="p-5 rounded-2xl bg-slate-800/70 border border-slate-700 shadow-lg">
             <div className="mb-4">
               <p className="text-xs uppercase tracking-wide text-slate-400">Account</p>
-              <h2 className="text-lg font-semibold text-white">Create your account</h2>
+              <h2 className="text-lg font-semibold text-ink">Create your account</h2>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -203,7 +200,7 @@ export default function RegisterPage() {
           <section className="p-5 rounded-2xl bg-slate-900/70 border border-slate-700 shadow-lg space-y-4">
             <div>
               <p className="text-xs uppercase tracking-wide text-slate-400">Quick Start</p>
-              <h2 className="text-lg font-semibold text-white">Play without registering</h2>
+              <h2 className="text-lg font-semibold text-ink">Play without registering</h2>
             </div>
 
             <p className="text-sm text-slate-300">

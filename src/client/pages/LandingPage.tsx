@@ -10,26 +10,22 @@ import {
   MiniSquareGridIcon,
   MiniHexClusterIcon,
 } from '../components/landing/GameStepIllustration';
+import { BrandMark } from '../components/ui/BrandMark';
 
 export default function LandingPage() {
   useDocumentTitle();
   const stats = useSiteStats();
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 app-bg">
+    <div className="min-h-screen bg-slate-950 text-slate-100">
       {/* Hero */}
       <section className="relative overflow-hidden bg-gradient-to-br from-emerald-950/40 via-slate-950 to-sky-950/30">
         <div className="container mx-auto px-4 pt-20 pb-16 sm:pt-28 sm:pb-24">
           <div className="flex flex-col sm:flex-row items-center justify-center gap-8 sm:gap-12">
             {/* Text (left on desktop, top on mobile) */}
             <div className="text-center sm:text-left max-w-lg">
-              <img
-                src="/ringrift-icon.png"
-                alt=""
-                aria-hidden="true"
-                className="mx-auto sm:mx-0 mb-6 w-16 h-16 sm:w-20 sm:h-20 drop-shadow-lg"
-              />
+              <BrandMark className="mx-auto sm:mx-0 mb-6 w-16 h-16 sm:w-20 sm:h-20" />
               <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight">
-                <span className="text-white">Ring</span>
+                <span className="text-ink">Ring</span>
                 <span className="text-emerald-400">Rift</span>
               </h1>
               <p className="mt-4 text-lg sm:text-xl text-slate-300">
@@ -73,9 +69,7 @@ export default function LandingPage() {
 
       {/* Feature highlights */}
       <section className="container mx-auto px-4 py-16 sm:py-20">
-        <h2 className="text-center text-2xl sm:text-3xl font-bold text-white mb-10">
-          Why RingRift?
-        </h2>
+        <h2 className="text-center text-2xl sm:text-3xl font-bold text-ink mb-10">Why RingRift?</h2>
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 max-w-5xl mx-auto">
           {/* Board Geometries */}
           <div className="rounded-2xl border border-slate-700 bg-slate-900/70 p-6 hover:border-emerald-500/50 transition-colors">
@@ -84,7 +78,7 @@ export default function LandingPage() {
                 <MiniSquareGridIcon />
                 <MiniHexClusterIcon />
               </div>
-              <h3 className="text-lg font-semibold text-white">Board Geometries</h3>
+              <h3 className="text-lg font-semibold text-ink">Board Geometries</h3>
             </div>
             <p className="text-sm text-slate-300">
               Play on square or hexagonal boards of varying sizes. From quick 8x8 matches to deep
@@ -111,7 +105,7 @@ export default function LandingPage() {
                   />
                 </svg>
               </div>
-              <h3 className="text-lg font-semibold text-white">Smart AI Opponents</h3>
+              <h3 className="text-lg font-semibold text-ink">Smart AI Opponents</h3>
             </div>
             <p className="text-sm text-slate-300">
               Play against AI trained through millions of games. Difficulty ranges from
@@ -138,7 +132,7 @@ export default function LandingPage() {
                   />
                 </svg>
               </div>
-              <h3 className="text-lg font-semibold text-white">2-4 Player Multiplayer</h3>
+              <h3 className="text-lg font-semibold text-ink">2-4 Player Multiplayer</h3>
             </div>
             <p className="text-sm text-slate-300">
               Create or join live games with 2-4 players. Match with friends or find opponents
@@ -151,16 +145,14 @@ export default function LandingPage() {
       {/* How to Play */}
       <section className="border-t border-slate-800 bg-slate-900/30">
         <div className="container mx-auto px-4 py-16 sm:py-20">
-          <h2 className="text-center text-2xl sm:text-3xl font-bold text-white mb-10">
-            How to Play
-          </h2>
+          <h2 className="text-center text-2xl sm:text-3xl font-bold text-ink mb-10">How to Play</h2>
           <div className="grid gap-8 sm:grid-cols-3 max-w-4xl mx-auto">
             <div className="flex flex-col items-center text-center gap-3">
               <div className="rounded-xl bg-slate-800/60 border border-slate-700/50 p-4 flex items-center justify-center">
                 <PlaceRingsIllustration />
               </div>
               <div>
-                <h3 className="font-semibold text-white mb-1">Place Rings</h3>
+                <h3 className="font-semibold text-ink mb-1">Place Rings</h3>
                 <p className="text-sm text-slate-400">
                   Take turns placing rings on the board. Stack on top of opponents to capture them.
                 </p>
@@ -171,7 +163,7 @@ export default function LandingPage() {
                 <FormLinesIllustration />
               </div>
               <div>
-                <h3 className="font-semibold text-white mb-1">Form Lines</h3>
+                <h3 className="font-semibold text-ink mb-1">Form Lines</h3>
                 <p className="text-sm text-slate-400">
                   Connect rings in a row to score bonus points and trigger special collapse
                   decisions.
@@ -183,7 +175,7 @@ export default function LandingPage() {
                 <ClaimTerritoryIllustration />
               </div>
               <div>
-                <h3 className="font-semibold text-white mb-1">Claim Territory</h3>
+                <h3 className="font-semibold text-ink mb-1">Claim Territory</h3>
                 <p className="text-sm text-slate-400">
                   Surround regions of the board to earn territory points. The player with the most
                   points wins.
@@ -196,7 +188,7 @@ export default function LandingPage() {
 
       {/* Self-Improving AI section */}
       <section className="container mx-auto px-4 py-16 sm:py-20">
-        <h2 className="text-center text-2xl sm:text-3xl font-bold text-white mb-3">
+        <h2 className="text-center text-2xl sm:text-3xl font-bold text-ink mb-3">
           Self-Improving AI
         </h2>
         <p className="text-center text-slate-400 max-w-2xl mx-auto mb-10">
@@ -231,7 +223,7 @@ export default function LandingPage() {
       {/* Footer CTA */}
       <section className="border-t border-slate-800">
         <div className="container mx-auto px-4 py-12 sm:py-16 text-center">
-          <h2 className="text-xl sm:text-2xl font-bold text-white mb-4">Ready to play?</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-ink mb-4">Ready to play?</h2>
           <p className="text-slate-400 mb-6 max-w-md mx-auto">
             Jump straight into a game — no account required. Or sign up to play rated multiplayer
             matches.

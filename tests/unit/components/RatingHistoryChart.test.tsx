@@ -103,7 +103,7 @@ describe('RatingHistoryChart', () => {
     it('renders line path', () => {
       const { container } = render(<RatingHistoryChart {...defaultProps} />);
 
-      const linePath = container.querySelector('path[stroke="rgb(16, 185, 129)"]');
+      const linePath = container.querySelector('path[stroke="var(--color-accent)"]');
       expect(linePath).toBeInTheDocument();
     });
 
@@ -207,8 +207,8 @@ describe('RatingHistoryChart', () => {
       render(<RatingHistoryChart {...defaultProps} />);
 
       const changeBadge = screen.getByText('+17');
-      expect(changeBadge).toHaveClass('text-emerald-400');
-      expect(changeBadge).toHaveClass('bg-emerald-900/30');
+      expect(changeBadge).toHaveClass('text-green-400');
+      expect(changeBadge).toHaveClass('bg-green-900/30');
     });
 
     it('applies negative change styling', () => {
