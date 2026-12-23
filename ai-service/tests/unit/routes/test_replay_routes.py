@@ -363,6 +363,59 @@ class TestGetGame:
         assert "players" in data
         assert len(data["players"]) == 2
 
+    @pytest.mark.parametrize(
+        "damage",
+        ["missing-seat", "shifted-seat", "seat-count", "winner", "winner-without-seats", "negative-winner", "zero"],
+    )
+    def test_contradictory_game_detail_is_not_returned(self, client, populated_db, damage):
+        game_id = "game-square8-3p-1"
+        with populated_db._get_conn() as conn:
+            if damage == "missing-seat":
+                conn.execute("DELETE FROM game_players WHERE game_id=? AND player_number=2", (game_id,))
+            elif damage == "shifted-seat":
+                conn.execute("UPDATE game_players SET player_number=4 WHERE game_id=? AND player_number=2", (game_id,))
+            elif damage == "seat-count":
+                conn.execute("DELETE FROM game_players WHERE game_id=?", (game_id,))
+                conn.execute("UPDATE games SET num_players=5 WHERE game_id=?", (game_id,))
+            else:
+                if damage == "winner-without-seats":
+                    conn.execute("DELETE FROM game_players WHERE game_id=?", (game_id,))
+                winner = {"negative-winner": -1, "zero": 0}.get(damage, 4)
+                conn.execute("UPDATE games SET winner=? WHERE game_id=?", (winner, game_id))
+            conn.commit()
+
+        response = client.get(f"/api/replay/games/{game_id}")
+        assert response.status_code == 409, response.text
+        assert set(response.json()) == {"detail"}
+        assert game_id not in response.json()["detail"]
+
+    def test_legacy_game_without_player_details_still_opens(self, client, populated_db):
+        game_id = "game-hex8-2p-1"
+        with populated_db._get_conn() as conn:
+            conn.execute("DELETE FROM game_players WHERE game_id=?", (game_id,))
+            conn.commit()
+
+        response = client.get(f"/api/replay/games/{game_id}")
+        assert response.status_code == 200
+        assert response.json()["players"] == []
+        assert response.json()["winner"] == 1
+
+    @pytest.mark.parametrize(("count", "winner"), [(2, 2), (3, None), (4, 4)])
+    def test_all_seats_survive_detail_lookup(self, client, db, count, winner):
+        initial = create_initial_state(board_type=BoardType.SQUARE8, num_players=count)
+        moves, final = _build_legal_move_sequence(initial, move_count=5)
+        if winner is not None:
+            final.game_status = GameStatus.COMPLETED
+            final.winner = winner
+        db.store_game(game_id="seat-check", initial_state=initial, final_state=final, moves=moves)
+
+        response = client.get("/api/replay/games/seat-check")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["numPlayers"] == count
+        assert data["winner"] == winner
+        assert [p["playerNumber"] for p in data["players"]] == list(range(1, count + 1))
+
     def test_get_game_player_details(self, client, populated_db):
         """Test that player details are included."""
         response = client.get("/api/replay/games/game-hex8-2p-1")
@@ -428,6 +481,31 @@ class TestGetMoves:
         data = response.json()
         assert len(data["moves"]) == 2
         assert data["hasMore"] is True
+
+    def test_pages_with_explicit_end_cover_the_game_once(self, client, populated_db):
+        url = "/api/replay/games/game-hex8-2p-1/moves"
+        for start, expected, more in [(0, [0, 1], True), (2, [2, 3], True), (4, [4], False), (5, [], False)]:
+            page = client.get(url, params={"start": start, "end": 8, "limit": 2})
+            assert page.status_code == 200
+            assert [m["moveNumber"] for m in page.json()["moves"]] == expected
+            assert page.json()["hasMore"] is more
+
+    @pytest.mark.parametrize("missing", [2, 3, 4])
+    def test_missing_move_rejects_only_the_damaged_page(self, client, populated_db, missing):
+        game_id = "game-hex8-2p-1"
+        url = f"/api/replay/games/{game_id}/moves"
+        with populated_db._get_conn() as conn:
+            conn.execute("DELETE FROM game_moves WHERE game_id=? AND move_number=?", (game_id, missing))
+            conn.commit()
+
+        prefix = client.get(url, params={"end": 2})
+        assert prefix.status_code == 200
+        assert [m["moveNumber"] for m in prefix.json()["moves"]] == [0, 1]
+        assert prefix.json()["hasMore"] is True
+        damaged = client.get(url, params={"start": 2})
+        assert damaged.status_code == 409
+        assert "moves" not in damaged.json()
+        assert client.get(url, params={"start": missing, "limit": 1}).status_code == 409
 
     def test_get_moves_structure(self, client, populated_db):
         """Test move record structure."""
@@ -817,6 +895,7 @@ class TestStoreGame:
         response = client.post("/api/replay/games", json=payload)
         assert response.status_code == 200, response.text
         assert response.json()["parityStatus"] == "pending", response.text
+        assert client.post("/api/replay/games", json=payload).json()["matchedContent"]
         for index, seat in [(1, 0), (2, 0), (swap, 1), (len(moves), 1)]:
             data = client.get(f"/api/replay/games/swapped-opponent/state?move_number={index}")
             assert data.status_code == 200, data.text
@@ -909,6 +988,188 @@ class TestStoreGame:
 
         data = response.json()
         assert data["success"] is True
+        choices = client.get(f"/api/replay/games/{data['gameId']}/choices?move_number=0")
+        assert choices.json()["choices"] == [{**payload["choices"][0], "reasoning": None}]
+
+    @pytest.fixture
+    def choice_game(self, sample_game_state, sample_completed_game_state):
+        moves, _ = _build_legal_move_sequence(sample_game_state, move_count=5)
+        return {
+            "gameId": "choice-game",
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "finalState": sample_completed_game_state.model_dump(mode="json", by_alias=True),
+            "moves": _moves_payload(moves),
+        }
+
+    @pytest.mark.parametrize("keys", ["camel", "snake", "both"])
+    def test_store_game_preserves_choice_keys(self, client, choice_game, keys):
+        url = "/api/replay/games"
+        choices = []
+        expected = {}
+        for number, kind in ((2, "line_order"), (2, "line_reward"), (3, "line_order")):
+            option = {"id": len(choices)}
+            value = {"player": 1, "options": [option], "selected": option, "reasoning": f"step {number}"}
+            expected.setdefault(number, {})[kind] = {**value, "choiceType": kind}
+            if keys in ("camel", "both"):
+                value.update(moveNumber=number, choiceType=kind)
+            if keys in ("snake", "both"):
+                value.update(move_number=number, choice_type=kind)
+            choices.append(value)
+        payload = {**choice_game, "choices": choices}
+        assert client.post(url, json=payload).status_code == 200
+        for number in (0, 2, 3):
+            response = client.get(f"{url}/choice-game/choices?move_number={number}")
+            assert response.status_code == 200
+            records = response.json()["choices"]
+            assert len(records) == len(expected.get(number, {}))
+            assert {c["choiceType"]: c for c in records} == expected.get(number, {})
+        retry = client.post(url, json=payload).json()
+        assert retry["deduplicated"] and retry["matchedContent"]
+        choices[0]["selected"] = {"id": 99}
+        assert client.post(url, json=payload).status_code == 409
+
+    @pytest.mark.parametrize(
+        "keys",
+        [[{"moveNumber": n}] for n in (True, "3", 3.0, None, -1, 2**63)]
+        + [[{"choiceType": name}] for name in ("", "  ", None, 2)]
+        + [
+            [{"move_number": 1, "moveNumber": True}],
+            [{"move_number": 1.0, "moveNumber": 1}],
+            [{"move_number": 2, "moveNumber": 1}],
+            [{"choice_type": "private", "choiceType": "other"}],
+            [{"choice_type": []}],
+            [{"choiceType": "line_order", "moveNumber": 1}, {"choice_type": "line_order", "move_number": 1}],
+            [{}, {"move_number": 0, "choiceType": "unknown"}],
+            [{}, {}],
+        ],
+    )
+    def test_invalid_choice_keys_do_not_consume_game_id(self, client, choice_game, keys):
+        from app.routes.replay import get_replay_db
+
+        url = "/api/replay/games"
+        choices = [{"player": n, **item} for n, item in enumerate(keys, 1)]
+        response = client.post(url, json={**choice_game, "choices": choices})
+        assert response.status_code == 400
+        assert f"choices[{len(keys) - 1}]" in response.json()["detail"]
+        assert "private" not in response.text
+        assert get_replay_db().get_game_metadata("choice-game") is None
+        assert client.post(url, json={**choice_game, "choices": [{"player": 1}]}).status_code == 200
+        stored = client.get(f"{url}/choice-game/choices?move_number=0").json()["choices"]
+        assert [c["choiceType"] for c in stored] == ["unknown"]
+
+    @pytest.mark.parametrize(
+        "invalid",
+        [
+            *({"player": value} for value in ("1", "private", True, 1.0, 1.5, None, [], 2**63, -(2**63) - 1)),
+            *({"options": value} for value in (None, {}, "private", [1], [None])),
+            *({"selected": value} for value in (None, [], "private")),
+            *({"reasoning": value} for value in (5, True, {}, [])),
+            *({"options": [{"id": value}]} for value in (float("nan"), float("inf"), "\ud800")),
+            *({"selected": {"id": value}} for value in (float("nan"), float("-inf"), "\ud800")),
+            {"selected": {"\ud800": 1}},
+            {"reasoning": "\ud800"},
+            {"choiceType": "\ud800"},
+        ],
+    )
+    def test_invalid_choice_content_leaves_id_available(self, test_app, choice_game, invalid):
+        from app.routes.replay import get_replay_db
+
+        client = TestClient(test_app, raise_server_exceptions=False)
+        url = "/api/replay/games"
+        payload = {**choice_game, "choices": [{"moveNumber": 1}, {"choiceType": "private", **invalid}]}
+        # Exercise the HTTP decoder with non-finite values and escaped lone surrogates too.
+        response = client.post(url, content=json.dumps(payload), headers={"Content-Type": "application/json"})
+        assert response.status_code == 400
+        assert response.json()["detail"] == "choices[1]: invalid choice content"
+        assert get_replay_db().get_game_metadata("choice-game") is None
+        assert client.post(url, json={**choice_game, "choices": [{}]}).status_code == 200
+
+    def test_choice_defaults_and_nested_content_round_trip(self, client, choice_game):
+        url = "/api/replay/games"
+        nested = {"λ": [True, 1, 1.0, None, {"name": "金"}]}
+        decisions = [
+            {},
+            {"moveNumber": 1, "player": 0, "reasoning": None},
+            {"moveNumber": 2, "choiceType": "order", "options": [nested], "selected": nested, "reasoning": ""},
+        ]
+        payload = {**choice_game, "choices": decisions}
+        assert client.post(url, json=payload).status_code == 200
+        defaults = {"choiceType": "unknown", "player": 0, "options": [], "selected": {}, "reasoning": None}
+        for index, choice in enumerate(decisions):
+            stored = client.get(f"{url}/choice-game/choices?move_number={index}")
+            expected = {**defaults, **choice}
+            expected.pop("moveNumber", None)
+            assert json.dumps(stored.json()["choices"], sort_keys=True) == json.dumps([expected], sort_keys=True)
+        retry = client.post(url, json=payload)
+        assert retry.status_code == 200
+        assert retry.json()["deduplicated"] and retry.json()["matchedContent"]
+
+    @pytest.mark.parametrize("selected", [{"id": "\ud800"}, {"\ud800": 1}])
+    def test_unreadable_legacy_choice_never_confirms_an_upload(self, client, choice_game, monkeypatch, selected):
+        from app.routes import replay
+
+        url = "/api/replay/games"
+        body = json.dumps({**choice_game, "choices": [{"selected": selected}]})
+        headers = {"Content-Type": "application/json"}
+        # The old writer could escape broken Unicode into SQLite, then confirm
+        # the retry even though the choice couldn't round-trip through GET.
+        with monkeypatch.context() as patch:
+            patch.setattr(replay, "_choices_for_storage", lambda choices: choices)
+            assert client.post(url, content=body, headers=headers).status_code == 200
+        response = client.post(url, content=body, headers=headers)
+        assert response.status_code == 409
+        assert "Keep the local copy" in response.json()["detail"]
+
+    @pytest.mark.parametrize("count", [0, 1, 1000])
+    def test_choice_retry_uses_one_bounded_query(self, client, choice_game, count, monkeypatch):
+        from contextlib import contextmanager
+
+        from app.routes.replay import get_replay_db
+
+        url = "/api/replay/games"
+        payload = {**choice_game, "choices": [{"moveNumber": n, "player": 1} for n in range(count)]}
+        assert client.post(url, json=payload).status_code == 200
+        db = get_replay_db()
+        original = db._get_conn
+        reads = []
+
+        @contextmanager
+        def traced():
+            with original() as connection:
+                connection.set_trace_callback(reads.append)
+                yield connection
+
+        monkeypatch.setattr(db, "_get_conn", traced)
+        retry = client.post(url, json=payload)
+        assert retry.status_code == 200
+        assert retry.json()["matchedContent"]
+        queries = [sql for sql in reads if "FROM GAME_CHOICES" in sql.upper()]
+        assert len(queries) == 1
+        assert queries[0].strip().upper().endswith(f"LIMIT {count + 1}")
+
+    def test_choice_read_error_never_confirms_an_upload(self, client, choice_game):
+        from app.routes.replay import get_replay_db
+
+        url = "/api/replay/games"
+        assert client.post(url, json=choice_game).status_code == 200
+        with get_replay_db()._get_conn() as conn:
+            conn.execute("ALTER TABLE game_choices RENAME TO missing_choices")
+        response = client.post(url, json=choice_game)
+        assert response.status_code == 500
+        assert set(response.json()) == {"detail"}
+
+    def test_legacy_ambiguous_choice_keys_cannot_confirm_content(self, client, choice_game, monkeypatch):
+        from app.routes import replay
+
+        payload = {**choice_game, "choices": [{"player": 1}, {"player": 2}]}
+        url = "/api/replay/games"
+        # Older writers accepted collisions and silently overwrote the first row.
+        with monkeypatch.context() as patch:
+            patch.setattr(replay, "_choices_for_storage", lambda choices: choices)
+            assert client.post(url, json=payload).status_code == 200
+        response = client.post(url, json=payload)
+        assert response.status_code == 409
+        assert "Keep the local copy" in response.json()["detail"]
 
     def test_store_game_invalid_state(self, client):
         """Test storing a game with invalid state."""
@@ -1099,6 +1360,618 @@ class TestStoreGame:
         assert game_data["source"] == "human_vs_ai_quarantine"
         assert game_data["metadata"]["excluded_from_training"] is True
         assert "replay_validation_error" in game_data["metadata"]
+
+
+class TestReplayUploadRetry:
+    """An upload receipt lets the client discard its offline copy."""
+
+    @pytest.fixture(scope="class", params=["pending", "non_canonical_history"])
+    def recording(self, request):
+        initial = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+        moves, final = _build_legal_move_sequence(initial, move_count=500)
+        assert final.game_status == GameStatus.COMPLETED
+        if request.param == "non_canonical_history":
+            # Invalid consecutive skips must remain retrievable for review.
+            moves = [
+                moves[0],
+                *[Move(id=f"bad-skip-{n}", type=MoveType.SKIP_PLACEMENT, player=1, moveNumber=n) for n in range(2, 6)],
+            ]
+        actions = _moves_payload(moves)
+        actions[0].pop("timestamp", None)
+        actions[0].pop("phase", None)
+        return request.param, {
+            "gameId": "retry",
+            "initialState": initial.model_dump(mode="json", by_alias=True),
+            "moves": actions,
+            "finalState": final.model_dump(mode="json", by_alias=True),
+        }
+
+    @pytest.mark.parametrize("case", ["intact", "lost-profile", "wrong-level", "wrong-switch", "boolean-switch"])
+    def test_retry_checks_opponent_profile(self, client, recording, case):
+        import copy
+
+        from app.routes.replay import get_replay_db
+
+        _, original = recording
+        payload = copy.deepcopy(original)
+        payload["finalState"]["players"][0].update(
+            type="ai", aiDifficulty=9,
+            aiProfile={"mode": "local_heuristic", "difficulty": 9, "localAfterMove": 1},
+        )
+        url = "/api/replay/games"
+        first = client.post(url, json=payload)
+        assert first.status_code == 200
+        db = get_replay_db()
+        saved = client.get(url + "/retry").json()
+        assert saved["players"][0]["requestedDifficulty"] == 9
+        assert saved["players"][0]["localAfterMove"] == 1
+        meta = saved["metadata"]
+        if case != "intact":
+            if case == "lost-profile":
+                del meta["players"][0]
+            elif case == "wrong-level":
+                meta["players"][0]["requestedDifficulty"] = 4
+            else:
+                meta["players"][0]["localAfterMove"] = True if case == "boolean-switch" else 2
+            with db._get_conn() as conn:
+                conn.execute("UPDATE games SET metadata_json=? WHERE game_id='retry'", (json.dumps(meta),))
+                conn.commit()
+            changed = client.get(url + "/retry").json()
+            assert changed["players"][0] != saved["players"][0]
+        self._check_retries(client, db, payload, first.json()["parityStatus"], intact=case == "intact")
+
+    @pytest.mark.parametrize("case", ["duplicate", "winner", "board"])
+    def test_invalid_upload_keeps_id_available(self, client, recording, case):
+        import copy
+
+        _, payload = recording
+        bad = copy.deepcopy(payload)
+        if case == "duplicate":
+            bad["finalState"]["players"][1]["playerNumber"] = 1
+        elif case == "winner":
+            bad["finalState"]["winner"] = 3
+        else:
+            bad["initialState"]["board"]["type"] = "hex8"
+        url = "/api/replay/games"
+        assert client.post(url, json=bad).status_code == 400
+        assert client.post(url, json=payload).status_code == 200
+
+    def test_omitted_phase_requires_the_tracked_pre_action_phase(self, client, recording):
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        assert "phase" not in payload["moves"][0]
+        assert client.post("/api/replay/games", json=payload).status_code == 200
+        db = get_replay_db()
+        with db._get_conn() as conn:
+            changed = conn.execute(
+                "UPDATE game_history_entries SET phase_before='movement' WHERE game_id='retry' AND move_number=0"
+            )
+            assert changed.rowcount == (1 if parity == "pending" else 0)
+            conn.commit()
+        self._check_retries(client, db, payload, parity, intact=parity == "non_canonical_history")
+
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "intact", "missing-seat", "shifted-seat", "no-seats", "wrong-type",
+            "wrong-score", "wrong-board", "wrong-count", "wrong-turns", "bad-ai-level",
+        ],
+    )
+    def test_retry_requires_readable_game_details(self, client, recording, damage):
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        url = "/api/replay/games"
+        assert client.post(url, json=payload).status_code == 200
+        db = get_replay_db()
+        if damage != "intact":
+            sql = {
+                "missing-seat": "DELETE FROM game_players WHERE player_number=2",
+                "shifted-seat": "UPDATE game_players SET player_number=3 WHERE player_number=2",
+                "no-seats": "DELETE FROM game_players WHERE 1",
+                "wrong-type": "UPDATE game_players SET player_type='other' WHERE player_number=1",
+                "wrong-score": "UPDATE game_players SET final_territory_spaces=999 WHERE player_number=1",
+                "wrong-board": "UPDATE games SET board_type='hex8' WHERE 1",
+                "wrong-count": "UPDATE games SET num_players=3 WHERE 1",
+                "wrong-turns": "UPDATE games SET total_turns=999 WHERE 1",
+                "bad-ai-level": "UPDATE game_players SET ai_difficulty='bad' WHERE player_number=1",
+            }[damage]
+            with db._get_conn() as conn:
+                assert conn.execute(sql + " AND game_id='retry'").rowcount > 0
+                conn.commit()
+        if damage in ("missing-seat", "shifted-seat", "wrong-count"):
+            assert client.get(url + "/retry").status_code == 409
+        if damage in ("intact", "no-seats"):
+            # Legacy detail reads can omit the roster. New upload receipts cannot.
+            assert client.get(url + "/retry").status_code == 200
+        if damage == "wrong-board":
+            assert client.get(url + "/retry/state").status_code == 409
+        self._check_retries(client, db, payload, parity, intact=damage == "intact")
+
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "none",
+            "all",
+            "first",
+            "middle",
+            "last",
+            "extra",
+            "negative-key",
+            "gap",
+            "malformed",
+            "array",
+            "changed",
+            "boolean",
+            "player",
+            "type",
+            "phase",
+            "empty-phase",
+            "turn-text",
+            "turn-wrong",
+            "think-text",
+            "think-wrong",
+            "timestamp-wrong",
+            "engine-pv-type",
+        ],
+    )
+    def test_retry_requires_intact_recorded_actions(self, client, recording, damage):
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        url = "/api/replay/games"
+        first = client.post(url, json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json()["parityStatus"] == parity
+        db = get_replay_db()
+        count = len(payload["moves"])
+        with db._get_conn() as conn:
+            if damage != "none":
+                if damage == "all":
+                    result = conn.execute("DELETE FROM game_moves WHERE game_id='retry'")
+                elif damage in ("first", "middle", "last"):
+                    index = {"first": 0, "middle": count // 2, "last": count - 1}[damage]
+                    result = conn.execute("DELETE FROM game_moves WHERE game_id='retry' AND move_number=?", (index,))
+                elif damage in ("extra", "negative-key"):
+                    result = conn.execute(
+                        "INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json) "
+                        "SELECT game_id, ?, turn_number, player, phase, move_type, move_json FROM game_moves "
+                        "WHERE game_id='retry' AND move_number=0",
+                        (count if damage == "extra" else -1,),
+                    )
+                elif damage == "gap":
+                    result = conn.execute(
+                        "UPDATE game_moves SET move_number=? WHERE game_id='retry' AND move_number=?",
+                        (count, count - 1),
+                    )
+                else:
+                    change = {
+                        "malformed": "move_json='{'",
+                        "array": "move_json='[]'",
+                        "changed": "move_json=json_set(move_json, '$.id', 'substituted')",
+                        "boolean": "move_json=json_set(move_json, '$.player', json('true'))",
+                        "player": "player=2",
+                        "type": "move_type='skip_placement'",
+                        "phase": "phase='game_over'",
+                        "turn-text": "turn_number='bad'",
+                        "turn-wrong": "turn_number=999",
+                        "think-text": "think_time_ms='bad'",
+                        "think-wrong": "think_time_ms=123456",
+                        "timestamp-wrong": "timestamp='2001-01-01T00:00:00'",
+                        "engine-pv-type": "engine_pv='{}'",
+                        "empty-phase": "phase=''",
+                    }[damage]
+                    result = conn.execute(f"UPDATE game_moves SET {change} WHERE game_id='retry' AND move_number=0")
+                assert result.rowcount > 0
+                conn.commit()
+        self._check_retries(client, db, payload, parity, intact=damage == "none")
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "pristine",
+            "history-on-upload",
+            "missing-default",
+            "boolean-seat",
+            "invalid-flag",
+            "null-flag",
+            "reordered-initial",
+            "compressed",
+            "deleted",
+            "seed",
+            "player",
+            "history-in-storage",
+            "malformed",
+            "array",
+            "bad-gzip",
+            "truncated-gzip",
+            "text-as-gzip",
+        ],
+    )
+    def test_retry_requires_intact_initial_state(self, client, recording, case):
+        import gzip
+
+        from app.routes.replay import get_replay_db
+
+        parity, original = recording
+        initial = {**original["initialState"], "rngSeed": 0}
+        if case == "history-on-upload":
+            initial["moveHistory"] = original["moves"][:1]
+        payload = {**original, "initialState": initial}
+        first = client.post("/api/replay/games", json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json()["parityStatus"] == parity
+        db = get_replay_db()
+        with db._get_conn() as conn:
+            raw = conn.execute("SELECT initial_state_json FROM game_initial_state WHERE game_id='retry'").fetchone()[0]
+            state = json.loads(raw)
+            assert not state["moveHistory"]
+            if case == "deleted":
+                conn.execute("DELETE FROM game_initial_state WHERE game_id='retry'")
+            elif case not in ("pristine", "history-on-upload"):
+                compressed = case in ("compressed", "bad-gzip", "truncated-gzip", "text-as-gzip")
+                if case == "seed":
+                    state["rngSeed"] = 17
+                elif case == "player":
+                    state["players"][0]["id"] = "replacement"
+                elif case == "history-in-storage":
+                    state["moveHistory"] = payload["moves"][:1]
+                elif case == "missing-default":
+                    del state["spectators"]
+                elif case == "boolean-seat":
+                    state["players"][0]["playerNumber"] = True
+                elif case == "invalid-flag":
+                    compressed = 2
+                elif case == "null-flag":
+                    compressed = None
+                replacement = {
+                    "reordered-initial": json.dumps(dict(reversed(state.items()))),
+                    "invalid-flag": gzip.compress(raw.encode()),
+                    "compressed": gzip.compress(raw.encode()),
+                    "bad-gzip": b"invalid",
+                    "truncated-gzip": gzip.compress(raw.encode())[:-4],
+                    "text-as-gzip": raw,
+                    "malformed": "{",
+                    "array": "[]",
+                }.get(case, json.dumps(state))
+                conn.execute(
+                    "UPDATE game_initial_state SET initial_state_json=?, compressed=? WHERE game_id='retry'",
+                    (replacement, compressed),
+                )
+            conn.commit()
+        intact = case in ("pristine", "history-on-upload", "compressed", "reordered-initial")
+        self._check_retries(client, db, payload, parity, intact=intact)
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "pristine",
+            "lost-winner",
+            "other-seat",
+            "extra-seat",
+            "text-winner",
+            "active",
+            "abandoned",
+            "in_progress",
+            "",
+            "unknown",
+            "intact-draw",
+            "invented-winner",
+        ],
+    )
+    def test_retry_requires_intact_result(self, client, recording, case):
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        winner = payload["finalState"]["winner"]
+        assert winner in (1, 2)
+        status = payload["finalState"]["gameStatus"]
+        if case in ("intact-draw", "invented-winner"):
+            # Stalemate permits no winner. The synthetic actions do not lead
+            # to that result, so the game is archived for review.
+            payload = {
+                **payload,
+                "finalState": {**payload["finalState"], "winner": None},
+                "metadata": {"termination_reason": "stalemate"},
+            }
+            winner = None
+            parity = "non_canonical_history"
+
+        first = client.post("/api/replay/games", json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json()["parityStatus"] == parity
+        db = get_replay_db()
+        intact = case in ("pristine", "intact-draw")
+        if not intact:
+            if case == "invented-winner":
+                winner = 1
+            elif case == "lost-winner":
+                winner = None
+            elif case == "other-seat":
+                winner = 3 - winner
+            elif case == "extra-seat":
+                winner = 3
+            elif case == "text-winner":
+                winner = "unknown"
+            else:
+                status = case
+            with db._get_conn() as conn:
+                changed = conn.execute(
+                    "UPDATE games SET winner=?, game_status=? WHERE game_id='retry'", (winner, status)
+                )
+                assert changed.rowcount == 1
+                conn.commit()
+        self._check_retries(client, db, payload, parity, intact=intact)
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "pristine",
+            "defaults",
+            "empty",
+            "legacy-single",
+            "legacy-collapsed",
+            "missing",
+            "extra",
+            "stray",
+            "number",
+            "type",
+            "player",
+            "options",
+            "selection",
+            "reasoning",
+            "invalid-options",
+            "invalid-selection",
+            "boolean",
+            "float",
+        ],
+    )
+    def test_retry_requires_intact_choices(self, client, recording, case):
+        from app.routes.replay import get_replay_db
+
+        parity, original = recording
+        choices = [
+            {"moveNumber": 3, "choiceType": "order", "player": 1},
+            {"moveNumber": 2, "choiceType": "order", "player": 2},
+            {
+                "moveNumber": 2,
+                "choiceType": "reward",
+                "player": 1,
+                "reasoning": "fixture",
+                "options": [{"id": 1}, {"id": 2}],
+                "selected": {"id": 1, "label": "one"},
+            },
+        ]
+        if case in ("empty", "stray"):
+            choices = []
+        elif case == "legacy-single":
+            choices = choices[-1:]
+        elif case == "defaults":
+            choices = [{}]
+        payload = {**original, "choices": choices}
+        first = client.post("/api/replay/games", json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json()["parityStatus"] == parity
+        db = get_replay_db()
+        with db._get_conn() as conn:
+            if case in ("legacy-single", "legacy-collapsed"):
+                # Pre-normalization storage lost camelCase keys. Only the last value survived.
+                conn.execute("DELETE FROM game_choices WHERE choice_type='order'")
+                conn.execute("UPDATE game_choices SET move_number=0, choice_type='unknown'")
+            elif case == "missing":
+                conn.execute("DELETE FROM game_choices WHERE move_number=3")
+            elif case in ("extra", "stray"):
+                conn.execute("INSERT INTO game_choices VALUES ('retry', 5, 'extra', 1, '[]', '{}', NULL)")
+            elif case not in ("defaults", "empty"):
+                change = {
+                    "pristine": """selected_option_json='{"label":"one","id":1}'""",
+                    "number": "move_number=1",
+                    "type": "choice_type='other'",
+                    "player": "player=2",
+                    "options": "options_json='[]'",
+                    "selection": "selected_option_json='{}'",
+                    "reasoning": "ai_reasoning=NULL",
+                    "invalid-options": "options_json='{'",
+                    "invalid-selection": "selected_option_json='['",
+                    "boolean": """selected_option_json='{"id":true,"label":"one"}'""",
+                    "float": """selected_option_json='{"id":1.0,"label":"one"}'""",
+                }[case]
+                result = conn.execute(f"UPDATE game_choices SET {change} WHERE choice_type='reward'")
+                assert result.rowcount == 1
+            conn.commit()
+        self._check_retries(client, db, payload, parity, intact=case in ("pristine", "defaults", "empty"))
+
+    def test_recorded_final_board_uses_slot_zero_for_empty_history(self, client, sample_game_state):
+        from app.db.replay_snapshot_queries import read_recorded_final_state
+        from app.routes.replay import get_replay_db
+
+        # Exercise the writer's zero-move convention on a synthetic legacy row.
+        # The upload endpoint still enforces its usual minimum game length.
+        game_id = "empty-history"
+        db = get_replay_db()
+        with db._get_conn() as conn:
+            db._create_game_placeholder_conn(conn, game_id, sample_game_state, {})
+            db._store_snapshot_conn(conn, game_id, 0, sample_game_state)
+            conn.commit()
+        assert read_recorded_final_state(db, game_id, 0) == sample_game_state.model_dump_json(by_alias=True)
+        assert read_recorded_final_state(db, game_id, 2) is None
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "intact",
+            "reordered",
+            "compressed",
+            "no-hash",
+            "deleted",
+            "wrong-index",
+            "malformed",
+            "array",
+            "bad-gzip",
+            "truncated-gzip",
+            "text-as-gzip",
+            "seed",
+            "player",
+            "board",
+            "history",
+            "missing-field",
+            "invalid-compression",
+        ],
+    )
+    def test_retry_requires_recorded_final_board(self, client, recording, case):
+        import gzip
+
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        url = "/api/replay/games"
+        first = client.post(url, json=payload)
+        assert first.status_code == 200, first.text
+        assert first.json()["parityStatus"] == parity
+        db = get_replay_db()
+        last = len(payload["moves"]) - 1
+        key = "WHERE game_id='retry' AND move_number=?"
+        with db._get_conn() as conn:
+            raw = conn.execute(f"SELECT state_json FROM game_state_snapshots {key}", (last,)).fetchone()[0]
+            state = json.loads(raw)
+            if case == "deleted":
+                change = conn.execute(f"DELETE FROM game_state_snapshots {key}", (last,))
+            elif case == "wrong-index":
+                change = conn.execute(f"UPDATE game_state_snapshots SET move_number=? {key}", (last + 1, last))
+            elif case == "no-hash":
+                change = conn.execute(f"UPDATE game_state_snapshots SET state_hash=NULL {key}", (last,))
+            elif case == "intact":
+                # An intermediate cache entry cannot stand in for the final
+                # board, nor should losing it invalidate the actual upload.
+                if parity == "pending":
+                    cache = conn.execute(
+                        "DELETE FROM game_state_snapshots WHERE game_id='retry' AND move_number < ?", (last,)
+                    )
+                    assert cache.rowcount > 0
+                change = None
+            else:
+                if case == "seed":
+                    state["rngSeed"] = 17
+                elif case == "player":
+                    state["players"][0]["id"] = "replacement"
+                elif case == "board":
+                    state["board"]["size"] += 1
+                elif case == "history":
+                    history = state["moveHistory"]
+                    assert history
+                    state["moveHistory"] = history[:-1]
+                elif case == "missing-field":
+                    del state["rngSeed"]
+                zipped = gzip.compress(raw.encode())
+                data = {
+                    "reordered": json.dumps(dict(reversed(state.items()))),
+                    "compressed": zipped,
+                    "bad-gzip": b"invalid",
+                    "truncated-gzip": zipped[:-4],
+                    "text-as-gzip": raw,
+                    "malformed": "{",
+                    "array": "[]",
+                    "invalid-compression": raw,
+                }.get(case, json.dumps(state))
+                compressed = case in ("compressed", "bad-gzip", "truncated-gzip", "text-as-gzip")
+                flag = 2 if case == "invalid-compression" else int(compressed)
+                change = conn.execute(
+                    f"UPDATE game_state_snapshots SET state_json=?, compressed=? {key}", (data, flag, last)
+                )
+            if change is not None:
+                assert change.rowcount == 1
+            conn.commit()
+        self._check_retries(
+            client, db, payload, parity, intact=case in ("intact", "compressed", "reordered", "no-hash")
+        )
+
+    @staticmethod
+    def _check_retries(client, db, payload, parity, *, intact):
+        from unittest.mock import patch
+
+        def rows():
+            with db._get_conn() as conn:
+                return [
+                    tuple(row)
+                    for query in (
+                        "SELECT * FROM games WHERE game_id='retry'",
+                        "SELECT * FROM game_players WHERE game_id='retry' ORDER BY player_number",
+                        "SELECT * FROM game_choices WHERE game_id='retry' ORDER BY move_number, choice_type",
+                        "SELECT * FROM game_initial_state WHERE game_id='retry'",
+                        "SELECT * FROM game_state_snapshots WHERE game_id='retry' ORDER BY move_number",
+                        "SELECT * FROM game_moves WHERE game_id='retry' ORDER BY move_number",
+                    )
+                    for row in conn.execute(query)
+                ]
+
+        before = rows()
+        url = "/api/replay/games"
+        with (
+            patch("app.routes.replay._validate_replay_sequence") as validate,
+            patch.object(GameEngine, "apply_move") as apply,
+        ):
+            regular = client.post(url, json=payload)
+            validate.assert_not_called()
+            apply.assert_not_called()
+        # A concurrent insert wins after the first lookup misses. Exercise the
+        # real uniqueness error and the subsequent metadata lookup.
+        with patch.object(db, "get_game_metadata", side_effect=[None, db.get_game_metadata("retry")]) as lookup:
+            raced = client.post(url, json=payload)
+            assert lookup.call_count == 2
+
+        assert rows() == before
+        assert [regular.status_code, raced.status_code] == [200 if intact else 409] * 2
+        for response in (regular, raced):
+            data = response.json()
+            if intact:
+                assert data["success"] and data["deduplicated"] and data["matchedContent"]
+                assert data["parityStatus"] == parity
+            else:
+                assert set(data) == {"detail"}
+                assert "Keep the local copy" in data["detail"]
+
+    @pytest.mark.parametrize("explicit", [True, False])
+    def test_capture_phase_cannot_change_even_to_another_allowed_phase(
+        self, client, sample_game_state, sample_completed_game_state, explicit
+    ):
+        from app.routes.replay import get_replay_db
+
+        moves, _ = _build_legal_move_sequence(sample_game_state, move_count=5)
+        actions = _moves_payload(moves)
+        actions[1].update(
+            {
+                "type": "overtaking_capture",
+                "phase": "capture",
+                "from": {"x": 0, "y": 0},
+                "captureTarget": {"x": 1, "y": 0},
+                "to": {"x": 2, "y": 0},
+            }
+        )
+        if not explicit:
+            actions[1].pop("phase")
+        payload = {
+            "gameId": "retry",
+            "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
+            "moves": actions,
+            "finalState": sample_completed_game_state.model_dump(mode="json", by_alias=True),
+        }
+        url = "/api/replay/games"
+        first = client.post(url, json=payload)
+        assert first.status_code == 200
+        parity = first.json()["parityStatus"]
+        assert parity == "non_canonical_history"
+        db = get_replay_db()
+        self._check_retries(client, db, payload, parity, intact=True)
+        original, changed = ("capture", "movement") if explicit else ("movement", "capture")
+        with db._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE game_moves SET phase=? WHERE game_id='retry' AND move_number=1 AND phase=?",
+                (changed, original),
+            )
+            assert result.rowcount == 1
+            conn.commit()
+        self._check_retries(client, db, payload, parity, intact=False)
 
 
 class TestErrorHandling:
