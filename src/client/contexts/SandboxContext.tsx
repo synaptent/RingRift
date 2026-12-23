@@ -203,6 +203,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     const engine = new ClientSandboxEngine({
       config: sandboxConfig,
       interactionHandler: options.interactionHandler,
+      onAutoAdvance: () => setSandboxStateVersion((v) => v + 1),
     });
 
     // Seat metadata is also used when optional trace collection is disabled.

@@ -206,6 +206,9 @@ export interface SandboxInteractionHandler {
 export interface ClientSandboxEngineOptions {
   config: SandboxConfig;
   interactionHandler: SandboxInteractionHandler;
+  /** Called after the engine advances a human turn by itself, outside any
+   *  click or AI step, so the host can redraw. */
+  onAutoAdvance?: () => void;
   /** Optional test-only flag: when true, the engine may enable additional
    *  trace/replay behaviours for parity harnesses without affecting normal
    *  sandbox UX.
@@ -224,6 +227,7 @@ interface ClientSandboxEngineTestAugmented {
 export class ClientSandboxEngine {
   private gameState: GameState;
   private interactionHandler: SandboxInteractionHandler;
+  private readonly onAutoAdvance: (() => void) | undefined;
   // When true, the engine is running under a trace/replay harness. This
   // is currently reserved for future parity-specific behaviour and does
   // not alter normal sandbox rules or AI policy.
@@ -436,8 +440,9 @@ export class ClientSandboxEngine {
   }
 
   constructor(opts: ClientSandboxEngineOptions) {
-    const { config, interactionHandler, traceMode } = opts;
+    const { config, interactionHandler, onAutoAdvance, traceMode } = opts;
     this.interactionHandler = interactionHandler;
+    this.onAutoAdvance = onAutoAdvance;
     this.traceMode = traceMode ?? isSandboxAiTraceModeEnabled();
 
     // Initialize with temporary seed; will be set from gameState if provided
@@ -1897,9 +1902,13 @@ export class ClientSandboxEngine {
         return;
       }
 
-      this.recordEmptyHandPlacement(playerNumber).catch((err) => {
-        console.error('[ClientSandboxEngine] Failed to auto-advance human with 0 rings:', err);
-      });
+      this.recordEmptyHandPlacement(playerNumber)
+        // The host drew this turn before the timer ran. Without a redraw it
+        // keeps asking a player with no rings to place one.
+        .then(() => this.onAutoAdvance?.())
+        .catch((err) => {
+          console.error('[ClientSandboxEngine] Failed to auto-advance human with 0 rings:', err);
+        });
     }, 50);
   }
 

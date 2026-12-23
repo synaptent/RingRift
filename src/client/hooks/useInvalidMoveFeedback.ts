@@ -42,6 +42,7 @@ export type InvalidMoveReason =
   | 'spectator'
   | 'disconnected'
   | 'empty_cell_in_movement'
+  | 'must_slide_marker'
   | 'opponent_stack'
   | 'out_of_range'
   | 'blocked_path'
@@ -91,7 +92,7 @@ export interface AnalyzeInvalidMoveOptions {
   // Allow undefined explicitly for exactOptionalPropertyTypes compatibility
   selectedPosition?: Position | null | undefined;
   // Accept Move[] by allowing `from` to be undefined (matches Move.from type)
-  validMoves?: Array<{ from?: Position | undefined; to: Position }> | undefined;
+  validMoves?: Array<{ type?: string; from?: Position | undefined; to: Position }> | undefined;
   mustMoveFrom?: Position | undefined;
 }
 
@@ -114,6 +115,8 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
       return 'Reconnecting to server...';
     case 'empty_cell_in_movement':
       return 'Select a stack to move, not an empty cell';
+    case 'must_slide_marker':
+      return 'You have no stacks. Click one of your markers to slide it';
     case 'opponent_stack':
       return "You cannot move your opponent's pieces";
     case 'out_of_range':
@@ -196,6 +199,11 @@ export function analyzeInvalidMove(
   if (phase === 'movement' || phase === 'capture') {
     // Selecting a source
     if (!selectedPosition) {
+      // Recovery slides are legal only for a player who controls no stacks.
+      if (validMoves.some((m) => m.type === 'recovery_slide')) {
+        return 'must_slide_marker';
+      }
+
       if (!hasStack) {
         return 'empty_cell_in_movement';
       }
