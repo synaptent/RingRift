@@ -37,12 +37,16 @@ export class SelfPlayRecordDamagedError extends Error {
 function parseRecordingJson(
   gameId: string,
   part: RecordingPart,
-  data: string | Buffer,
+  data: string | Buffer | Uint8Array | null | undefined,
   compressed = false
 ): unknown {
+  const isBinary = Buffer.isBuffer(data) || ArrayBuffer.isView(data);
+  if (typeof data !== 'string' && !isBinary) {
+    throw new SelfPlayRecordDamagedError(gameId, part);
+  }
   try {
-    const json = compressed && Buffer.isBuffer(data) ? gunzipSync(data) : data;
-    return JSON.parse(typeof json === 'string' ? json : json.toString('utf8'));
+    const json = compressed && isBinary ? gunzipSync(data) : data;
+    return JSON.parse(typeof json === 'string' ? json : Buffer.from(json).toString('utf8'));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (
@@ -324,7 +328,22 @@ export class SelfPlayGameService {
     // independent of which index SQLite uses for that archive.
     sql += ' ORDER BY created_at DESC, game_id DESC';
 
-    if (options.limit) {
+    if (options.limit !== undefined) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 0) {
+        throw new RangeError(`Invalid limit: ${options.limit}`);
+      }
+    }
+    if (options.offset !== undefined) {
+      if (!Number.isSafeInteger(options.offset) || options.offset < 0) {
+        throw new RangeError(`Invalid offset: ${options.offset}`);
+      }
+    }
+
+    if (options.limit === 0) {
+      return [];
+    }
+
+    if (options.limit !== undefined) {
       sql += ' LIMIT ?';
       params.push(options.limit);
     } else if (options.offset) {
@@ -552,7 +571,7 @@ export class SelfPlayGameService {
       byBoardType: Object.fromEntries(byBoard.map((r) => [r.board_type, r.count])),
       byNumPlayers: Object.fromEntries(byPlayers.map((r) => [r.num_players, r.count])),
       byWinner: Object.fromEntries(byWinner.map((r) => [r.winner_key, r.count])),
-      avgMoves: avgStats.avgMoves,
+      avgMoves: avgStats.avgMoves ?? 0,
       avgDuration: avgStats.avgDuration,
     };
   }
@@ -602,7 +621,7 @@ export async function importSelfPlayGameAsGameRecord(
     throw new Error(`Self-play game ${options.gameId} not found in DB ${resolvedDbPath}`);
   }
 
-  if (!detail.completedAt) {
+  if (detail.completed === false || !detail.completedAt) {
     throw new Error(`Self-play game ${options.gameId} is not completed and cannot be imported`);
   }
 

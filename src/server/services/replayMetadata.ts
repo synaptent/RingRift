@@ -86,7 +86,13 @@ export function replayOpponents(
     | undefined;
   const count = config?.count;
   if (!config || !count) return [];
-  if (!Number.isInteger(count) || count < 1 || count > game.maxPlayers)
+  if (
+    !Number.isInteger(game.maxPlayers) ||
+    game.maxPlayers < 1 ||
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > game.maxPlayers
+  )
     throw new Error('Invalid saved opponent count');
   const locals = state._localOpponents;
   const changes = state._opponentChanges;
@@ -99,8 +105,8 @@ export function replayOpponents(
   for (let i = 0; i < count; i++) {
     const playerNumber = game.maxPlayers - count + i + 1;
     const id = 'ai-' + game.id + '-' + playerNumber;
-    const difficulty = config.difficulty?.[i];
-    const aiType = config.aiTypes?.[i] ?? config.aiType;
+    const difficulty = Array.isArray(config.difficulty) ? config.difficulty[i] : undefined;
+    const aiType = (Array.isArray(config.aiTypes) ? config.aiTypes[i] : undefined) ?? config.aiType;
     const changed = changes?.filter((change) => change?.playerId === id) ?? [];
     const local = config.mode === 'local_heuristic' || locals?.includes(id);
     const localAfterMove = config.mode === 'local_heuristic' ? 0 : changed[0]?.afterMove;

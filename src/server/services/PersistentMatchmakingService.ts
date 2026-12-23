@@ -39,6 +39,8 @@ export class PersistentMatchmakingService {
   private localQueue: Map<string, QueueEntry> = new Map(); // userId -> entry
   private matchCheckInterval: NodeJS.Timeout | null = null;
   private heartbeatInterval: NodeJS.Timeout | null = null;
+  private matchCheckInFlight = false;
+  private heartbeatInFlight = false;
   private readonly MATCH_CHECK_INTERVAL_MS = 5000;
   private readonly HEARTBEAT_INTERVAL_MS = 10000;
   private readonly RATING_EXPANSION_RATE = 50;
@@ -214,7 +216,13 @@ export class PersistentMatchmakingService {
     if (this.matchCheckInterval) return;
 
     this.matchCheckInterval = setInterval(() => {
-      void this.processQueue().catch((error) => logger.warn('Matchmaking tick failed', { error }));
+      if (this.matchCheckInFlight) return;
+      this.matchCheckInFlight = true;
+      void this.processQueue()
+        .catch((error) => logger.warn('Matchmaking tick failed', { error }))
+        .finally(() => {
+          this.matchCheckInFlight = false;
+        });
     }, this.MATCH_CHECK_INTERVAL_MS);
     this.matchCheckInterval.unref?.();
   }
@@ -222,9 +230,17 @@ export class PersistentMatchmakingService {
   private startHeartbeatLoop() {
     if (this.heartbeatInterval) return;
 
-    this.heartbeatInterval = setInterval(async () => {
-      await this.updateHeartbeat();
-      await this.retireOrphans();
+    this.heartbeatInterval = setInterval(() => {
+      if (this.heartbeatInFlight) return;
+      this.heartbeatInFlight = true;
+      void (async () => {
+        await this.updateHeartbeat();
+        await this.retireOrphans();
+      })()
+        .catch((error) => logger.warn('Matchmaking heartbeat tick failed', { error }))
+        .finally(() => {
+          this.heartbeatInFlight = false;
+        });
     }, this.HEARTBEAT_INTERVAL_MS);
     this.heartbeatInterval.unref?.();
   }
@@ -294,7 +310,7 @@ export class PersistentMatchmakingService {
   private async findMatch(player: QueueEntry): Promise<QueueEntry | null> {
     if (!this.isCurrent(player) || player.matchCreationInProgress) return null;
     const now = Date.now();
-    const waitTime = now - player.joinedAt.getTime();
+    const waitTime = Math.max(0, now - player.joinedAt.getTime());
 
     const cappedWait = Math.min(
       waitTime,
@@ -319,7 +335,10 @@ export class PersistentMatchmakingService {
         other.preferences.timeControl.min <= player.preferences.timeControl.max;
       if (!tcOverlap) continue;
 
-      const otherWaitTime = Math.min(this.MAX_WAIT_TIME_MS, now - other.joinedAt.getTime());
+      const otherWaitTime = Math.min(
+        this.MAX_WAIT_TIME_MS,
+        Math.max(0, now - other.joinedAt.getTime())
+      );
       const otherExpansion = Math.floor(otherWaitTime / this.MATCH_CHECK_INTERVAL_MS);
       const otherBuffer = this.RATING_EXPANSION_RATE * otherExpansion;
 
@@ -427,17 +446,23 @@ export class PersistentMatchmakingService {
         logger.warn('Match transaction failed', {
           error: error instanceof Error ? error.message : String(error),
         });
-      const stored = await db.matchmakingQueue.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, status: true, serverId: true, gameId: true },
-      });
-      for (const p of pair) {
-        const row = stored.find((r) => r.id === p.id);
-        if (this.localQueue.get(p.userId) !== p) continue;
-        if (row?.status === 'searching' && row.serverId === this.serverId) continue;
-        this.localQueue.delete(p.userId);
-        if (row?.status === 'matched' && row.gameId) this.notifyMatch(p, row.gameId);
-        else this.emitStatus(p, false);
+      try {
+        const stored = await db.matchmakingQueue.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, status: true, serverId: true, gameId: true },
+        });
+        for (const p of pair) {
+          const row = stored.find((r) => r.id === p.id);
+          if (this.localQueue.get(p.userId) !== p) continue;
+          if (row?.status === 'searching' && row.serverId === this.serverId) continue;
+          this.localQueue.delete(p.userId);
+          if (row?.status === 'matched' && row.gameId) this.notifyMatch(p, row.gameId);
+          else this.emitStatus(p, false);
+        }
+      } catch (recoveryError) {
+        logger.warn('Match transaction recovery lookup failed', {
+          error: recoveryError instanceof Error ? recoveryError.message : String(recoveryError),
+        });
       }
       return false;
     } finally {
@@ -466,7 +491,7 @@ export class PersistentMatchmakingService {
 
   private emitStatus(entry: QueueEntry, inQueue = true) {
     const now = Date.now();
-    const waitTime = now - entry.joinedAt.getTime();
+    const waitTime = Math.max(0, now - entry.joinedAt.getTime());
     const entries = Array.from(this.localQueue.values());
     const position = entries.findIndex((e) => e.userId === entry.userId) + 1;
 
@@ -498,9 +523,10 @@ export class PersistentMatchmakingService {
     let totalWaitTime = 0;
 
     for (const entry of entries) {
-      byBoardType[entry.preferences.boardType] =
-        (byBoardType[entry.preferences.boardType] || 0) + 1;
-      totalWaitTime += now - entry.joinedAt.getTime();
+      const key = entry.preferences.boardType;
+      byBoardType[key] =
+        (Object.prototype.hasOwnProperty.call(byBoardType, key) ? byBoardType[key] : 0) + 1;
+      totalWaitTime += Math.max(0, now - entry.joinedAt.getTime());
     }
 
     return {

@@ -8,7 +8,6 @@ import {
   logRulesMismatch,
   recordRulesParityMismatch,
 } from '../utils/rulesParityMetrics';
-import { logger } from '../utils/logger';
 
 export interface RulesResult {
   success: boolean;
@@ -75,120 +74,25 @@ export class RulesBackendFacade {
     const beforeState = this.engine.getGameState();
 
     if (mode === 'python') {
+      // Construct a canonical Move payload for Python. The TS GameEngine
+      // will generate its own id/timestamp/moveNumber when applying the
+      // move; these fields are only used here to keep Python's view of
+      // history consistent.
+      const pyMove: Move = {
+        ...(move as Move),
+        id: 'python-eval',
+        timestamp: new Date(),
+        thinkTime: 0,
+        moveNumber: beforeState.moveHistory.length + 1,
+      };
+
+      let py: RulesEvalResponse;
       try {
-        // Construct a canonical Move payload for Python. The TS GameEngine
-        // will generate its own id/timestamp/moveNumber when applying the
-        // move; these fields are only used here to keep Python's view of
-        // history consistent.
-        const pyMove: Move = {
-          ...(move as Move),
-          id: 'python-eval',
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber: beforeState.moveHistory.length + 1,
-        };
-
-        const py = await this.pythonClient.evaluateMove(beforeState, pyMove);
-
-        if (!py.valid) {
-          // Python treats this move as invalid; do not mutate the TS engine.
-          return {
-            success: false,
-            error: py.validationError || 'Invalid move',
-            gameState: beforeState,
-          };
-        }
-
-        // If Python returns a nextState, use it as the authoritative result
-        // instead of re-running the TS engine. This ensures Python drives
-        // the state transitions exactly.
-        if (py.nextState) {
-          // We still run TS engine in shadow to collect parity metrics,
-          // but we return the Python state to the caller.
-          let tsResult: RulesResult | undefined;
-          try {
-            tsResult = await this.engine.makeMove(move);
-            this.compareTsAndPython(tsResult, py);
-          } catch (e) {
-            // Log the full error context for debugging shadow mode issues
-            const errorMessage = e instanceof Error ? e.message : String(e);
-            const errorStack = e instanceof Error ? e.stack : undefined;
-            logger.warn('Shadow mode TS engine error during Python-authoritative validation', {
-              component: 'RulesBackendFacade.applyMove',
-              moveType: move.type,
-              player: move.player,
-              error: errorMessage,
-              stack: errorStack,
-            });
-            logRulesMismatch('shadow_error', {
-              error: errorMessage,
-              stack: errorStack,
-              moveType: move.type,
-            });
-          }
-
-          // Force the TS engine to sync to the Python state so subsequent
-          // moves build on the correct state.
-          // Note: GameEngine doesn't have a public setState, so we might need
-          // to rely on the fact that we return the Python state here, and
-          // hope the caller uses it. However, the GameEngine instance itself
-          // will be out of sync if we don't update it.
-          //
-          // Ideally, we should update the engine's state.
-          // For now, we'll stick to the original plan: apply via TS engine
-          // and trust parity checks to catch divergence, UNLESS we want
-          // Python to be truly authoritative for state transitions too.
-          //
-          // The prompt says: "delegate all move validation and state transitions
-          // to the Python AI service".
-          //
-          // If we just return py.nextState, the local GameEngine instance
-          // (this.engine) remains stale. We need a way to sync it.
-          //
-          // Since GameEngine is stateful, we should probably prefer the
-          // "TS drives state, Python validates" approach for now OR
-          // add a method to GameEngine to override state.
-          //
-          // Given the constraints and the existing code structure, the
-          // safest "Python Authoritative" implementation that keeps the
-          // local engine usable is:
-          // 1. Validate with Python.
-          // 2. If valid, apply to local TS engine (to keep it in sync).
-          // 3. Return the result (which should match Python).
-          //
-          // If we want to strictly use Python's state, we'd need to
-          // replace this.engine's state with py.nextState.
-
-          // Let's stick to the existing implementation which does exactly that:
-          // validates with Python, then applies to TS, then compares.
-          // This effectively makes Python authoritative for VALIDATION.
-          // For STATE TRANSITIONS, it ensures parity.
-
-          // However, if Python says valid but TS says invalid, we have a problem.
-          // The current code does:
-          // const tsResult = await this.engine.makeMove(move);
-          //
-          // If tsResult.success is false, but py.valid was true, we are in a bind.
-          // We should probably return success based on Python, but we can't
-          // easily force the TS engine to accept an invalid move without
-          // hacking its state.
-
-          // For this task, "delegate all move validation" implies if Python
-          // says yes, it's yes.
-        }
-
-        // Python accepted the move; apply it via the TS GameEngine and then
-        // compare TS vs Python for parity metrics.
-        const tsResult = await this.engine.makeMove(move);
-
-        this.compareTsAndPython(tsResult, py);
-
-        return tsResult;
+        py = await this.pythonClient.evaluateMove(beforeState, pyMove);
       } catch (err) {
         // On Python transport/runtime failures in python mode, fall back to
-        // the TS GameEngine but emit a backend_fallback parity log so
-        // operators can track the error rate. We also increment diagnostics
-        // so game/session layers can detect rules-service degradation.
+        // the TS GameEngine and emit a backend_fallback parity log so
+        // operators can track the error rate.
         this.diagnostics.pythonEvalFailures += 1;
         this.diagnostics.pythonBackendFallbacks += 1;
 
@@ -199,6 +103,23 @@ export class RulesBackendFacade {
 
         return this.engine.makeMove(move);
       }
+
+      if (!py.valid) {
+        // Python treats this move as invalid; do not mutate the TS engine.
+        return {
+          success: false,
+          error: py.validationError || 'Invalid move',
+          gameState: beforeState,
+        };
+      }
+
+      // Python accepted the move; apply it once via the TS GameEngine and
+      // compare TS vs Python for parity metrics.
+      const tsResult = await this.engine.makeMove(move);
+
+      this.compareTsAndPython(tsResult, py);
+
+      return tsResult;
     }
 
     // TS-authoritative path: use the TS GameEngine as the source of truth.
@@ -237,22 +158,9 @@ export class RulesBackendFacade {
     }
 
     if (mode === 'python') {
+      let py: RulesEvalResponse;
       try {
-        const py = await this.pythonClient.evaluateMove(beforeState, selected as Move);
-
-        if (!py.valid) {
-          return {
-            success: false,
-            error: py.validationError || 'Invalid move selection',
-            gameState: beforeState,
-          };
-        }
-
-        const tsResult = await this.engine.makeMoveById(playerNumber, moveId);
-
-        this.compareTsAndPython(tsResult, py);
-
-        return tsResult;
+        py = await this.pythonClient.evaluateMove(beforeState, selected as Move);
       } catch (err) {
         this.diagnostics.pythonEvalFailures += 1;
         this.diagnostics.pythonBackendFallbacks += 1;
@@ -264,6 +172,20 @@ export class RulesBackendFacade {
 
         return this.engine.makeMoveById(playerNumber, moveId);
       }
+
+      if (!py.valid) {
+        return {
+          success: false,
+          error: py.validationError || 'Invalid move selection',
+          gameState: beforeState,
+        };
+      }
+
+      const tsResult = await this.engine.makeMoveById(playerNumber, moveId);
+
+      this.compareTsAndPython(tsResult, py);
+
+      return tsResult;
     }
 
     // TS-authoritative path: use the TS GameEngine as the source of truth.
@@ -301,39 +223,46 @@ export class RulesBackendFacade {
       recordRulesParityMismatch({ mismatchType: 'validation', suite });
     }
 
-    if (!tsResult.gameState || !py.nextState) {
+    if (!tsResult.gameState) {
       return;
     }
-
-    const tsAfter = tsResult.gameState;
-
-    const tsHash = hashGameState(tsAfter);
-    const tsProgress = computeProgressSnapshot(tsAfter);
-    const tsS = tsProgress.S;
-    const tsStatus = tsAfter.gameStatus;
 
     const pyHash = py.stateHash;
     const pyS = py.sInvariant;
     const pyStatus = py.gameStatus;
+    const hasFinitePyS = typeof pyS === 'number' && Number.isFinite(pyS);
 
-    if (pyHash && tsHash !== pyHash) {
-      rulesParityMetrics.hashMismatch.inc();
-      logRulesMismatch('hash', {
-        tsHash,
-        pyHash,
-        mode,
-      });
-      recordRulesParityMismatch({ mismatchType: 'hash', suite });
+    if (!py.nextState && !pyHash && !hasFinitePyS && !pyStatus) {
+      return;
     }
 
-    if (typeof pyS === 'number' && tsS !== pyS) {
-      rulesParityMetrics.sMismatch.inc();
-      logRulesMismatch('S', {
-        tsS,
-        pyS,
-        mode,
-      });
-      recordRulesParityMismatch({ mismatchType: 's_invariant', suite });
+    const tsAfter = tsResult.gameState;
+    const tsStatus = tsAfter.gameStatus;
+
+    if (pyHash) {
+      const tsHash = hashGameState(tsAfter);
+      if (tsHash !== pyHash) {
+        rulesParityMetrics.hashMismatch.inc();
+        logRulesMismatch('hash', {
+          tsHash,
+          pyHash,
+          mode,
+        });
+        recordRulesParityMismatch({ mismatchType: 'hash', suite });
+      }
+    }
+
+    if (hasFinitePyS) {
+      const tsS = computeProgressSnapshot(tsAfter).S;
+      if (tsS !== pyS) {
+        rulesParityMetrics.sMismatch.inc();
+        logRulesMismatch('S', {
+          tsS,
+          pyS,
+          mode,
+        });
+        recordRulesParityMismatch({ mismatchType: 's_invariant', suite });
+      }
     }
 
     if (pyStatus && tsStatus !== pyStatus) {
