@@ -18,9 +18,10 @@ Usage:
 from __future__ import annotations
 
 import logging
-LegacyStateDict = dict[str, object]
 
 from app.rules.legacy._deprecation import deprecated_legacy
+
+LegacyStateDict = dict[str, object]
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +89,17 @@ def normalize_legacy_status(status: str) -> str:
         >>> normalize_legacy_status("active")
         'active'
     """
-    if status in LEGACY_STATUS_MAPPING:
-        canonical = LEGACY_STATUS_MAPPING[status]
+    raw = status.strip()
+    if raw in LEGACY_STATUS_MAPPING:
+        canonical = LEGACY_STATUS_MAPPING[raw]
         logger.debug(f"LEGACY_STATUS: Normalized '{status}' -> '{canonical}'")
         return canonical
-    return status.lower()
+    lower = raw.lower()
+    if lower in LEGACY_STATUS_MAPPING:
+        canonical = LEGACY_STATUS_MAPPING[lower]
+        logger.debug(f"LEGACY_STATUS: Normalized '{status}' -> '{canonical}'")
+        return canonical
+    return lower
 
 
 @deprecated_legacy()
@@ -150,30 +157,35 @@ def normalize_legacy_state(state_dict: LegacyStateDict) -> LegacyStateDict:
     """
     # Normalize game status
     for status_key in ("game_status", "status", "gameStatus"):
-        if status_key in state_dict:
+        if status_key in state_dict and state_dict[status_key] is not None:
             state_dict[status_key] = normalize_legacy_status(
                 str(state_dict[status_key])
             )
 
     # Normalize game phase
     for phase_key in ("current_phase", "phase", "currentPhase"):
-        if phase_key in state_dict:
+        if phase_key in state_dict and state_dict[phase_key] is not None:
             state_dict[phase_key] = normalize_legacy_phase(
                 str(state_dict[phase_key])
             )
 
-    # Normalize moves if present
-    moves = state_dict.get("moves") or state_dict.get("move_history") or []
-    if moves:
+    # Normalize moves if present (snake_case and camelCase keys)
+    move_lists = [
+        moves
+        for moves_key in ("moves", "move_history", "moveHistory")
+        if isinstance((moves := state_dict.get(moves_key)), list) and moves
+    ]
+    if move_lists:
         from app.rules.legacy.move_type_aliases import convert_legacy_move_type
 
-        for move in moves:
-            if isinstance(move, dict):
-                for type_key in ("move_type", "type", "moveType"):
-                    if type_key in move:
-                        move[type_key] = convert_legacy_move_type(
-                            str(move[type_key]), warn=False
-                        )
+        for moves in move_lists:
+            for move in moves:
+                if isinstance(move, dict):
+                    for type_key in ("move_type", "type", "moveType"):
+                        if type_key in move and move[type_key] is not None:
+                            move[type_key] = convert_legacy_move_type(
+                                str(move[type_key]), warn=False
+                            )
 
     return state_dict
 
@@ -194,15 +206,25 @@ def infer_phase_from_moves(moves: list[LegacyStateDict]) -> str | None:
         return "ring_placement"
 
     last_move = moves[-1]
-    move_type = last_move.get("move_type") or last_move.get("type") or ""
-    move_type = move_type.lower()
+    if not isinstance(last_move, dict):
+        return None
+    raw_move_type = (
+        last_move.get("move_type")
+        or last_move.get("type")
+        or last_move.get("moveType")
+        or ""
+    )
+    move_type = str(raw_move_type).lower()
 
     # Infer phase from most recent move type
     phase_hints = {
         "place_ring": "ring_placement",
+        "skip_placement": "ring_placement",
+        "no_placement_action": "ring_placement",
         "move_ring": "movement",
         "move_stack": "movement",
         "build_stack": "movement",
+        "no_movement_action": "movement",
         "overtaking_capture": "capture",
         "continue_capture_segment": "chain_capture",
         "capture": "capture",
