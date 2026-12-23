@@ -130,6 +130,12 @@ class BoardManager:
         return None
 
     @staticmethod
+    def get_stack_key(position: Position, board: BoardState) -> str:
+        """Return the key ``position``'s stack is stored under (see get_stack)."""
+        keys = _get_position_keys_for_lookup(position, board.type)
+        return next((key for key in keys if key in board.stacks), keys[0])
+
+    @staticmethod
     def is_valid_position(
         position: Position, board_type: BoardType, size: int
     ) -> bool:
