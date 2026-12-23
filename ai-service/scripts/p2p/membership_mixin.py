@@ -123,7 +123,10 @@ class MembershipMixin(P2PMixinBase):
 
         try:
             # Create SWIM configuration
+            # SWIM has no authentication, so it must stay on the private address.
+            bind_hosts = getattr(self, "bind_hosts", None) or ["127.0.0.1"]
             config = SwimConfig(
+                bind_host=next((h for h in bind_hosts if h != "127.0.0.1"), "127.0.0.1"),
                 bind_port=SWIM_BIND_PORT,
                 failure_timeout=SWIM_FAILURE_TIMEOUT,
                 suspicion_timeout=SWIM_SUSPICION_TIMEOUT,

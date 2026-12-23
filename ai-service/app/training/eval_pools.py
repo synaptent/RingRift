@@ -430,8 +430,10 @@ def run_heuristic_tier_eval(
         tier_spec.board_type,
         tier_spec.num_players,
     )
+    # An override may raise the cap but never lower it below the proven
+    # maximum game length, so no evaluation game is cut short.
     if max_moves_override is not None and max_moves_override > 0:
-        max_moves = min(max_moves, int(max_moves_override))
+        max_moves = max(max_moves, int(max_moves_override))
 
     wins = 0
     losses = 0

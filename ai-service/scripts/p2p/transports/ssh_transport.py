@@ -14,6 +14,7 @@ from typing import Any
 
 from ..loops.loop_constants import LoopTimeouts
 from ..transport_cascade import BaseTransport, TransportResult, TransportTier
+from app.config.cluster_auth import remote_curl_command
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ class SSHTunnelTransport(BaseTransport):
                 "-i", self._ssh_key_path,
                 "-p", port,
                 f"{self._ssh_user}@{host}",
-                f"curl -s -X POST -d @- http://localhost:8770/cascade",
+                remote_curl_command("-s -X POST -d @- http://localhost:8770/cascade"),
             ]
 
             proc = await asyncio.create_subprocess_exec(

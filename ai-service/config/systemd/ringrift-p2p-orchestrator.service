@@ -11,12 +11,13 @@ Type=simple
 # - Venv: `ai-service/venv`
 WorkingDirectory=__RINGRIFT_AI_SERVICE_DIR__
 
+# RINGRIFT_CLUSTER_AUTH_TOKEN_FILE must be set there: the service does not start
+# without a token. It listens on loopback and Tailscale only.
 # Copy `ai-service/config/p2p_orchestrator.env.example` to this path and edit.
 EnvironmentFile=/etc/ringrift/p2p_orchestrator.env
 
 ExecStart=__RINGRIFT_P2P_PYTHON__ -u scripts/p2p_orchestrator.py \
   --node-id ${RINGRIFT_NODE_ID} \
-  --host ${RINGRIFT_P2P_HOST} \
   --port ${RINGRIFT_P2P_PORT} \
   --ringrift-path ${RINGRIFT_PATH} \
   --peers ${RINGRIFT_P2P_PEERS}

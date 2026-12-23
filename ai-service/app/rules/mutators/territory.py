@@ -264,7 +264,9 @@ class TerritoryMutator(Mutator):
         per-player eliminated_rings to match TS semantics.
         """
         board = state.board
-        pos_key = position.to_key()
+        # Hex data may be keyed "x,y" or "x,y,z". Use the key get_stack finds, or
+        # callers that loop until the stack is gone never finish.
+        pos_key = BoardManager.get_stack_key(position, board)
         stack = board.stacks.get(pos_key)
         if not stack or stack.stack_height == 0:
             return
@@ -308,7 +310,7 @@ class TerritoryMutator(Mutator):
                 else:
                     break
             stack.cap_height = h
-            BoardManager.set_stack(position, stack, board)
+            board.stacks[pos_key] = stack
             # Add new stack hash
             if state.zobrist_hash is not None:
                 state.zobrist_hash ^= zobrist.get_stack_hash(

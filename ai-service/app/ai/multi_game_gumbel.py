@@ -45,6 +45,7 @@ from app.models import (
     GameStatus,
     Move,
 )
+from app.rules.core import host_move_cap
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.mutable_state import MutableGameState
 from app.rules.serialization import serialize_game_state
@@ -144,6 +145,7 @@ class MultiGameGumbelRunner:
         max_moves_per_game: int = 500,
         temperature: float = 1.0,
         temperature_threshold: int = 30,
+        allow_early_cutoff: bool = False,
     ):
         """Initialize multi-game Gumbel runner.
 
@@ -155,9 +157,11 @@ class MultiGameGumbelRunner:
             num_players: Players per game.
             neural_net: Neural network for evaluation.
             device: Compute device.
-            max_moves_per_game: Max moves before declaring draw.
+            max_moves_per_game: Move cap, raised to the proven maximum game length
+                unless ``allow_early_cutoff`` is True.
             temperature: Policy temperature for exploration.
             temperature_threshold: Move after which to reduce temperature.
+            allow_early_cutoff: Keep a lower cap; games cut off have no winner.
         """
         self.num_games = num_games
         self.simulation_budget = simulation_budget
@@ -166,7 +170,9 @@ class MultiGameGumbelRunner:
         self.num_players = num_players
         self.neural_net = neural_net
         self.device = device
-        self.max_moves = max_moves_per_game
+        self.max_moves = host_move_cap(
+            max_moves_per_game, board_type, num_players, allow_early_cutoff=allow_early_cutoff
+        )
         self.temperature = temperature
         self.temperature_threshold = temperature_threshold
 

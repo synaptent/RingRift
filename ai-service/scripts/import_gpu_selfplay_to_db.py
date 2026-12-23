@@ -299,6 +299,14 @@ def _find_matching_candidate_move(
             continue
         return candidate
 
+    # The simulator may name a territory region by any of its cells.
+    if desired_type == MoveType.CHOOSE_TERRITORY_OPTION and to_key is not None:
+        for candidate in candidates:
+            if candidate.type == desired_type and any(
+                cell.to_key() == to_key for region in candidate.disconnected_regions or () for cell in region.spaces
+            ):
+                return candidate
+
     return None
 
 
@@ -347,7 +355,8 @@ def expand_gpu_jsonl_moves_to_canonical(
         if line_moves:
             choose_moves = [m for m in line_moves if m.type == MoveType.CHOOSE_LINE_OPTION]
             process_moves = [m for m in line_moves if m.type == MoveType.PROCESS_LINE]
-            picked = choose_moves[0] if choose_moves else process_moves[0]
+            # With neither on offer, the only moves left are ring payments for a line.
+            picked = (choose_moves or process_moves or line_moves)[0]
             apply(picked, ts)
             return
         apply(
@@ -412,6 +421,8 @@ def expand_gpu_jsonl_moves_to_canonical(
             if phase == GamePhase.LINE_PROCESSING:
                 if gpu_move.type in {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION, MoveType.NO_LINE_ACTION}:
                     break  # Let the main matching logic handle it (including explicit NO_LINE_ACTION from new GPU format)
+                if gpu_move.type == MoveType.ELIMINATE_RINGS_FROM_STACK and state.pending_line_reward_elimination:
+                    break  # The recorded ring payment for the line just processed
                 auto_line(ts)
                 continue
             # TERRITORY_PROCESSING: Use GPU move if it's a territory move, otherwise auto-generate
@@ -444,7 +455,10 @@ def expand_gpu_jsonl_moves_to_canonical(
                 )
                 continue
 
-            if phase == GamePhase.RING_PLACEMENT and gpu_move.type != MoveType.PLACE_RING:
+            if phase == GamePhase.RING_PLACEMENT and gpu_move.type not in {
+                MoveType.PLACE_RING,
+                MoveType.NO_PLACEMENT_ACTION,
+            }:
                 # Prefer skip_placement or no_placement_action when available to advance to movement.
                 # This handles recovery-eligible players who have no rings to place.
                 candidates = GameEngine.get_valid_moves(state, player)
@@ -475,6 +489,8 @@ def expand_gpu_jsonl_moves_to_canonical(
             requirement = GameEngine.get_phase_requirement(state, player)
             if requirement is not None:
                 synthesized = GameEngine.synthesize_bookkeeping_move(requirement, state)
+                if synthesized.type == gpu_move.type:
+                    break  # Recorded explicitly, so the matching logic below applies it once
                 apply(synthesized, ts)
                 continue
 
@@ -507,6 +523,15 @@ def expand_gpu_jsonl_moves_to_canonical(
                 to_pos=gpu_move.to,
                 must_move_from_key=state.must_move_from_stack_key,
             )
+            if matched is None and desired_type == MoveType.CHOOSE_LINE_OPTION:
+                # Files from before 23 Dec 2026 also use this name for exact-length lines,
+                # which the engine offers only as process_line.
+                matched = _find_matching_candidate_move(
+                    candidates,
+                    desired_type=MoveType.PROCESS_LINE,
+                    from_pos=gpu_move.from_pos,
+                    to_pos=gpu_move.to,
+                )
         if matched is None:
             if verbose:
                 print(f"  [ERROR] No match for GPU move {gpu_idx}")
@@ -672,6 +697,14 @@ def import_game(
         except Exception as e:
             print(f"  Warning: Failed to canonicalize moves for {game_id}: {e}")
             return False
+
+    recorded_winner = game_record.get("winner")
+    if recorded_winner is not None and final_state.winner not in (None, recorded_winner):
+        print(
+            f"  Warning: Rejected {game_id}: the replay gives winner {final_state.winner}, "
+            f"but the record says {recorded_winner}"
+        )
+        return False
 
     # Prepare metadata
     metadata = {

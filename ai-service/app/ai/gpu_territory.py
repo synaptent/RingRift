@@ -504,11 +504,12 @@ def compute_territory_batch(
         Tuple of:
         - Dictionary mapping game_idx to list of (player, region_y, region_x, elim_y, elim_x)
           Each tuple pairs a territory region with its elimination stack for proper CHOOSE+ELIM recording
-        - Dictionary mapping game_idx to (y, x) first region representative position (for backwards compat)
+        - Dictionary mapping game_idx to (y, x) representative of the last region processed.
+          When that region wins the game it has no entry in the first dictionary.
     """
     # Changed: territory_moves now includes region position for each elimination
     territory_moves: dict[int, list[tuple[int, int, int, int, int]]] = {}
-    region_positions: dict[int, tuple[int, int]] = {}  # First region position per game
+    region_positions: dict[int, tuple[int, int]] = {}  # Last region position per game
     batch_size = state.batch_size
     board_size = state.board_size
     is_hex = _is_hex_board(board_size)
@@ -599,6 +600,7 @@ def compute_territory_batch(
         # Track processed region representatives to avoid double-processing
         processed_representatives: set[tuple[int, int]] = set()
 
+        won = False
         max_iterations = 10  # Safety limit
         for _iteration in range(max_iterations):
             found_processable = False
@@ -684,8 +686,7 @@ def compute_territory_batch(
 
                     # Track region representative position for CHOOSE_TERRITORY_OPTION recording
                     # Use first cell of region (deterministic) matching CPU's Territory.spaces[0]
-                    if g not in region_positions:
-                        region_positions[g] = rep  # rep is BFS seed position (y, x)
+                    region_positions[g] = rep  # rep is BFS seed position (y, x)
 
                     # Update territory count BEFORE checking victory
                     state.territory_count[g, player] += territory_count
@@ -781,13 +782,14 @@ def compute_territory_batch(
 
                     processed_representatives.add(rep)
                     found_processable = True
+                    won = territory_victory
                     break  # Move to next region (processed one region for this player)
 
                 if found_processable:
                     break
 
-            if not found_processable:
-                break
+            if not found_processable or won:
+                break  # Nothing left to process, or the game is over
 
             # Recompute eligible regions after processing (new disconnections may appear)
             # Re-extract numpy arrays since state changed

@@ -30,6 +30,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     pass
@@ -377,7 +378,7 @@ class VoterConfigChangeProtocol:
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url,
+                        url, headers=cluster_auth_headers(),
                         json={
                             "proposal_id": proposal.proposal_id,
                             "phase": phase,
@@ -481,7 +482,7 @@ class VoterConfigChangeProtocol:
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url,
+                        url, headers=cluster_auth_headers(),
                         json=config.to_dict(),
                         timeout=aiohttp.ClientTimeout(total=10.0),
                     ) as response:

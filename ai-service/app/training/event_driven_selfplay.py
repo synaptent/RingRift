@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.rules.core import host_move_cap
+
 if TYPE_CHECKING:
     from app.ai.batched_gumbel_mcts import BatchedGumbelMCTS
 
@@ -396,7 +398,7 @@ class EventDrivenSelfplay:
         # Track game progress
         game_moves: list[list] = [[] for _ in range(batch_size)]
         active_mask = [True] * batch_size
-        max_moves = self.max_moves
+        max_moves = host_move_cap(self.max_moves, board_type_enum, self.num_players)
 
         # Run all games in parallel
         while any(active_mask):
@@ -489,7 +491,7 @@ class EventDrivenSelfplay:
         for initial_state in game_states:
             game_state = initial_state
             moves = []
-            max_moves = self.max_moves
+            max_moves = host_move_cap(self.max_moves, board_type_enum, self.num_players)
 
             while _is_active_status(game_state.game_status) and len(moves) < max_moves:
                 # Get move
