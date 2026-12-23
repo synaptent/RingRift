@@ -27,7 +27,7 @@ function ColorPreview({ mode }: { mode: ColorVisionMode }) {
       {[1, 2, 3, 4].map((player) => (
         <svg
           key={player}
-          viewBox="-46 -30 92 70"
+          viewBox="-50 -50 100 100"
           className="h-12 rounded-lg"
           style={{ background: 'var(--color-cell)' }}
           role="img"
