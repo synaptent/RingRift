@@ -217,8 +217,9 @@ class TestTierEvalRunnerParityFixes:
             difficulty=1,
             ai_type=AIType.RANDOM,
             role="baseline",
-            games=0,
         )
+        # The config refuses 0 on creation; the runner must still not replace it.
+        object.__setattr__(opp, "games", 0)
         cfg = self._make_tier_config(num_games=5, opponents=[opp])
         stats = _play_matchup(cfg, opp, base_seed=42)
         assert stats.games == 0
@@ -353,7 +354,8 @@ class TestTierEvalRunnerParityFixes:
         with pytest.raises(ValueError, match="max_moves"):
             run_tier_evaluation(cfg, "cand", max_moves_override=0, enable_recording=False)
 
-        bad_players_cfg = self._make_tier_config(num_players=1)
+        bad_players_cfg = self._make_tier_config()
+        object.__setattr__(bad_players_cfg, "num_players", 1)
         with pytest.raises(ValueError, match="num_players"):
             _play_matchup(bad_players_cfg, bad_players_cfg.opponents[0], base_seed=1, num_games_override=0)
 
@@ -380,7 +382,8 @@ class TestTierEvalRunnerParityFixes:
             ),
         )
         for bad_conf in (float("nan"), -0.1, 1.5):
-            cfg = self._make_tier_config(promotion_confidence=bad_conf)
+            cfg = self._make_tier_config()
+            object.__setattr__(cfg, "promotion_confidence", bad_conf)
             with pytest.raises(ValueError, match="promotion_confidence"):
                 run_tier_evaluation(cfg, "cand", enable_recording=False)
 

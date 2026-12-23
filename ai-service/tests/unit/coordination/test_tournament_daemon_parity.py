@@ -159,6 +159,8 @@ class TestCalibrationAndEvaluationIntegrity:
         mock_emit = AsyncMock()
 
         with (
+            # A busy machine must not make the governor refuse this evaluation.
+            patch("app.utils.coordinator_governor.get_governor"),
             patch("app.training.game_gauntlet.run_baseline_gauntlet", return_value=fake_gauntlet_result),
             patch.object(daemon, "_run_multi_harness_evaluation", mock_multi_harness),
             patch.object(daemon, "_update_elo", mock_update_elo),
