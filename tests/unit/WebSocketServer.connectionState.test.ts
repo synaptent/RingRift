@@ -1243,6 +1243,67 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     io.sockets.sockets.clear();
   });
 
+  describe('a beaten player in a three-player game', () => {
+    const seat = (id: string, n: number, type: string, ringsInHand: number) => ({
+      id,
+      playerNumber: n,
+      type,
+      ringsInHand,
+    });
+    const setUp = (thirdType: string) => {
+      const state = mockSession.getGameState();
+      state.gameStatus = 'active';
+      state.isRated = true;
+      state.players = [
+        seat(userId, 1, 'human', 0),
+        seat('second', 2, 'human', 5),
+        seat('third', 3, thirdType, 5),
+      ];
+      wsServer['matchmakingService'].removeFromQueue = jest.fn().mockResolvedValue(false);
+      return state;
+    };
+    const disconnect = (id: string) =>
+      wsServer['handleDisconnect']({ ...socket, id: 'tab-' + id, userId: id, gameId });
+    const pending = () => wsServer['pendingReconnections'];
+    const expire = async (id: string, n: number) => {
+      wsServer['handleReconnectionTimeout'](gameId, id, n);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    afterEach(() => {
+      for (const item of pending().values()) clearTimeout(item.timeout);
+    });
+
+    it('can close the tab without starting a reconnect window', () => {
+      setUp('human');
+      disconnect(userId);
+      expect(pending().size).toBe(0);
+    });
+
+    it('does not end the game if beaten while the window was open', async () => {
+      const state = setUp('human');
+      state.players[0].ringsInHand = 1;
+      disconnect(userId);
+      expect(pending().size).toBe(1);
+      state.players[0].ringsInHand = 0;
+      await expire(userId, 1);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+    });
+
+    it('does not count as an opponent who is waiting', async () => {
+      setUp('ai');
+      disconnect('second');
+      await expire('second', 2);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+    });
+
+    it('still ends the game when a player with rings leaves a waiting human', async () => {
+      setUp('human');
+      disconnect('second');
+      await expire('second', 2);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it.each(['reconnected', 'new disconnect'])(
     'ignores a queued expiry after connection change (%s)',
     async (mode) => {
