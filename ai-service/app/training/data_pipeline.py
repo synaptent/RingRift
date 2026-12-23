@@ -90,28 +90,29 @@ def validate_training_data(npz_path: Path, board_type: str, num_players: int) ->
             "Likely corrupt or incomplete transfer."
         )
 
-    data = np.load(npz_path, allow_pickle=True)
-    required_keys = ["features", "values"]
-    for key in required_keys:
-        if key not in data:
-            raise ValueError(f"NPZ missing required key: '{key}' in {npz_path}")
+    with np.load(npz_path, allow_pickle=True) as data:
+        required_keys = ["features", "values"]
+        for key in required_keys:
+            if key not in data:
+                raise ValueError(f"NPZ missing required key: '{key}' in {npz_path}")
 
-    sample_count = data["features"].shape[0]
-    if sample_count < 100:
-        raise ValueError(
-            f"Too few samples in {npz_path}: {sample_count} (minimum 100). "
-            "Collect more selfplay data before training."
-        )
-
-    if "board_type" in data:
-        raw_bt = data["board_type"]
-        meta_bt = str(raw_bt.item() if hasattr(raw_bt, "item") else raw_bt).lower().strip()
-        expected_bt = board_type.lower().strip()
-        if meta_bt != expected_bt:
+        features_shape = data["features"].shape
+        sample_count = features_shape[0] if len(features_shape) >= 1 else 0
+        if sample_count < 100:
             raise ValueError(
-                f"Board type mismatch in {npz_path}: "
-                f"file has '{meta_bt}', expected '{expected_bt}'"
+                f"Too few samples in {npz_path}: {sample_count} (minimum 100). "
+                "Collect more selfplay data before training."
             )
+
+        if "board_type" in data:
+            raw_bt = data["board_type"]
+            meta_bt = str(raw_bt.item() if hasattr(raw_bt, "item") else raw_bt).lower().strip()
+            expected_bt = board_type.lower().strip()
+            if meta_bt != expected_bt:
+                raise ValueError(
+                    f"Board type mismatch in {npz_path}: "
+                    f"file has '{meta_bt}', expected '{expected_bt}'"
+                )
 
     logger.info(
         "Training data validated: %s (%s samples, board_type=%s, num_players=%s)",
@@ -577,7 +578,7 @@ def prepare_training_data_pipeline(
                 )
 
             if dataset_board_type_meta:
-                dataset_board_upper = dataset_board_type_meta.upper()
+                dataset_board_upper = dataset_board_type_meta.strip().upper()
                 config_board_name = config.board_type.name
                 if dataset_board_upper != config_board_name:
                     raise ValueError(
@@ -771,7 +772,15 @@ def prepare_training_data_pipeline(
     if isinstance(data_path, list):
         data_path_str = data_path[0] if data_path else ""
 
-    use_heuristics = model_version in ("v5", "v5-gnn", "v5-heavy")
+    use_heuristics = model_version in (
+        "v5",
+        "v5-gnn",
+        "v5-heavy",
+        "v5-heavy-large",
+        "v5-heavy-xl",
+        "v6",
+        "v6-xl",
+    )
     if sampling_weights == "uniform":
         full_dataset = RingRiftDataset(
             data_path_str,
@@ -897,18 +906,22 @@ def prepare_training_data_pipeline(
         try:
             from app.training.improvement_optimizer import get_improvement_optimizer
 
-            avg_quality = float(np.mean(quality_sample_weights[quality_sample_weights > 0]))
-            optimizer_instance = get_improvement_optimizer()
-            recommendation = optimizer_instance.record_data_quality(
-                parity_success_rate=1.0,
-                data_quality_score=avg_quality,
-            )
-            logger.info(
-                "[ImprovementOptimizer] Recorded data quality: %.3f (signal: %s, threshold_adj: %.2f)",
-                avg_quality,
-                recommendation.signal.name,
-                recommendation.threshold_adjustment,
-            )
+            nonzero_quality = quality_sample_weights[
+                np.isfinite(quality_sample_weights) & (quality_sample_weights > 0)
+            ]
+            if len(nonzero_quality) > 0:
+                avg_quality = float(np.mean(nonzero_quality))
+                optimizer_instance = get_improvement_optimizer()
+                recommendation = optimizer_instance.record_data_quality(
+                    parity_success_rate=1.0,
+                    data_quality_score=avg_quality,
+                )
+                logger.info(
+                    "[ImprovementOptimizer] Recorded data quality: %.3f (signal: %s, threshold_adj: %.2f)",
+                    avg_quality,
+                    recommendation.signal.name,
+                    recommendation.threshold_adjustment,
+                )
         except ImportError:
             pass
         except (AttributeError, TypeError) as exc:
@@ -978,7 +991,14 @@ def prepare_training_data_pipeline(
         val_sampler = get_distributed_sampler(val_dataset, shuffle=False)
         env_workers = os.environ.get("RINGRIFT_DATALOADER_WORKERS")
         if env_workers is not None:
-            num_loader_workers = int(env_workers)
+            try:
+                num_loader_workers = max(0, int(env_workers.strip()))
+            except ValueError:
+                logger.warning(
+                    "Invalid RINGRIFT_DATALOADER_WORKERS=%r; defaulting to 0",
+                    env_workers,
+                )
+                num_loader_workers = 0
         elif sys.platform == "darwin":
             num_loader_workers = 0
         else:
@@ -1047,6 +1067,19 @@ def prepare_training_data_pipeline(
                         nonzero.max(),
                     )
 
+            bad_weights = int(np.sum(~np.isfinite(train_weights_np) | (train_weights_np < 0)))
+            if bad_weights:
+                logger.warning("%d sample weights were non-finite or negative; using 0 for them", bad_weights)
+            train_weights_np = np.nan_to_num(
+                train_weights_np, nan=0.0, posinf=0.0, neginf=0.0
+            )
+            train_weights_np = np.clip(train_weights_np, 0.0, None)
+            if float(train_weights_np.sum()) <= 0.0:
+                logger.warning(
+                    "Combined sample weights summed to 0; falling back to uniform sampling weights."
+                )
+                train_weights_np = np.ones(len(train_dataset), dtype=np.float32)
+
             train_weights = torch.from_numpy(train_weights_np)
             train_sampler = WeightedRandomSampler(
                 weights=train_weights,
@@ -1088,8 +1121,8 @@ def prepare_training_data_pipeline(
         full_dataset=full_dataset,
         train_size=train_size,
         val_size=val_size,
-        total_samples=0,
-        num_data_files=0,
+        total_samples=len(full_dataset),
+        num_data_files=1 if data_path_str else 0,
         value_only_training=value_only_training,
         value_weights_in_batch=value_weights_in_batch,
     )
