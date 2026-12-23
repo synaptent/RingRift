@@ -275,6 +275,17 @@ router.put(
       }
     }
 
+    let emailChanged = false;
+    if (email) {
+      const currentResult = await withQueryTimeoutStrict(
+        prisma.user.findUnique({ where: { id: userId }, select: { email: true } })
+      );
+      if (!currentResult.success) {
+        throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
+      }
+      emailChanged = currentResult.data?.email !== email;
+    }
+
     let updateResult;
     try {
       updateResult = await withQueryTimeoutStrict(
@@ -283,6 +294,17 @@ router.put(
           data: {
             ...(username && { username }),
             ...(email && { email }),
+            // Links sent to the old address must not confirm the new one. The
+            // sent date is cleared too: nothing was sent to the new address, so
+            // the account must not be removed for staying unconfirmed.
+            ...(emailChanged && {
+              emailVerified: false,
+              verificationToken: null,
+              verificationTokenExpires: null,
+              verificationEmailSentAt: null,
+              passwordResetToken: null,
+              passwordResetExpires: null,
+            }),
             updatedAt: new Date(),
           },
           select: {
