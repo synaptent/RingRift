@@ -578,8 +578,12 @@ export class RuleEngine {
         let captures = this.getValidCaptures(currentPlayer, gameState);
         if (gameState.mustMoveFromStackKey) {
           const requiredKey = gameState.mustMoveFromStackKey;
-          movements = movements.filter((m) => m.from && isSameCell(positionToString(m.from), requiredKey));
-          captures = captures.filter((m) => m.from && isSameCell(positionToString(m.from), requiredKey));
+          movements = movements.filter(
+            (m) => m.from && isSameCell(positionToString(m.from), requiredKey)
+          );
+          captures = captures.filter(
+            (m) => m.from && isSameCell(positionToString(m.from), requiredKey)
+          );
         }
         moves.push(...movements);
         moves.push(...captures);
