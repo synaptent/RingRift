@@ -56,6 +56,17 @@ describe('getTurnGuide', () => {
     expect(risky.text).toContain('costs your top ring');
   });
 
+  it('never leaves a player who can still place without a next step', () => {
+    const stuck = { ...picked, canLand: false };
+    const addable = getTurnGuide({ ...base, picked: stuck, canAddRing: true });
+    expect(addable.title).toBe('Press it again to add a ring');
+    expect(addable.text).toMatch(/Or press any other marked space/);
+    expect(getTurnGuide({ ...base, picked: stuck }).text).toMatch(/Press a marked space/);
+    expect(getTurnGuide({ ...base, phase: 'movement', picked: stuck }).text).toBe(
+      'Pick another one.'
+    );
+  });
+
   it('says a jump is optional only while it is', () => {
     expect(getTurnGuide({ ...base, phase: 'capture', optionalStep: 'capture' }).title).toBe(
       'You can jump a stack'

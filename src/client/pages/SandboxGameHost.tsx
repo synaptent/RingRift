@@ -1730,7 +1730,7 @@ export const SandboxGameHost: React.FC = () => {
   const primaryValidTargets =
     sandboxCaptureTargets.length > 0
       ? sandboxCaptureTargets
-      : selected || validTargets.length > 0
+      : validTargets.length > 0
         ? validTargets
         : placementTargets;
 
@@ -1741,6 +1741,15 @@ export const SandboxGameHost: React.FC = () => {
   // take precedence over generic pending choices so that landing/target
   // geometry is always visible while the capture UI is open.
   const activePendingChoice: PlayerChoice | null = sandboxCaptureChoice ?? sandboxPendingChoice;
+
+  // Escape puts a picked stack back, except once a ring is down and has to move.
+  const canUnpick =
+    !!selected &&
+    isPersonsTurn &&
+    !activePendingChoice &&
+    (sandboxGameState?.currentPhase === 'ring_placement' ||
+      sandboxGameState?.currentPhase === 'movement') &&
+    sandboxGameState.moveHistory[sandboxGameState.moveHistory.length - 1]?.type !== 'place_ring';
 
   // For sandbox hosts, surface a simple decision countdown when the underlying
   // PlayerChoice exposes a timeoutMs. This keeps HUD time-pressure semantics
@@ -2132,6 +2141,10 @@ export const SandboxGameHost: React.FC = () => {
             ...describeLandings(sandboxGameState.board, selected, validTargets),
           }
         : null,
+      canAddRing:
+        !!pickedStack &&
+        !placement &&
+        placementTargets.some((to) => positionToString(to) === positionToString(selected)),
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       optionalStep,
     });
@@ -2483,6 +2496,7 @@ export const SandboxGameHost: React.FC = () => {
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}
                   onCellLongPress={handleSandboxCellContextMenu}
+                  onClearSelection={canUnpick ? clearSandboxSelection : undefined}
                   onAnimationComplete={clearAnimation}
                   onReplayAnimationComplete={() => setReplayAnimation(null)}
                   onShowBoardControls={() => setShowBoardControls(true)}

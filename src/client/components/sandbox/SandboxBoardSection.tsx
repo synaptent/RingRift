@@ -29,6 +29,8 @@ export interface SandboxBoardSectionProps {
   onCellContextMenu: (pos: Position) => void;
   /** Long press on a touch screen, usually the same as the context menu. */
   onCellLongPress?: (pos: Position) => void;
+  /** Escape puts a picked stack back. Left out when there is nothing to put back. */
+  onClearSelection?: (() => void) | undefined;
   onAnimationComplete: () => void;
   onReplayAnimationComplete: () => void;
   onShowBoardControls: () => void;
@@ -51,6 +53,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   onCellDoubleClick,
   onCellContextMenu,
   onCellLongPress,
+  onClearSelection,
   onAnimationComplete,
   onReplayAnimationComplete,
   onShowBoardControls,
@@ -69,6 +72,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         onCellDoubleClick={live ? onCellDoubleClick : undefined}
         onCellContextMenu={live ? onCellContextMenu : undefined}
         onCellLongPress={live ? onCellLongPress : undefined}
+        onClearSelection={live ? onClearSelection : undefined}
         onShowKeyboardHelp={onShowBoardControls}
         showMovementGrid={overlays.showMovementGrid}
         showCoordinateLabels={square}

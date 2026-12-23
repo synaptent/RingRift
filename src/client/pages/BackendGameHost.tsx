@@ -806,9 +806,26 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     }
   }
 
+  // A picked stack that cannot move leaves the places for a new ring marked.
+  const placing = isPlayer && isMyTurn && gameState.currentPhase === 'ring_placement';
+  const boardTargets =
+    placing && selected && !pendingRingPlacement && validTargets.length === 0
+      ? (Array.isArray(validMoves) ? validMoves : [])
+          .filter((move) => move.type === 'place_ring')
+          .map((move) => move.to)
+      : validTargets;
+  // Escape puts a picked stack back, except once a ring is down and has to move.
+  const canUnpick =
+    !!pendingRingPlacement ||
+    (!!selected &&
+      isMyTurn &&
+      !pendingChoice &&
+      !backendMustMoveFrom &&
+      (placing || gameState.currentPhase === 'movement'));
+
   const boardViewModel = toBoardViewModel(board, {
     selectedPosition: selected || backendMustMoveFrom,
-    validTargets,
+    validTargets: boardTargets,
     decisionHighlights,
     colorVisionMode,
   });
@@ -1029,12 +1046,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 board={board}
                 viewModel={boardViewModel}
                 selectedPosition={selected || backendMustMoveFrom}
-                validTargets={showValidTargets ? validTargets : []}
+                validTargets={showValidTargets ? boardTargets : []}
                 onCellClick={(pos) => handleBackendCellClick(pos, board)}
                 onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
                 onCellContextMenu={(pos) => handleBackendCellContextMenu(pos, board)}
                 onCellLongPress={(pos) => handleBackendCellContextMenu(pos, board)}
-                onClearSelection={pendingRingPlacement ? clearPendingRingPlacement : undefined}
+                onClearSelection={canUnpick ? clearPendingRingPlacement : undefined}
                 onShowKeyboardHelp={() => setShowBoardControls(true)}
                 isSpectator={!isPlayer}
                 pendingAnimation={pendingAnimation ?? undefined}

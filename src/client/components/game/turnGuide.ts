@@ -194,6 +194,20 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
 
   if (picked) {
     if (!picked.canLand) {
+      if (input.canAddRing) {
+        return {
+          title: 'Press it again to add a ring',
+          text: 'Your ring goes on top, so the stack is yours to move. Or press any other marked space.',
+          topic: 'ring_placement',
+        };
+      }
+      if (phase === 'ring_placement' && canPlace) {
+        return {
+          title: 'That stack cannot move',
+          text: 'Press a marked space to place a ring instead.',
+          topic: 'ring_placement',
+        };
+      }
       return {
         title: 'That stack cannot move',
         text: 'Pick another one.',
