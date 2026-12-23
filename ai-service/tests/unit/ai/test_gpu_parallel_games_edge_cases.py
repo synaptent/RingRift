@@ -203,7 +203,7 @@ class TestGameCompletionEdgeCases:
         )
 
         # Run with very low max_moves to force termination
-        results = runner.run_games(max_moves=5)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=5)
 
         # Some games should have status indicating max moves
         assert results is not None
@@ -219,7 +219,7 @@ class TestGameCompletionEdgeCases:
         )
 
         # Run for enough moves that some may complete
-        results = runner.run_games(max_moves=50)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=50)
 
         assert results is not None
         # Winners should have entries for all games
@@ -422,7 +422,7 @@ class TestMultiplayerEdgeCases:
                 device=torch.device("cpu"),
             )
 
-            results = runner.run_games(max_moves=20)
+            results = runner.run_games(allow_early_cutoff=True, max_moves=20)
             assert results is not None
             assert len(results["winners"]) == 4
 
@@ -442,7 +442,7 @@ class TestDeviceEdgeCases:
         )
 
         # Should work on CPU
-        results = runner.run_games(max_moves=10)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=10)
         assert results is not None
 
     def test_device_consistency(self):
@@ -483,7 +483,7 @@ class TestRunnerStatistics:
             device=torch.device("cpu"),
         )
 
-        runner.run_games(max_moves=20)
+        runner.run_games(allow_early_cutoff=True, max_moves=20)
         stats = runner.get_stats()
 
         assert "games_completed" in stats
@@ -501,12 +501,12 @@ class TestRunnerStatistics:
         )
 
         # First run
-        runner.run_games(max_moves=10)
+        runner.run_games(allow_early_cutoff=True, max_moves=10)
         stats1 = runner.get_stats()
 
         # Reset and run again
         runner.reset_games()
-        runner.run_games(max_moves=10)
+        runner.run_games(allow_early_cutoff=True, max_moves=10)
         stats2 = runner.get_stats()
 
         # Both should have valid statistics
@@ -528,7 +528,7 @@ class TestRandomOpeningMoves:
         runner = ParallelGameRunner(config=config)
 
         # Should run without error
-        results = runner.run_games(max_moves=20)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=20)
         assert results is not None
 
 
@@ -562,7 +562,7 @@ class TestHeuristicSelection:
             use_heuristic_selection=True,
         )
 
-        results = runner.run_games(max_moves=20)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=20)
         assert results is not None
         assert len(results["winners"]) == 4
 

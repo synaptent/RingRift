@@ -54,7 +54,8 @@ def test_square8_two_player_level_7_uses_the_network() -> None:
 
 def test_levels_8_to_10_are_level_7_with_more_time() -> None:
     """Levels 8-10 play level 7's search with 1.5x, 2x and 3x its time
-    (user decision, 15 Dec 2026), on every board and player count."""
+    (user decision, 15 Dec 2026), on every board and player count. Hex8 2p
+    levels 9-10 keep that time and network but search with Gumbel."""
     factors = {8: 1.5, 9: 2.0, 10: 3.0}
     checked = 0
     for base in [c for c in list_ladder_tiers() if c.difficulty == 7]:
@@ -62,7 +63,9 @@ def test_levels_8_to_10_are_level_7_with_more_time() -> None:
             cfg = get_ladder_tier_config(difficulty, base.board_type, base.num_players)
             where = (cfg.board_type, cfg.num_players, difficulty)
             assert cfg.difficulty == difficulty, where
-            assert cfg.ai_type == base.ai_type, where
+            gumbel = where in {(BoardType.HEX8, 2, 9), (BoardType.HEX8, 2, 10)}
+            assert cfg.ai_type == (AIType.GUMBEL_MCTS if gumbel else base.ai_type), where
+            assert cfg.gumbel_network_tree is gumbel, where
             assert cfg.model_id == base.model_id, where
             assert cfg.use_neural_net == base.use_neural_net, where
             assert cfg.heuristic_profile_id == base.heuristic_profile_id, where
@@ -72,6 +75,18 @@ def test_levels_8_to_10_are_level_7_with_more_time() -> None:
             checked += 1
     # square8, hex8, square19 and hexagonal at 2-4 players.
     assert checked == 12 * 3
+
+
+def test_hex8_two_player_top_levels_survive_a_model_override(monkeypatch) -> None:
+    """A promoted model must not turn the level 9-10 search back into plain Gumbel."""
+    from app.config import ladder_config
+
+    key = (9, BoardType.HEX8, 2)
+    monkeypatch.setattr(ladder_config, "_RUNTIME_OVERRIDES", {key: {"model_id": "other"}})
+    cfg = ladder_config.get_effective_ladder_config(*key)
+    assert cfg.model_id == "other"
+    assert cfg.ai_type == AIType.GUMBEL_MCTS
+    assert cfg.gumbel_network_tree is True
 
 
 def test_ladder_configs_align_with_tier_eval_configs() -> None:

@@ -902,6 +902,17 @@ class AIConfig(BaseModel):
             "Only used when use_gpu_tree=True."
         ),
     )
+    gumbel_network_tree: bool = Field(
+        default=False,
+        description=(
+            "Gumbel MCTS with use_gpu_tree and a network only. True: search a "
+            "real-rules tree below every root move and plan enough simulations "
+            "to use the whole think time, whatever RINGRIFT_GUMBEL_TREE_SEARCH, "
+            "_TREE_PRIOR, _ROOT_WIDTH, _SIGMA and _RANK_NOISE say. Hex8 "
+            "2-player levels 9-10 use it with gpu_tree_eval_mode 'nn'. False: "
+            "those settings and their defaults apply."
+        ),
+    )
 
     # ------------------------------------------------------------------
     # HybridNN Configuration (fast heuristic + NN value ranking)

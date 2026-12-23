@@ -183,7 +183,8 @@ export const AI_DIFFICULTY_PRESETS: Record<number, Partial<AIConfig> & { profile
   },
   // Levels 8-10: the level 7 search with more time. The Python ladder
   // (ai-service/app/config/ladder_config.py) decides the search per board;
-  // square8 2-player levels 7-10 are descent there.
+  // square8 2-player levels 7-10 are descent there, and hex8 2-player levels
+  // 9-10 are Gumbel MCTS.
   8: {
     aiType: AIType.MCTS,
     randomness: 0.0,
@@ -1537,8 +1538,8 @@ export class AIEngine {
       6: 'Level 6 – Descent: Neural search with higher budget',
       7: 'Level 7 – Tree search with a large budget',
       8: 'Level 8 – The level 7 search with 1.5x its time',
-      9: 'Level 9 – The level 7 search with 2x its time',
-      10: 'Level 10 – The level 7 search with 3x its time',
+      9: 'Level 9 – Twice the time of level 7; Gumbel MCTS on two-player hex8',
+      10: 'Level 10 – The level 9 search with 1.5x its time',
     };
 
     return descriptions[difficulty] || 'Unknown difficulty level';
