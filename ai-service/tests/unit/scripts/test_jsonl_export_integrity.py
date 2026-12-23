@@ -238,3 +238,66 @@ def test_supplemental_loss_publishes_nothing_and_marks_nothing(tmp_path, monkeyp
     assert not list((tmp_path / "out").glob("*.npz"))
     assert not (state / "seen_game_ids.txt").exists()
     assert (state / "processed_sources.txt").read_text() == str(path.resolve()) + "\n"
+
+
+@pytest.mark.parametrize("pos", [{}, {"x": 0}, {"y": 0}, {"x": True, "y": 0}, [], [0], [0, 0, 0, 0], [0.0, 0]])
+def test_collapse_positions_cannot_default_to_origin(pos):
+    move = dict(type="recovery_slide", player=1, recoveryMode="line", recoveryOption=2)
+    for alias in ("collapsePositions", "collapse_positions"):
+        with pytest.raises(ValueError):
+            export.parse_move({**move, alias: [pos]})
+    assert export.parse_move(dict(move, collapsePositions=[[0, 0]])).collapse_positions[0].to_key() == "0,0"
+
+
+def test_alias_cannot_hide_boolean_payment():
+    with pytest.raises(ValueError):
+        export.parse_move(dict(
+            type="eliminate_rings_from_stack", player=1, eliminationContext="line",
+            eliminatedRings=[dict(player=1, count=1)], eliminated_rings=[dict(player=1, count=True)],
+        ))
+
+
+@pytest.mark.parametrize("failure", ["chunk", "cursor"])
+def test_checkpoint_disk_error_preserves_last_boundary(tmp_path, game, monkeypatch, failure):
+    files = [write(tmp_path / f"{i}.jsonl", dict(game, game_id=str(i))) for i in (1, 2)]
+    output = tmp_path / "current.npz"
+    output.write_bytes(b"previous")
+    parts = tmp_path / "parts"
+    opts = dict(checkpoint_dir=parts, checkpoint_interval=1)
+    save, replace = np.savez_compressed, export.os.replace
+
+    def fail_chunk(stream, **kwargs):
+        if (parts / "progress.json").exists():
+            stream.write(b"partial")
+            raise OSError("disk full")
+        return save(stream, **kwargs)
+
+    def fail_cursor(source, target):
+        if Path(target) == parts / "progress.json" and Path(target).exists():
+            raise OSError("disk full")
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        if failure == "chunk":
+            patch.setattr(np, "savez_compressed", fail_chunk)
+        else:
+            patch.setattr(export.os, "replace", fail_cursor)
+        with pytest.raises(export.ConversionError, match="Failed to save chunk"):
+            export.convert_jsonl_to_npz(files, output, "square8", **opts)
+    assert output.read_bytes() == b"previous"
+    assert {p.name for p in parts.iterdir()} == {"progress.json", "chunk_0000.npz"}
+    stats = export.convert_jsonl_to_npz(files, output, "square8", resume=True, **opts)
+    assert stats.games_processed == 2
+    with np.load(output) as data:
+        assert len(data["values"]) == 2 * len(game["moves"])
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+def test_one_valid_game_cannot_mask_a_game_with_no_samples(tmp_path, game, gpu):
+    output = tmp_path / "current.npz"
+    output.write_bytes(b"previous")
+    no_targets = dict(game, moves=[dict(m, policy_target=False) for m in game["moves"]])
+    files = [write(tmp_path / "game.jsonl", game), write(tmp_path / "no-labels.jsonl", no_targets)]
+    with pytest.raises(export.ConversionError):
+        export.convert_jsonl_to_npz(files, output, "square8", gpu_selfplay_mode=gpu)
+    assert output.read_bytes() == b"previous"

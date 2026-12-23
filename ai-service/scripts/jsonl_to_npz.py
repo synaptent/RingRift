@@ -1093,18 +1093,18 @@ def parse_position(pos_data: dict[str, Any] | list | None) -> Position | None:
     """
     if pos_data is None:
         return None
-    if isinstance(pos_data, list):
+    if isinstance(pos_data, list) and len(pos_data) in (2, 3):
         # GPU selfplay format: [y, x] or [y, x, z]
-        return Position(
-            x=pos_data[1] if len(pos_data) > 1 else 0,
-            y=pos_data[0] if len(pos_data) > 0 else 0,
-            z=pos_data[2] if len(pos_data) > 2 else None,
-        )
-    return Position(
-        x=pos_data.get("x", 0),
-        y=pos_data.get("y", 0),
-        z=pos_data.get("z"),
-    )
+        y, x = pos_data[:2]
+        z = pos_data[2] if len(pos_data) == 3 else None
+    elif isinstance(pos_data, dict):
+        x, y, z = pos_data.get("x"), pos_data.get("y"), pos_data.get("z")
+    else:
+        raise ValueError("Invalid position representation")
+    # A missing coordinate is not an instruction to collapse the origin.
+    if type(x) is not int or type(y) is not int or (z is not None and type(z) is not int):
+        raise ValueError("Position needs integer coordinates")
+    return Position(x=x, y=y, z=z)
 
 
 def _get_field(data: dict[str, Any], *names: str, default: Any = None) -> Any:
@@ -1125,7 +1125,8 @@ def _decision_fields(data: dict[str, Any], move_type: str) -> dict[str, Any]:
         value = data.get(alias)
         if value is None:
             value = data.get(name)
-        elif data.get(name) is not None and value != data[name]:
+        elif (alias != name and data.get(name) is not None
+              and json.dumps(value, sort_keys=True) != json.dumps(data[name], sort_keys=True)):
             raise ValueError(f"Conflicting {name} aliases")
         if value is not None:
             fields[name] = value
@@ -1438,12 +1439,6 @@ class CheckpointManager:
                 raise ConversionError("Checkpoint chunk changed")
         return stats
 
-    def save_progress(self, stats: ConversionStats) -> None:
-        progress = {"job": self.job, "chunks": self.chunks, "stats": vars(stats)}
-        with tempfile.NamedTemporaryFile("w", dir=self.checkpoint_dir, delete=False) as stream:
-            json.dump(progress, stream)
-        os.replace(stream.name, self.progress_file)
-
     def save_chunk(
         self,
         features: list[np.ndarray],
@@ -1457,6 +1452,8 @@ class CheckpointManager:
         total_game_moves: list[int],
         phases: list[str],
         heuristics: list[np.ndarray] | None = None,
+        *,
+        stats: ConversionStats,
     ) -> Path | None:
         """Save a chunk of data to disk."""
         if not self.enabled or not features:
@@ -1492,10 +1489,31 @@ class CheckpointManager:
                 save_kwargs["heuristics"] = np.stack(heuristics, axis=0).astype(np.float32)
                 save_kwargs["num_heuristic_features"] = np.asarray(NUM_HEURISTIC_FEATURES_FULL)
                 save_kwargs["heuristic_mode"] = np.asarray("full")
-            with chunk_path.open("xb") as stream:
-                np.savez_compressed(stream, **save_kwargs)
-            self.chunks[chunk_path.name] = _digest(chunk_path)
-
+            # Finish both files out of sight. Publish the chunk exclusively and
+            # commit the cursor last, keeping the previous boundary on I/O errors.
+            with tempfile.TemporaryDirectory(dir=self.checkpoint_dir) as temp:
+                staged = Path(temp) / "batch"
+                with staged.open("xb") as stream:
+                    np.savez_compressed(stream, **save_kwargs)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                with zipfile.ZipFile(staged) as archive:
+                    if set(archive.namelist()) != {key + ".npy" for key in save_kwargs} or archive.testzip():
+                        raise ConversionError("Incomplete checkpoint write")
+                chunks = {**self.chunks, chunk_path.name: _digest(staged)}
+                progress = Path(temp) / "progress"
+                with progress.open("x") as stream:
+                    json.dump({"job": self.job, "chunks": chunks, "stats": vars(stats)}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(staged, chunk_path)
+                try:
+                    os.replace(progress, self.progress_file)
+                except OSError:
+                    if staged.samefile(chunk_path):
+                        chunk_path.unlink()
+                    raise
+                self.chunks = chunks
             self.chunk_count += 1
             logger.info(f"Saved checkpoint chunk {self.chunk_count}: {len(features)} samples to {chunk_path}")
             return chunk_path
@@ -1722,6 +1740,8 @@ def process_jsonl_file(
                         include_heuristics=include_heuristics,
                     )
 
+                    if not extracted:
+                        raise ValueError("Selected game has no sampled policy targets")
                     features_list.extend(gpu_features)
                     globals_list.extend(gpu_globals)
                     values_list.extend(gpu_values)
@@ -1895,6 +1915,8 @@ def process_jsonl_file(
                     # Apply move for next iteration
                     current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
 
+                if stats.positions_extracted == previous_count:
+                    raise ValueError("Selected game has no sampled policy targets")
                 games_in_file += 1
                 stats.games_processed += 1
 
@@ -2086,8 +2108,8 @@ def convert_jsonl_to_npz(
                 all_num_players, all_policy_indices, all_policy_values,
                 all_move_numbers, all_total_game_moves, all_phases,
                 all_heuristics if include_heuristics else None,
+                stats=total_stats,
             )
-            checkpoint_mgr.save_progress(total_stats)
 
             # Clear buffers after saving chunk
             all_features.clear()
@@ -2117,8 +2139,8 @@ def convert_jsonl_to_npz(
             all_num_players, all_policy_indices, all_policy_values,
             all_move_numbers, all_total_game_moves, all_phases,
             all_heuristics if include_heuristics else None,
+            stats=total_stats,
         )
-        checkpoint_mgr.save_progress(total_stats)
 
     # Merge chunks or save directly
     if checkpoint_mgr.enabled and checkpoint_mgr.chunk_count > 0:
