@@ -46,9 +46,12 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import sqlite3
+import threading
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -114,6 +117,71 @@ class QualityBridgeConfig:
     max_lookup_size: int = 100000
     prefer_sync_coordinator: bool = True
 
+    def __post_init__(self) -> None:
+        if isinstance(self.min_quality_threshold, bool) or not math.isfinite(
+            self.min_quality_threshold
+        ):
+            raise ValueError(
+                f"min_quality_threshold must be finite, got {self.min_quality_threshold!r}"
+            )
+        if isinstance(self.min_elo_threshold, bool) or not math.isfinite(
+            self.min_elo_threshold
+        ):
+            raise ValueError(
+                f"min_elo_threshold must be finite, got {self.min_elo_threshold!r}"
+            )
+        if (
+            isinstance(self.quality_weight_in_sampling, bool)
+            or not math.isfinite(self.quality_weight_in_sampling)
+            or not 0.0 <= self.quality_weight_in_sampling <= 1.0
+        ):
+            raise ValueError(
+                "quality_weight_in_sampling must be a finite float in [0.0, 1.0], "
+                f"got {self.quality_weight_in_sampling!r}"
+            )
+        if (
+            isinstance(self.refresh_interval_seconds, bool)
+            or not math.isfinite(self.refresh_interval_seconds)
+            or self.refresh_interval_seconds < 0.0
+        ):
+            raise ValueError(
+                "refresh_interval_seconds must be a finite float >= 0.0, "
+                f"got {self.refresh_interval_seconds!r}"
+            )
+        if isinstance(self.max_lookup_size, bool) or self.max_lookup_size <= 0:
+            raise ValueError(
+                f"max_lookup_size must be a positive int, got {self.max_lookup_size!r}"
+            )
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _sanitize_score_dict(
+    raw: Any,
+    max_size: int | None = None,
+) -> dict[str, float]:
+    """Copy a score mapping, dropping invalid/non-finite entries and enforcing max_size."""
+    if not isinstance(raw, dict):
+        return {}
+
+    cleaned: dict[str, float] = {}
+    for game_id, value in raw.items():
+        if isinstance(game_id, str) and _is_finite_number(value):
+            cleaned[game_id] = float(value)
+
+    if max_size is not None and len(cleaned) > max_size:
+        top_items = sorted(cleaned.items(), key=lambda kv: (-kv[1], kv[0]))[:max_size]
+        return dict(top_items)
+
+    return cleaned
+
 
 @dataclass
 class QualityStats:
@@ -140,6 +208,7 @@ class QualityBridge:
     """
 
     _instance: QualityBridge | None = None
+    _singleton_lock = threading.Lock()
 
     def __init__(
         self,
@@ -154,6 +223,7 @@ class QualityBridge:
         """
         self._config = config or QualityBridgeConfig()
         self._manifest_path = manifest_path
+        self._lock = threading.RLock()
 
         # Quality lookup tables
         self._quality_lookup: dict[str, float] = {}
@@ -174,14 +244,16 @@ class QualityBridge:
         manifest_path: Path | None = None,
     ) -> QualityBridge:
         """Get or create the singleton instance."""
-        if cls._instance is None:
-            cls._instance = cls(config, manifest_path)
-        return cls._instance
+        with cls._singleton_lock:
+            if cls._instance is None:
+                cls._instance = cls(config, manifest_path)
+            return cls._instance
 
     @classmethod
     def reset_instance(cls) -> None:
         """Reset the singleton (for testing)."""
-        cls._instance = None
+        with cls._singleton_lock:
+            cls._instance = None
 
     # =========================================================================
     # Data Source Initialization
@@ -193,7 +265,7 @@ class QualityBridge:
             try:
                 from app.distributed.sync_coordinator import SyncCoordinator
                 self._sync_coordinator = SyncCoordinator.get_instance()
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, AttributeError, ValueError, TypeError) as e:
                 logger.debug(f"SyncCoordinator not available: {e}")
         return self._sync_coordinator
 
@@ -218,7 +290,15 @@ class QualityBridge:
                         self._manifest = DataManifest(path)
                         logger.debug(f"Loaded manifest from {path}")
                         break
-            except Exception as e:
+            except (
+                ImportError,
+                RuntimeError,
+                OSError,
+                sqlite3.Error,
+                AttributeError,
+                ValueError,
+                TypeError,
+            ) as e:
                 logger.debug(f"Manifest not available: {e}")
         return self._manifest
 
@@ -235,58 +315,97 @@ class QualityBridge:
         Returns:
             Number of games in quality lookup
         """
-        now = time.time()
-        cache_ttl = self._config.refresh_interval_seconds
+        if not self._config.enable_quality_scoring:
+            return 0
 
-        if not force and (now - self._last_refresh) < cache_ttl:
-            return len(self._quality_lookup)
+        with self._lock:
+            now = time.time()
+            cache_ttl = self._config.refresh_interval_seconds
 
-        # Try SyncCoordinator first (preferred - already has cached lookups)
-        if self._config.prefer_sync_coordinator:
-            coordinator = self._get_sync_coordinator()
-            if coordinator:
-                try:
-                    self._quality_lookup = coordinator.get_quality_lookup(force_refresh=force)
-                    self._elo_lookup = coordinator.get_elo_lookup(force_refresh=force)
-                    self._last_refresh = now
-                    self._update_stats()
-                    self._stats.refresh_count += 1
-                    logger.debug(
-                        f"Refreshed quality from SyncCoordinator: "
-                        f"{len(self._quality_lookup)} games"
-                    )
-                    return len(self._quality_lookup)
-                except Exception as e:
-                    logger.debug(f"SyncCoordinator refresh failed: {e}")
-
-        # Fall back to direct manifest query
-        manifest = self._get_manifest()
-        if manifest:
-            try:
-                high_quality_games = manifest.get_high_quality_games(
-                    min_quality_score=0.0,
-                    limit=self._config.max_lookup_size,
-                )
-
-                self._quality_lookup = {}
-                self._elo_lookup = {}
-
-                for game in high_quality_games:
-                    self._quality_lookup[game.game_id] = game.quality_score
-                    self._elo_lookup[game.game_id] = game.avg_player_elo
-
-                self._last_refresh = now
-                self._update_stats()
-                self._stats.refresh_count += 1
-                logger.debug(
-                    f"Refreshed quality from manifest: {len(self._quality_lookup)} games"
-                )
+            if not force and self._last_refresh > 0.0 and (now - self._last_refresh) < cache_ttl:
                 return len(self._quality_lookup)
 
-            except Exception as e:
-                logger.warning(f"Manifest refresh failed: {e}")
+            # Try SyncCoordinator first (preferred - already has cached lookups)
+            if self._config.prefer_sync_coordinator:
+                coordinator = self._get_sync_coordinator()
+                if coordinator:
+                    try:
+                        raw_quality = coordinator.get_quality_lookup(force_refresh=force)
+                        raw_elo = coordinator.get_elo_lookup(force_refresh=force)
+                        new_quality = _sanitize_score_dict(
+                            raw_quality, max_size=self._config.max_lookup_size
+                        )
+                        new_elo = _sanitize_score_dict(raw_elo)
+                        if (
+                            isinstance(raw_quality, dict)
+                            and len(raw_quality) > self._config.max_lookup_size
+                        ):
+                            new_elo = {k: v for k, v in new_elo.items() if k in new_quality}
 
-        return len(self._quality_lookup)
+                        self._quality_lookup = new_quality
+                        self._elo_lookup = new_elo
+                        self._last_refresh = now
+                        self._stats.refresh_count += 1
+                        self._update_stats()
+                        logger.debug(
+                            f"Refreshed quality from SyncCoordinator: "
+                            f"{len(self._quality_lookup)} games"
+                        )
+                        return len(self._quality_lookup)
+                    except (
+                        RuntimeError,
+                        OSError,
+                        sqlite3.Error,
+                        AttributeError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                    ) as e:
+                        logger.debug(f"SyncCoordinator refresh failed: {e}")
+
+            # Fall back to direct manifest query
+            manifest = self._get_manifest()
+            if manifest:
+                try:
+                    high_quality_games = manifest.get_high_quality_games(
+                        min_quality_score=0.0,
+                        limit=self._config.max_lookup_size,
+                    )
+
+                    new_quality: dict[str, float] = {}
+                    new_elo: dict[str, float] = {}
+
+                    for game in high_quality_games:
+                        game_id = getattr(game, "game_id", None)
+                        q_score = getattr(game, "quality_score", None)
+                        elo_score = getattr(game, "avg_player_elo", None)
+                        if isinstance(game_id, str) and _is_finite_number(q_score):
+                            new_quality[game_id] = float(q_score)
+                            if _is_finite_number(elo_score):
+                                new_elo[game_id] = float(elo_score)
+
+                    self._quality_lookup = new_quality
+                    self._elo_lookup = new_elo
+                    self._last_refresh = now
+                    self._stats.refresh_count += 1
+                    self._update_stats()
+                    logger.debug(
+                        f"Refreshed quality from manifest: {len(self._quality_lookup)} games"
+                    )
+                    return len(self._quality_lookup)
+
+                except (
+                    RuntimeError,
+                    OSError,
+                    sqlite3.Error,
+                    AttributeError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                ) as e:
+                    logger.warning(f"Manifest refresh failed: {e}")
+
+            return len(self._quality_lookup)
 
     def _update_stats(self) -> None:
         """Update quality statistics and Prometheus metrics."""
@@ -296,21 +415,26 @@ class QualityBridge:
 
         min_quality = 0.0
         max_quality = 0.0
-        if self._quality_lookup:
-            scores = list(self._quality_lookup.values())
+        scores = [float(s) for s in self._quality_lookup.values() if _is_finite_number(s)]
+        if scores:
             self._stats.avg_quality_score = sum(scores) / len(scores)
             self._stats.high_quality_count = sum(1 for s in scores if s >= HIGH_QUALITY_THRESHOLD)
-            min_quality = min(scores) if scores else 0.0
-            max_quality = max(scores) if scores else 0.0
+            min_quality = min(scores)
+            max_quality = max(scores)
+        else:
+            self._stats.avg_quality_score = 0.0
+            self._stats.high_quality_count = 0
 
-        if self._elo_lookup:
-            elos = list(self._elo_lookup.values())
+        elos = [float(e) for e in self._elo_lookup.values() if _is_finite_number(e)]
+        if elos:
             self._stats.avg_elo = sum(elos) / len(elos)
+        else:
+            self._stats.avg_elo = 0.0
 
         # Record Prometheus metrics
         if HAS_QUALITY_METRICS:
             try:
-                refresh_age = time.time() - self._last_refresh
+                refresh_age = max(0.0, time.time() - self._last_refresh)
                 update_quality_bridge_status(
                     quality_lookup_size=self._stats.quality_lookup_size,
                     elo_lookup_size=self._stats.elo_lookup_size,
@@ -326,7 +450,7 @@ class QualityBridge:
                     high_quality_count=self._stats.high_quality_count,
                     total_games=self._stats.quality_lookup_size,
                 )
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"Failed to record quality metrics: {e}")
 
     def get_quality_lookup(self, auto_refresh: bool = True) -> dict[str, float]:
@@ -340,7 +464,8 @@ class QualityBridge:
         """
         if auto_refresh:
             self.refresh()
-        return self._quality_lookup.copy()
+        with self._lock:
+            return self._quality_lookup.copy()
 
     def get_elo_lookup(self, auto_refresh: bool = True) -> dict[str, float]:
         """Get Elo score lookup dictionary.
@@ -353,7 +478,16 @@ class QualityBridge:
         """
         if auto_refresh:
             self.refresh()
-        return self._elo_lookup.copy()
+        with self._lock:
+            return self._elo_lookup.copy()
+
+    def _refresh_if_empty_or_stale(self, empty: bool) -> None:
+        """Refresh if cache is empty or a previously refreshed cache has expired."""
+        if empty or (
+            self._last_refresh > 0.0
+            and (time.time() - self._last_refresh) >= self._config.refresh_interval_seconds
+        ):
+            self.refresh()
 
     def get_game_quality(self, game_id: str) -> float | None:
         """Get quality score for a specific game.
@@ -364,9 +498,9 @@ class QualityBridge:
         Returns:
             Quality score or None if not found
         """
-        if not self._quality_lookup:
-            self.refresh()
-        return self._quality_lookup.get(game_id)
+        self._refresh_if_empty_or_stale(not self._quality_lookup)
+        with self._lock:
+            return self._quality_lookup.get(game_id)
 
     def get_game_elo(self, game_id: str) -> float | None:
         """Get average Elo for a specific game.
@@ -377,9 +511,9 @@ class QualityBridge:
         Returns:
             Average Elo or None if not found
         """
-        if not self._elo_lookup:
-            self.refresh()
-        return self._elo_lookup.get(game_id)
+        self._refresh_if_empty_or_stale(not self._elo_lookup)
+        with self._lock:
+            return self._elo_lookup.get(game_id)
 
     def is_high_quality(self, game_id: str, threshold: float | None = None) -> bool:
         """Check if a game meets the quality threshold.
@@ -393,9 +527,11 @@ class QualityBridge:
         """
         if threshold is None:
             threshold = self._config.min_quality_threshold
+        elif not _is_finite_number(threshold):
+            raise ValueError(f"threshold must be finite, got {threshold!r}")
 
         quality = self.get_game_quality(game_id)
-        return quality is not None and quality >= threshold
+        return _is_finite_number(quality) and float(quality) >= threshold
 
     def get_high_quality_game_ids(
         self,
@@ -413,23 +549,36 @@ class QualityBridge:
         Returns:
             List of game IDs meeting quality criteria
         """
+        if isinstance(limit, bool) or limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit!r}")
+
         if min_quality is None:
             min_quality = self._config.min_quality_threshold
+        elif not _is_finite_number(min_quality):
+            raise ValueError(f"min_quality must be finite, got {min_quality!r}")
+
         if min_elo is None:
             min_elo = self._config.min_elo_threshold
+        elif not _is_finite_number(min_elo):
+            raise ValueError(f"min_elo must be finite, got {min_elo!r}")
+
+        if limit == 0:
+            return []
 
         self.refresh()
 
         # Filter by quality and Elo
-        result = []
-        for game_id, quality in self._quality_lookup.items():
-            if quality >= min_quality:
-                elo = self._elo_lookup.get(game_id, 0)
-                if elo >= min_elo:
-                    result.append((game_id, quality))
+        with self._lock:
+            result: list[tuple[str, float]] = []
+            for game_id, quality in self._quality_lookup.items():
+                if not _is_finite_number(quality) or quality < min_quality:
+                    continue
+                elo = self._elo_lookup.get(game_id, 0.0)
+                if _is_finite_number(elo) and float(elo) >= min_elo:
+                    result.append((game_id, float(quality)))
 
-        # Sort by quality descending and take top `limit`
-        result.sort(key=lambda x: x[1], reverse=True)
+        # Sort by quality descending with deterministic game_id tiebreaker
+        result.sort(key=lambda x: (-x[1], x[0]))
         return [gid for gid, _ in result[:limit]]
 
     # =========================================================================
@@ -452,23 +601,32 @@ class QualityBridge:
         """
         if quality_weight is None:
             quality_weight = self._config.quality_weight_in_sampling
+        elif not _is_finite_number(quality_weight) or not 0.0 <= quality_weight <= 1.0:
+            raise ValueError(
+                f"quality_weight must be a finite float in [0.0, 1.0], got {quality_weight!r}"
+            )
 
         self.refresh()
 
+        with self._lock:
+            quality_copy = self._quality_lookup.copy()
+            elo_copy = self._elo_lookup.copy()
+            initial_count = len(quality_copy)
+
         try:
             pipeline.set_quality_lookup(
-                quality_lookup=self._quality_lookup,
-                elo_lookup=self._elo_lookup,
+                quality_lookup=quality_copy,
+                elo_lookup=elo_copy,
             )
             # Update config if pipeline supports it
-            if hasattr(pipeline, 'config') and hasattr(pipeline.config, 'quality_weight'):
+            if hasattr(pipeline, "config") and hasattr(pipeline.config, "quality_weight"):
                 pipeline.config.quality_weight = quality_weight
 
             logger.info(
-                f"Configured StreamingPipeline with {len(self._quality_lookup)} quality scores"
+                f"Configured StreamingPipeline with {initial_count} quality scores"
             )
-            return len(self._quality_lookup)
-        except Exception as e:
+            return initial_count
+        except (AttributeError, RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"Failed to configure StreamingPipeline: {e}")
             return 0
 
@@ -486,14 +644,20 @@ class QualityBridge:
         """
         self.refresh()
 
+        with self._lock:
+            quality_copy = self._quality_lookup.copy()
+            elo_copy = self._elo_lookup.copy()
+            initial_count = len(quality_copy)
+
         try:
             count = buffer.set_quality_lookup(
-                quality_lookup=self._quality_lookup,
-                elo_lookup=self._elo_lookup,
+                quality_lookup=quality_copy,
+                elo_lookup=elo_copy,
             )
-            logger.info(f"Configured HotDataBuffer with {count} quality scores")
-            return count
-        except Exception as e:
+            resolved_count = initial_count if count is None else int(count)
+            logger.info(f"Configured HotDataBuffer with {resolved_count} quality scores")
+            return resolved_count
+        except (AttributeError, RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"Failed to configure HotDataBuffer: {e}")
             return 0
 
@@ -526,6 +690,14 @@ class QualityBridge:
             - calibration: Calibrated threshold values
             - evicted: Number of low-quality games evicted
         """
+        if not _is_finite_number(min_quality_percentile) or not (
+            0.0 <= min_quality_percentile <= 1.0
+        ):
+            raise ValueError(
+                "min_quality_percentile must be a finite float in [0.0, 1.0], "
+                f"got {min_quality_percentile!r}"
+            )
+
         result: dict[str, Any] = {
             "configured": 0,
             "recomputed": 0,
@@ -541,9 +713,10 @@ class QualityBridge:
         if recompute_quality:
             try:
                 if hasattr(buffer, "recompute_quality_with_scorer"):
-                    result["recomputed"] = buffer.recompute_quality_with_scorer()
+                    recomputed = buffer.recompute_quality_with_scorer()
+                    result["recomputed"] = 0 if recomputed is None else int(recomputed)
                     logger.info(f"Recomputed quality for {result['recomputed']} games")
-            except Exception as e:
+            except (AttributeError, RuntimeError, TypeError, ValueError) as e:
                 logger.warning(f"Failed to recompute quality: {e}")
 
         # Auto-calibrate and optionally filter
@@ -553,18 +726,27 @@ class QualityBridge:
                     min_quality_percentile=min_quality_percentile,
                     evict_below_percentile=evict_below_percentile,
                 )
-                result["distribution"] = calibration_result.get("distribution", {})
-                result["calibration"] = calibration_result.get("calibration", {})
-                result["evicted"] = calibration_result.get("evicted", 0)
-                if result['calibration'].get('calibrated'):
-                    low_thresh = result['calibration'].get('low_threshold', 0.0)
-                    logger.info(
-                        f"Auto-calibrated buffer: evicted={result['evicted']}, "
-                        f"low_threshold={low_thresh:.2f}"
-                    )
-                else:
-                    logger.info("Auto-calibration skipped (insufficient data)")
-        except Exception as e:
+                if isinstance(calibration_result, dict):
+                    dist = calibration_result.get("distribution", {})
+                    calib = calibration_result.get("calibration", {})
+                    result["distribution"] = dist if isinstance(dist, dict) else {}
+                    result["calibration"] = calib if isinstance(calib, dict) else {}
+                    evicted = calibration_result.get("evicted", 0)
+                    result["evicted"] = 0 if evicted is None else int(evicted)
+                    if result["calibration"].get("calibrated"):
+                        low_thresh = result["calibration"].get("low_threshold", 0.0)
+                        thresh_str = (
+                            f"{float(low_thresh):.2f}"
+                            if _is_finite_number(low_thresh)
+                            else str(low_thresh)
+                        )
+                        logger.info(
+                            f"Auto-calibrated buffer: evicted={result['evicted']}, "
+                            f"low_threshold={thresh_str}"
+                        )
+                    else:
+                        logger.info("Auto-calibration skipped (insufficient data)")
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as e:
             logger.warning(f"Failed to auto-calibrate buffer: {e}")
 
         return result
@@ -575,30 +757,34 @@ class QualityBridge:
 
     def get_stats(self) -> QualityStats:
         """Get quality bridge statistics."""
-        return self._stats
+        with self._lock:
+            return replace(self._stats)
 
     def get_status(self) -> dict[str, Any]:
         """Get detailed status information."""
-        return {
-            "enabled": self._config.enable_quality_scoring,
-            "quality_lookup_size": len(self._quality_lookup),
-            "elo_lookup_size": len(self._elo_lookup),
-            "avg_quality_score": self._stats.avg_quality_score,
-            "avg_elo": self._stats.avg_elo,
-            "high_quality_count": self._stats.high_quality_count,
-            "last_refresh_age_seconds": time.time() - self._last_refresh if self._last_refresh else 0,
-            "refresh_count": self._stats.refresh_count,
-            "config": {
-                "min_quality_threshold": self._config.min_quality_threshold,
-                "min_elo_threshold": self._config.min_elo_threshold,
-                "quality_weight": self._config.quality_weight_in_sampling,
-                "refresh_interval": self._config.refresh_interval_seconds,
-            },
-            "sources": {
-                "sync_coordinator": self._sync_coordinator is not None,
-                "manifest": self._manifest is not None,
-            },
-        }
+        with self._lock:
+            return {
+                "enabled": self._config.enable_quality_scoring,
+                "quality_lookup_size": len(self._quality_lookup),
+                "elo_lookup_size": len(self._elo_lookup),
+                "avg_quality_score": self._stats.avg_quality_score,
+                "avg_elo": self._stats.avg_elo,
+                "high_quality_count": self._stats.high_quality_count,
+                "last_refresh_age_seconds": (
+                    max(0.0, time.time() - self._last_refresh) if self._last_refresh else 0.0
+                ),
+                "refresh_count": self._stats.refresh_count,
+                "config": {
+                    "min_quality_threshold": self._config.min_quality_threshold,
+                    "min_elo_threshold": self._config.min_elo_threshold,
+                    "quality_weight": self._config.quality_weight_in_sampling,
+                    "refresh_interval": self._config.refresh_interval_seconds,
+                },
+                "sources": {
+                    "sync_coordinator": self._sync_coordinator is not None,
+                    "manifest": self._manifest is not None,
+                },
+            }
 
 
 # =============================================================================
