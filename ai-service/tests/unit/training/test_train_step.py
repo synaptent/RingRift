@@ -19,9 +19,7 @@ from app.training.train_step import (
     compute_value_loss,
     pad_policy_targets,
     parse_batch,
-    run_backward,
     run_training_step,
-    step_optimizer,
     transfer_batch_to_device,
     validate_policy_targets,
 )
@@ -83,7 +81,6 @@ def simple_model(policy_size):
 
         def forward(self, features, globals_vec):
             # Simple forward - just use globals
-            batch_size = globals_vec.size(0)
             value = self.value_head(globals_vec)
             policy = self.policy_head(globals_vec)
             return value, policy
@@ -286,16 +283,13 @@ class TestApplyLabelSmoothing:
         smoothed = apply_label_smoothing(targets, epsilon=0.0, valid_mask=valid_mask)
         assert torch.allclose(smoothed, targets)
 
-    def test_smoothing_applies_correctly(self, batch_size, policy_size):
-        """Test that label smoothing modifies targets."""
-        targets = torch.zeros(batch_size, policy_size)
-        targets[:, 0] = 1.0  # One-hot
-        valid_mask = torch.ones(batch_size, dtype=torch.bool)
-        smoothed = apply_label_smoothing(targets, epsilon=0.1, valid_mask=valid_mask)
-        # Check that one-hot is no longer exactly 1.0
-        assert smoothed[:, 0].max() < 1.0
-        # Check sum is still 1.0
-        assert torch.allclose(smoothed.sum(dim=1), torch.ones(batch_size), atol=1e-5)
+    def test_smoothing_stays_on_target_support(self):
+        """Only supported moves can share mass, including on one-hot and value-only rows."""
+        targets = torch.tensor([[0.8, 0.2, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        smoothed = apply_label_smoothing(targets, epsilon=0.1, valid_mask=targets.sum(dim=1) > 0)
+        expected = torch.tensor([[0.77, 0.23, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        torch.testing.assert_close(smoothed, expected)
+        torch.testing.assert_close(smoothed.sum(dim=1), targets.sum(dim=1))
 
 
 class TestValidatePolicyTargets:
@@ -544,3 +538,103 @@ class TestRunTrainingStep:
 
         assert isinstance(result, TrainStepResult)
         assert not result.skipped
+
+
+@pytest.mark.parametrize(
+    ("values", "weights"),
+    [
+        ([1.0, -1.0], [1.5, 0.5]),
+        ([[1.0], [-1.0]], [1.5, 0.5]),
+        ([[1, -1], [-1, 1]], [1.0, 1.0]),
+        ([[1, 0, -1, 0], [-1, 1, 0, 0]], [1.0, 1.0]),
+        ([[1, 1 / 3, -1, -1 / 3], [-1, -1 / 3, 1, 1 / 3]], [1.0, 1.0]),
+    ],
+)
+def test_outcome_weight_requires_actor_relative_targets(values, weights, device):
+    # Different row losses expose opposing weight errors that would otherwise cancel.
+    logits = torch.tensor([[0.0, 0.0], [2.0, -1.0]], requires_grad=True)
+    loss, _ = compute_policy_loss(
+        logits,
+        torch.eye(2),
+        TrainStepConfig(enable_outcome_weighted_policy=True),
+        torch.tensor(values, dtype=torch.float32),
+        device,
+    )
+    per_row = nn.functional.cross_entropy(logits, torch.tensor([0, 1]), reduction="none")
+    expected = (per_row * torch.tensor(weights)).mean()
+    torch.testing.assert_close(loss, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(loss, logits)[0], torch.autograd.grad(expected, logits)[0]
+    )
+
+
+@pytest.mark.parametrize("row", [[-1.0, 2.0], [-1.0, 1.0], [-1.0, 0.0]])
+def test_negative_policy_is_rejected_even_when_masked(row):
+    targets = torch.tensor([[0.0, 0.0], row])
+    with pytest.raises(ValueError, match="negative"):
+        validate_policy_targets(targets, targets.sum(dim=1) > 0, batch_idx=7)
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_completed_window_releases_gradients(simple_model, optimizer, device, simple_batch, last):
+    config = TrainStepConfig(gradient_accumulation_steps=3 if last else 2)
+    context = TrainStepContext(simple_model, optimizer, device, config)
+    first = run_training_step(context, simple_batch, batch_idx=0)
+    assert first.grad_norm is None and context.accumulation_counter == 1
+    assert any(p.grad is not None for p in simple_model.parameters())
+    final = run_training_step(context, simple_batch, batch_idx=1, is_last_batch=last)
+    assert final.grad_norm is not None and context.accumulation_counter == 0
+    assert all(p.grad is None for p in simple_model.parameters())
+
+
+def test_bad_loss_aborts_pending_window(simple_model, optimizer, device, simple_batch):
+    context = TrainStepContext(
+        simple_model, optimizer, device, TrainStepConfig(gradient_accumulation_steps=2)
+    )
+    run_training_step(context, simple_batch, batch_idx=0)
+    assert context.accumulation_counter == 1
+    x, globals_vec, values, policy = simple_batch
+    bad_batch = (x, globals_vec, torch.full_like(values, float("nan")), policy)
+    skipped = run_training_step(context, bad_batch, batch_idx=1)
+    assert skipped.skipped and skipped.error == "Non-finite total loss"
+    assert context.accumulation_counter == 0 and not optimizer.state
+    assert all(p.grad is None for p in simple_model.parameters())
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_extreme_policy_logits_use_shared_bounds_before_loss(masked, device):
+    logits = torch.tensor([[100.0, -200.0, -1e9 if masked else 0.0]])
+    targets = torch.tensor([[0.0, 1.0, 0.0]])
+    loss, log_probs = compute_policy_loss(
+        logits, targets, TrainStepConfig(), torch.tensor([0.0]), device
+    )
+    expected = torch.tensor([[30.0, -30.0, -torch.inf if masked else 0.0]]).log_softmax(dim=1)
+    torch.testing.assert_close(log_probs, expected)
+    torch.testing.assert_close(loss, -expected[0, 1])
+
+
+@pytest.mark.parametrize(
+    ("configured", "row_count", "expected"), [(2, None, 0.0), (3, None, 1 / 3), (4, None, 0.5), (4, 2, 0.0)]
+)
+def test_configured_seats_are_used_without_row_counts(configured, row_count, expected, device):
+    class SeatModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.values = nn.Parameter(torch.tensor([[0.0, 0.0, 1.0, 1.0]]))
+
+        def forward(self, features, globals_vec):
+            return self.values, torch.zeros(1, 2)
+
+    model = SeatModel()
+    context = TrainStepContext(
+        model,
+        torch.optim.SGD(model.parameters(), lr=0.1),
+        device,
+        TrainStepConfig(use_multi_player_loss=True, num_players=configured),
+    )
+    batch = (torch.zeros(1, 1), torch.zeros(1, 1), torch.zeros(1, 4), torch.zeros(1, 2))
+    if row_count is not None:
+        batch += (torch.tensor([row_count]),)
+    result = run_training_step(context, batch, batch_idx=0)
+    assert not result.skipped
+    assert result.value_loss == pytest.approx(expected)

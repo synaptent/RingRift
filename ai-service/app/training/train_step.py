@@ -45,10 +45,10 @@ def _try_import_masked_policy():
     try:
         from app.ai.neural_losses import (
             detect_masked_policy_output,
-            masked_log_softmax,
             masked_policy_kl,
+            stable_policy_log_softmax,
         )
-        return detect_masked_policy_output, masked_log_softmax, masked_policy_kl
+        return detect_masked_policy_output, stable_policy_log_softmax, masked_policy_kl
     except ImportError:
         return None, None, None
 
@@ -180,6 +180,21 @@ class TrainStepContext:
         """Set up default value criterion if not provided."""
         if self.value_criterion is None:
             self.value_criterion = nn.MSELoss()
+
+    def any_rank(self, condition: bool) -> bool:
+        """Keep early exits aligned with the model's own DDP process group."""
+        if not isinstance(self.model, nn.parallel.DistributedDataParallel):
+            return condition
+        flag = torch.tensor(int(condition), device=self.device, dtype=torch.int32)
+        torch.distributed.all_reduce(
+            flag, op=torch.distributed.ReduceOp.MAX, group=self.model.process_group
+        )
+        return bool(flag.item())
+
+    def reset_accumulation(self) -> None:
+        """Release both the buffers and the count for a completed or aborted window."""
+        self.optimizer.zero_grad(set_to_none=True)
+        self.accumulation_counter = 0
 
 
 @dataclass
@@ -380,13 +395,13 @@ def apply_label_smoothing(
     if epsilon <= 0 or not torch.any(valid_mask):
         return policy_targets
 
-    policy_size = policy_targets.size(1)
-    uniform = 1.0 / policy_size
-
+    # As in train_model, smooth only over actions with positive target mass.
+    # Filling the entire tensor would unmask padded cells in spatial heads.
+    rows = policy_targets[valid_mask]
+    support = rows > 0
+    uniform = support.to(rows.dtype) / support.sum(dim=1, keepdim=True).clamp_min(1)
     smoothed = policy_targets.clone()
-    smoothed[valid_mask] = (
-        (1 - epsilon) * policy_targets[valid_mask] + epsilon * uniform
-    )
+    smoothed[valid_mask] = (1 - epsilon) * rows + epsilon * uniform
     return smoothed
 
 
@@ -403,13 +418,18 @@ def validate_policy_targets(
         batch_idx: Batch index for error messages
 
     Raises:
-        ValueError: If targets are severely denormalized
+        ValueError: If targets are negative, non-finite or severely denormalized
     """
     if torch.any(~torch.isfinite(policy_targets)):
         raise ValueError(
             f"Policy targets contain NaN/Inf at batch {batch_idx}. "
             f"Check data export pipeline."
         )
+
+    # Check the entire tensor. Negative mass may cancel out or leave a row
+    # with a plausible sum, including zero for an apparent value-only sample.
+    if torch.any(policy_targets < 0):
+        raise ValueError(f"Policy targets contain negative values at batch {batch_idx}")
 
     if not torch.any(valid_mask):
         return
@@ -554,13 +574,14 @@ def compute_policy_loss(
     Returns:
         Tuple of (policy_loss, policy_log_probs)
     """
-    detect_masked, masked_log_softmax, masked_policy_kl = _try_import_masked_policy()
+    detect_masked, stable_log_softmax, masked_policy_kl = _try_import_masked_policy()
 
-    # Apply log_softmax to policy prediction for KLDivLoss
-    if detect_masked is not None and detect_masked(policy_pred):
-        # Valid positions are either: (1) target > 0, or (2) logits > -1e3
-        valid_mask = (policy_targets > 0) | (policy_pred > -1e3)
-        policy_log_probs = masked_log_softmax(policy_pred, valid_mask)
+    # Detect spatial padding on raw logits before the shared clamp changes them.
+    if stable_log_softmax is not None:
+        valid_mask = None
+        if detect_masked(policy_pred):
+            valid_mask = (policy_targets > 0) | (policy_pred > -1e3)
+        policy_log_probs = stable_log_softmax(policy_pred, valid_mask)
     else:
         policy_log_probs = torch.log_softmax(policy_pred, dim=1)
 
@@ -583,8 +604,10 @@ def compute_policy_loss(
     # Apply outcome weighting if enabled
     if config.enable_outcome_weighted_policy and config.outcome_weight_scale > 0:
         with torch.no_grad():
-            if value_targets.ndim == 2:
-                outcome_signal = value_targets.mean(dim=1)
+            if value_targets.ndim == 2 and value_targets.size(1) > 1:
+                # Absolute seat values carry no actor index. Keep policy weights
+                # neutral, as in train_model, even when a zero sum rounds away from zero.
+                outcome_signal = torch.zeros_like(value_targets[:, 0])
             else:
                 outcome_signal = value_targets.reshape(-1)
 
@@ -669,8 +692,7 @@ def run_backward(
                 context.training_breaker.record_failure("batch_processing", e)
 
             # Clear gradients, reset accumulation counter, and free memory
-            context.optimizer.zero_grad(set_to_none=True)
-            context.accumulation_counter = 0
+            context.reset_accumulation()
             if context.device.type == 'cuda':
                 torch.cuda.empty_cache()
             return False
@@ -701,8 +723,6 @@ def step_optimizer(
     if context.accumulation_counter < accum_steps and not is_last_batch:
         return None
 
-    context.accumulation_counter = 0
-
     # Unscale gradients if using AMP
     if context.grad_scaler is not None:
         context.grad_scaler.unscale_(context.optimizer)
@@ -723,6 +743,7 @@ def step_optimizer(
             context.grad_scaler.update()
         else:
             context.optimizer.step()
+        context.reset_accumulation()
 
         # Record success for circuit breaker
         if context.training_breaker:
@@ -739,7 +760,7 @@ def step_optimizer(
             logger.warning(f"CUDA error in optimizer step at batch {batch_idx}: {e}")
             if context.training_breaker:
                 context.training_breaker.record_failure("batch_processing", e)
-            context.optimizer.zero_grad(set_to_none=True)
+            context.reset_accumulation()
             if context.device.type == 'cuda':
                 torch.cuda.empty_cache()
             return None
@@ -780,7 +801,13 @@ def run_training_step(
     model = context.model
 
     # Check circuit breaker
-    if context.training_breaker and not context.training_breaker.can_execute("batch_processing"):
+    is_ddp = isinstance(model, nn.parallel.DistributedDataParallel)
+    blocked = bool(
+        context.training_breaker and not context.training_breaker.can_execute("batch_processing")
+    )
+    if context.any_rank(blocked):
+        if is_ddp and context.accumulation_counter:
+            context.reset_accumulation()
         if batch_idx % 100 == 0:
             logger.debug(f"Batch {batch_idx} skipped: circuit breaker open")
         return TrainStepResult(
@@ -792,7 +819,7 @@ def run_training_step(
     batch = transfer_batch_to_device(batch, device)
 
     # Pad policy targets if needed
-    model_policy_size = getattr(model, 'policy_size', None)
+    model_policy_size = getattr(model.module if is_ddp else model, "policy_size", None)
     if model_policy_size and batch.policy_targets.size(1) < model_policy_size:
         batch = BatchData(
             features=batch.features,
@@ -805,8 +832,20 @@ def run_training_step(
 
     # Compute valid mask and validate
     policy_valid_mask = batch.policy_targets.sum(dim=1) > 0
-    if config.validate_policy_targets:
-        validate_policy_targets(batch.policy_targets, policy_valid_mask, batch_idx)
+    target_error = None
+    # The loss also validates targets, so DDP must check them together even
+    # when optional local diagnostics are disabled.
+    if config.validate_policy_targets or is_ddp:
+        try:
+            validate_policy_targets(batch.policy_targets, policy_valid_mask, batch_idx)
+        except ValueError as exc:
+            target_error = exc
+    # DDP forward can itself synchronize buffers. Agree before anyone enters it.
+    if context.any_rank(target_error is not None):
+        context.reset_accumulation()
+        if target_error is not None:
+            raise target_error
+        raise ValueError(f"Peer received invalid policy targets at batch {batch_idx}")
 
     # Apply label smoothing
     policy_targets = apply_label_smoothing(
@@ -817,7 +856,7 @@ def run_training_step(
     # (using accumulation_counter instead of batch_idx avoids wiping accumulated
     # gradients when an earlier batch in the window was skipped).
     if context.accumulation_counter == 0:
-        context.optimizer.zero_grad()
+        context.optimizer.zero_grad(set_to_none=True)
 
     # Forward pass with optional mixed precision
     amp_enabled = config.use_mixed_precision and device.type == 'cuda'
@@ -841,20 +880,20 @@ def run_training_step(
             rank_dist_pred = None
 
         # Check for NaN/Inf in policy or value predictions before loss/backward
-        if torch.any(torch.isnan(policy_pred)) or torch.any(torch.isinf(policy_pred)):
+        bad_policy = not torch.isfinite(policy_pred).all()
+        bad_value = not torch.isfinite(value_pred).all()
+        if context.any_rank(bad_policy or bad_value):
+            context.reset_accumulation()
+            source = "policy" if bad_policy else "value" if bad_value else "peer"
             return TrainStepResult(
                 loss=0.0, value_loss=0.0, policy_loss=0.0,
-                skipped=True, error="NaN/Inf in policy predictions"
-            )
-        if torch.any(torch.isnan(value_pred)) or torch.any(torch.isinf(value_pred)):
-            return TrainStepResult(
-                loss=0.0, value_loss=0.0, policy_loss=0.0,
-                skipped=True, error="NaN/Inf in value predictions"
+                skipped=True, error=f"NaN/Inf in {source} predictions"
             )
 
         # Compute losses
+        effective_players = batch.num_players if batch.num_players is not None else config.num_players
         value_loss = compute_value_loss(
-            value_pred, batch.value_targets, batch.num_players,
+            value_pred, batch.value_targets, effective_players,
             config.use_multi_player_loss, context.value_criterion, device
         )
 
@@ -877,10 +916,9 @@ def run_training_step(
         if rank_dist_pred is not None and config.use_multi_player_loss:
             build_rank_targets = _try_import_rank_targets()
             if build_rank_targets and batch.value_targets.ndim == 2:
-                effective_np = batch.num_players if batch.num_players is not None else config.num_players
                 rank_targets, rank_mask = build_rank_targets(
                     batch.value_targets,
-                    effective_np,
+                    effective_players,
                     output_players=int(rank_dist_pred.shape[1]),
                 )
                 rank_log_probs = torch.log(rank_dist_pred.clamp_min(1e-8))
@@ -890,7 +928,8 @@ def run_training_step(
 
         # Total loss
         loss = losses.total
-        if not torch.isfinite(loss):
+        if context.any_rank(not torch.isfinite(loss)):
+            context.reset_accumulation()
             return TrainStepResult(
                 loss=0.0, value_loss=0.0, policy_loss=0.0,
                 skipped=True, error="Non-finite total loss"
