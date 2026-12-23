@@ -344,11 +344,12 @@ def test_invalid_soft_target_preserves_previous_publication(tmp_path, game, gpu)
     {"0": float("nan"), "1": 1}, {"0": float("-inf")}, {"0": -0.2, "1": 1.2},
     {"1": 0}, {"0": 1e308, "1": 1e308}, {"unknown": float("inf"), "1": 1},
     {"1": True}, {"1": "2"}, {"1": None}, {"-1": 1}, {"99999999": 1},
+    {"unmapped": 1}, {"unmapped": 0.5, "0": 0.5}, {}, [], None,
 ])
 def test_invalid_policy_cannot_be_filtered_or_replaced_with_hard_target(policy):
-    board = SimpleNamespace(type=BoardType.SQUARE8)
+    state = create_initial_state(BoardType.SQUARE8, 3)
     with pytest.raises(ValueError):
-        export._policy_target({"move": {"mctsPolicy": policy}}, board, 0)
+        export._policy_target({"move": {"mctsPolicy": policy}}, state)
 
 
 def test_eliminated_players_share_last_place_in_all_exporters():
@@ -386,3 +387,48 @@ def test_game_grouping_does_not_depend_on_file_order_or_label():
     assert export._game_id(game) != export._game_id(dict(game, moves=[]))
     assert export._game_id(dict(game, gameId="fixture")) == "fixture"
     assert export._game_id(dict(game, game_id=0)) == "0"
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+@pytest.mark.parametrize("skip", ["stride", "opponent", "unencodable"])
+def test_even_skipped_move_corruption_blocks_publication(tmp_path, game, gpu, skip, monkeypatch):
+    moves = [dict(m) for m in game["moves"]]
+    moves[-2]["mcts_policy"] = {"0": float("nan"), "1": 1}
+    stride = 1
+    if skip == "stride":
+        stride = len(moves)
+    elif skip == "opponent":
+        moves[-2]["policy_target"] = False
+    else:
+        original = export.encode_move_for_board
+        ignored = export.parse_move(moves[-2])
+        monkeypatch.setattr(
+            export, "encode_move_for_board",
+            lambda move, board: export.INVALID_MOVE_INDEX if move.id == ignored.id else original(move, board),
+        )
+    path = write(tmp_path / "late.jsonl", dict(game, moves=moves))
+    dst = tmp_path / "live.npz"
+    dst.write_bytes(b"keep")
+    with pytest.raises(export.ConversionError):
+        export.convert_jsonl_to_npz([path], dst, "square8", gpu_selfplay_mode=gpu, sample_every=stride)
+    assert dst.read_bytes() == b"keep"
+
+
+def test_policy_absence_and_named_moves():
+    from app.training.mcts_labeling import build_move_key
+
+    state = create_initial_state(BoardType.SQUARE8, 3)
+    assert export._policy_target({}, state) is None
+    assert export._policy_target({"mcts_policy": {}, "policy_target": False}, state) is None
+    with pytest.raises(ValueError, match="Multiple"):
+        export._policy_target({"mcts_policy": {"0": 1}, "move": {"mctsPolicy": {"0": 0}}}, state)
+    # The legacy placement key omits ring count. One name can mean three slots.
+    first = GameEngine.get_valid_moves(state, 1)[0]
+    with pytest.raises(ValueError, match="Unmapped"):
+        export._policy_target({"mcts_policy": {build_move_key(first): 1}}, state)
+    state = GameEngine.apply_move(state, first, trace_mode=True)
+    keys = list(dict.fromkeys(build_move_key(m) for m in GameEngine.get_valid_moves(state, 1)))[:2]
+    policy = dict(zip(keys, [1e-80, 3e-80], strict=True))
+    indices, weights = export._policy_target({"mcts_policy": policy}, state)
+    assert len(set(indices)) == 2
+    np.testing.assert_allclose(weights, [0.25, 0.75])

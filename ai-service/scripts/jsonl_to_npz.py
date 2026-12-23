@@ -90,6 +90,7 @@ from app.rules.serialization import deserialize_game_state
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
 from app.training.export_core import compute_multi_player_values as replay_values
 from app.training.export_core import merge_policy_targets, positive_policy_weights
+from app.training.mcts_labeling import build_move_key
 from app.utils.npz_publication import publish_npz
 
 try:
@@ -706,6 +707,7 @@ def _process_gpu_selfplay_record(
 
     for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
         move = _resolve_capture(current_state, move)
+        soft = _policy_target(move_dict, current_state)
         # Sample every N moves
         if sample_every > 1 and (move_idx % sample_every) != 0:
             # Still need to apply move and update history
@@ -759,7 +761,7 @@ def _process_gpu_selfplay_record(
                 else str(current_state.current_phase)
             )
 
-            policy_idx, policy_val = _policy_target(move_dict, current_state.board, action_idx)
+            policy_idx, policy_val = soft or _hard_target(action_idx)
 
             # Store sample with proper policy target
             features_list.append(stacked)
@@ -841,102 +843,43 @@ def _move_type_from_str(type_str: str) -> MoveType | None:
         return None
 
 
-def _policy_target(move_dict: dict[str, Any], board, action_idx: int) -> tuple[np.ndarray, np.ndarray]:
-    """Use the same checked target for standard and GPU JSONL replays."""
-    policy = _get_field(move_dict, "mcts_policy", "mctsPolicy")
-    if policy is None and isinstance(move_dict.get("move"), dict):
-        policy = _get_field(move_dict["move"], "mcts_policy", "mctsPolicy")
-    if policy is not None and not isinstance(policy, dict):
-        raise ValueError("Expected an MCTS policy object")
-    if policy:
-        indices, weights = [], []
-        size = get_policy_size_for_board(board.type)
-        for key, weight in positive_policy_weights(policy):
-            if key.lstrip("-").isdigit():
-                index = int(key)
-            else:
-                # Older move names are not all supported by the board encoder.
-                move = _parse_mcts_policy_key(key, board)
-                if move is None:
-                    continue
-                index = encode_move_for_board(move, board)
-                if index == INVALID_MOVE_INDEX:
-                    continue
-            if not 0 <= index < size:
-                raise ValueError("Policy index outside the board's action space")
-            indices.append(index)
-            weights.append(weight)
-        if indices:
-            return merge_policy_targets(indices, weights)
-    # A legacy record without usable move keys retains its played action.
+def _hard_target(action_idx: int) -> tuple[np.ndarray, np.ndarray]:
     return np.array([action_idx], dtype=np.int32), np.array([1.0], dtype=np.float32)
 
 
-def _parse_mcts_policy_key(key: str, board) -> Move | None:
-    """Parse MCTS policy key back into a Move object.
-
-    Key formats:
-    - "place_ring_x,y" -> placement at (x,y)
-    - "move_stack_x1,y1_x2,y2" -> movement from (x1,y1) to (x2,y2)
-    - Other move types follow similar patterns
-    """
-    parts = key.split("_")
-    if len(parts) < 2:
+def _policy_target(move_dict: dict[str, Any], state: GameState) -> tuple[np.ndarray, np.ndarray] | None:
+    """Resolve every positive slot before deciding whether to sample the move."""
+    sources = [move_dict]
+    if isinstance(move_dict.get("move"), dict):
+        sources.append(move_dict["move"])
+    supplied = [source[k] for source in sources for k in ("mcts_policy", "mctsPolicy") if k in source]
+    if not supplied:
         return None
-
-    # Determine move type from prefix
-    if key.startswith("place_ring_"):
-        pos_str = key[len("place_ring_"):]
-        x, y = map(int, pos_str.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.PLACE_RING,
-            to=Position(x=x, y=y),
-            player=1,  # Player will be ignored for encoding
-        )
-    elif key.startswith("move_stack_"):
-        rest = key[len("move_stack_"):]
-        from_to = rest.split("_")
-        if len(from_to) >= 2:
-            from_x, from_y = map(int, from_to[0].split(","))
-            to_x, to_y = map(int, from_to[1].split(","))
-            return Move(
-                id="soft",
-                type=MoveType.MOVE_STACK,
-                from_pos=Position(x=from_x, y=from_y),
-                to=Position(x=to_x, y=to_y),
-                player=1,
-            )
-    elif key.startswith("line_formation_"):
-        rest = key[len("line_formation_"):]
-        x, y = map(int, rest.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.LINE_FORMATION,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-    elif key.startswith("territory_claim_"):
-        rest = key[len("territory_claim_"):]
-        x, y = map(int, rest.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.TERRITORY_CLAIM,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-    elif key.startswith("skip_placement_"):
-        pos_str = key[len("skip_placement_"):]
-        x, y = map(int, pos_str.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.SKIP_PLACEMENT,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-
-    # Try generic parsing for other move types
-    return None
+    if len(supplied) != 1:
+        raise ValueError("Multiple MCTS policy fields")
+    policy = supplied[0]
+    if policy == {} and move_dict.get("policy_target") is False:
+        # The random opponent had no search and will not contribute a policy row.
+        return None
+    indices, weights = [], []
+    legal = None
+    for key, weight in positive_policy_weights(policy):
+        if key.isascii() and key.isdecimal():
+            index = int(key)
+        else:
+            if legal is None:
+                legal = {}
+                for candidate in GameEngine.get_valid_moves(state, state.current_player):
+                    name = build_move_key(candidate)
+                    slot = encode_move_for_board(candidate, state.board)
+                    # A lossy key may conflate choices that encode to different slots.
+                    legal[name] = slot if legal.get(name, slot) == slot else INVALID_MOVE_INDEX
+            index = legal.get(key, INVALID_MOVE_INDEX)
+        if not 0 <= index < get_policy_size_for_board(state.board.type):
+            raise ValueError("Unmapped or out-of-range MCTS policy action")
+        indices.append(index)
+        weights.append(weight)
+    return merge_policy_targets(indices, weights)
 
 
 class HexEncoderWrapper:
@@ -1834,6 +1777,7 @@ def process_jsonl_file(
                 )
 
                 for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
+                    soft = _policy_target(move_dict, current_state)
                     # Sample every N moves
                     if sample_every > 1 and (move_idx % sample_every) != 0:
                         # Still need to apply move and update history
@@ -1884,7 +1828,7 @@ def process_jsonl_file(
                         else str(current_state.current_phase)
                     )
 
-                    policy_idx, policy_val = _policy_target(move_dict, current_state.board, action_idx)
+                    policy_idx, policy_val = soft or _hard_target(action_idx)
 
                     # Store sample
                     features_list.append(stacked)
@@ -2017,7 +1961,7 @@ def convert_jsonl_to_npz(
 
     job = {}
     if checkpoint_mgr.enabled:
-        job = dict(version=2, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+        job = dict(version=3, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
                    board=board_type_str, players=players_filter, max_games=max_games,
                    sample_every=sample_every, history=history_length, features=feature_version,
                    gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,

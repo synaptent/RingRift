@@ -219,13 +219,39 @@ def test_cached_multiplayer_exports_with_old_labels_are_not_reused(tmp_path) -> 
     assert _get_cache_key("hex8", 4, out) != old[4]
 
 
-def test_corrupt_db_weight_aborts_before_publication(tmp_path, finished_4p, monkeypatch):
+@pytest.mark.parametrize("policy", [
+    {"unmapped": float("nan")}, {"unmapped": 1}, {}, [], {"unknown": 0.5, "known": 0.5},
+])
+def test_corrupt_db_policy_aborts_before_sampling(tmp_path, finished_4p, monkeypatch, policy):
+    from app.training.mcts_labeling import build_move_key
+
     initial, moves, final = finished_4p
     dst = tmp_path / "experimental_out.npz"
     dst.write_bytes(b"previous")
-    # An unknown move key would previously disappear in the legal-move filter.
-    corrupt = {i: {"unmapped": float("nan")} for i in range(len(moves))}
-    monkeypatch.setattr(GameReplayDB, "get_move_probs_batch", lambda self, ids: {"g": corrupt})
-    with pytest.raises(ValueError, match="policy weight"):
-        _export_sequential(tmp_path, initial, moves, final, final.winner, 4)
+    # Index 1 is excluded from sampling. A corrupt distribution must still fail.
+    if "known" in policy:
+        policy = {"unknown": 0.5, build_move_key(moves[1]): 0.5}
+    monkeypatch.setattr(GameReplayDB, "get_move_probs_batch", lambda self, ids: {"g": {1: policy}})
+    with pytest.raises(ValueError, match="(?i)policy|move_probs"):
+        _export_sequential(tmp_path, initial, moves, final, final.winner, 4, "--sample-every", "2")
     assert dst.read_bytes() == b"previous"
+
+
+def test_db_legal_named_policy_keeps_all_mass(tmp_path, finished_4p, monkeypatch):
+    from app.training.mcts_labeling import build_move_key
+
+    initial, moves, final = finished_4p
+    after_placement = GameEngine.apply_move(initial, moves[0], trace_mode=True)
+    choices = GameEngine.get_valid_moves(after_placement, after_placement.current_player)
+    keys = list(dict.fromkeys(build_move_key(m) for m in choices))[:2]
+    policy = dict(zip(keys, [2e38, 2e38], strict=True))
+    placements = GameEngine.get_valid_moves(initial, initial.current_player)
+    choices_at_first_cell = {m.placement_count: str(m) for m in placements if m.to == placements[0].to}
+    first = {choices_at_first_cell[1]: 0.75, choices_at_first_cell[2]: 0.25}
+    monkeypatch.setattr(GameReplayDB, "get_move_probs_batch", lambda self, ids: {"g": {0: first, 1: policy}})
+    assert _export_sequential(tmp_path, initial, moves, final, final.winner, 4) is not None
+    with safe_load_npz(tmp_path / "experimental_out.npz") as data:
+        assert data["move_numbers"][0] == 0
+        np.testing.assert_allclose(np.asarray(data["policy_values"][0], dtype=float), [0.75, 0.25])
+        row, = np.where(data["move_numbers"] == 1)[0]
+        np.testing.assert_allclose(np.asarray(data["policy_values"][row], dtype=float), [0.5, 0.5])

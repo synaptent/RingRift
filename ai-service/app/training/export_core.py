@@ -24,7 +24,6 @@ import logging
 import math
 import os
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -235,16 +234,20 @@ def _policy_weight(raw: object) -> float:
     return weight
 
 
-def positive_policy_weights(policy: dict[str, float]) -> Iterator[tuple[str, float]]:
-    """Validate every entry, even when its move cannot be mapped to a slot."""
-    positive = False
+def positive_policy_weights(policy: object) -> list[tuple[str, float]]:
+    """Validate the whole distribution before sampling or mapping its actions."""
+    if not isinstance(policy, dict):
+        raise ValueError("Expected a policy object")
+    positive = []
     for key, raw in policy.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError("Expected a nonempty policy key")
         weight = _policy_weight(raw)
         if weight > 0:
-            positive = True
-            yield key, weight
+            positive.append((key, weight))
     if not positive:
         raise ValueError("Policy has no positive weight")
+    return positive
 
 
 def merge_policy_targets(
