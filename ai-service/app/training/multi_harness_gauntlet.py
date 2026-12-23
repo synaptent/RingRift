@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -189,8 +190,18 @@ class MultiHarnessGauntlet:
             default_baselines: Default baseline opponents to test against
             parallel_evaluations: Number of harness evaluations to run in parallel
         """
+        if default_games_per_baseline < 1:
+            raise ValueError(
+                f"default_games_per_baseline must be >= 1, got {default_games_per_baseline}"
+            )
+        if parallel_evaluations < 1:
+            raise ValueError(
+                f"parallel_evaluations must be >= 1, got {parallel_evaluations}"
+            )
         self.default_games_per_baseline = default_games_per_baseline
-        self.default_baselines = default_baselines or ["random", "heuristic"]
+        self.default_baselines = (
+            list(default_baselines) if default_baselines else ["random", "heuristic"]
+        )
         self.parallel_evaluations = parallel_evaluations
 
     def get_compatible_harnesses(
@@ -242,15 +253,14 @@ class MultiHarnessGauntlet:
 
             checkpoint = safe_load_checkpoint(str(path), map_location="cpu")
             if isinstance(checkpoint, dict):
-                if checkpoint.get("model_type") == "nnue_mp":
-                    return ModelType.NNUE
-                if checkpoint.get("model_type") == "nnue":
+                ckpt_type = str(checkpoint.get("model_type", "")).strip().lower()
+                if ckpt_type in ("nnue_mp", "nnue"):
                     return ModelType.NNUE
                 if "num_players" in checkpoint and checkpoint["num_players"] >= 3:
                     # Multi-player NNUE if num_players stored
                     if "nnue" in name:
                         return ModelType.NNUE
-        except (FileNotFoundError, ValueError, RuntimeError):
+        except (FileNotFoundError, ValueError, RuntimeError, OSError, EOFError, KeyError, TypeError):
             pass
 
         # Default to full NN
@@ -379,12 +389,15 @@ class MultiHarnessGauntlet:
                 except (RuntimeError, ValueError, TimeoutError) as e:
                     logger.warning(f"  {harness.value}: FAILED - {e}")
 
-        # Find best harness
+        # Find best harness (ignoring non-finite Elo values)
         best_harness = None
-        best_elo = None
-        if harness_results:
-            best_harness = max(harness_results, key=lambda h: harness_results[h].elo)
-            best_elo = harness_results[best_harness].elo
+        best_elo = 0.0
+        finite_harnesses = [
+            h for h, r in harness_results.items() if math.isfinite(getattr(r, "elo", float("nan")))
+        ]
+        if finite_harnesses:
+            best_harness = max(finite_harnesses, key=lambda h: harness_results[h].elo)
+            best_elo = float(harness_results[best_harness].elo)
 
         evaluation_time = time.time() - start_time
 
@@ -475,6 +488,11 @@ class MultiHarnessGauntlet:
             "nnue_brs_d3": BaselineOpponent.NNUE_BRS_D3,
         }
         baselines = [baseline_map[b] for b in config.baselines if b in baseline_map]
+        if not baselines:
+            raise ValueError(
+                f"No valid baselines in {config.baselines!r}; "
+                f"supported baselines: {sorted(baseline_map.keys())}"
+            )
 
         # Dec 30, 2025: Get game count for graduated thresholds
         config_key = f"{board_type}_{num_players}p"
@@ -521,34 +539,31 @@ class MultiHarnessGauntlet:
         total_games = results.total_games
 
         # Calculate win rate and estimate Elo
-        if total_games == 0:
+        if total_games <= 0:
             raise ValueError("No games were played")
 
-        win_rate = total_wins / total_games
+        win_rate = max(0.0, min(1.0, total_wins / total_games))
         # Simple Elo estimation from win rate vs mixed baseline pool
         # Assumes baseline pool is approximately 1000 Elo
         baseline_elo = 1000
-        if win_rate == 1.0:
+        if win_rate >= 1.0:
             estimated_elo = baseline_elo + 400
-        elif win_rate == 0.0:
+        elif win_rate <= 0.0:
             estimated_elo = baseline_elo - 400
         else:
             # Elo difference = 400 * log10(W/L)
-            import math
-
             win_loss_ratio = win_rate / (1 - win_rate)
             elo_diff = 400 * math.log10(win_loss_ratio)
             estimated_elo = baseline_elo + elo_diff
 
         # Calculate confidence interval (simplified Wilson score)
-        import math
-
         z = 1.96  # 95% confidence
         n = total_games
         p = win_rate
         denominator = 1 + z * z / n
         center = (p + z * z / (2 * n)) / denominator
-        spread = z * math.sqrt((p * (1 - p) + z * z / (4 * n)) / n) / denominator
+        radicand = max(0.0, (p * (1 - p) + z * z / (4 * n)) / n)
+        spread = z * math.sqrt(radicand) / denominator
         ci_low = center - spread
         ci_high = center + spread
 
@@ -629,9 +644,11 @@ class MultiHarnessGauntlet:
             for harness, rating in ratings.items():
                 print(f"  {harness}: {rating.display}")
         """
-        # Create custom config with games_per_harness
+        # Create custom config with games_per_harness split across active baselines
+        num_baselines = max(1, len(self.default_baselines))
+        games_per_baseline = max(1, games_per_harness // num_baselines)
         gauntlet = MultiHarnessGauntlet(
-            default_games_per_baseline=games_per_harness // 2,  # Split across 2 baselines
+            default_games_per_baseline=games_per_baseline,
             default_baselines=self.default_baselines,
             parallel_evaluations=self.parallel_evaluations,
         )
@@ -860,16 +877,22 @@ from app.ai.harness.harness_registry import get_harness_compatibility_dict
 HARNESS_COMPATIBILITY: dict[str, dict[str, Any]] = get_harness_compatibility_dict()
 
 
+def _normalize_compat_model_key(model_type: str) -> str:
+    """Normalize model type aliases ('nn', 'neural_net', 'cnn') to compatibility dict keys."""
+    mt = str(model_type).strip().lower()
+    return "nn" if mt in ("nn", "neural_net", "cnn") else "nnue"
+
+
 def get_compatible_harnesses_for_model(model_type: str) -> list[str]:
     """Get list of harnesses compatible with a model type.
 
     Args:
-        model_type: Model type string ("nn" or "nnue")
+        model_type: Model type string ("nn", "neural_net", or "nnue")
 
     Returns:
         List of compatible harness type names
     """
-    key = "nn" if model_type == "nn" else "nnue"
+    key = _normalize_compat_model_key(model_type)
     compat_dict = get_harness_compatibility_dict()
     return [name for name, compat in compat_dict.items() if compat.get(key, False)]
 
@@ -879,7 +902,7 @@ def is_harness_compatible(harness_type: str, model_type: str) -> bool:
 
     Args:
         harness_type: Harness type string (e.g., "gumbel_mcts")
-        model_type: Model type string ("nn" or "nnue")
+        model_type: Model type string ("nn", "neural_net", or "nnue")
 
     Returns:
         True if compatible, False otherwise
@@ -890,7 +913,7 @@ def is_harness_compatible(harness_type: str, model_type: str) -> bool:
     compat = compat_dict.get(harness_type)
     if compat is None:
         return False
-    key = "nn" if model_type == "nn" else "nnue"
+    key = _normalize_compat_model_key(model_type)
     return compat.get(key, False)
 
 
@@ -941,32 +964,33 @@ class NNUEEvaluationProfile:
 
     def get_harness_config(self, harness: HarnessType) -> HarnessConfig:
         """Get configuration for a specific harness."""
+        baselines_copy = list(self.baselines)
         if harness == HarnessType.MINIMAX:
             return HarnessConfig(
                 harness_type=harness,
                 games_per_baseline=self.games_per_baseline,
-                baselines=self.baselines,
+                baselines=baselines_copy,
                 search_depth=self.minimax_depth,
             )
         elif harness == HarnessType.MAXN:
             return HarnessConfig(
                 harness_type=harness,
                 games_per_baseline=self.games_per_baseline,
-                baselines=self.baselines,
+                baselines=baselines_copy,
                 search_depth=self.maxn_depth,
             )
         elif harness == HarnessType.BRS:
             return HarnessConfig(
                 harness_type=harness,
                 games_per_baseline=self.games_per_baseline,
-                baselines=self.baselines,
+                baselines=baselines_copy,
                 search_depth=self.brs_depth,
             )
         else:
             return HarnessConfig(
                 harness_type=harness,
                 games_per_baseline=self.games_per_baseline,
-                baselines=self.baselines,
+                baselines=baselines_copy,
             )
 
 
@@ -1037,9 +1061,14 @@ async def evaluate_nnue_model(
         harness_configs=harness_configs,
     )
 
+    best_elo_str = (
+        f"{result.best_elo:.0f} Elo"
+        if isinstance(result.best_elo, (int, float)) and math.isfinite(result.best_elo)
+        else "N/A"
+    )
     logger.info(
         f"NNUE evaluation complete: {Path(nnue_model_path).name} "
-        f"({num_players}p, {board_type}) - Best: {result.best_harness} @ {result.best_elo:.0f} Elo"
+        f"({num_players}p, {board_type}) - Best: {result.best_harness} @ {best_elo_str}"
     )
 
     return result
