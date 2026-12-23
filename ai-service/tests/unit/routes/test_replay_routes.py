@@ -1385,6 +1385,75 @@ class TestReplayUploadRetry:
             "finalState": final.model_dump(mode="json", by_alias=True),
         }
 
+    @pytest.mark.parametrize("case", ["duplicate", "winner", "board"])
+    def test_invalid_upload_keeps_id_available(self, client, recording, case):
+        import copy
+
+        _, payload = recording
+        bad = copy.deepcopy(payload)
+        if case == "duplicate":
+            bad["finalState"]["players"][1]["playerNumber"] = 1
+        elif case == "winner":
+            bad["finalState"]["winner"] = 3
+        else:
+            bad["initialState"]["board"]["type"] = "hex8"
+        url = "/api/replay/games"
+        assert client.post(url, json=bad).status_code == 400
+        assert client.post(url, json=payload).status_code == 200
+
+    def test_omitted_phase_requires_the_tracked_pre_action_phase(self, client, recording):
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        assert "phase" not in payload["moves"][0]
+        assert client.post("/api/replay/games", json=payload).status_code == 200
+        db = get_replay_db()
+        with db._get_conn() as conn:
+            changed = conn.execute(
+                "UPDATE game_history_entries SET phase_before='movement' WHERE game_id='retry' AND move_number=0"
+            )
+            assert changed.rowcount == (1 if parity == "pending" else 0)
+            conn.commit()
+        self._check_retries(client, db, payload, parity, intact=parity == "non_canonical_history")
+
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "intact", "missing-seat", "shifted-seat", "no-seats", "wrong-type",
+            "wrong-score", "wrong-board", "wrong-count", "wrong-turns", "bad-ai-level",
+        ],
+    )
+    def test_retry_requires_readable_game_details(self, client, recording, damage):
+        from app.routes.replay import get_replay_db
+
+        parity, payload = recording
+        url = "/api/replay/games"
+        assert client.post(url, json=payload).status_code == 200
+        db = get_replay_db()
+        if damage != "intact":
+            sql = {
+                "missing-seat": "DELETE FROM game_players WHERE player_number=2",
+                "shifted-seat": "UPDATE game_players SET player_number=3 WHERE player_number=2",
+                "no-seats": "DELETE FROM game_players WHERE 1",
+                "wrong-type": "UPDATE game_players SET player_type='other' WHERE player_number=1",
+                "wrong-score": "UPDATE game_players SET final_territory_spaces=999 WHERE player_number=1",
+                "wrong-board": "UPDATE games SET board_type='hex8' WHERE 1",
+                "wrong-count": "UPDATE games SET num_players=3 WHERE 1",
+                "wrong-turns": "UPDATE games SET total_turns=999 WHERE 1",
+                "bad-ai-level": "UPDATE game_players SET ai_difficulty='bad' WHERE player_number=1",
+            }[damage]
+            with db._get_conn() as conn:
+                assert conn.execute(sql + " AND game_id='retry'").rowcount > 0
+                conn.commit()
+        if damage in ("missing-seat", "shifted-seat", "wrong-count"):
+            assert client.get(url + "/retry").status_code == 409
+        if damage in ("intact", "no-seats"):
+            # Legacy detail reads can omit the roster. New upload receipts cannot.
+            assert client.get(url + "/retry").status_code == 200
+        if damage == "wrong-board":
+            assert client.get(url + "/retry/state").status_code == 409
+        self._check_retries(client, db, payload, parity, intact=damage == "intact")
+
     @pytest.mark.parametrize(
         "damage",
         [
@@ -1394,6 +1463,7 @@ class TestReplayUploadRetry:
             "middle",
             "last",
             "extra",
+            "negative-key",
             "gap",
             "malformed",
             "array",
@@ -1403,6 +1473,12 @@ class TestReplayUploadRetry:
             "type",
             "phase",
             "empty-phase",
+            "turn-text",
+            "turn-wrong",
+            "think-text",
+            "think-wrong",
+            "timestamp-wrong",
+            "engine-pv-type",
         ],
     )
     def test_retry_requires_intact_recorded_actions(self, client, recording, damage):
@@ -1422,12 +1498,12 @@ class TestReplayUploadRetry:
                 elif damage in ("first", "middle", "last"):
                     index = {"first": 0, "middle": count // 2, "last": count - 1}[damage]
                     result = conn.execute("DELETE FROM game_moves WHERE game_id='retry' AND move_number=?", (index,))
-                elif damage == "extra":
+                elif damage in ("extra", "negative-key"):
                     result = conn.execute(
                         "INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json) "
                         "SELECT game_id, ?, turn_number, player, phase, move_type, move_json FROM game_moves "
                         "WHERE game_id='retry' AND move_number=0",
-                        (count,),
+                        (count if damage == "extra" else -1,),
                     )
                 elif damage == "gap":
                     result = conn.execute(
@@ -1443,6 +1519,12 @@ class TestReplayUploadRetry:
                         "player": "player=2",
                         "type": "move_type='skip_placement'",
                         "phase": "phase='game_over'",
+                        "turn-text": "turn_number='bad'",
+                        "turn-wrong": "turn_number=999",
+                        "think-text": "think_time_ms='bad'",
+                        "think-wrong": "think_time_ms=123456",
+                        "timestamp-wrong": "timestamp='2001-01-01T00:00:00'",
+                        "engine-pv-type": "engine_pv='{}'",
                         "empty-phase": "phase=''",
                     }[damage]
                     result = conn.execute(f"UPDATE game_moves SET {change} WHERE game_id='retry' AND move_number=0")
@@ -1455,6 +1537,11 @@ class TestReplayUploadRetry:
         [
             "pristine",
             "history-on-upload",
+            "missing-default",
+            "boolean-seat",
+            "invalid-flag",
+            "null-flag",
+            "reordered-initial",
             "compressed",
             "deleted",
             "seed",
@@ -1495,7 +1582,17 @@ class TestReplayUploadRetry:
                     state["players"][0]["id"] = "replacement"
                 elif case == "history-in-storage":
                     state["moveHistory"] = payload["moves"][:1]
+                elif case == "missing-default":
+                    del state["spectators"]
+                elif case == "boolean-seat":
+                    state["players"][0]["playerNumber"] = True
+                elif case == "invalid-flag":
+                    compressed = 2
+                elif case == "null-flag":
+                    compressed = None
                 replacement = {
+                    "reordered-initial": json.dumps(dict(reversed(state.items()))),
+                    "invalid-flag": gzip.compress(raw.encode()),
                     "compressed": gzip.compress(raw.encode()),
                     "bad-gzip": b"invalid",
                     "truncated-gzip": gzip.compress(raw.encode())[:-4],
@@ -1508,7 +1605,8 @@ class TestReplayUploadRetry:
                     (replacement, compressed),
                 )
             conn.commit()
-        self._check_retries(client, db, payload, parity, intact=case in ("pristine", "history-on-upload", "compressed"))
+        intact = case in ("pristine", "history-on-upload", "compressed", "reordered-initial")
+        self._check_retries(client, db, payload, parity, intact=intact)
 
     @pytest.mark.parametrize(
         "case",
@@ -1763,6 +1861,7 @@ class TestReplayUploadRetry:
                     tuple(row)
                     for query in (
                         "SELECT * FROM games WHERE game_id='retry'",
+                        "SELECT * FROM game_players WHERE game_id='retry' ORDER BY player_number",
                         "SELECT * FROM game_choices WHERE game_id='retry' ORDER BY move_number, choice_type",
                         "SELECT * FROM game_initial_state WHERE game_id='retry'",
                         "SELECT * FROM game_state_snapshots WHERE game_id='retry' ORDER BY move_number",
@@ -1797,8 +1896,9 @@ class TestReplayUploadRetry:
                 assert set(data) == {"detail"}
                 assert "Keep the local copy" in data["detail"]
 
-    def test_explicit_capture_phase_cannot_change_even_to_another_allowed_phase(
-        self, client, sample_game_state, sample_completed_game_state
+    @pytest.mark.parametrize("explicit", [True, False])
+    def test_capture_phase_cannot_change_even_to_another_allowed_phase(
+        self, client, sample_game_state, sample_completed_game_state, explicit
     ):
         from app.routes.replay import get_replay_db
 
@@ -1813,22 +1913,30 @@ class TestReplayUploadRetry:
                 "to": {"x": 2, "y": 0},
             }
         )
+        if not explicit:
+            actions[1].pop("phase")
         payload = {
-            "gameId": "phase-retry",
+            "gameId": "retry",
             "initialState": sample_game_state.model_dump(mode="json", by_alias=True),
             "moves": actions,
             "finalState": sample_completed_game_state.model_dump(mode="json", by_alias=True),
         }
         url = "/api/replay/games"
-        assert client.post(url, json=payload).status_code == 200
-        assert client.post(url, json=payload).json()["matchedContent"]
-        with get_replay_db()._get_conn() as conn:
-            changed = conn.execute(
-                "UPDATE game_moves SET phase='movement' WHERE game_id='phase-retry' AND move_number=1 AND phase='capture'"
+        first = client.post(url, json=payload)
+        assert first.status_code == 200
+        parity = first.json()["parityStatus"]
+        assert parity == "non_canonical_history"
+        db = get_replay_db()
+        self._check_retries(client, db, payload, parity, intact=True)
+        original, changed = ("capture", "movement") if explicit else ("movement", "capture")
+        with db._get_conn() as conn:
+            result = conn.execute(
+                "UPDATE game_moves SET phase=? WHERE game_id='retry' AND move_number=1 AND phase=?",
+                (changed, original),
             )
-            assert changed.rowcount == 1
+            assert result.rowcount == 1
             conn.commit()
-        assert client.post(url, json=payload).status_code == 409
+        self._check_retries(client, db, payload, parity, intact=False)
 
 
 class TestErrorHandling:

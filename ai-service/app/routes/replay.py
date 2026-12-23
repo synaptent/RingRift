@@ -23,7 +23,11 @@ from pydantic import BaseModel, Field, field_validator
 from app.db.game_replay import GameReplayDB
 from app.db.replay_choice_queries import read_recorded_choices
 from app.db.replay_serialization import _serialize_state
-from app.db.replay_snapshot_queries import read_recorded_final_state
+from app.db.replay_snapshot_queries import (
+    read_recorded_final_state,
+    read_recorded_initial_state,
+    read_recorded_phases,
+)
 from app.db.replay_validation import ReplayIntegrityError, apply_recorded_action
 from app.models import GameState
 from app.utils.error_utils import sanitize_error_detail
@@ -665,28 +669,51 @@ def _recording_digest(request: StoreGameRequest) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _stored_moves_match(db: GameReplayDB, game_id: str, submitted: list[dict[str, Any]]) -> bool:
+def _stored_moves_match(
+    db: GameReplayDB,
+    game_id: str,
+    submitted: list[dict[str, Any]],
+    initial: GameState,
+    total_turns: int,
+    quarantined: bool,
+) -> bool:
     """Check the stored actions without requiring a quarantined game to replay."""
     from app.models import Move
-    from app.rules.history_contract import validate_canonical_move
+    from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
 
     try:
-        records = db.get_move_records(game_id)
+        # Include stray negative row keys, which normal paging skips.
+        records = db.get_move_records(game_id, start=-(2**63))
         if len(records) != len(submitted):
             return False
+        turn, player = 0, initial.current_player
+        phases = None
         for number, (record, raw) in enumerate(zip(records, submitted, strict=True)):
             move = Move.model_validate(raw)
-            phase = record["phase"]
-            submitted_phase = (move.phase or "").strip()
+            # Also require that the stored row is readable by GET /moves.
+            row = MoveRecord.model_validate(record, strict=True)
+            if move.player != player:
+                turn += 1
+                player = move.player
+            # Mirror GameReplayDB.store_game. A tracked capture may belong to
+            # either movement or capture. Only untracked uploads infer by type.
+            phase = move.phase
+            if phase is None and not quarantined:
+                if phases is None:
+                    phases = read_recorded_phases(db, game_id)
+                expected_phase = phases[number]
+            else:
+                expected_phase = (phase or "").strip() or derive_phase_from_move_type(move.type.value)
             if (
-                record["moveNumber"] != number
-                or record["player"] != move.player
-                or record["moveType"] != move.type.value
-                or not isinstance(phase, str)
-                or not phase
-                or phase != phase.strip()
-                or not validate_canonical_move(phase, move.type.value).ok
-                or (submitted_phase and phase != submitted_phase)
+                row.moveNumber != number
+                or row.turnNumber != turn
+                or row.player != move.player
+                or row.moveType != move.type.value
+                or row.timestamp != (move.timestamp.isoformat() if move.timestamp else None)
+                or row.thinkTimeMs != move.think_time
+                or not row.phase
+                or row.phase != expected_phase
+                or not validate_canonical_move(row.phase, move.type.value).ok
             ):
                 return False
             # Mirror storage aliases/defaults. Comparing JSON preserves the
@@ -696,7 +723,7 @@ def _stored_moves_match(db: GameReplayDB, game_id: str, submitted: list[dict[str
                 return False
     except (KeyError, TypeError, ValueError):
         return False
-    return True
+    return total_turns == turn + 1
 
 
 def _upload_initial_state(raw: dict[str, Any]) -> GameState:
@@ -708,42 +735,75 @@ def _upload_initial_state(raw: dict[str, Any]) -> GameState:
     return state
 
 
-def _stored_initial_state_matches(db: GameReplayDB, game_id: str, raw: dict[str, Any]) -> bool:
-    try:
-        stored = db.get_initial_state(game_id, allow_default=False)
-        if stored is None:
-            return False
-        expected = _upload_initial_state(raw)
-        return json.dumps(stored.model_dump(mode="json", by_alias=True), sort_keys=True) == json.dumps(
-            expected.model_dump(mode="json", by_alias=True), sort_keys=True
-        )
-    except (AttributeError, EOFError, KeyError, OSError, TypeError, ValueError, zlib.error):
-        # Missing, malformed or unreadable gzip content cannot prove a match.
+def _snapshot_matches(stored: str | None, state: GameState) -> bool:
+    """Compare writer JSON without restoring missing fields or coercing stored values."""
+    if stored is None:
         return False
+    expected = _serialize_state(state)
+    return stored == expected or json.dumps(json.loads(stored), sort_keys=True) == json.dumps(
+        json.loads(expected), sort_keys=True
+    )
 
 
-def _stored_result_matches(db: GameReplayDB, game_id: str, existing: dict[str, Any], request: StoreGameRequest) -> bool:
-    try:
-        final = GameState.model_validate(request.finalState)
-        winner = existing["winner"]
+def _valid_upload_seats(initial: GameState, final: GameState) -> bool:
+    count = len(initial.players)
+    seats = list(range(1, count + 1))
+    return (
+        2 <= count <= 4
+        and initial.board.type == initial.board_type == final.board_type == final.board.type
+        and sorted(p.player_number for p in initial.players) == seats
+        and sorted(p.player_number for p in final.players) == seats
+        and (final.winner is None or final.winner in seats)
+    )
+
+
+def _stored_players_match(db: GameReplayDB, game_id: str, final: GameState, request: StoreGameRequest) -> bool:
+    # A legacy GET can omit the entire roster. The HTTP writer always records
+    # every seat, even for quarantined uploads, before issuing a receipt.
+    game = db.get_game_with_players(game_id)
+    if game is None or len(game["players"]) != len(final.players):
+        return False
+    opponents: dict[str, Any] = {}
+    _record_opponents(opponents, request.finalState, final, len(request.moves))
+    players = sorted(final.players, key=lambda p: p.player_number)
+    for raw, player in zip(game["players"], players, strict=True):
+        row = PlayerMetadata.model_validate(raw, strict=True)
+        number = player.player_number
+        local = opponents.get(f"player_{number}_ai_mode") == "local_heuristic"
         if (
-            existing["game_status"] != final.game_status.value
-            or (winner is not None and type(winner) is not int)
-            or winner != final.winner
+            row.playerNumber != number
+            or row.playerType != player.type
+            or row.aiType != opponents.get(f"player_{number}_ai_type")
+            or row.aiDifficulty != (player.ai_difficulty if player.type == "ai" and not local else None)
+            or row.finalEliminatedRings != player.eliminated_rings
+            or row.finalTerritorySpaces != player.territory_spaces
+            or row.finalRingsInHand != player.rings_in_hand
         ):
             return False
+    return True
 
-        # Even quarantined games store the submitted final board. Replaying
-        # moves cannot recover that evidence. Match the writer's serialization
-        # without filling in missing fields on the stored side.
-        stored = read_recorded_final_state(db, game_id, len(request.moves))
-        if stored is None:
-            return False
-        expected = _serialize_state(final)
-        return stored == expected or json.dumps(json.loads(stored), sort_keys=True) == json.dumps(
-            json.loads(expected), sort_keys=True
+
+def _stored_recording_matches(
+    db: GameReplayDB, game_id: str, existing: dict[str, Any], request: StoreGameRequest, *, quarantined: bool
+) -> bool:
+    try:
+        initial = _upload_initial_state(request.initialState)
+        final = GameState.model_validate(request.finalState)
+        winner = existing["winner"]
+        return (
+            _valid_upload_seats(initial, final)
+            and existing["board_type"] == initial.board_type.value
+            and existing["num_players"] == len(initial.players)
+            and existing["game_status"] == final.game_status.value
+            and (winner is None or type(winner) is int)
+            and winner == final.winner
+            and _stored_players_match(db, game_id, final, request)
+            and _snapshot_matches(read_recorded_initial_state(db, game_id), initial)
+            and _snapshot_matches(read_recorded_final_state(db, game_id, len(request.moves)), final)
+            and _stored_moves_match(db, game_id, request.moves, initial, existing["total_turns"], quarantined)
+            and _stored_choices_match(db, game_id, request.choices)
         )
-    except (EOFError, KeyError, OSError, TypeError, ValueError, zlib.error):
+    except (EOFError, HTTPException, KeyError, OSError, TypeError, ValueError, zlib.error):
         return False
 
 
@@ -797,10 +857,9 @@ def _confirm_identical_upload(
         or metadata.get("upload_sha256_v1") != digest
         or existing.get("total_moves") != move_count
         or existing.get("game_status") == "in_progress"
-        or not _stored_result_matches(db, game_id, existing, request)
-        or not _stored_initial_state_matches(db, game_id, request.initialState)
-        or not _stored_moves_match(db, game_id, request.moves)
-        or not _stored_choices_match(db, game_id, request.choices)
+        or not _stored_recording_matches(
+            db, game_id, existing, request, quarantined=metadata.get("parity_status") == "non_canonical_history"
+        )
     ):
         raise HTTPException(
             status_code=409,
@@ -996,6 +1055,9 @@ async def store_game(request: StoreGameRequest):
 
         initial_state = _upload_initial_state(request.initialState)
         final_state = GameState.model_validate(request.finalState)
+
+        if not _valid_upload_seats(initial_state, final_state):
+            raise HTTPException(status_code=400, detail="Inconsistent replay board or player seats.")
 
         # Parse moves
         moves = [Move.model_validate(m) for m in request.moves]
