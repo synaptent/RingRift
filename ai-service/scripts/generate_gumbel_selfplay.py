@@ -67,6 +67,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.models import AIConfig, AIType, BoardType, GamePhase, GameState, GameStatus, Move
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.env import RingRiftEnv, TrainingEnvConfig, make_env
+from app.training.search_policy import action_policy
 
 # Optional imports for advanced features
 try:
@@ -380,26 +381,7 @@ def extract_policy_from_gumbel(ai: Any, legal_moves: list[Move]) -> dict[str, fl
 
     Returns a dict mapping move keys to visit fractions.
     """
-    if not hasattr(ai, '_last_search_actions') or ai._last_search_actions is None:
-        return {}
-
-    total_visits = sum(a.visit_count for a in ai._last_search_actions)
-    if total_visits == 0:
-        return {}
-
-    policy = {}
-    for action in ai._last_search_actions:
-        if action.visit_count > 0:
-            # Build move key for this action
-            move = action.move
-            key = move.type.value
-            if move.from_pos:
-                key += f"_{move.from_pos.x},{move.from_pos.y}"
-            if move.to:
-                key += f"_{move.to.x},{move.to.y}"
-            policy[key] = action.visit_count / total_visits
-
-    return policy
+    return action_policy(getattr(ai, "_last_search_actions", None) or ())
 
 
 def generate_game(
@@ -503,19 +485,13 @@ def generate_game(
             if selected_move not in legal_moves:
                 logger.warning(f"AI selected invalid move at move {move_count}, falling back to random")
                 selected_move = legal_moves[random.randint(0, len(legal_moves) - 1)]
-
-            # Extract MCTS policy distribution for training
-            mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
-
-            # Extract value estimate if available
-            value = None
-            if hasattr(ai, '_last_root_value'):
-                value = ai._last_root_value
-
-            # Extract rich search statistics (Q-values, uncertainty, etc.)
-            search_stats = None
-            if hasattr(ai, 'get_search_stats'):
-                search_stats = ai.get_search_stats()
+                mcts_policy = {}
+                value = None
+                search_stats = None
+            else:
+                mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
+                value = getattr(ai, "_last_root_value", None)
+                search_stats = ai.get_search_stats() if hasattr(ai, "get_search_stats") else None
 
         # Serialize move with MCTS info
         phase = (
