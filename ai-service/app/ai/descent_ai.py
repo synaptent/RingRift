@@ -355,6 +355,60 @@ class DescentAI(BaseAI):
         if self.uncertainty_ucb_c <= 0:
             self.use_uncertainty_selection = False
 
+        # Opt-in search efficiency switches (all default-off so shipped
+        # difficulty tiers and baseline behaviour stay bit-for-bit unchanged).
+        self.use_tt_leaf_reuse: bool = bool(
+            getattr(config, "use_tt_leaf_reuse", False)
+        ) or _env_on("RINGRIFT_DESCENT_TT_LEAF_REUSE", "0")
+        self.skip_unused_policy_eval: bool = bool(
+            getattr(config, "skip_unused_policy_eval", False)
+        ) or _env_on("RINGRIFT_DESCENT_SKIP_UNUSED_POLICY", "0")
+        self.use_small_board_pw: bool = bool(
+            getattr(config, "use_small_board_pw", False)
+        ) or _env_on("RINGRIFT_DESCENT_SMALL_BOARD_PW", "0")
+        self.small_board_pw_min_children: int = 12
+        cfg_pw_k = getattr(config, "small_board_pw_min_children", None)
+        if cfg_pw_k is not None:
+            with contextlib.suppress(Exception):
+                self.small_board_pw_min_children = max(1, int(cfg_pw_k))
+        env_pw_k = os.environ.get("RINGRIFT_DESCENT_SMALL_BOARD_PW_K", "").strip()
+        if env_pw_k:
+            with contextlib.suppress(Exception):
+                self.small_board_pw_min_children = max(1, int(env_pw_k))
+        self.use_transition_cache: bool = bool(
+            getattr(config, "use_transition_cache", False)
+        ) or _env_on("RINGRIFT_DESCENT_TRANSITION_CACHE", "0")
+
+        # Per-search bounded caches (cleared at start/end of select_move so no
+        # state or memory is retained across moves or games).
+        self._leaf_eval_cache: dict[Any, float] = {}
+        self._leaf_eval_cache_max: int = 16384
+        self._transition_cache: dict[tuple[Any, str], GameState] = {}
+        self._transition_cache_max: int = 512
+        self.last_search_stats: dict[str, int] = self._new_search_stats()
+
+    @staticmethod
+    def _new_search_stats() -> dict[str, int]:
+        return {
+            "iterations": 0,
+            "nodes_expanded": 0,
+            "tt_leaf_hits": 0,
+            "leaf_cache_hits": 0,
+            "policy_evals_skipped": 0,
+            "transition_cache_hits": 0,
+            "max_depth_reached": 0,
+        }
+
+    def _reset_search_stats(self) -> None:
+        self.last_search_stats = self._new_search_stats()
+
+    def _should_skip_policy_eval(self, use_pw: bool, num_moves: int) -> bool:
+        if not self.skip_unused_policy_eval:
+            return False
+        if num_moves <= 1:
+            return True
+        return not use_pw and not self.use_uncertainty_selection
+
     def _default_nn_batch_size(self) -> int:
         """Default NN batch size for Descent leaf evaluation.
 
@@ -383,16 +437,25 @@ class DescentAI(BaseAI):
         return 16
 
     # ------------------------------------------------------------------
-    # Progressive widening helpers (large boards only).
+    # Progressive widening helpers (large boards by default; small boards
+    # opt-in via ``use_small_board_pw``).
     # ------------------------------------------------------------------
 
     def _use_progressive_widening(self, board_type: BoardType) -> bool:
-        return board_type in (BoardType.SQUARE19, BoardType.HEXAGONAL)
+        if board_type in (BoardType.SQUARE19, BoardType.HEXAGONAL):
+            return True
+        return self.use_small_board_pw and board_type in (
+            BoardType.SQUARE8,
+            BoardType.HEX8,
+        )
 
     def _max_children_allowed(self, visits: int, board_type: BoardType) -> int:
         if not self._use_progressive_widening(board_type):
             return 1_000_000_000
-        min_children = 8 if board_type == BoardType.SQUARE19 else 10
+        if board_type in (BoardType.SQUARE8, BoardType.HEX8):
+            min_children = max(1, int(self.small_board_pw_min_children))
+        else:
+            min_children = 8 if board_type == BoardType.SQUARE19 else 10
         c = 2.0
         alpha = 0.5
         v = max(1, int(visits))
@@ -563,6 +626,9 @@ class DescentAI(BaseAI):
 
         self._warm_network(game_state)
         self._begin_mp_search(game_state)
+        self._leaf_eval_cache.clear()
+        self._transition_cache.clear()
+        self._reset_search_stats()
 
         # Route to incremental or legacy search based on config
         try:
@@ -571,6 +637,8 @@ class DescentAI(BaseAI):
             else:
                 move = self._select_move_legacy(game_state, valid_moves)
         finally:
+            self._leaf_eval_cache.clear()
+            self._transition_cache.clear()
             self._mp_search_active = False
             self._search_time_limit = None
         if move is not None and self._turn_safety_applies(game_state):
@@ -743,6 +811,8 @@ class DescentAI(BaseAI):
                 ):
                     break
 
+        self.last_search_stats["iterations"] = iterations
+
         # Select best move from root
         state_key = self._get_state_key(game_state)
         # Store root key for visit distribution extraction
@@ -841,6 +911,8 @@ class DescentAI(BaseAI):
                 ):
                     break
 
+        self.last_search_stats["iterations"] = iterations
+
         # Select best move from root
         state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
         # Store root key for visit distribution extraction
@@ -931,6 +1003,8 @@ class DescentAI(BaseAI):
         timeout is reached, then backpropagates values to the root.
         """
         check_search_cancelled()
+        if depth > self.last_search_stats["max_depth_reached"]:
+            self.last_search_stats["max_depth_reached"] = depth
         # Global time budget: if we have reached or exceeded the deadline,
         # return a heuristic value for the current node without further
         # descent or expansion.
@@ -1007,12 +1081,27 @@ class DescentAI(BaseAI):
             # Descend using the canonical rules engine. A stored move that no
             # longer applies (key collision) is dropped instead of failing the
             # whole request.
-            try:
-                next_state = self.rules_engine.apply_move(state, best_move)
-            except (ValueError, RuntimeError) as exc:
-                logger.warning("Descent: dropping stale child %s: %s", best_move_key, exc)
-                children_values.pop(best_move_key, None)
-                return current_val
+            t_key = (state_key, best_move_key)
+            cached_next = (
+                self._transition_cache.get(t_key)
+                if self.use_transition_cache
+                else None
+            )
+            if cached_next is not None:
+                next_state = cached_next
+                self.last_search_stats["transition_cache_hits"] += 1
+            else:
+                try:
+                    next_state = self.rules_engine.apply_move(state, best_move)
+                except (ValueError, RuntimeError) as exc:
+                    logger.warning("Descent: dropping stale child %s: %s", best_move_key, exc)
+                    children_values.pop(best_move_key, None)
+                    return current_val
+                if (
+                    self.use_transition_cache
+                    and len(self._transition_cache) < self._transition_cache_max
+                ):
+                    self._transition_cache[t_key] = next_state
             val = self._descent_iteration(
                 next_state,
                 depth + 1,
@@ -1068,12 +1157,20 @@ class DescentAI(BaseAI):
             if not valid_moves:
                 return 0.0
 
-            # Get policy if available
-            move_probs = self._move_probabilities(state, valid_moves)
+            self.last_search_stats["nodes_expanded"] += 1
 
-            # Progressive widening: on large boards, only expand top-K moves
-            # by prior initially and store the rest for later widening.
+            # Progressive widening: on large boards (or small boards when
+            # opted in), only expand top-K moves by prior initially and store
+            # the rest for later widening.
             use_pw = self._use_progressive_widening(state.board.type)
+
+            # Get policy if available and needed
+            if self._should_skip_policy_eval(use_pw, len(valid_moves)):
+                move_probs: dict[str, float] = {}
+                self.last_search_stats["policy_evals_skipped"] += 1
+            else:
+                move_probs = self._move_probabilities(state, valid_moves)
+
             ordered_moves = list(valid_moves)
             remaining_moves: list[tuple[Move, float]] = []
             if use_pw and move_probs:
@@ -1110,8 +1207,9 @@ class DescentAI(BaseAI):
             # forced win and decide the move.
             timed_out = False
 
-            expanded_children: list[tuple[Move, float, float | None]] = []
+            expanded_children: list[tuple[Move, float, float | None, int | None]] = []
             non_terminal_states: list[GameState] = []
+            batch_key_to_idx: dict[Any, int] = {}
 
             for move in expand_moves:
                 check_search_cancelled()
@@ -1123,6 +1221,11 @@ class DescentAI(BaseAI):
                     break
 
                 move_key = str(move)
+                if (
+                    self.use_transition_cache
+                    and len(self._transition_cache) < self._transition_cache_max
+                ):
+                    self._transition_cache[(state_key, move_key)] = next_state
                 prob = move_probs.get(move_key, 0.0)
 
                 # Evaluate leaf (batch non-terminal children).
@@ -1133,10 +1236,37 @@ class DescentAI(BaseAI):
                         val = -1.0
                     else:
                         val = 0.0
-                    expanded_children.append((move, prob, val))
+                    expanded_children.append((move, prob, val, None))
                 else:
-                    expanded_children.append((move, prob, None))
-                    non_terminal_states.append(next_state)
+                    reused_val: float | None = None
+                    child_key: Any = None
+                    if self.use_tt_leaf_reuse:
+                        child_key = self._get_state_key(next_state)
+                        tt_child = self.transposition_table.get(child_key)
+                        if tt_child is not None:
+                            reused_val = float(self._unpack_tt_entry(tt_child)[0])
+                            self.last_search_stats["tt_leaf_hits"] += 1
+                        elif child_key in self._leaf_eval_cache:
+                            reused_val = self._leaf_eval_cache[child_key]
+                            self.last_search_stats["leaf_cache_hits"] += 1
+
+                    if reused_val is not None:
+                        expanded_children.append((move, prob, reused_val, None))
+                    elif (
+                        self.use_tt_leaf_reuse
+                        and child_key is not None
+                        and child_key in batch_key_to_idx
+                    ):
+                        self.last_search_stats["leaf_cache_hits"] += 1
+                        expanded_children.append(
+                            (move, prob, None, batch_key_to_idx[child_key])
+                        )
+                    else:
+                        batch_idx = len(non_terminal_states)
+                        if self.use_tt_leaf_reuse and child_key is not None:
+                            batch_key_to_idx[child_key] = batch_idx
+                        expanded_children.append((move, prob, None, batch_idx))
+                        non_terminal_states.append(next_state)
 
             if timed_out:
                 return self.evaluate_position(state)
@@ -1146,16 +1276,21 @@ class DescentAI(BaseAI):
                 if non_terminal_states
                 else []
             )
+            if self.use_tt_leaf_reuse and batch_key_to_idx:
+                for c_key, b_idx in batch_key_to_idx.items():
+                    if (
+                        b_idx < len(non_terminal_values)
+                        and len(self._leaf_eval_cache) < self._leaf_eval_cache_max
+                    ):
+                        self._leaf_eval_cache[c_key] = non_terminal_values[b_idx]
 
-            nt_idx = 0
-            for move, prob, val in expanded_children:
-                if val is None:
-                    if nt_idx < len(non_terminal_values):
-                        val = non_terminal_values[nt_idx]
+            for move, prob, val, batch_idx in expanded_children:
+                if val is None and batch_idx is not None:
+                    if batch_idx < len(non_terminal_values):
+                        val = non_terminal_values[batch_idx]
                     else:
                         # Defensive fallback: evaluate individually.
-                        val = self.evaluate_position(non_terminal_states[nt_idx])
-                    nt_idx += 1
+                        val = self.evaluate_position(non_terminal_states[batch_idx])
 
                 move_key = str(move)
                 children_values[move_key] = (move, val, prob, 0)
@@ -1200,6 +1335,8 @@ class DescentAI(BaseAI):
         modifying MutableGameState in-place and using MoveUndo tokens.
         """
         check_search_cancelled()
+        if depth > self.last_search_stats["max_depth_reached"]:
+            self.last_search_stats["max_depth_reached"] = depth
         # Global time budget: if we have reached or exceeded the deadline,
         # return a heuristic value for the current node without further
         # descent or expansion.
@@ -1333,11 +1470,17 @@ class DescentAI(BaseAI):
             if not valid_moves:
                 return 0.0
 
-            # Get policy if available
-            move_probs = self._move_probabilities(immutable, valid_moves)
+            self.last_search_stats["nodes_expanded"] += 1
 
-            # Progressive widening on large boards.
+            # Progressive widening on large boards (or small boards when opted in).
             use_pw = self._use_progressive_widening(state.board_type)
+
+            # Get policy if available and needed
+            if self._should_skip_policy_eval(use_pw, len(valid_moves)):
+                move_probs = {}
+                self.last_search_stats["policy_evals_skipped"] += 1
+            else:
+                move_probs = self._move_probabilities(immutable, valid_moves)
             ordered_moves = list(valid_moves)
             remaining_moves: list[tuple[Move, float]] = []
             if use_pw and move_probs:
@@ -1409,8 +1552,9 @@ class DescentAI(BaseAI):
                     else:
                         best_val = min(best_val, val)
             else:
-                expanded_children: list[tuple[Move, float, float | None]] = []
+                expanded_children: list[tuple[Move, float, float | None, int | None]] = []
                 non_terminal_states: list[GameState] = []
+                batch_key_to_idx: dict[Any, int] = {}
 
                 for move in expand_moves:
                     check_search_cancelled()
@@ -1434,11 +1578,38 @@ class DescentAI(BaseAI):
                             val = -1.0
                         else:
                             val = 0.0
-                        expanded_children.append((move, prob, val))
+                        expanded_children.append((move, prob, val, None))
                     else:
-                        immutable_child = state.to_immutable()
-                        expanded_children.append((move, prob, None))
-                        non_terminal_states.append(immutable_child)
+                        reused_val: float | None = None
+                        child_key: Any = None
+                        if self.use_tt_leaf_reuse:
+                            child_key = tt_key(state, state.zobrist_hash)
+                            tt_child = self.transposition_table.get(child_key)
+                            if tt_child is not None:
+                                reused_val = float(self._unpack_tt_entry(tt_child)[0])
+                                self.last_search_stats["tt_leaf_hits"] += 1
+                            elif child_key in self._leaf_eval_cache:
+                                reused_val = self._leaf_eval_cache[child_key]
+                                self.last_search_stats["leaf_cache_hits"] += 1
+
+                        if reused_val is not None:
+                            expanded_children.append((move, prob, reused_val, None))
+                        elif (
+                            self.use_tt_leaf_reuse
+                            and child_key is not None
+                            and child_key in batch_key_to_idx
+                        ):
+                            self.last_search_stats["leaf_cache_hits"] += 1
+                            expanded_children.append(
+                                (move, prob, None, batch_key_to_idx[child_key])
+                            )
+                        else:
+                            batch_idx = len(non_terminal_states)
+                            if self.use_tt_leaf_reuse and child_key is not None:
+                                batch_key_to_idx[child_key] = batch_idx
+                            immutable_child = state.to_immutable()
+                            expanded_children.append((move, prob, None, batch_idx))
+                            non_terminal_states.append(immutable_child)
 
                     state.unmake_move(undo)
 
@@ -1450,15 +1621,20 @@ class DescentAI(BaseAI):
                     if non_terminal_states
                     else []
                 )
+                if self.use_tt_leaf_reuse and batch_key_to_idx:
+                    for c_key, b_idx in batch_key_to_idx.items():
+                        if (
+                            b_idx < len(non_terminal_values)
+                            and len(self._leaf_eval_cache) < self._leaf_eval_cache_max
+                        ):
+                            self._leaf_eval_cache[c_key] = non_terminal_values[b_idx]
 
-                nt_idx = 0
-                for move, prob, val in expanded_children:
-                    if val is None:
-                        if nt_idx < len(non_terminal_values):
-                            val = non_terminal_values[nt_idx]
+                for move, prob, val, batch_idx in expanded_children:
+                    if val is None and batch_idx is not None:
+                        if batch_idx < len(non_terminal_values):
+                            val = non_terminal_values[batch_idx]
                         else:
-                            val = self.evaluate_position(non_terminal_states[nt_idx])
-                        nt_idx += 1
+                            val = self.evaluate_position(non_terminal_states[batch_idx])
 
                     move_key = str(move)
                     children_values[move_key] = (move, val, prob, 0)
