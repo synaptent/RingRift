@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import os
 import statistics
+import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -82,6 +85,27 @@ class AdaptiveController:
     # Quality degradation factor (0.0 = no penalty, 1.0 = max penalty)
     _quality_penalty: float = field(default=0.0, repr=False)
     _quality_penalty_decay: float = field(default=0.1, repr=False)  # Per-iteration decay
+    _subscriptions_setup: bool = field(default=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.plateau_threshold, bool) or self.plateau_threshold < 1:
+            raise ValueError(f"plateau_threshold must be >= 1, got {self.plateau_threshold!r}")
+        if isinstance(self.min_games, bool) or self.min_games < 1:
+            raise ValueError(f"min_games must be >= 1, got {self.min_games!r}")
+        if isinstance(self.max_games, bool) or self.max_games < self.min_games:
+            raise ValueError(
+                f"max_games ({self.max_games!r}) must be >= min_games ({self.min_games!r})"
+            )
+        if isinstance(self.min_eval_games, bool) or self.min_eval_games < 1:
+            raise ValueError(f"min_eval_games must be >= 1, got {self.min_eval_games!r}")
+        if isinstance(self.max_eval_games, bool) or self.max_eval_games < self.min_eval_games:
+            raise ValueError(
+                f"max_eval_games ({self.max_eval_games!r}) must be >= min_eval_games ({self.min_eval_games!r})"
+            )
+        if not math.isfinite(self.base_win_rate) or not (0.0 <= self.base_win_rate <= 1.0):
+            raise ValueError(
+                f"base_win_rate must be finite and in [0.0, 1.0], got {self.base_win_rate!r}"
+            )
 
     def record_iteration(
         self,
@@ -92,9 +116,11 @@ class AdaptiveController:
         eval_games: int,
     ) -> None:
         """Record the result of an iteration."""
+        if isinstance(win_rate, bool) or not math.isfinite(float(win_rate)):
+            raise ValueError(f"win_rate must be finite, got {win_rate!r}")
         self.history.append(IterationResult(
             iteration=iteration,
-            win_rate=win_rate,
+            win_rate=float(win_rate),
             promoted=promoted,
             games_played=games_played,
             eval_games=eval_games,
@@ -218,11 +244,14 @@ class AdaptiveController:
             logger.warning("Event system not available - cannot set up subscriptions")
             return
 
+        if self._subscriptions_setup:
+            return
+
         bus = get_event_bus()
 
         # Subscribe to training completion to track iterations
         async def handle_training_completed(event):
-            payload = event.payload
+            payload = event.payload if isinstance(getattr(event, "payload", None), dict) else {}
             if payload.get("config") == self.config_name:
                 if on_training_completed:
                     await on_training_completed(event)
@@ -232,7 +261,7 @@ class AdaptiveController:
 
         # Subscribe to evaluation failures for tracking
         async def handle_evaluation_failed(event):
-            payload = event.payload
+            payload = event.payload if isinstance(getattr(event, "payload", None), dict) else {}
             if payload.get("config") == self.config_name:
                 if on_evaluation_failed:
                     await on_evaluation_failed(event)
@@ -242,14 +271,19 @@ class AdaptiveController:
 
         # Subscribe to quality warnings for adaptive game reduction (December 2025)
         async def handle_low_quality_warning(event):
-            payload = event.payload
+            payload = event.payload if isinstance(getattr(event, "payload", None), dict) else {}
             if payload.get("config") == self.config_name:
                 # Compute penalty from quality ratio
-                quality_ratio = payload.get("quality_ratio", 0.0)
+                try:
+                    quality_ratio = float(payload.get("quality_ratio", 0.0))
+                except (TypeError, ValueError):
+                    quality_ratio = 0.0
+                if not math.isfinite(quality_ratio):
+                    quality_ratio = 0.0
                 low_count = payload.get("low_quality_count", 0)
 
                 # Higher quality_ratio = more low quality data = higher penalty
-                penalty = min(1.0, quality_ratio * 1.5)  # Scale up ratio
+                penalty = min(1.0, max(0.0, quality_ratio * 1.5))  # Scale up ratio
                 self.apply_quality_penalty(
                     penalty,
                     reason=f"{low_count} low quality games ({quality_ratio:.1%})"
@@ -259,6 +293,7 @@ class AdaptiveController:
                     await on_quality_warning(event)
 
         bus.subscribe(DataEventType.LOW_QUALITY_DATA_WARNING, handle_low_quality_warning)
+        self._subscriptions_setup = True
 
         logger.info(f"Event subscriptions set up for AdaptiveController({self.config_name})")
 
@@ -296,7 +331,7 @@ class AdaptiveController:
         if recent_win_rate is None and self.history:
             recent_win_rate = self.history[-1].win_rate
 
-        if recent_win_rate is None:
+        if recent_win_rate is None or not math.isfinite(recent_win_rate):
             return (self.min_games + self.max_games) // 2
 
         # Marginal results need more data
@@ -321,7 +356,7 @@ class AdaptiveController:
         if recent_win_rate is None and self.history:
             recent_win_rate = self.history[-1].win_rate
 
-        if recent_win_rate is None:
+        if recent_win_rate is None or not math.isfinite(recent_win_rate):
             return (self.min_eval_games + self.max_eval_games) // 2
 
         # Marginal results need more evaluation
@@ -381,8 +416,12 @@ class AdaptiveController:
             penalty: Penalty value (0.0 to 1.0, higher = worse quality)
             reason: Optional reason for logging
         """
+        if isinstance(penalty, bool) or not math.isfinite(float(penalty)):
+            logger.warning(f"Ignoring non-finite quality penalty: {penalty!r}")
+            return
+        clamped_penalty = max(0.0, min(1.0, float(penalty)))
         old_penalty = self._quality_penalty
-        self._quality_penalty = max(self._quality_penalty, min(1.0, penalty))
+        self._quality_penalty = max(self._quality_penalty, clamped_penalty)
         if self._quality_penalty > old_penalty:
             logger.info(
                 f"Quality penalty applied for {self.config_name}: "
@@ -395,7 +434,7 @@ class AdaptiveController:
     def _emit_quality_penalty_event(self, old_penalty: float, reason: str) -> None:
         """Emit QUALITY_PENALTY_APPLIED event for selfplay throttling."""
         try:
-            from app.coordination.event_router import get_router, DataEventType
+            from app.coordination.event_router import DataEventType, get_router
 
             router = get_router()
             if router is None:
@@ -421,7 +460,7 @@ class AdaptiveController:
                 f"Emitted QUALITY_PENALTY_APPLIED: {self.config_name} "
                 f"rate_multiplier={rate_multiplier:.2f}"
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError) as e:
             logger.debug(f"Failed to emit quality penalty event: {e}")
 
     def get_statistics(self) -> dict:
@@ -464,7 +503,7 @@ class AdaptiveController:
         }
 
     def save(self, path: Path) -> None:
-        """Save controller state to JSON file."""
+        """Save controller state to JSON file atomically."""
         state = {
             "plateau_threshold": self.plateau_threshold,
             "min_games": self.min_games,
@@ -476,9 +515,19 @@ class AdaptiveController:
             "enable_events": self.enable_events,
             "history": [asdict(r) for r in self.history],
             "quality_penalty": self._quality_penalty,
+            "plateau_emitted": self._plateau_emitted,
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state, indent=2))
+        payload = json.dumps(state, indent=2)
+        fd, tmp_path = tempfile.mkstemp(prefix=".adaptive_", suffix=".json", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_path, path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
 
     @classmethod
     def load(cls, path: Path, config_name: str | None = None) -> AdaptiveController:
@@ -493,8 +542,13 @@ class AdaptiveController:
 
         try:
             state = json.loads(path.read_text())
+            if not isinstance(state, dict):
+                return cls(config_name=config_name or "default")
+            raw_history = state.get("history", [])
+            if not isinstance(raw_history, list):
+                return cls(config_name=config_name or "default")
             history = [
-                IterationResult(**r) for r in state.get("history", [])
+                IterationResult(**r) for r in raw_history
             ]
             controller = cls(
                 plateau_threshold=state.get("plateau_threshold", 5),
@@ -508,10 +562,13 @@ class AdaptiveController:
                 history=history,
             )
             # Restore quality penalty if saved (December 2025)
-            controller._quality_penalty = state.get("quality_penalty", 0.0)
+            raw_penalty = state.get("quality_penalty", 0.0)
+            if isinstance(raw_penalty, (int, float)) and not isinstance(raw_penalty, bool) and math.isfinite(raw_penalty):
+                controller._quality_penalty = max(0.0, min(1.0, float(raw_penalty)))
+            controller._plateau_emitted = bool(state.get("plateau_emitted", False))
             return controller
-        except (json.JSONDecodeError, TypeError, KeyError):
-            return cls()
+        except (json.JSONDecodeError, TypeError, KeyError, ValueError, OSError):
+            return cls(config_name=config_name or "default")
 
 
 def create_adaptive_controller(
@@ -603,43 +660,56 @@ def detect_elo_plateau(
         >>> print(f"Plateau: {is_plateau}, slope: {details['slope']:.2f}")
         Plateau: True, slope: 0.30
     """
-    if len(elo_history) < 3:
+    if isinstance(window_size, bool) or window_size < 2:
+        raise ValueError(f"window_size must be >= 2, got {window_size!r}")
+
+    clean_history = [
+        float(v) for v in elo_history
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+    ]
+
+    if len(clean_history) < 3:
         return False, {
             "slope": 0.0,
-            "window_size": len(elo_history),
-            "start_elo": elo_history[0] if elo_history else 0.0,
-            "end_elo": elo_history[-1] if elo_history else 0.0,
+            "window_size": len(clean_history),
+            "start_elo": clean_history[0] if clean_history else 0.0,
+            "end_elo": clean_history[-1] if clean_history else 0.0,
             "confidence": 0.0,
             "reason": "insufficient_data",
         }
 
     # Use recent window
-    recent = elo_history[-window_size:] if len(elo_history) >= window_size else elo_history
+    recent = clean_history[-window_size:] if len(clean_history) >= window_size else clean_history
     actual_window = len(recent)
 
     try:
         import numpy as np
 
-        x = np.arange(len(recent))
-        y = np.array(recent)
+        x = np.arange(len(recent), dtype=np.float64)
+        y = np.array(recent, dtype=np.float64)
 
         # Linear fit: y = slope * x + intercept
         slope, intercept = np.polyfit(x, y, 1)
 
         # Compute R-squared for confidence
         y_pred = slope * x + intercept
-        ss_res = np.sum((y - y_pred) ** 2)
-        ss_tot = np.sum((y - np.mean(y)) ** 2)
-        r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
+        ss_res = float(np.sum((y - y_pred) ** 2))
+        ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+        if ss_tot > 0.0:
+            r_squared = max(0.0, min(1.0, 1.0 - (ss_res / ss_tot)))
+        else:
+            # Constant series: horizontal linear fit has zero residual error
+            r_squared = 1.0
 
-        is_plateau = slope < threshold_elo_per_game
+        slope_f = float(slope)
+        is_plateau = bool(slope_f < threshold_elo_per_game)
 
         return is_plateau, {
-            "slope": float(slope),
+            "slope": slope_f,
             "window_size": actual_window,
             "start_elo": float(recent[0]),
             "end_elo": float(recent[-1]),
-            "confidence": float(max(0.0, r_squared)),
+            "confidence": float(r_squared),
             "reason": "low_slope" if is_plateau else "improving",
         }
 
@@ -649,13 +719,13 @@ def detect_elo_plateau(
         end_elo = recent[-1]
         slope = (end_elo - start_elo) / max(len(recent) - 1, 1)
 
-        is_plateau = slope < threshold_elo_per_game
+        is_plateau = bool(slope < threshold_elo_per_game)
 
         return is_plateau, {
-            "slope": slope,
+            "slope": float(slope),
             "window_size": actual_window,
-            "start_elo": start_elo,
-            "end_elo": end_elo,
+            "start_elo": float(start_elo),
+            "end_elo": float(end_elo),
             "confidence": 0.5,  # Lower confidence without proper fit
             "reason": "low_slope" if is_plateau else "improving",
         }
@@ -697,28 +767,28 @@ async def on_plateau_detected(
         logger.info(f"[PlateauDetection] Signaled training boost for {config_key}")
     except ImportError:
         logger.debug("[PlateauDetection] FeedbackAccelerator not available")
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[PlateauDetection] Failed to signal accelerator: {e}")
 
     # MANDATORY: Trigger curriculum advance (December 2025)
     # This ensures plateau detection always leads to concrete action
     try:
         await _force_curriculum_advance(config_key, plateau_details)
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.warning(f"[PlateauDetection] Curriculum advance failed: {e}")
 
     # AGGRESSIVE INTERVENTION: Boost exploration temperature (December 2025)
     # Higher temperature encourages more diverse move selection during selfplay
     try:
         await _boost_exploration_on_plateau(config_key, plateau_details)
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[PlateauDetection] Exploration boost failed: {e}")
 
     # AGGRESSIVE INTERVENTION: Request extra high-quality selfplay (December 2025)
     # More games with diverse openings help break out of local optima
     try:
         await _request_extra_selfplay(config_key, plateau_details)
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[PlateauDetection] Extra selfplay request failed: {e}")
 
     # Emit plateau detected event
@@ -743,7 +813,7 @@ async def _force_curriculum_advance(config_key: str, plateau_details: dict) -> N
     This ensures the training loop never gets stuck.
     """
     try:
-        from app.coordination.event_router import get_router, DataEventType
+        from app.coordination.event_router import DataEventType, get_router
 
         router = get_router()
         if router is None:
@@ -768,7 +838,7 @@ async def _force_curriculum_advance(config_key: str, plateau_details: dict) -> N
 
     except ImportError as e:
         logger.debug(f"[PlateauAction] Event system not available: {e}")
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.warning(f"[PlateauAction] Failed to advance curriculum: {e}")
 
 
@@ -780,7 +850,7 @@ async def _boost_exploration_on_plateau(config_key: str, plateau_details: dict) 
     exploration during selfplay.
     """
     try:
-        from app.coordination.event_router import get_router, DataEventType
+        from app.coordination.event_router import DataEventType, get_router
 
         router = get_router()
         if router is None:
@@ -788,7 +858,14 @@ async def _boost_exploration_on_plateau(config_key: str, plateau_details: dict) 
 
         # Calculate boost factor based on plateau severity
         # More severe plateau = more aggressive exploration boost
-        plateau_confidence = plateau_details.get("confidence", 0.5)
+        raw_conf = plateau_details.get("confidence", 0.5)
+        try:
+            plateau_confidence = float(raw_conf)
+        except (TypeError, ValueError):
+            plateau_confidence = 0.5
+        if not math.isfinite(plateau_confidence):
+            plateau_confidence = 0.5
+        plateau_confidence = max(0.0, min(1.0, plateau_confidence))
         boost_factor = 1.0 + (0.5 * plateau_confidence)  # 1.0 to 1.5
         boost_factor = min(1.5, max(1.1, boost_factor))  # Clamp to [1.1, 1.5]
 
@@ -810,7 +887,7 @@ async def _boost_exploration_on_plateau(config_key: str, plateau_details: dict) 
 
     except ImportError:
         logger.debug("[PlateauIntervention] Event system not available for exploration boost")
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[PlateauIntervention] Exploration boost failed: {e}")
 
 
@@ -840,5 +917,5 @@ async def _request_extra_selfplay(config_key: str, plateau_details: dict) -> Non
 
     except ImportError:
         logger.debug("[PlateauIntervention] Selfplay target emission not available")
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"[PlateauIntervention] Extra selfplay request failed: {e}")
