@@ -349,3 +349,25 @@ describe('recording sync availability', () => {
     });
   });
 });
+
+it('does not save the panel opening that replay requires', () => {
+  const change = jest.fn();
+  const panel = (isInReplayMode: boolean) =>
+    sidebar(0, 'idle', null, {
+      isInReplayMode,
+      showAdvancedSidebarPanels: false,
+      onAdvancedPanelsToggle: change,
+    });
+  const view = render(panel(false));
+  const details = screen.getByTestId('sandbox-advanced-sidebar-panels') as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  view.rerender(panel(true));
+  expect(details.open).toBe(true);
+  fireEvent(details, new Event('toggle'));
+  expect(change).not.toHaveBeenCalled();
+  view.rerender(panel(false));
+  expect(details.open).toBe(false);
+  details.open = true;
+  fireEvent(details, new Event('toggle'));
+  expect(change).toHaveBeenCalledWith(true);
+});

@@ -68,6 +68,7 @@ import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
+import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import {
@@ -403,27 +404,8 @@ export const SandboxGameHost: React.FC = () => {
 
   // Sidebar density: keep replay/diagnostics tools available without
   // overwhelming onboarding and casual sandbox sessions.
-  const sandboxAdvancedSidebarStorageKey = 'ringrift_sandbox_sidebar_show_advanced';
-  const [showAdvancedSidebarPanels, setShowAdvancedSidebarPanels] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return localStorage.getItem(sandboxAdvancedSidebarStorageKey) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        sandboxAdvancedSidebarStorageKey,
-        showAdvancedSidebarPanels ? 'true' : 'false'
-      );
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [sandboxAdvancedSidebarStorageKey, showAdvancedSidebarPanels]);
+  const { value: showAdvancedSidebarPanels, change: setShowAdvancedSidebarPanels } =
+    useDisplayPreference('ringrift_sandbox_sidebar_show_advanced', false);
 
   const sound = useSoundOptional();
 

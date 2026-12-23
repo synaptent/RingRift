@@ -517,7 +517,8 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
         className="p-3 border border-slate-700 rounded-2xl bg-slate-900/60"
         open={showAdvancedSidebarPanels || isInReplayMode}
         onToggle={(event) => {
-          onAdvancedPanelsToggle(event.currentTarget.open);
+          // Replay opens the panel automatically. Preserve the player's choice on return.
+          if (!isInReplayMode) onAdvancedPanelsToggle(event.currentTarget.open);
         }}
         data-testid="sandbox-advanced-sidebar-panels"
       >

@@ -229,6 +229,53 @@ describe('SandboxGameHost', () => {
       };
     }
 
+    describe('advanced sidebar preference', () => {
+      const key = 'ringrift_sandbox_sidebar_show_advanced';
+      afterEach(() => localStorage.removeItem(key));
+
+      it.each(['absent', 'stored', 'unavailable'])(
+        'does not write the %s preference on setup',
+        (mode) => {
+          localStorage.removeItem(key);
+          if (mode !== 'absent') localStorage.setItem(key, 'true');
+          const original = Storage.prototype.getItem;
+          let throwOnce = mode === 'unavailable';
+          jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, k) {
+            if (k === key && throwOnce) {
+              throwOnce = false;
+              throw new Error('temporarily unavailable');
+            }
+            return original.call(this, k);
+          });
+          const writes = jest.spyOn(Storage.prototype, 'setItem');
+          render(
+            <MemoryRouter initialEntries={['/sandbox']}>
+              <SandboxGameHost />
+            </MemoryRouter>
+          );
+          expect(throwOnce).toBe(false);
+          expect(localStorage.getItem(key)).toBe(mode === 'absent' ? null : 'true');
+          expect(writes.mock.calls.filter(([k]) => k === key)).toEqual([]);
+        }
+      );
+
+      it('saves a manual change once and keeps it on return', () => {
+        localStorage.removeItem(key);
+        const writes = jest.spyOn(Storage.prototype, 'setItem');
+        const view = finishGame(['human', 'human'], 1, 1);
+        const details = () =>
+          screen.getByTestId('sandbox-advanced-sidebar-panels') as HTMLDetailsElement;
+        expect(details().open).toBe(false);
+        details().open = true;
+        fireEvent(details(), new Event('toggle'));
+        view.unmount();
+        view.remount();
+        expect(details().open).toBe(true);
+        fireEvent(details(), new Event('toggle'));
+        expect(writes.mock.calls.filter(([k]) => k === key)).toEqual([[key, 'true']]);
+      });
+    });
+
     describe('pending replay fork', () => {
       function checkedSignal() {
         const signal = jest.mocked(checkOpponents).mock.calls.at(-1)?.[4];
