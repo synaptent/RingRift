@@ -30,6 +30,8 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -62,6 +64,12 @@ except ImportError:
     URLOPEN_TIMEOUT = 10
     ELO_TARGET_ALL_CONFIGS = 2000.0
     HAS_ELO_TARGETS = False
+    def get_elo_target(k):
+        return 2000.0
+    def get_elo_gap(k, e):
+        return max(0.0, 2000.0 - e)
+    def is_target_met(k, e):
+        return e >= 2000.0
 
 # Jan 2026: Import Wilson score for 48h autonomous operation
 try:
@@ -70,9 +78,6 @@ try:
 except ImportError:
     HAS_WILSON = False
     wilson_lower_bound = None
-    get_elo_target = lambda k: 2000.0
-    get_elo_gap = lambda k, e: max(0.0, 2000.0 - e)
-    is_target_met = lambda k, e: e >= 2000.0
 
 # Event bus integration for auto-promotion on Elo changes (December 2025)
 try:
@@ -544,15 +549,26 @@ class PromotionController:
         # Calculate absolute Elo target status (December 2025)
         config_key = f"{board_type}_{num_players}p"
         elo_target = get_elo_target(config_key)
-        elo_gap_value = get_elo_gap(config_key, current_elo or 0)
-        target_met = is_target_met(config_key, current_elo or 0)
+        finite_elo = current_elo if (current_elo is not None and math.isfinite(current_elo)) else 0.0
+        elo_gap_value = get_elo_gap(config_key, finite_elo)
+        target_met = (
+            current_elo is not None
+            and math.isfinite(current_elo)
+            and is_target_met(config_key, current_elo)
+        )
 
         # Check promotion criteria
         should_promote = False
         reason = ""
         blocked_by_target = False
 
-        if games_played < self.criteria.min_games_played:
+        if current_elo is not None and not math.isfinite(current_elo):
+            reason = f"Non-finite current Elo ({current_elo})"
+        elif elo_improvement is not None and not math.isfinite(elo_improvement):
+            reason = f"Non-finite Elo improvement ({elo_improvement})"
+        elif win_rate is not None and (not math.isfinite(win_rate) or win_rate < 0.0 or win_rate > 1.0):
+            reason = f"Invalid win rate ({win_rate})"
+        elif games_played < self.criteria.min_games_played:
             reason = f"Insufficient games ({games_played} < {self.criteria.min_games_played})"
         elif elo_improvement is not None and elo_improvement < self.criteria.min_elo_improvement:
             reason = f"Insufficient Elo improvement ({elo_improvement:.1f} < {self.criteria.min_elo_improvement})"
@@ -677,54 +693,96 @@ class PromotionController:
         **kwargs,
     ) -> PromotionDecision:
         """Evaluate tier-based promotion for difficulty ladder."""
-        # Load tier registry
+        get_tier_threshold = None
         try:
-            from app.config.ladder_config import get_tier_threshold
-
-            # Get current model stats
-            current_elo = None
-            games_played = 0
-
-            if self.elo_service:
-                rating = self.elo_service.get_rating(model_id, board_type, num_players)
-                if rating:
-                    current_elo = rating.rating
-                    games_played = rating.games_played
-
-            # Check against tier threshold
-            if target_tier:
-                threshold = get_tier_threshold(target_tier)
-                if threshold and current_elo is not None:
-                    if current_elo >= threshold and games_played >= self.criteria.tier_games_required:
-                        return PromotionDecision(
-                            model_id=model_id,
-                            promotion_type=PromotionType.TIER,
-                            should_promote=True,
-                            reason=f"Elo {current_elo:.0f} >= tier {target_tier} threshold {threshold}",
-                            current_elo=current_elo,
-                            games_played=games_played,
-                            current_tier=current_tier,
-                            target_tier=target_tier,
-                        )
-                    else:
-                        return PromotionDecision(
-                            model_id=model_id,
-                            promotion_type=PromotionType.TIER,
-                            should_promote=False,
-                            reason=f"Elo {current_elo or 0:.0f} < tier {target_tier} threshold {threshold}",
-                            current_elo=current_elo,
-                            games_played=games_played,
-                            current_tier=current_tier,
-                            target_tier=target_tier,
-                        )
+            from app.config.ladder_config import get_tier_threshold as _get_tier_threshold
+            get_tier_threshold = _get_tier_threshold
         except ImportError as e:
             logger.warning(f"Tier promotion modules not available: {e}")
 
+        if get_tier_threshold is None and self.criteria.tier_elo_threshold is None:
+            return PromotionDecision(
+                model_id=model_id,
+                promotion_type=PromotionType.TIER,
+                should_promote=False,
+                reason="Tier promotion evaluation failed - modules not available",
+            )
+
+        # Get current model stats
+        current_elo = None
+        games_played = 0
+
+        if self.elo_service:
+            rating = self.elo_service.get_rating(model_id, board_type, num_players)
+            if rating:
+                current_elo = rating.rating
+                games_played = rating.games_played
+
+        # Check against tier threshold
+        if target_tier:
+            threshold = (
+                get_tier_threshold(target_tier)
+                if get_tier_threshold is not None
+                else self.criteria.tier_elo_threshold
+            )
+            if threshold is not None and current_elo is not None and math.isfinite(current_elo):
+                if current_elo >= threshold and games_played >= self.criteria.tier_games_required:
+                    return PromotionDecision(
+                        model_id=model_id,
+                        promotion_type=PromotionType.TIER,
+                        should_promote=True,
+                        reason=f"Elo {current_elo:.0f} >= tier {target_tier} threshold {threshold}",
+                        current_elo=current_elo,
+                        games_played=games_played,
+                        current_tier=current_tier,
+                        target_tier=target_tier,
+                    )
+                elif games_played < self.criteria.tier_games_required:
+                    return PromotionDecision(
+                        model_id=model_id,
+                        promotion_type=PromotionType.TIER,
+                        should_promote=False,
+                        reason=(
+                            f"Insufficient games for tier {target_tier}: "
+                            f"{games_played} < {self.criteria.tier_games_required}"
+                        ),
+                        current_elo=current_elo,
+                        games_played=games_played,
+                        current_tier=current_tier,
+                        target_tier=target_tier,
+                    )
+                else:
+                    return PromotionDecision(
+                        model_id=model_id,
+                        promotion_type=PromotionType.TIER,
+                        should_promote=False,
+                        reason=f"Elo {current_elo:.0f} < tier {target_tier} threshold {threshold}",
+                        current_elo=current_elo,
+                        games_played=games_played,
+                        current_tier=current_tier,
+                        target_tier=target_tier,
+                    )
+            return PromotionDecision(
+                model_id=model_id,
+                promotion_type=PromotionType.TIER,
+                should_promote=False,
+                reason=(
+                    f"Missing rating or threshold for tier {target_tier} "
+                    f"(current_elo={current_elo}, threshold={threshold})"
+                ),
+                current_elo=current_elo,
+                games_played=games_played,
+                current_tier=current_tier,
+                target_tier=target_tier,
+            )
         return PromotionDecision(
             model_id=model_id,
             promotion_type=PromotionType.TIER,
             should_promote=False,
-            reason="Tier promotion evaluation failed - modules not available",
+            reason="Missing target_tier for tier promotion evaluation",
+            current_elo=current_elo,
+            games_played=games_played,
+            current_tier=current_tier,
         )
 
     def _evaluate_champion_promotion(
@@ -781,7 +839,7 @@ class PromotionController:
 
         Uses unified signals when available for faster regression detection.
         """
-        threshold = regression_threshold or -30.0
+        threshold = -30.0 if regression_threshold is None else regression_threshold
         config_key = f"{board_type}_{num_players}p"
 
         # Try unified signals first (cached, fast)
@@ -1095,7 +1153,7 @@ class PromotionController:
         """Notify P2P orchestrator about the promotion."""
         try:
             import json
-            import os
+            import urllib.error
             import urllib.request
 
             # Dec 2025: Use centralized P2P URL helper
@@ -1112,7 +1170,8 @@ class PromotionController:
             )
 
             try:
-                urllib.request.urlopen(req, timeout=URLOPEN_SHORT_TIMEOUT)
+                with urllib.request.urlopen(req, timeout=URLOPEN_SHORT_TIMEOUT):
+                    pass
                 logger.debug("Notified P2P orchestrator about promotion")
             except urllib.error.URLError:
                 pass  # P2P might not be running
@@ -1163,7 +1222,8 @@ class PromotionController:
                 data=payload,
                 headers={"Content-Type": "application/json"},
             )
-            urllib.request.urlopen(req, timeout=URLOPEN_TIMEOUT)
+            with urllib.request.urlopen(req, timeout=URLOPEN_TIMEOUT):
+                pass
             logger.debug("Sent Slack notification for promotion")
         except Exception as e:
             logger.debug(f"Slack notification failed: {e}")
@@ -1317,10 +1377,15 @@ class PromotionController:
                     f"[PromotionController] Backed up canonical to {backup_path.name}"
                 )
 
-            # Atomic copy: write to temp, then rename
-            tmp_path = canonical_path.with_suffix(".tmp")
-            shutil.copy2(str(candidate_path), str(tmp_path))
-            tmp_path.rename(canonical_path)
+            # Atomic copy: write to unique temp file, then os.replace
+            if candidate_path.resolve() != canonical_path.resolve():
+                tmp_path = canonical_path.with_name(f".{canonical_path.name}.{os.getpid()}.tmp")
+                try:
+                    shutil.copy2(str(candidate_path), str(tmp_path))
+                    os.replace(tmp_path, canonical_path)
+                except BaseException:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
 
             # Write SHA256 checksum sidecar to detect future corruption
             try:
@@ -1370,9 +1435,14 @@ class PromotionController:
             old_tier = None
 
             # Track old tier for event
+            config_key = decision.to_dict().get("config_key") or self._extract_config_key(decision.model_id)
+            if "square8_2p" not in str(config_key):
+                logger.warning(
+                    f"Tier promotion refused for {decision.model_id}: the tier registry only covers "
+                    f"square8_2p, got {config_key}"
+                )
+                return False
             if tier and "tiers" in registry:
-                # Find current tier for this config
-                config_key = f"{decision.board_type or 'unknown'}_{decision.num_players or 2}p"
                 for t, t_data in registry.get("tiers", {}).items():
                     if t_data.get("promoted_model"):
                         old_tier = t
@@ -1391,11 +1461,12 @@ class PromotionController:
 
                 # Dec 2025: Emit TIER_PROMOTION event for curriculum integration
                 try:
-                    from app.distributed.event_helpers import emit_tier_promotion_safe
                     import asyncio
 
-                    config_key = f"{decision.board_type or 'unknown'}_{decision.num_players or 2}p"
-                    asyncio.get_event_loop().create_task(
+                    from app.distributed.event_helpers import emit_tier_promotion_safe
+
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(
                         emit_tier_promotion_safe(
                             config_key=config_key,
                             old_tier=old_tier or "unknown",
@@ -1407,6 +1478,8 @@ class PromotionController:
                         )
                     )
                     logger.debug(f"Emitted TIER_PROMOTION event: {config_key} -> {tier}")
+                except RuntimeError:
+                    pass  # No running event loop
                 except Exception as emit_err:
                     # Event emission failure shouldn't block promotion
                     logger.warning(f"Failed to emit TIER_PROMOTION event: {emit_err}")
@@ -1690,7 +1763,8 @@ class WebhookNotificationHook(NotificationHook):
                 data=data,
                 headers={"Content-Type": "application/json"},
             )
-            urllib.request.urlopen(req, timeout=self.timeout)
+            with urllib.request.urlopen(req, timeout=self.timeout):
+                pass
             return True
 
         except Exception as e:
@@ -2608,7 +2682,7 @@ class RollbackMonitor:
             "checks": len(history),
             "avg_regression": self._get_average_regression(model_id),
             "consecutive_regressions": consecutive,
-            "at_risk": consecutive >= self.criteria.consecutive_checks_required - 1,
+            "at_risk": consecutive >= max(1, self.criteria.consecutive_checks_required - 1),
         }
 
 
@@ -2845,7 +2919,12 @@ class ABTestManager:
             logger.warning(f"Test {config.test_id} already active")
             return False
 
-        if config.traffic_split < 0 or config.traffic_split > 1:
+        if (
+            not isinstance(config.traffic_split, (int, float))
+            or not math.isfinite(config.traffic_split)
+            or config.traffic_split < 0
+            or config.traffic_split > 1
+        ):
             logger.error(f"Invalid traffic split: {config.traffic_split}")
             return False
 
@@ -2967,8 +3046,10 @@ class ABTestManager:
         control_games = control_rating.games_played
         treatment_games = treatment_rating.games_played
 
-        control_win_rate = getattr(control_rating, 'win_rate', 0.5) or 0.5
-        treatment_win_rate = getattr(treatment_rating, 'win_rate', 0.5) or 0.5
+        raw_control_wr = getattr(control_rating, 'win_rate', None)
+        raw_treatment_wr = getattr(treatment_rating, 'win_rate', None)
+        control_win_rate = 0.5 if raw_control_wr is None else raw_control_wr
+        treatment_win_rate = 0.5 if raw_treatment_wr is None else raw_treatment_wr
 
         # Check if we have enough games
         min_games = config.min_games_per_variant
@@ -3061,7 +3142,12 @@ class ABTestManager:
         """
         import math
 
-        if control_games == 0 or treatment_games == 0:
+        if (
+            control_games <= 0
+            or treatment_games <= 0
+            or not isinstance(elo_diff, (int, float))
+            or not math.isfinite(elo_diff)
+        ):
             return 0.0
 
         # Approximate standard error of the difference
