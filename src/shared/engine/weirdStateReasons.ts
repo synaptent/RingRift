@@ -40,7 +40,12 @@ export function isSurfaceableWeirdStateType(type: RulesUxWeirdStateType): boolea
  * overlays, even if they remain available for telemetry.
  */
 export function isSurfaceableWeirdStateReason(reasonCode: RulesWeirdStateReasonCode): boolean {
-  return reasonCode !== 'ANM_LINE_NO_ACTIONS' && reasonCode !== 'ANM_TERRITORY_NO_ACTIONS';
+  return (
+    reasonCode === 'ANM_MOVEMENT_FE_BLOCKED' ||
+    reasonCode === 'LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS' ||
+    reasonCode === 'FE_SEQUENCE_CURRENT_PLAYER' ||
+    reasonCode === 'STRUCTURAL_STALEMATE_TIEBREAK'
+  );
 }
 
 /**
