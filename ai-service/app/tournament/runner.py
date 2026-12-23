@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from app.models import BoardType, GameStatus
+from app.rules.core import effective_move_cap
 from app.training.composite_participant import extract_harness_type
 from app.training.search_policy import visit_policy
 from app.utils.file_utils import atomic_write
@@ -921,7 +922,8 @@ class TournamentRunner:
             # Play the game
             # Note: Game uses 1-based player numbers but AI instances use 0-based indices
             move_count = 0
-            while state.game_status == GameStatus.ACTIVE and move_count < self.max_moves:
+            move_cap = effective_move_cap(self.max_moves, state)
+            while state.game_status == GameStatus.ACTIVE and move_count < move_cap:
                 current_player = state.current_player
                 # Convert 1-based player number to 0-based index
                 ai_index = current_player - 1 if current_player > 0 else current_player
@@ -990,7 +992,7 @@ class TournamentRunner:
             # Determine termination reason
             if state.game_status == GameStatus.COMPLETED:
                 termination_reason = "completed"
-            elif move_count >= self.max_moves:
+            elif move_count >= move_cap:
                 termination_reason = "max_moves"
             else:
                 termination_reason = "no_moves"

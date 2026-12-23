@@ -348,6 +348,9 @@ class GameExecutor:
 
         # Create game state
         game_state = self._create_game_state(seed=seed)
+        from app.rules.core import effective_move_cap
+
+        max_moves = effective_move_cap(max_moves, game_state)
         initial_state = game_state.model_dump(mode="json")
 
         # Extract player info
