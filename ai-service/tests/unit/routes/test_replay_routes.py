@@ -895,6 +895,7 @@ class TestStoreGame:
         response = client.post("/api/replay/games", json=payload)
         assert response.status_code == 200, response.text
         assert response.json()["parityStatus"] == "pending", response.text
+        assert client.post("/api/replay/games", json=payload).json()["matchedContent"]
         for index, seat in [(1, 0), (2, 0), (swap, 1), (len(moves), 1)]:
             data = client.get(f"/api/replay/games/swapped-opponent/state?move_number={index}")
             assert data.status_code == 200, data.text
@@ -1384,6 +1385,40 @@ class TestReplayUploadRetry:
             "moves": actions,
             "finalState": final.model_dump(mode="json", by_alias=True),
         }
+
+    @pytest.mark.parametrize("case", ["intact", "lost-profile", "wrong-level", "wrong-switch", "boolean-switch"])
+    def test_retry_checks_opponent_profile(self, client, recording, case):
+        import copy
+
+        from app.routes.replay import get_replay_db
+
+        _, original = recording
+        payload = copy.deepcopy(original)
+        payload["finalState"]["players"][0].update(
+            type="ai", aiDifficulty=9,
+            aiProfile={"mode": "local_heuristic", "difficulty": 9, "localAfterMove": 1},
+        )
+        url = "/api/replay/games"
+        first = client.post(url, json=payload)
+        assert first.status_code == 200
+        db = get_replay_db()
+        saved = client.get(url + "/retry").json()
+        assert saved["players"][0]["requestedDifficulty"] == 9
+        assert saved["players"][0]["localAfterMove"] == 1
+        meta = saved["metadata"]
+        if case != "intact":
+            if case == "lost-profile":
+                del meta["players"][0]
+            elif case == "wrong-level":
+                meta["players"][0]["requestedDifficulty"] = 4
+            else:
+                meta["players"][0]["localAfterMove"] = True if case == "boolean-switch" else 2
+            with db._get_conn() as conn:
+                conn.execute("UPDATE games SET metadata_json=? WHERE game_id='retry'", (json.dumps(meta),))
+                conn.commit()
+            changed = client.get(url + "/retry").json()
+            assert changed["players"][0] != saved["players"][0]
+        self._check_retries(client, db, payload, first.json()["parityStatus"], intact=case == "intact")
 
     @pytest.mark.parametrize("case", ["duplicate", "winner", "board"])
     def test_invalid_upload_keeps_id_available(self, client, recording, case):

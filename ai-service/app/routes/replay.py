@@ -765,6 +765,13 @@ def _stored_players_match(db: GameReplayDB, game_id: str, final: GameState, requ
         return False
     opponents: dict[str, Any] = {}
     _record_opponents(opponents, request.finalState, final, len(request.moves))
+    # The rules model omits aiProfile. Replay restores it from the separate
+    # identity-based overlay, where a boolean switch index is not an integer.
+    saved = _decoded_metadata(game)
+    if saved is None or json.dumps(saved.get("players"), sort_keys=True) != json.dumps(
+        opponents["players"], sort_keys=True
+    ):
+        return False
     players = sorted(final.players, key=lambda p: p.player_number)
     for raw, player in zip(game["players"], players, strict=True):
         row = PlayerMetadata.model_validate(raw, strict=True)
