@@ -27,6 +27,8 @@ export function RecoveryLineChoiceDialog({
     (a, b) => Number(b.recoveryOption === 2) - Number(a.recoveryOption === 2)
   );
   const { from, to } = ordered[0];
+  // A paid choice names its line only when the slide completes several (R112).
+  const severalLines = ordered.some((c) => c.recoveryOption === 1 && c.collapsePositions?.length);
 
   return (
     <Dialog
@@ -43,6 +45,7 @@ export function RecoveryLineChoiceDialog({
           Choose a recovery{from && ' · ' + coord(from) + ' → ' + coord(to)}
         </h2>
         <p id="recovery-choice-description" className="text-sm text-slate-300">
+          {severalLines && 'This slide completes more than one line. Choose which one to collapse. '}
           {ordered[0].recoveryOption === 2
             ? 'Choose which markers to collapse or extract a buried ring to collapse the entire line.'
             : 'Choose the stack that will give up one of your buried rings.'}
@@ -57,7 +60,9 @@ export function RecoveryLineChoiceDialog({
               ? 'Remove your marker and eliminate the top ring at ' + coord(choice.to) + '.'
               : choice.recoveryMode === 'fallback'
                 ? 'Slide your marker without collapsing a line.'
-                : 'Collapse the entire line.';
+                : choice.collapsePositions?.length
+                  ? 'Collapse the line ' + choice.collapsePositions.map(coord).join(', ') + '.'
+                  : 'Collapse the entire line.';
           return (
             <button
               key={choice.id}

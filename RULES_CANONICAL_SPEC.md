@@ -686,6 +686,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - **Option 1** (if chosen): Collapse all markers in the line to territory and pay the self-elimination cost (one buried ring extraction).
     - **Option 2** (if chosen): Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The remaining markers stay on the board.
     - This mirrors normal line reward semantics (RR-CANON-R130–R134).
+    - **Several lines at once:** If the slide completes two or more lines of at least `lineLength`, P chooses which one to collapse, whatever their lengths, as RR-CANON-R121 provides for ordinary moves. The choices above then apply to the chosen line: an exact-length line costs one buried ring; an overlength line is either collapsed whole at that cost or collapsed to `lineLength` for free. The recovery slide collapses only the chosen line.
   - **Fallback-class recovery (condition b):** If no line-forming slide exists, P may either:
     - **Fallback repositioning (b1):** Slide any marker to an adjacent empty cell (including slides that cause territory disconnection).
     - **Stack-strike (b2):** Slide any marker onto an adjacent stack, sacrificing the marker to eliminate that stack's top ring.
@@ -727,7 +728,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
         "to": Position,                    // adjacent destination
         "recoveryMode": "line" | "fallback" | "stack_strike",
         "recoveryOption": 1 | 2,           // line mode only (overlength); exact-length uses Option 1
-        "collapsePositions": Position[],   // Option 2 only (exactly lineLength positions)
+        "collapsePositions": Position[],   // Option 2: exactly lineLength positions. Option 1: the whole chosen line, only when the slide completes several lines
         "extractionStacks": PosKey[]       // 1 stack for Option 1/fallback/stack_strike; empty for Option 2
       }
       ```
@@ -744,12 +745,13 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       - **When `recoveryMode == 'line'`:**
         - Marker moves from `from` to `to`.
         - Original cell becomes empty (no departure marker).
-        - Line of at least `lineLength` is detected and collapsed.
+        - Line of at least `lineLength` is detected and collapsed. If the slide completes several, `collapsePositions` names the one P chose (RR-CANON-R112).
+        - Older records with `recoveryOption == 1` and no `collapsePositions` still replay as they were played: the engine collapses the first completed line in its own line-direction order. New records must name the line.
         - If `recoveryOption == 2` (overlength only):
           - Collapse exactly `lineLength` markers specified by `collapsePositions`.
           - No buried ring extraction occurs (`extractionStacks` is empty).
         - Otherwise (Option 1, including all exact-length lines):
-          - Collapse all markers in the formed line.
+          - Collapse all markers in the formed line (the chosen line, if there are several).
           - Extract one buried ring from the single stack in `extractionStacks` (self-elimination for the recovery line).
         - P's `territorySpaces` increases by the number of collapsed markers.
         - P's `eliminatedRingsTotal` increases by 1 exactly when a buried ring extraction occurs (Option 1).

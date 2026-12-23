@@ -350,6 +350,8 @@ class Move(BaseModel):
     # Recovery mode: which success criterion was met (RR-CANON-R112)
     # "line" (a), "fallback" (b1), or "stack_strike" (b2)
     recovery_mode: Optional[str] = Field(None, alias="recoveryMode")
+    # Option 2: the markers to collapse. Option 1: the whole chosen line, only when
+    # the slide completes several (RR-CANON-R112).
     collapse_positions: Optional[tuple[Position, ...]] = Field(
         default=None, alias="collapsePositions"
     )
