@@ -51,6 +51,9 @@ export function computeBoardMovementGrid(board: BoardState): MovementGrid {
 
 function computeSquareMovementGrid(board: BoardState): MovementGrid {
   const size = board.size;
+  if (!Number.isInteger(size) || size <= 0) {
+    return { centers: [], edges: [] };
+  }
   const centers: MovementGridCellCenter[] = [];
   const indexByKey = new Map<string, number>();
 
@@ -104,6 +107,9 @@ function computeSquareMovementGrid(board: BoardState): MovementGrid {
 }
 
 function computeHexMovementGrid(board: BoardState): MovementGrid {
+  if (!Number.isInteger(board.size) || board.size < 1 || board.size % 2 === 0) {
+    return { centers: [], edges: [] };
+  }
   const radius = (board.size - 1) / 2; // size is bounding box, radius = (size-1)/2
 
   interface RawCenter {
@@ -142,8 +148,8 @@ function computeHexMovementGrid(board: BoardState): MovementGrid {
 
     let colIndex = 0;
     for (let r = r1; r <= r2; r++, colIndex++) {
-      const s = -q - r;
-      const position: Position = { x: q, y: r, z: s };
+      const s = -q - r || 0;
+      const position: Position = { x: q || 0, y: r || 0, z: s };
       const key = positionToString(position);
 
       // Treat centers as (rowOffset + colIndex + 0.5, rowIndex + 0.5) so
