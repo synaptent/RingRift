@@ -54,6 +54,7 @@ import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 
 from .board_manager import BoardManager
 from .models import (
@@ -156,6 +157,24 @@ _MID_TURN_DECISION_PHASES = frozenset({
     GamePhase.FORCED_ELIMINATION,
 })
 _MID_TURN_NO_FE_PHASES = _MID_TURN_DECISION_PHASES - {GamePhase.FORCED_ELIMINATION}
+
+
+@lru_cache(maxsize=32)
+def _board_cells(board_type: BoardType, size: int) -> tuple[Position, ...]:
+    """Cells of a board geometry. Position is frozen, so callers may share them."""
+    if board_type == BoardType.SQUARE8:
+        return tuple(Position(x=x, y=y) for x in range(8) for y in range(8))
+    if board_type == BoardType.SQUARE19:
+        return tuple(Position(x=x, y=y) for x in range(19) for y in range(19))
+    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
+        # Hex boards: size = bounding box (2*radius + 1).
+        radius = (size - 1) // 2
+        cells = range(-radius, radius + 1)
+        return tuple(
+            Position(x=x, y=y, z=-x - y) for x in cells for y in cells if abs(x + y) <= radius
+        )
+    return ()
+
 
 class GameEngine:
     """Python GameEngine used by the AI service.
@@ -2839,10 +2858,7 @@ class GameEngine:
             return []
 
         # Get all valid positions
-        all_positions = GameEngine._generate_all_positions(
-            board.type,
-            board.size,
-        )
+        all_positions = _board_cells(board.type, board.size)
 
         blocked = board.stacks.keys() | board.collapsed_spaces.keys()
         for pos in all_positions:
@@ -2985,7 +3001,30 @@ class GameEngine:
 
     @staticmethod
     def _has_any_valid_placement_fast(game_state: GameState, player_number: int) -> bool:
-        """Use the same supply and landing checks, returning at the first witness."""
+        """Use the same supply and landing checks, returning at the first witness.
+
+        A single ring on a free cell or stack with a clear ordinary landing is
+        already a legal placement (R081), so look for one before running the
+        generator, which also tries the costly hypothetical-capture proof.
+        """
+        player = next((p for p in game_state.players if p.player_number == player_number), None)
+        if not player or player.rings_in_hand <= 0:
+            return False
+        rings_on_board = count_rings_in_play_for_player(game_state, player_number) - player.rings_in_hand
+        if GameEngine._estimate_rings_per_player(game_state) <= max(0, rings_on_board):
+            return False
+
+        board = game_state.board
+        stacks, markers, collapsed = board.stacks, board.markers, board.collapsed_spaces
+        blocked = stacks.keys() | collapsed.keys()
+        for pos in _board_cells(board.type, board.size):
+            key = pos.to_key()
+            if key in collapsed or key in markers:
+                continue
+            stack = stacks.get(key)
+            height = stack.stack_height if stack else 0
+            if height + 1 <= short_landing_height(board.type, board.size, pos, blocked):
+                return True
         return bool(GameEngine._get_ring_placement_moves(game_state, player_number, limit=1))
 
     @staticmethod
@@ -3015,10 +3054,7 @@ class GameEngine:
         if not player or player.rings_in_hand <= 0:
             return False
         # Get all board positions for the current geometry.
-        all_positions = GameEngine._generate_all_positions(
-            board.type,
-            board.size,
-        )
+        all_positions = _board_cells(board.type, board.size)
 
         for pos in all_positions:
             pos_key = pos.to_key()
@@ -4405,28 +4441,8 @@ class GameEngine:
 
     @staticmethod
     def _generate_all_positions(board_type: BoardType, size: int) -> list[Position]:
-        """Generate all valid positions"""
-        # Use BoardManager logic (replicated here or delegated if BoardManager
-        # exposed it)
-        # For now, keep existing logic but ensure it matches BoardManager
-        positions = []
-        if board_type == BoardType.SQUARE8:
-            for x in range(8):
-                for y in range(8):
-                    positions.append(Position(x=x, y=y))
-        elif board_type == BoardType.SQUARE19:
-            for x in range(19):
-                for y in range(19):
-                    positions.append(Position(x=x, y=y))
-        elif board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
-            # Hex boards: size = bounding box (2*radius + 1). Radius = (size - 1) // 2.
-            radius = (size - 1) // 2
-            for x in range(-radius, radius + 1):
-                for y in range(-radius, radius + 1):
-                    z = -x - y
-                    if abs(x) <= radius and abs(y) <= radius and abs(z) <= radius:
-                        positions.append(Position(x=x, y=y, z=z))
-        return positions
+        """All cells of the board, x-major, as a fresh list."""
+        return list(_board_cells(board_type, size))
 
     @staticmethod
     def _get_adjacent_positions(pos: Position, board_type: BoardType, size: int) -> list[Position]:
