@@ -1727,10 +1727,17 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   // Derive board VM + HUD-like summaries
+  // Until something is picked, marks left over from an area or a payment say nothing
+  // about this move, so only the places for a new ring count.
+  const nothingPicked =
+    !selected &&
+    !sandboxPendingChoice &&
+    (sandboxGameState?.currentPhase === 'ring_placement' ||
+      sandboxGameState?.currentPhase === 'movement');
   const primaryValidTargets =
     sandboxCaptureTargets.length > 0
       ? sandboxCaptureTargets
-      : validTargets.length > 0
+      : validTargets.length > 0 && !nothingPicked
         ? validTargets
         : placementTargets;
 
