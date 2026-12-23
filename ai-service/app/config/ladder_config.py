@@ -43,6 +43,8 @@ class LadderTierConfig:
     use_neural_net: bool = False
     # Descent whole-turn win search (AIConfig.turn_tactics).
     turn_tactics: bool = False
+    # Gumbel tree search with network leaf values (AIConfig.gumbel_network_tree).
+    gumbel_network_tree: bool = False
     notes: str = ""
 
 
@@ -1314,6 +1316,38 @@ def _levels_8_to_10_from_level_7(
     return out
 
 
+# Hex8 2-player levels 9-10 play Gumbel tree search with network leaf values in
+# level 7's 2x and 3x time (user decision, 23 Dec 2026). At 15 s a move it beat
+# level 8 (the level 7 search with 1.5x time) 31-9 over 20 new openings, each
+# played from both sides (paired score 77.5% +- 14.2 points). Levels 9 and 10
+# themselves have not been matched against the search they replace.
+_GUMBEL_NETWORK_TREE_TIERS: tuple[LadderKey, ...] = (
+    (9, BoardType.HEX8, 2),
+    (10, BoardType.HEX8, 2),
+)
+
+
+def _with_gumbel_network_tree(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Switch ``_GUMBEL_NETWORK_TREE_TIERS`` to Gumbel, keeping time and model."""
+    out = dict(configs)
+    for key in _GUMBEL_NETWORK_TREE_TIERS:
+        tier = out[key]
+        if not (tier.use_neural_net and tier.model_id):
+            raise ValueError(f"Gumbel network tree tier {key} has no network")
+        out[key] = replace(
+            tier,
+            ai_type=AIType.GUMBEL_MCTS,
+            gumbel_network_tree=True,
+            notes=(
+                "Gumbel tree search with network leaf values; see "
+                "_GUMBEL_NETWORK_TREE_TIERS."
+            ),
+        )
+    return out
+
+
 # Descent tiers that also run the whole-turn win search (turn_tactics, up to
 # 10% of the think time). Square8 2p levels 7-10 (17 Dec 2026): with fair
 # timing, level 7 with it beat the same tier without it 33-7 and level 4 33-7.
@@ -1350,7 +1384,7 @@ def _with_turn_win_search(
     return out
 
 
-_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search(_levels_8_to_10_from_level_7({
+_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({
     **_build_default_square8_two_player_configs(),
     **_build_default_square19_two_player_configs(),
     **_build_default_hex_two_player_configs(),
@@ -1363,7 +1397,7 @@ _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search(
     **_build_default_hex_four_player_configs(),
     **_build_default_square8_three_player_configs(),
     **_build_default_square8_four_player_configs(),
-}))
+})))
 
 
 def get_ladder_tier_config(
@@ -1549,6 +1583,7 @@ def get_effective_ladder_config(
             think_time_ms=base_config.think_time_ms,
             use_neural_net=base_config.use_neural_net,
             turn_tactics=base_config.turn_tactics,
+            gumbel_network_tree=base_config.gumbel_network_tree,
             notes=base_config.notes + " [runtime override]",
         )
 
