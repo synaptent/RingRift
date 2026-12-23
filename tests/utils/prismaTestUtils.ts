@@ -250,6 +250,16 @@ const userModelStub = {
     mockDb.users[idx] = next;
     return mockDb.users[idx];
   }),
+  // Equality conditions only; a missing field counts as null, as in the database.
+  updateMany: jest.fn(
+    async (args: { where: Record<string, unknown>; data: UserUpdateArgs['data'] }) => {
+      const matches = mockDb.users.filter((u) =>
+        Object.entries(args.where).every(([key, value]) => (u[key] ?? null) === value)
+      );
+      for (const { id } of matches) await userModelStub.update({ where: { id }, data: args.data });
+      return { count: matches.length };
+    }
+  ),
 };
 
 const refreshTokenModelStub = {

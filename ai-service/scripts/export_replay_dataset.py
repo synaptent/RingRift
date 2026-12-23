@@ -243,7 +243,7 @@ from app.training.export_source_policy import (
     _metadata_dict_from_game_meta,
     source_is_eligible,
 )
-from app.training.mcts_labeling import build_move_key
+from app.training.search_policy import policy_moves, policy_slots
 
 # Unified game discovery
 try:
@@ -389,6 +389,7 @@ def _normalize_hex_move_coords(move: Move, board_type: BoardType, board_size: in
 import re
 
 # Regex patterns for parsing full repr move_probs keys (from descent_ai's str(m) format)
+_RE_PLACEMENT_COUNT = re.compile(r"\bplacement_count=(\d+)\b")
 _RE_MOVE_TYPE = re.compile(r"type=<MoveType\.\w+:\s*'(\w+)'>")
 _RE_FROM_POS = re.compile(r"from_pos=Position\(x=(-?\d+),\s*y=(-?\d+)")
 _RE_TO_POS = re.compile(r"\bto=Position\(x=(-?\d+),\s*y=(-?\d+)")
@@ -427,6 +428,7 @@ from app.training.export_core import (
     compute_multi_player_values,
     encode_state_with_history,
     merge_policy_targets,
+    positive_policy_weights,
     resolve_multiplayer_outcome,
     value_from_final_ranking,
     value_from_final_winner,
@@ -936,7 +938,6 @@ def export_replay_dataset_multi(
     games_partial = 0  # 2p games where replay failed but samples were extracted using DB winner
     unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
-    soft_target_misses = 0  # Moves with move_probs where no keys could be matched
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
 
     # Build query filters
@@ -1311,7 +1312,11 @@ def export_replay_dataset_multi(
             current_state = initial_state
             replay_succeeded = True
             stopped_by: str | None = None  # Why the replay ended before the last recorded move
-            move_probs_key_map: dict[int, dict[str, int]] = {}  # move_index -> {key: policy_idx}
+            # Validate distributions even on moves excluded by sample_every.
+            if any(type(i) is not int or not 0 <= i < len(moves) for i in game_move_probs):
+                raise ValueError("Orphan move_probs row")
+            soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
+            soft_targets: dict[int, tuple[np.ndarray, np.ndarray]] = {}
             for move_index, move in enumerate(moves):
                 if max_safe_move_index is not None and move_index > max_safe_move_index:
                     stopped_by = "parity_cutoff"
@@ -1328,6 +1333,26 @@ def export_replay_dataset_multi(
 
                 # state_before is the state BEFORE this move is applied
                 state_before = current_state
+
+                if move_index in soft_weights:
+                    # Do not silently renormalize a subset or hard-label a failed mapping.
+                    norm_board = _normalize_hex_board_size(state_before.board)
+                    size = 25 if board_type == BoardType.HEXAGONAL else initial_state.board.size
+                    encode = encode_move_for_board if use_board_aware_encoding else encoder.encode_move
+                    key_map = policy_slots(
+                        (candidate, encode(_normalize_hex_move_coords(candidate, board_type, size), norm_board))
+                        for candidate in policy_moves(state_before)
+                    )
+                    indices, weights = [], []
+                    for key, weight in soft_weights[move_index]:
+                        match = _RE_PLACEMENT_COUNT.search(key) if key.startswith("id=") else None
+                        count = int(match[1]) if match else None
+                        slot = key_map.get((_normalize_db_move_key(key), count), INVALID_MOVE_INDEX)
+                        if slot == INVALID_MOVE_INDEX:
+                            raise ValueError("Unmapped or ambiguous move_probs action")
+                        indices.append(slot)
+                        weights.append(weight)
+                    soft_targets[move_index] = merge_policy_targets(indices, weights)
 
                 # Apply move to get next state (for next iteration)
                 try:
@@ -1415,28 +1440,6 @@ def export_replay_dataset_multi(
                             # Fallback to zeros if extraction fails
                             heuristic_vec = np.zeros(effective_num_heuristics, dtype=np.float32)
                             logger.debug(f"Heuristic extraction failed at move {move_index}: {e}")
-
-                # Build key→policy_idx mapping for MCTS soft targets
-                # Maps build_move_key format -> policy index for all legal moves.
-                # DB keys (short or full repr) are normalized to build_move_key format at lookup time.
-                if game_move_probs.get(move_index):
-                    try:
-                        valid_moves = GameEngine.get_valid_moves(state_before, state_before.current_player)
-                        key_map: dict[str, int] = {}
-                        norm_board = _normalize_hex_board_size(state_before.board)
-                        board_size_for_norm = 25 if board_type == BoardType.HEXAGONAL else initial_state.board.size
-                        for m in valid_moves:
-                            short_key = build_move_key(m)
-                            norm_m = _normalize_hex_move_coords(m, board_type, board_size_for_norm)
-                            if use_board_aware_encoding:
-                                p_idx = encode_move_for_board(norm_m, norm_board)
-                            else:
-                                p_idx = encoder.encode_move(norm_m, norm_board)
-                            if p_idx != INVALID_MOVE_INDEX:
-                                key_map[short_key] = p_idx
-                        move_probs_key_map[move_index] = key_map
-                    except Exception as e:
-                        logger.debug(f"Failed to build move key map at move {move_index}: {e}")
 
                 game_samples.append((
                     stacked, globals_vec, idx, state_before.current_player,
@@ -1531,7 +1534,7 @@ def export_replay_dataset_multi(
                 # Use current player's perspective (stored in 'perspective' variable)
                 if use_rank_aware_values:
                     value = value_from_final_ranking(
-                        final_state, perspective=perspective, num_players=num_players
+                        final_state, perspective=perspective, num_players=num_players_in_game
                     )
                 else:
                     value = value_from_final_winner(final_state, perspective=perspective)
@@ -1541,35 +1544,12 @@ def export_replay_dataset_multi(
                 values_list.append(float(value))
 
                 # Use soft targets from move_probs if available, otherwise 1-hot
-                soft_probs = game_move_probs.get(move_index)
-                if soft_probs:
-                    # Look up pre-computed key→policy_idx mapping built during replay
-                    # Normalize DB keys (short or full repr) to build_move_key format
-                    key_map = move_probs_key_map.get(move_index, {})
-                    soft_indices = []
-                    soft_values = []
-                    for move_key, prob in soft_probs.items():
-                        normalized_key = _normalize_db_move_key(move_key)
-                        policy_idx = key_map.get(normalized_key)
-                        if policy_idx is not None and prob > 0:
-                            soft_indices.append(policy_idx)
-                            soft_values.append(float(prob))
-                    if soft_indices:
-                        # Normalize probabilities to sum to 1
-                        total = sum(soft_values)
-                        if total > 0:
-                            soft_values = [v / total for v in soft_values]
-                        slot_indices, slot_values = merge_policy_targets(soft_indices, soft_values)
-                        policy_indices_list.append(slot_indices)
-                        policy_values_list.append(slot_values)
-                        soft_target_hits += 1
-                    else:
-                        # Fallback to 1-hot if no keys matched
-                        policy_indices_list.append(np.array([idx], dtype=np.int32))
-                        policy_values_list.append(np.array([1.0], dtype=np.float32))
-                        soft_target_misses += 1
+                if move_index in soft_targets:
+                    slot_indices, slot_values = soft_targets[move_index]
+                    policy_indices_list.append(slot_indices)
+                    policy_values_list.append(slot_values)
+                    soft_target_hits += 1
                 else:
-                    # No soft targets available - use 1-hot encoding
                     policy_indices_list.append(np.array([idx], dtype=np.int32))
                     policy_values_list.append(np.array([1.0], dtype=np.float32))
 
@@ -1905,10 +1885,8 @@ def export_replay_dataset_multi(
     if games_winner_mismatch > 0:
         print(f"  Winner mismatch: {games_winner_mismatch} games skipped because the replay disagrees with the stored winner")
     print(f"Engine modes: {dict(mode_counts)} | Gumbel/MCTS: {gumbel_pct:.1f}% (3x weight in training)")
-    if soft_target_hits > 0 or soft_target_misses > 0:
-        total_soft = soft_target_hits + soft_target_misses
-        pct = 100.0 * soft_target_hits / total_soft if total_soft > 0 else 0
-        print(f"  MCTS soft targets: {soft_target_hits}/{total_soft} matched ({pct:.1f}%), {soft_target_misses} fell back to 1-hot")
+    if soft_target_hits:
+        print(f"  MCTS soft targets: {soft_target_hits} matched")
 
     # Phase 4A.4: Register NPZ file with ClusterManifest for cluster-wide discovery
     try:
@@ -2904,7 +2882,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         export_context = {
             **options,
             "exporter": "serial",
-            "publication_identity_version": 2,
+            "publication_identity_version": 5,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
         }

@@ -353,6 +353,34 @@ describe('User HTTP routes', () => {
     });
   });
 
+  describe('PUT /api/users/profile address confirmation', () => {
+    const CLEARED = {
+      emailVerified: false,
+      verificationToken: null,
+      verificationTokenExpires: null,
+      verificationEmailSentAt: null,
+      passwordResetToken: null,
+      passwordResetExpires: null,
+    };
+    const put = async (email: string) => {
+      mockUpdate.mockClear();
+      mockFindFirst.mockResolvedValue(null);
+      mockFindUnique.mockResolvedValue({ email: 'mine@example.com' });
+      mockUpdate.mockResolvedValue({ id: 'user-1' });
+      await request(createTestApp()).put('/api/users/profile').send({ email }).expect(200);
+      return mockUpdate.mock.calls[0][0].data;
+    };
+
+    it('drops the confirmation and all emailed links when the address changes', async () => {
+      expect(await put('new@example.com')).toMatchObject({ email: 'new@example.com', ...CLEARED });
+    });
+
+    it('keeps them when the same address is saved again', async () => {
+      const data = await put('Mine@example.com');
+      for (const field of Object.keys(CLEARED)) expect(data).not.toHaveProperty(field);
+    });
+  });
+
   describe('PUT /api/users/profile concurrent collisions', () => {
     it('returns 409 USERNAME_EXISTS when update hits P2002 on username', async () => {
       mockFindFirst.mockResolvedValue(null);

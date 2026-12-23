@@ -41,6 +41,7 @@ from ..errors import InvalidGameError
 from ..rules.core import host_move_cap
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
 from .elo_recording import record_selfplay_match, EloRecordResult
+from .search_policy import visit_policy
 
 if TYPE_CHECKING:
     from ..models import BoardType, GameState, Move
@@ -2100,8 +2101,10 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
 
             # Get move from MCTS (use correct player's MCTS instance)
             mcts = self._mcts_instances[state.current_player]
+            searched = False
             try:
                 move = mcts.select_move(state)
+                searched = move is not None
                 if move is None:
                     # MCTS returned None - fall back to random move
                     logger.warning(f"MCTS returned None for game {game_id}, falling back to random")
@@ -2113,24 +2116,9 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
                 import random
                 move = random.choice(valid_moves)
 
-            # Extract MCTS distribution data after move selection
-            # get_visit_distribution() returns (moves, probs) from last search
-            # get_search_stats() returns rich stats from GPU tree search (may be None for CPU)
-            try:
-                moves_list, probs_list = mcts.get_visit_distribution()
-                if moves_list and probs_list:
-                    # Convert to dict format: {move_key: probability}
-                    from app.training.mcts_labeling import build_move_key
-                    move_probs = {build_move_key(m): float(p) for m, p in zip(moves_list, probs_list)}
-                else:
-                    move_probs = None
-            except (AttributeError, TypeError, ValueError):
-                move_probs = None
-
-            try:
-                search_stats = mcts.get_search_stats()
-            except AttributeError:
-                search_stats = None
+            # A failed selection may leave the previous root on the searcher.
+            move_probs = visit_policy(mcts) if searched else None
+            search_stats = mcts.get_search_stats() if searched and hasattr(mcts, "get_search_stats") else None
 
             move_probs_list.append(move_probs)
             search_stats_list.append(search_stats)

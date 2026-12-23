@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from pathlib import Path
@@ -220,21 +221,54 @@ def compute_multi_player_values(
     return values
 
 
+def _policy_weight(raw: object) -> float:
+    """Reject corrupt JSON weights before filtering zeroes or unmapped actions."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("Expected a numeric policy weight")
+    try:
+        weight = float(raw)
+    except OverflowError as exc:
+        raise ValueError("Policy weight exceeds float range") from exc
+    if not math.isfinite(weight) or weight < 0:
+        raise ValueError("Expected a finite, nonnegative policy weight")
+    return weight
+
+
+def positive_policy_weights(policy: object) -> list[tuple[str, float]]:
+    """Validate the whole distribution before sampling or mapping its actions."""
+    if not isinstance(policy, dict):
+        raise ValueError("Expected a policy object")
+    positive = []
+    for key, raw in policy.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError("Expected a nonempty policy key")
+        weight = _policy_weight(raw)
+        if weight > 0:
+            positive.append((key, weight))
+    if not positive:
+        raise ValueError("Policy has no positive weight")
+    return positive
+
+
 def merge_policy_targets(
     indices: list[int], values: list[float]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sparse policy target with every slot listed once.
-
-    Several searched moves can share one policy slot (for example placements that
-    differ only in ring count). Their probabilities belong together.
-    """
+    """Combine overlapping policy slots and normalize before narrowing to float32."""
     merged: dict[int, float] = {}
     for index, value in zip(indices, values, strict=True):
-        merged[int(index)] = merged.get(int(index), 0.0) + float(value)
-    return (
-        np.fromiter(merged.keys(), dtype=np.int32, count=len(merged)),
-        np.fromiter(merged.values(), dtype=np.float32, count=len(merged)),
-    )
+        slot = int(index)
+        merged[slot] = merged.get(slot, 0.0) + _policy_weight(value)
+    total = sum(merged.values())
+    if not math.isfinite(total) or total <= 0:
+        raise ValueError("Expected a positive finite policy total")
+    probabilities = np.fromiter((v / total for v in merged.values()), dtype=np.float32, count=len(merged))
+    if (
+        not np.isfinite(probabilities).all()
+        or (probabilities < 0).any()
+        or not math.isclose(float(probabilities.sum(dtype=np.float64)), 1.0, abs_tol=1e-6)
+    ):
+        raise ValueError("Invalid normalized policy after float32 conversion")
+    return np.fromiter(merged, dtype=np.int32, count=len(merged)), probabilities
 
 
 def _finish_turn_if_won(state: GameState, seat: int) -> GameState | None:
