@@ -66,11 +66,14 @@ print(f'${config}: {count} complete gumbel games')
     HAVE_GUMBEL=false
     if [ "$GAME_COUNT" -gt 5 ]; then
         echo "$LOG_PREFIX Converting $config: $GAME_COUNT gumbel games to NPZ"
-        venv/bin/python scripts/jsonl_to_npz.py \
-            --input "$MERGED" \
-            --output "$GUMBEL_NPZ" \
-            --board-type "$board" --num-players "$players" \
-            --gpu-selfplay 2>/dev/null | tail -3
+        (
+            set -o pipefail
+            venv/bin/python scripts/jsonl_to_npz.py \
+                --input "$MERGED" \
+                --output "$GUMBEL_NPZ" \
+                --board-type "$board" --num-players "$players" \
+                --gpu-selfplay 2>&1 | tail -3
+        ) || exit 1
         if [ -f "$GUMBEL_NPZ" ] && [ $(stat -c%s "$GUMBEL_NPZ" 2>/dev/null || stat -f%z "$GUMBEL_NPZ" 2>/dev/null) -gt 100 ]; then
             HAVE_GUMBEL=true
         fi
