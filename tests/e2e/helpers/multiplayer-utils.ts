@@ -237,9 +237,9 @@ export async function waitForTimeoutWarningUI(
 ): Promise<boolean> {
   const { timeout = 35_000 } = options;
   try {
-    await expect(
-      page.locator('text=/timeout|time.*running.*out|seconds.*remaining|auto-resolved/i').first()
-    ).toBeVisible({ timeout });
+    await expect(page.getByText(/^Time is nearly up|^Time ran out/).first()).toBeVisible({
+      timeout,
+    });
     return true;
   } catch {
     return false;

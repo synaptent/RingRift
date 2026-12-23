@@ -18,7 +18,7 @@ describe('Opponent consent', () => {
     const prototype = HTMLDialogElement.prototype;
     const original = Object.getOwnPropertyDescriptor(prototype, 'showModal');
     const fallback = () =>
-      document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose AI opponent"]');
+      document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose your opponent"]');
     const unavailable = () => {
       throw new DOMException('Blocked', 'InvalidStateError');
     };
@@ -44,7 +44,7 @@ describe('Opponent consent', () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(document.querySelector('dialog')).toBeNull();
       expect(request).toHaveBeenCalledTimes(1);
-      expect(fallback()?.textContent).toContain('Retry level 9');
+      expect(fallback()?.textContent).toContain('Try level 9 again');
       fallback()?.querySelector('button')?.click();
       await expect(pending).resolves.toEqual({ move: 'original' });
       expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
@@ -68,7 +68,7 @@ describe('Opponent consent', () => {
       expect(request).toHaveBeenCalledTimes(2);
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(policy.localAfterMove('one')).toBeUndefined();
-      expect(fallback()?.textContent).toContain('Play with weaker local AI');
+      expect(fallback()?.textContent).toContain('Play a weaker opponent');
       fallback()?.querySelectorAll('button')[1].click();
       await expect(pending).resolves.toBeNull();
       expect(policy.localAfterMove('one')).toBe(0);
@@ -167,7 +167,7 @@ describe('Opponent consent', () => {
         await jest.advanceTimersByTimeAsync(1);
         expect(request.mock.calls[0][1].signal.aborted).toBe(false);
         expect(request.mock.calls[1][1].signal.aborted).toBe(true);
-        expect(confirm).toHaveBeenCalledWith(expect.stringContaining('— 9.'));
+        expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Level 9 can't play"));
         expect(settled).toHaveBeenCalledWith(null);
         finish(stage === 'fetch' ? { ok: true, json: async () => ready(9) } : ready(9));
         await jest.advanceTimersByTimeAsync(1);
@@ -198,7 +198,7 @@ describe('Opponent consent', () => {
         expect(global.fetch).toHaveBeenCalledTimes(1);
         if (calibration) {
           expect(failed).toHaveBeenCalledWith(
-            expect.objectContaining({ message: expect.stringContaining('Calibration') })
+            expect.objectContaining({ message: expect.stringContaining('full strength') })
           );
           expect(request.aiOpponents?.mode).toBe('service');
           expect(confirm).not.toHaveBeenCalled();
@@ -255,7 +255,7 @@ describe('Opponent consent', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     confirm.mockReturnValue(true);
     expect(await checkOpponents('hex8', 3, [9])).toBe('local_heuristic');
-    await expect(checkOpponents('hex8', 3, [9], true)).rejects.toThrow('Calibration');
+    await expect(checkOpponents('hex8', 3, [9], true)).rejects.toThrow('full strength');
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 

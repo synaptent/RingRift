@@ -132,11 +132,11 @@ test.describe('Sandbox host E2E', () => {
     await territoryScenarioCard.getByRole('button', { name: 'Load', exact: true }).click();
 
     // The preceding board remains visible while the new scenario awaits consent.
-    const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+    const choice = page.getByRole('dialog', { name: 'Choose your opponent' });
     const loaded = page.getByRole('heading', { name: 'Scenario: Territory Victory Setup' });
     await expect(choice.or(loaded)).toBeVisible();
     if (await choice.isVisible()) {
-      await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+      await choice.getByRole('button', { name: 'Play a weaker opponent' }).click();
     }
     await expect(board).toBeVisible({ timeout: 30_000 });
 

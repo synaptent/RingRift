@@ -685,10 +685,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         }
       >
         {connectionStatus === 'reconnecting'
-          ? 'Connection lost. Attempting to reconnect…'
+          ? 'Connection lost. Reconnecting…'
           : connectionStatus === 'connecting'
-            ? 'Connecting to game server…'
-            : 'Disconnected from server. Moves are paused.'}
+            ? 'Connecting to the game…'
+            : 'You are not connected, so you cannot move.'}
       </StatusBanner>
     ) : null;
 
@@ -927,6 +927,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         {!victoryState && aiFallback && (
           <OpponentNotice
             fallback={aiFallback}
+            name={
+              hudViewModel.players.find((p) => p.playerNumber === aiFallback.playerNumber)
+                ?.username ?? 'The computer'
+            }
             status={aiFallbackStatus}
             userId={user?.id}
             respond={respondToAIFallback}
@@ -937,8 +941,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         {disconnectedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
           <StatusBanner variant="warning">
             {disconnectedOpponents.length === 1
-              ? `${disconnectedOpponents[0].username || 'A player'} has disconnected. Waiting for reconnection…`
-              : `${disconnectedOpponents.length} players have disconnected. Waiting for reconnection…`}
+              ? `${disconnectedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+              : `${disconnectedOpponents.length} players have lost their connection. Waiting for them to come back…`}
           </StatusBanner>
         )}
 

@@ -35,20 +35,23 @@ describe('AI engine downgrade warning', () => {
 
     it('distinguishes same-level players when the next seat pauses', () => {
       const respond = jest.fn();
-      const view = render(<OpponentNotice fallback={offer} userId="host" respond={respond} />);
-      expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
-      expect(screen.getByText(/no substitute move/i)).toBeInTheDocument();
+      const view = render(
+        <OpponentNotice name="Ada" fallback={offer} userId="host" respond={respond} />
+      );
+      expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
+      expect(screen.getByText(/nothing has been played/i)).toBeInTheDocument();
       view.rerender(
         <OpponentNotice
+          name="Grace"
           fallback={{ ...offer, playerNumber: 4, offerId: 'two' }}
           userId="host"
           respond={respond}
           status="idle"
         />
       );
-      expect(screen.queryByText(/player 2/i)).toBeNull();
-      expect(screen.getByText(/level 7.*player 4/i)).toBeInTheDocument();
-      expect(screen.getByText(/no substitute move/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Ada/)).toBeNull();
+      expect(screen.getByText(/Grace can't move yet/)).toBeInTheDocument();
+      expect(screen.getByText(/nothing has been played/i)).toBeInTheDocument();
       expect(respond).not.toHaveBeenCalled();
     });
 
@@ -56,11 +59,21 @@ describe('AI engine downgrade warning', () => {
       'does not promise that no substitute played while %s',
       (status) => {
         const respond = jest.fn();
-        render(<OpponentNotice fallback={offer} userId="host" respond={respond} status={status} />);
-        expect(screen.queryByText(/no substitute move/i)).toBeNull();
-        expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
+        render(
+          <OpponentNotice
+            name="Ada"
+            fallback={offer}
+            userId="host"
+            respond={respond}
+            status={status}
+          />
+        );
+        expect(screen.queryByText(/nothing has been played/i)).toBeNull();
+        expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
         expect(
-          screen.getByText(status === 'sending' ? /sending your choice/i : /could not confirm/i)
+          screen.getByText(
+            status === 'sending' ? /sending your choice/i : /may not have gone through/i
+          )
         ).toBeInTheDocument();
         const actions = screen.getAllByRole('button');
         expect(actions).toHaveLength(2);
@@ -74,18 +87,21 @@ describe('AI engine downgrade warning', () => {
 
     it('shows spectators which seat is affected without offering an action', () => {
       const respond = jest.fn();
-      const view = render(<OpponentNotice fallback={offer} userId="spectator" respond={respond} />);
-      expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
-      expect(screen.getByText(/waiting for the host/i)).toBeInTheDocument();
+      const view = render(
+        <OpponentNotice name="Ada" fallback={offer} userId="spectator" respond={respond} />
+      );
+      expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
+      expect(screen.getByText(/waiting for the player who set up/i)).toBeInTheDocument();
       expect(screen.queryByRole('button')).toBeNull();
       view.rerender(
         <OpponentNotice
+          name="Grace"
           fallback={{ playerNumber: 4, aiTier: 7, reason: 'timeout' }}
           userId="host"
           respond={respond}
         />
       );
-      expect(screen.getByText(/player 4/i)).toBeInTheDocument();
+      expect(screen.getByText('Grace is weaker than usual')).toBeInTheDocument();
       expect(screen.getByText(/level 7 AI is playing/i)).toBeInTheDocument();
       expect(screen.queryByRole('button')).toBeNull();
     });
@@ -95,13 +111,18 @@ describe('AI engine downgrade warning', () => {
     const offer = { playerNumber: 2, aiTier: 10, reason: 'timeout', offerId: 'o', hostId: 'h' };
     const respond = jest.fn();
     const { rerender } = render(
-      <OpponentNotice fallback={{ ...offer, retryOnly: true }} userId="h" respond={respond} />
+      <OpponentNotice
+        name="Ada"
+        fallback={{ ...offer, retryOnly: true }}
+        userId="h"
+        respond={respond}
+      />
     );
-    expect(screen.getByRole('button', { name: 'Retry level 10' })).toBeInTheDocument();
-    expect(screen.queryByText(/Switch to weaker/)).toBeNull();
-    rerender(<OpponentNotice fallback={offer} userId="h" respond={respond} />);
-    expect(screen.getByText(/Switch to weaker/)).toBeInTheDocument();
-    rerender(<OpponentNotice fallback={offer} userId="spectator" respond={respond} />);
+    expect(screen.getByRole('button', { name: 'Try level 10 again' })).toBeInTheDocument();
+    expect(screen.queryByText(/Play a weaker opponent/)).toBeNull();
+    rerender(<OpponentNotice name="Ada" fallback={offer} userId="h" respond={respond} />);
+    expect(screen.getByText(/Play a weaker opponent/)).toBeInTheDocument();
+    rerender(<OpponentNotice name="Ada" fallback={offer} userId="spectator" respond={respond} />);
     expect(screen.queryByRole('button')).toBeNull();
   });
 
@@ -144,7 +165,7 @@ describe('AI engine downgrade warning', () => {
       jest.advanceTimersByTime(600);
     });
     expect(result.current.state.status).toBe('fallback');
-    expect(result.current.state.message).toMatch(/AI service unavailable/);
+    expect(result.current.state.message).toMatch(/isn't answering/);
 
     act(() => {
       result.current.actions.resetForNewGame();
@@ -248,7 +269,7 @@ describe('AI engine downgrade warning', () => {
       poll({ ...move(2), source: 'local' });
       expect(result.current.state).toMatchObject({ status: 'fallback', failureCount: 1 });
       act(() => result.current.actions.recordSuccess());
-      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      expect(result.current.state.message).toMatch(/Player 2: .*simpler computer player/);
     });
 
     it('uses the latest service result when local and service moves are reported together', () => {
@@ -397,7 +418,7 @@ describe('AI engine downgrade warning', () => {
       });
       expect(result.current.state.status).toBe('degraded');
       report(3, 'service');
-      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      expect(result.current.state.message).toMatch(/Player 2: .*simpler computer player/);
       act(() => result.current.actions.dismissMessage());
       report(2, 'local');
       expect(result.current.state).toMatchObject({
@@ -408,7 +429,7 @@ describe('AI engine downgrade warning', () => {
       report(2, 'service');
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
       report(2, 'local');
-      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      expect(result.current.state.message).toMatch(/Player 2: .*simpler computer player/);
       act(() => result.current.actions.resetForNewGame());
       report(3, 'service');
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
@@ -462,7 +483,7 @@ describe('AI engine downgrade warning', () => {
     });
   });
 
-  it('renders a "Weaker AI opponent" banner for the degraded state', () => {
+  it('renders a banner for the degraded state', () => {
     render(
       <AIServiceStatusBanner
         status="degraded"
@@ -472,7 +493,7 @@ describe('AI engine downgrade warning', () => {
         onDismiss={() => undefined}
       />
     );
-    expect(screen.getByText('Weaker AI opponent')).toBeInTheDocument();
+    expect(screen.getByText('Your opponent is weaker than usual')).toBeInTheDocument();
     expect(screen.queryByText('Retry')).not.toBeInTheDocument();
   });
 });

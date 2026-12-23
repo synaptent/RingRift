@@ -215,6 +215,7 @@ export class GamePage {
     // scrollIntoViewIfNeeded() can scroll the page while leaving this child
     // clipped inside that container, so move the log's scroll position using
     // viewport-relative geometry before asking Playwright to align the page.
+    await expect(this.recentMovesSection).toBeAttached({ timeout });
     await this.recentMovesSection.evaluate((heading) => {
       const eventLog = heading.closest<HTMLElement>('[data-testid="game-event-log"]');
       if (eventLog) {

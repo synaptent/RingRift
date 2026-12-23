@@ -53,6 +53,7 @@ test.describe('WebSocket move latency E2E', () => {
       await gamePage.waitForReady(30_000);
       const rtt = await measureMoveRtt(page, gamePage);
       moveRtts.push(rtt);
+      await gamePage.goToLobby();
     }
 
     // Require at least 10 successful RTT samples; otherwise treat as failure

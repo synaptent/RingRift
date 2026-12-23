@@ -322,13 +322,13 @@ test.describe('Multiplayer Game E2E', () => {
         await player1Page.waitForTimeout(2000);
         await player2Page.waitForTimeout(2000);
 
-        // Both players should see game phase indicator
-        const p1Phase = player1Page.locator('text=/Phase|placement|movement/i');
-        const p2Phase = player2Page.locator('text=/Phase|placement|movement/i');
-
-        // At least one phase indicator should be visible on both
-        await expect(p1Phase.first()).toBeVisible({ timeout: 10_000 });
-        await expect(p2Phase.first()).toBeVisible({ timeout: 10_000 });
+        const phases = await Promise.all(
+          [player1Page, player2Page].map((page) =>
+            new GamePage(page).turnGuide.getAttribute('data-phase')
+          )
+        );
+        expect(phases[0]).toBeTruthy();
+        expect(phases[1]).toBe(phases[0]);
       });
     });
   });
@@ -912,7 +912,7 @@ test.describe('Multiplayer Game E2E', () => {
         await player2Page.waitForTimeout(2000);
 
         // Look for the message in P2's chat area
-        await expect(player2Page.getByText('Hello Player 2!', { exact: true }).first()).toBeVisible(
+        await expect(player2Page.getByTestId('game-chat').getByText('Hello Player 2!')).toBeVisible(
           {
             timeout: 10_000,
           }
@@ -956,12 +956,8 @@ test.describe('Multiplayer Game E2E', () => {
         // Wait for full sync
         await Promise.all([player1Page.waitForTimeout(2000), player2Page.waitForTimeout(2000)]);
 
-        // Check that game log section exists on both
-        const p1Log = player1Page.locator('text=/Game log|Recent moves/i');
-        const p2Log = player2Page.locator('text=/Game log|Recent moves/i');
-
-        await expect(p1Log.first()).toBeVisible({ timeout: 15_000 });
-        await expect(p2Log.first()).toBeVisible({ timeout: 15_000 });
+        await new GamePage(player1Page).assertRecentMovesVisible();
+        await new GamePage(player2Page).assertRecentMovesVisible();
       });
     });
   });

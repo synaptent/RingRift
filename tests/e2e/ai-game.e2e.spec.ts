@@ -174,21 +174,15 @@ test.describe('AI Game E2E Tests', () => {
      */
 
     test('displays AI difficulty level in game info', async ({ page }) => {
-      // AI difficulty is displayed in the GameHUD player cards using labels from
-      // getAIDifficultyInfo(): "Beginner · Random", "Easy · Heuristic",
-      // "Advanced · Minimax", "Expert · MCTS", "Grandmaster · Descent"
       await registerAndLogin(page);
       await createGame(page, { vsAI: true });
 
       const gamePage = new GamePage(page);
       await gamePage.waitForReady();
 
-      // Look for difficulty indicators - the GameHUD shows labels like
-      // "Advanced · Minimax Lv5" for AI players
-      const difficultyIndicator = page.locator(
-        'text=/Beginner|Easy|Advanced|Expert|Grandmaster|Lv\\d/i'
-      );
-      await expect(difficultyIndicator.first()).toBeVisible({ timeout: 10_000 });
+      await expect(gamePage.table.getByText(/^Level \d+$/).first()).toBeVisible({
+        timeout: 10_000,
+      });
     });
   });
 });

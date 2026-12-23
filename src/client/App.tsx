@@ -131,9 +131,9 @@ function App() {
             position="top-center"
             toastOptions={{
               style: {
-                background: '#1e293b',
-                color: '#fff',
-                border: '1px solid #334155',
+                background: 'var(--color-raised)',
+                color: 'var(--color-ink)',
+                border: '2px solid var(--color-line)',
               },
             }}
           />
