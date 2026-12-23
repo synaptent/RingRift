@@ -215,14 +215,14 @@ class ModelStateRecord:
         self.updated_at = time.time()
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary."""
+        """Convert to dictionary with defensive copies of mutable fields."""
         return {
             "model_id": self.model_id,
             "current_state": self.current_state.value,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "history": self.history,
-            "metadata": self.metadata,
+            "history": [dict(entry) for entry in self.history],
+            "metadata": dict(self.metadata),
         }
 
 
@@ -287,6 +287,13 @@ class ModelLifecycleStateMachine:
         Raises:
             ValueError: If model already registered
         """
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError(f"model_id must be a non-empty string, got {model_id!r}")
+        if not isinstance(initial_state, ModelState):
+            raise ValueError(
+                f"initial_state must be a ModelState enum, got {initial_state!r}"
+            )
+
         with self._lock:
             if model_id in self._models:
                 raise ValueError(f"Model {model_id} already registered")
@@ -294,7 +301,7 @@ class ModelLifecycleStateMachine:
             record = ModelStateRecord(
                 model_id=model_id,
                 current_state=initial_state,
-                metadata=metadata or {},
+                metadata=dict(metadata) if metadata else {},
             )
             self._models[model_id] = record
             logger.info(f"[ModelLifecycle] Registered {model_id} in state {initial_state.value}")
@@ -356,6 +363,9 @@ class ModelLifecycleStateMachine:
         Returns:
             Tuple of (can_transition, reason)
         """
+        if not isinstance(target_state, ModelState):
+            return False, f"target_state must be a ModelState enum, got {target_state!r}"
+
         current = self.get_state(model_id)
         if current is None:
             return False, f"Model {model_id} not registered"
@@ -394,6 +404,11 @@ class ModelLifecycleStateMachine:
         Raises:
             InvalidTransitionError: If transition invalid and force=False
         """
+        if not isinstance(target_state, ModelState):
+            raise ValueError(
+                f"target_state must be a ModelState enum, got {target_state!r}"
+            )
+
         with self._lock:
             record = self._models.get(model_id)
             if record is None:
@@ -445,6 +460,21 @@ class ModelLifecycleStateMachine:
             True if rollback succeeded
         """
         with self._lock:
+            if current_model_id == rollback_to_model_id:
+                logger.warning(
+                    f"[ModelLifecycle] Refusing self-rollback for {current_model_id}"
+                )
+                return False
+
+            # Validate rollback target exists BEFORE demoting current production model
+            rollback_record = self._models.get(rollback_to_model_id)
+            if rollback_record is None:
+                logger.warning(
+                    f"[ModelLifecycle] Rollback target {rollback_to_model_id} not found; "
+                    f"leaving {current_model_id} unchanged"
+                )
+                return False
+
             # Rollback current model
             current_record = self._models.get(current_model_id)
             if current_record and current_record.current_state == ModelState.PRODUCTION:
@@ -455,34 +485,39 @@ class ModelLifecycleStateMachine:
                     triggered_by="rollback",
                 )
 
-            # Restore rollback target to production
-            rollback_record = self._models.get(rollback_to_model_id)
-            if rollback_record:
-                # Force transition to production (may come from various states)
-                rollback_record.add_transition(
-                    from_state=rollback_record.current_state,
-                    to_state=ModelState.PRODUCTION,
-                    reason=f"Restored via rollback from {current_model_id}",
-                    triggered_by="rollback",
-                )
-                logger.info(
-                    f"[ModelLifecycle] Restored {rollback_to_model_id} to production "
-                    f"(rollback from {current_model_id})"
-                )
-                return True
-
-            return False
+            # Restore rollback target to production and notify listeners
+            prev_state = rollback_record.current_state
+            restore_reason = f"Restored via rollback from {current_model_id}"
+            rollback_record.add_transition(
+                from_state=prev_state,
+                to_state=ModelState.PRODUCTION,
+                reason=restore_reason,
+                triggered_by="rollback",
+            )
+            logger.info(
+                f"[ModelLifecycle] Restored {rollback_to_model_id} to production "
+                f"(rollback from {current_model_id})"
+            )
+            self._notify_transition(
+                rollback_to_model_id,
+                prev_state,
+                ModelState.PRODUCTION,
+                restore_reason,
+            )
+            return True
 
     def add_transition_listener(
         self,
         listener: Callable[[str, ModelState, ModelState, str], None],
     ) -> None:
-        """Add a listener for state transitions.
+        """Add a listener for state transitions (idempotent, thread-safe).
 
         Args:
             listener: Callable(model_id, from_state, to_state, reason)
         """
-        self._transition_listeners.append(listener)
+        with self._lock:
+            if listener not in self._transition_listeners:
+                self._transition_listeners.append(listener)
 
     def _notify_transition(
         self,
@@ -491,11 +526,13 @@ class ModelLifecycleStateMachine:
         to_state: ModelState,
         reason: str,
     ) -> None:
-        """Notify listeners of a transition."""
-        for listener in self._transition_listeners:
+        """Notify a snapshot of listeners of a transition."""
+        with self._lock:
+            listeners = list(self._transition_listeners)
+        for listener in listeners:
             try:
                 listener(model_id, from_state, to_state, reason)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - isolate arbitrary user listener errors
                 logger.warning(f"Transition listener error: {e}")
 
     def get_models_in_state(self, state: ModelState) -> list[str]:
@@ -508,9 +545,16 @@ class ModelLifecycleStateMachine:
             ]
 
     def get_production_model(self) -> str | None:
-        """Get the current production model."""
-        models = self.get_models_in_state(ModelState.PRODUCTION)
-        return models[0] if models else None
+        """Get the most recently updated active production model."""
+        with self._lock:
+            prod_records = [
+                record
+                for record in self._models.values()
+                if record.current_state == ModelState.PRODUCTION
+            ]
+            if not prod_records:
+                return None
+            return max(prod_records, key=lambda r: r.updated_at).model_id
 
     def get_staging_models(self) -> list[str]:
         """Get all models in staging."""
@@ -526,12 +570,16 @@ class ModelLifecycleStateMachine:
         model_id: str,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """Get transition history for a model."""
+        """Get transition history for a model (returns defensive copies)."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError(f"limit must be a non-negative int, got {limit!r}")
+        if limit == 0:
+            return []
         with self._lock:
             record = self._models.get(model_id)
             if record is None:
                 return []
-            return record.history[-limit:]
+            return [dict(entry) for entry in record.history[-limit:]]
 
     def get_stats(self) -> dict[str, Any]:
         """Get lifecycle statistics."""
@@ -572,20 +620,23 @@ class PromotionControllerIntegration:
         self._lifecycle = lifecycle or get_model_lifecycle()
 
     def wire_promotion_controller(self, controller: Any) -> None:
-        """Wire this integration to a PromotionController.
+        """Wire this integration to a PromotionController (idempotent).
 
         Monkey-patches the controller to update state machine on promotions.
         """
         original_execute = controller.execute_promotion
+        if getattr(original_execute, "_lifecycle_wired", False) is True:
+            return
 
-        def wrapped_execute(decision, dry_run=False):
-            result = original_execute(decision, dry_run)
+        def wrapped_execute(decision, dry_run=False, *args, **kwargs):
+            result = original_execute(decision, dry_run, *args, **kwargs)
 
             if result and not dry_run:
                 self._update_state_from_decision(decision)
 
             return result
 
+        wrapped_execute._lifecycle_wired = True
         controller.execute_promotion = wrapped_execute
         logger.info("[Integration] Wired state machine to PromotionController")
 
@@ -616,7 +667,7 @@ class PromotionControllerIntegration:
                     triggered_by="promotion_controller",
                     force=True,  # Force because controller already validated
                 )
-            except Exception as e:
+            except (InvalidTransitionError, ValueError, TypeError, AttributeError, KeyError, RuntimeError) as e:
                 logger.warning(f"Failed to update state machine: {e}")
 
 
