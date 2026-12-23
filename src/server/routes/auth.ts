@@ -64,9 +64,6 @@ const PASSWORD_RESET_TOKEN_EXPIRY_MS = 60 * 60 * 1000;
 /**
  * Send the confirmation email and record that it was sent. Only recorded
  * accounts are removed for staying unverified. Never rejects.
- *
- * Here and below, updates also match on the token (and address) they belong to,
- * so that a request running at the same time cannot be overwritten.
  */
 async function deliverVerificationEmail(
   req: Request,
@@ -92,51 +89,29 @@ async function deliverVerificationEmail(
 }
 
 /**
- * Issue a password reset token and email it. If the email cannot be sent, the
- * previous token is put back so an earlier link keeps working. Never rejects.
+ * Email a password reset link. Its token is stored only once the email was
+ * accepted, so an unsent link never replaces one the owner already has. It is
+ * stored only if the account still has the address it was sent to. Never rejects.
  */
 async function deliverPasswordResetEmail(
   req: Request,
   prisma: PrismaClient,
-  user: {
-    id: string;
-    email: string;
-    passwordResetToken: string | null;
-    passwordResetExpires: Date | null;
-  }
+  user: { id: string; email: string }
 ): Promise<void> {
-  const previous = {
-    passwordResetToken: user.passwordResetToken ?? null,
-    passwordResetExpires: user.passwordResetExpires ?? null,
-  };
   try {
     const resetToken = crypto.randomBytes(32).toString('hex');
-    const issued = await prisma.user.updateMany({
-      where: {
-        id: user.id,
-        email: user.email,
-        passwordResetToken: previous.passwordResetToken,
-      },
+    if (!(await sendPasswordResetEmail(user.email, resetToken))) {
+      throw new Error('Email was not sent');
+    }
+    await prisma.user.updateMany({
+      where: { id: user.id, email: user.email },
       data: {
         passwordResetToken: resetToken,
         passwordResetExpires: new Date(Date.now() + PASSWORD_RESET_TOKEN_EXPIRY_MS),
       },
     });
-    // Another request changed the token or the address in the meantime.
-    if (issued.count === 0) return;
-
-    if (await sendPasswordResetEmail(user.email, resetToken)) return;
-
-    httpLogger.error(req, 'Failed to send password reset email', {
-      userId: user.id,
-      email: redactEmail(user.email),
-    });
-    await prisma.user.updateMany({
-      where: { id: user.id, passwordResetToken: resetToken },
-      data: previous,
-    });
   } catch (error) {
-    httpLogger.error(req, 'Password reset email failed', {
+    httpLogger.error(req, 'Failed to send password reset email', {
       userId: user.id,
       email: redactEmail(user.email),
       error: error instanceof Error ? error.message : String(error),

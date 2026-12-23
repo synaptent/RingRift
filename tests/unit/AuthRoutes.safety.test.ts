@@ -336,37 +336,35 @@ describe('Auth HTTP routes safety regressions', () => {
       expect(stored()?.passwordResetToken).toMatch(/^[0-9a-f]{64}$/);
     });
 
-    it('drops the reset token when the email is not sent, keeping an earlier link working', async () => {
-      addUser();
-      mockSendPasswordResetEmail.mockResolvedValueOnce(false);
-      await forgot('known@example.com');
-      await flush();
-      expect(stored()?.passwordResetToken).toBeNull();
-      expect(stored()?.passwordResetExpires).toBeNull();
-
-      const expires = new Date(Date.now() + 1000 * 60);
-      Object.assign(stored()!, { passwordResetToken: 'earlier', passwordResetExpires: expires });
-      mockSendPasswordResetEmail.mockResolvedValueOnce(false);
-      await forgot('known@example.com');
-      await flush();
-      expect(stored()?.passwordResetToken).toBe('earlier');
-      expect(stored()?.passwordResetExpires).toBe(expires);
-    });
-
-    it('does not bring back a link when the token changed while sending failed', async () => {
-      addUser({
+    it('keeps an earlier link working when overlapping requests are not sent', async () => {
+      const earlier = {
         passwordResetToken: 'earlier',
         passwordResetExpires: new Date(Date.now() + 60_000),
-      });
+      };
+      addUser(earlier);
+      const answers: Array<(sent: boolean) => void> = [];
+      const pending = () => new Promise<boolean>((resolve) => answers.push(resolve));
+      mockSendPasswordResetEmail.mockImplementationOnce(pending).mockImplementationOnce(pending);
+      await forgot('known@example.com');
+      await forgot('known@example.com');
+      expect(answers).toHaveLength(2);
+      expect(stored()).toMatchObject(earlier);
+      answers.forEach((answer) => answer(false));
+      await flush();
+      expect(stored()).toMatchObject(earlier);
+    });
+
+    it('does not store a link sent to an address the account no longer has', async () => {
+      addUser();
       mockSendPasswordResetEmail.mockImplementationOnce(async () => {
-        // A reset completes meanwhile and clears the token
-        Object.assign(stored()!, { passwordResetToken: null, passwordResetExpires: null });
-        return false;
+        // Replaced, not edited: the route holds the record it looked up
+        const index = mockDb.users.findIndex((u) => u.id === 'user-mail');
+        mockDb.users[index] = { ...mockDb.users[index], email: 'changed@example.com' };
+        return true;
       });
       await forgot('known@example.com');
       await flush();
-      expect(mockSendPasswordResetEmail).toHaveBeenCalledTimes(1);
-      expect(stored()?.passwordResetToken).toBeNull();
+      expect(stored()?.passwordResetToken).toBeUndefined();
     });
 
     it('refuses a reset whose token was cleared after it was looked up', async () => {
