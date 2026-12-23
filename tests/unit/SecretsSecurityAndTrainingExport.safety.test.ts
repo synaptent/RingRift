@@ -1,9 +1,6 @@
 import express from 'express';
 import request from 'supertest';
-import {
-  isPlaceholderSecret,
-  validateAllSecrets,
-} from '../../src/server/utils/secretsValidation';
+import { isPlaceholderSecret, validateAllSecrets } from '../../src/server/utils/secretsValidation';
 
 const mockCountHumanVsAiGames = jest.fn();
 const mockExportHumanVsAiGamesAsJsonl = jest.fn();
