@@ -2253,7 +2253,8 @@ class ParallelGameRunner(
 
         Detect lines and convert them to territory markers.
 
-        Per RR-CANON-R121-R122: Process all eligible lines for the current player.
+        Per RR-CANON-R121-R123: Process and pay for one line per step. Games with
+        another line stay in LINE_PROCESSING, as the territory phase does for regions.
         After line processing, check for new lines formed by territory collapse
         (cascade processing per RR-CANON-R144).
 
@@ -2283,8 +2284,11 @@ class ParallelGameRunner(
             mask, games_with_lines, elimination_positions, line_positions, exact_length_games
         )
 
-        # After line processing, advance to TERRITORY_PROCESSING phase
-        self.state.current_phase[mask] = GamePhase.TERRITORY_PROCESSING
+        # Games with another line stay for the next step; the rest advance
+        done = mask
+        if games_with_lines.any():
+            done = mask & ~self._check_for_new_lines(mask & games_with_lines)
+        self.state.current_phase[done] = GamePhase.TERRITORY_PROCESSING
 
     def _record_line_phase_moves(
         self,
@@ -3199,19 +3203,16 @@ class ParallelGameRunner(
         single_game_mask[g] = True
 
         for _iteration in range(max_iterations):
-            # Check for lines for the current player using vectorized detection
-            _, line_counts = detect_lines_vectorized(self.state, player, single_game_mask)
+            # Process and pay for each line in turn (RR-CANON-R121, R123)
+            # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
+            formed_line = False
+            while process_lines_batch(self.state, single_game_mask, option2_probability=0.0):
+                apply_line_elimination_batch(self.state, single_game_mask)
+                formed_line = True
 
-            # Pre-extract to numpy to avoid .item() sync (Dec 2025 optimization)
-            if line_counts.cpu().numpy()[g] == 0:
+            if not formed_line:
                 # No lines formed, we're done with cascade
                 break
-
-            # Process lines (collapse markers, set pending elimination flag)
-            # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
-            process_lines_batch(self.state, single_game_mask, option2_probability=0.0)
-            # RR-CANON-R123: Auto-apply line elimination for cascade processing
-            apply_line_elimination_batch(self.state, single_game_mask)
 
             # After line processing, check for territory claims (current player only)
             # Return values not needed here - cascade processing doesn't record moves
