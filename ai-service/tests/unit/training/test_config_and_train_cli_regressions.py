@@ -207,6 +207,8 @@ class TestTrainCliRegressions:
             def unsubscribe(self, event_name, callback):
                 unsubscribed.append((event_name, callback))
 
+        accelerator = MagicMock()
+        accelerator.get_training_intensity.return_value = {}
         data_file = tmp_path / "d.npz"
         data_file.write_bytes(b"x")
         cli_argv = [
@@ -223,6 +225,8 @@ class TestTrainCliRegressions:
             patch("app.training.train_cli.parse_args", return_value=__import__("app.training.train_cli", fromlist=["parse_args"]).parse_args(cli_argv)),
             patch("app.training.train.train_model", side_effect=lambda **kw: captured.update(kw)),
             patch("app.coordination.event_router.get_event_bus", return_value=FakeBus()),
+            # Saved training state on this machine must not change the expected epochs.
+            patch("app.training.feedback_accelerator.get_feedback_accelerator", return_value=accelerator),
             patch("os._exit"),
         ):
             train_cli_main()
