@@ -45,7 +45,8 @@ export function RecoveryLineChoiceDialog({
           Choose a recovery{from && ' · ' + coord(from) + ' → ' + coord(to)}
         </h2>
         <p id="recovery-choice-description" className="text-sm text-slate-300">
-          {severalLines && 'This slide completes more than one line. Choose which one to collapse. '}
+          {severalLines &&
+            'This slide completes more than one line. Choose which one to collapse. '}
           {ordered[0].recoveryOption === 2
             ? 'Choose which markers to collapse or extract a buried ring to collapse the entire line.'
             : 'Choose the stack that will give up one of your buried rings.'}
