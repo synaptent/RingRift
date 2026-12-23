@@ -3,6 +3,7 @@ import {
   goToSandbox,
   assertNoErrors,
   openGameTools,
+  rememberDeveloperMode,
   waitForMoveLog,
   startSharedDeviceGame,
   startComputerGame,
@@ -211,6 +212,7 @@ test.describe('sandbox host @host-ux', () => {
   test('shows stall warning banner and AI trace diagnostics via test-only helper', async ({
     page,
   }) => {
+    await rememberDeveloperMode(page);
     // Ensure we are running against a local sandbox host.
     await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
