@@ -87,7 +87,16 @@ def validate_canonical_config_for_game(
 
     board_type = state.board_type
     num_players = len(state.players)
-    config = BOARD_CONFIGS[board_type]
+    config = BOARD_CONFIGS.get(board_type)
+    if config is None:
+        issues.append(
+            CanonicalConfigIssue(
+                game_id=game_id,
+                reason="unknown_board_type",
+                observed=board_type,
+            )
+        )
+        return CanonicalConfigReport(game_id=game_id, is_canonical=False, issues=issues)
 
     expected_rings = config.rings_per_player
     expected_victory_threshold = get_victory_threshold(board_type, num_players)
@@ -179,9 +188,12 @@ def validate_canonical_history_for_game(db: GameReplayDB, game_id: str) -> Canon
     records = db.get_move_records(game_id)
 
     for rec in records:
-        move_number = int(rec.get("moveNumber", 0) or 0)
+        raw_move_number = rec.get("moveNumber")
+        if raw_move_number is None:
+            raw_move_number = rec.get("move_number")
+        move_number = int(raw_move_number or 0)
         phase = str(rec.get("phase") or "")
-        move_type = str(rec.get("moveType") or "")
+        move_type = str(rec.get("moveType") or rec.get("move_type") or "")
 
         check: CanonicalMoveCheckResult = validate_canonical_move(phase, move_type)
         if not check.ok and check.reason:

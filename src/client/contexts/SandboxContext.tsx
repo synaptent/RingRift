@@ -21,13 +21,20 @@
  */
 
 import { sandboxMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import type { BoardType, GameState, PlayerChoice, Position } from '../../shared/types/game';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import type {
+  BoardType,
+  GameState,
+  PlayerChoice,
+  PlayerChoiceResponseFor,
+  Position,
+} from '../../shared/types/game';
 import {
   ClientSandboxEngine,
   SandboxConfig,
   SandboxInteractionHandler,
 } from '../sandbox/ClientSandboxEngine';
+import { resetSandboxAiDiagnostics } from '../sandbox/sandboxAiDiagnostics';
 import { isSandboxAiStallDiagnosticsEnabled } from '../../shared/utils/envFlags';
 
 export type LocalPlayerType = 'human' | 'ai';
@@ -76,6 +83,9 @@ interface SandboxContextValue {
   backendSandboxError: string | null;
   setBackendSandboxError: (value: string | null) => void;
   sandboxEngine: ClientSandboxEngine | null;
+  sandboxChoiceResolverRef: React.MutableRefObject<
+    ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
+  >;
   sandboxPendingChoice: PlayerChoice | null;
   setSandboxPendingChoice: React.Dispatch<React.SetStateAction<PlayerChoice | null>>;
   sandboxCaptureChoice: PlayerChoice | null;
@@ -142,6 +152,11 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   const [isConfigured, setIsConfigured] = useState(false);
   const [backendSandboxError, setBackendSandboxError] = useState<string | null>(null);
   const [sandboxEngine, setSandboxEngine] = useState<ClientSandboxEngine | null>(null);
+  // The engine and its original interaction handler survive route changes.
+  // Keep the resolver with the pending choice so the returning page can answer it.
+  const sandboxChoiceResolverRef = useRef<
+    ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
+  >(null);
   const [sandboxPendingChoice, setSandboxPendingChoice] = useState<PlayerChoice | null>(null);
   const [sandboxCaptureChoice, setSandboxCaptureChoice] = useState<PlayerChoice | null>(null);
   const [sandboxCaptureTargets, setSandboxCaptureTargets] = useState<Position[]>([]);
@@ -188,8 +203,20 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     const engine = new ClientSandboxEngine({
       config: sandboxConfig,
       interactionHandler: options.interactionHandler,
+      onAutoAdvance: () => setSandboxStateVersion((v) => v + 1),
     });
 
+    // Seat metadata is also used when optional trace collection is disabled.
+    resetSandboxAiDiagnostics();
+
+    // Copy AI trace reads this page-global buffer. Start a new one without
+    // mutating the previous game's entries or discarding them on reset.
+    if (sandboxDiagnosticsEnabled && typeof window !== 'undefined') {
+      window.__RINGRIFT_SANDBOX_TRACE__ = [];
+    }
+
+    setSandboxLastProgressAt(null);
+    setSandboxStallWarning(null);
     setSandboxEngine(engine);
     setIsConfigured(true);
     return engine;
@@ -203,6 +230,8 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetSandboxEngine = (): void => {
+    setSandboxLastProgressAt(null);
+    setSandboxStallWarning(null);
     setSandboxEngine(null);
     setIsConfigured(false);
   };
@@ -219,41 +248,43 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     const LOCAL_STALL_TIMEOUT_MS = 8000;
     const POLL_INTERVAL_MS = 1000;
 
+    const warning =
+      'Potential AI stall detected: sandbox AI has not advanced the game state for several seconds while an AI player is to move.';
+    // The AI loop stamps completed steps, not the intervening human turns.
+    // Compare snapshots outside the state updater, which React may replay.
+    let since = sandboxLastProgressAt;
+    let previousTurn: string | undefined;
+
     const id = window.setInterval(() => {
-      setSandboxStallWarning((prevWarning) => {
-        const last = sandboxLastProgressAt;
-        if (last === null) {
-          return prevWarning;
-        }
+      if (sandboxLastProgressAt === null) return;
+      const state = sandboxEngine?.getGameState();
+      const current = state?.players.find((p) => p.playerNumber === state.currentPlayer);
+      if (state?.gameStatus !== 'active' || current?.type !== 'ai') {
+        since = null;
+        setSandboxStallWarning(null);
+        return;
+      }
 
-        const engine = sandboxEngine;
-        if (!engine) {
-          return null;
-        }
-
-        const state = engine.getGameState();
-        const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
-        const now = Date.now();
-
-        if (state.gameStatus !== 'active' || !current || current.type !== 'ai') {
-          // Clear any previous warning when there is no active AI turn pending.
-          return null;
-        }
-
-        const allowance =
-          current.aiProfile?.mode === 'service'
-            ? sandboxMoveTimeoutMs(current.aiProfile.difficulty)
-            : LOCAL_STALL_TIMEOUT_MS;
-        if (now - last > allowance) {
-          return (
-            prevWarning ??
-            'Potential AI stall detected: sandbox AI has not advanced the game state for several seconds while an AI player is to move.'
-          );
-        }
-
-        // Below threshold but still in AI turn: preserve any existing warning
-        // (it may have been set by the diagnostics watcher or a previous poll).
-        return prevWarning;
+      const now = Date.now();
+      const turn = [
+        state.id,
+        state.currentPlayer,
+        state.moveHistory?.length,
+        state.history?.length,
+      ].join(':');
+      if (since === null || (previousTurn !== undefined && previousTurn !== turn)) {
+        since = now;
+      }
+      previousTurn = turn;
+      const allowance =
+        current.aiProfile?.mode === 'service'
+          ? sandboxMoveTimeoutMs(current.aiProfile.difficulty)
+          : LOCAL_STALL_TIMEOUT_MS;
+      const overdue = now - since > allowance;
+      setSandboxStallWarning((previous) => {
+        if (overdue) return previous ?? warning;
+        // Only clear this watchdog's warning, never a separate diagnostic.
+        return previous === warning ? null : previous;
       });
     }, POLL_INTERVAL_MS);
 
@@ -267,7 +298,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   // trace buffer and surface any "stall" entries as a UI banner so that
   // AI-vs-AI stalls are visible and debuggable from the /sandbox route.
   useEffect(() => {
-    if (!sandboxDiagnosticsEnabled) {
+    if (!sandboxDiagnosticsEnabled || !sandboxEngine) {
       return;
     }
 
@@ -276,31 +307,16 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     }
 
     const POLL_INTERVAL_MS = 1000;
-    // Type-safe access to debug globals on window
-    const windowWithDebug = window as Window & { __RINGRIFT_SANDBOX_TRACE__?: unknown[] };
-    let lastSeenStallTimestamp = 0;
+    let lastSeenStall: unknown;
 
     const id = window.setInterval(() => {
-      const trace = windowWithDebug.__RINGRIFT_SANDBOX_TRACE__ ?? [];
-      if (!Array.isArray(trace) || trace.length === 0) {
-        return;
-      }
-
-      const latestStall = [...trace].reverse().find((entry) => {
-        const entryRecord = entry as unknown as Record<string, unknown> | null | undefined;
-        return entryRecord && entryRecord.kind === 'stall';
-      });
-      if (!latestStall) {
-        return;
-      }
-
-      const stall = latestStall as unknown as Record<string, unknown>;
-      const ts = typeof stall.timestamp === 'number' ? stall.timestamp : Date.now();
-      if (ts <= lastSeenStallTimestamp) {
-        return;
-      }
-
-      lastSeenStallTimestamp = ts;
+      // The writer appends a stall immediately after its turn. A subsequent
+      // turn supersedes it, even if both arrived between polls.
+      const trace = window.__RINGRIFT_SANDBOX_TRACE__;
+      if (!Array.isArray(trace)) return;
+      const latest = trace[trace.length - 1];
+      if (latest?.kind !== 'stall' || latest === lastSeenStall) return;
+      lastSeenStall = latest;
 
       setSandboxStallWarning(
         (prev) =>
@@ -312,7 +328,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     return () => {
       window.clearInterval(id);
     };
-  }, [sandboxDiagnosticsEnabled]);
+  }, [sandboxDiagnosticsEnabled, sandboxEngine]);
 
   // Test-only hook: in non-production builds, expose a minimal E2E helper on
   // window so that Playwright tests can seed a sandbox stall warning and AI
@@ -360,6 +376,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     backendSandboxError,
     setBackendSandboxError,
     sandboxEngine,
+    sandboxChoiceResolverRef,
     sandboxPendingChoice,
     setSandboxPendingChoice,
     sandboxCaptureChoice,

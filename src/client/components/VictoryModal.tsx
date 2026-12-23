@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
 import {
   toVictoryViewModel,
@@ -24,6 +25,7 @@ import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry'
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import type { GameReview } from '../services/gameReview';
+import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -93,6 +95,8 @@ interface VictoryModalProps {
   onReview?: (() => Promise<GameReview>) | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
+  /** Present while a sandbox rematch is checking opponent availability. */
+  onCancelRematchCheck?: (() => void) | undefined;
   /** Called when user requests a rematch in backend games */
   onRequestRematch?: () => void;
   /** Called when user accepts a rematch request */
@@ -169,6 +173,8 @@ function AnimatedTrophy({
         return '🚪';
       case 'draw':
         return '🤝';
+      case 'game_completed':
+        return '🧱';
       default:
         return '🏆';
     }
@@ -415,6 +421,7 @@ function VictoryBreakdown({
         );
 
       case 'abandonment':
+        if (!winnerNum) return null;
         return (
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-red-400">
@@ -506,9 +513,9 @@ function SandboxMatchSummary({
   players,
 }: {
   gameDurationMs?: number | null;
-  aiAverageThinkTimeMsByPlayer?: VictoryModalAiAverageThinkTimeByPlayer;
+  aiAverageThinkTimeMsByPlayer: VictoryModalProps['aiAverageThinkTimeMsByPlayer'];
   sessionRecord?: VictoryModalSessionRecord | null;
-  players: Player[];
+  players: Pick<Player, 'playerNumber' | 'username'>[];
 }) {
   const aiTimingEntries = Object.entries(aiAverageThinkTimeMsByPlayer ?? {})
     .map(([playerNumber, averageMs]) => ({
@@ -579,26 +586,20 @@ function SandboxMatchSummary({
 /**
  * Hook to calculate countdown time remaining
  */
-function useCountdown(expiresAt?: string): number {
-  const [remaining, setRemaining] = useState(() => {
-    if (!expiresAt) return 0;
-    return Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
-  });
+function useCountdown(deadline: number): number {
+  const [tick, refresh] = useReducer((value: number) => value + 1, 0);
+  const seconds = msToDisplaySeconds(deadline - Date.now()) ?? 0;
 
   useEffect(() => {
-    if (!expiresAt) return;
+    if (!seconds) return;
+    // Align updates with the offer deadline, including a partial last second.
+    const nextChange = deadline - (seconds - 1) * 1000;
+    // A tick also reschedules an early callback that did not change the displayed second.
+    const timer = setTimeout(refresh, Math.max(0, nextChange - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline, seconds, tick]);
 
-    const update = () => {
-      const ms = new Date(expiresAt).getTime() - Date.now();
-      setRemaining(Math.max(0, Math.floor(ms / 1000)));
-    };
-
-    update();
-    const interval = setInterval(update, 1000);
-    return () => clearInterval(interval);
-  }, [expiresAt]);
-
-  return remaining;
+  return seconds;
 }
 
 /**
@@ -606,6 +607,7 @@ function useCountdown(expiresAt?: string): number {
  */
 function RematchSection({
   rematchStatus,
+  onCancelRematchCheck,
   onRematch,
   onRequestRematch,
   onAcceptRematch,
@@ -613,18 +615,23 @@ function RematchSection({
 }: {
   rematchStatus?: RematchStatus | undefined;
   onRematch?: (() => void) | undefined;
+  onCancelRematchCheck?: (() => void) | undefined;
   onRequestRematch?: (() => void) | undefined;
   onAcceptRematch?: ((requestId: string) => void) | undefined;
   onDeclineRematch?: ((requestId: string) => void) | undefined;
 }) {
-  const countdown = useCountdown(rematchStatus?.expiresAt);
+  const deadline = Date.parse(rematchStatus?.expiresAt ?? '');
+  const countdown = useCountdown(deadline);
 
-  // Local/sandbox game: simple rematch button
+  // Keep keyboard focus on the same button throughout the opponent check.
   if (onRematch && !onRequestRematch) {
     return (
-      <Button type="button" size="lg" onClick={onRematch}>
-        Play Again
-      </Button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {onCancelRematchCheck && <span role="status">Checking AI opponents…</span>}
+        <Button type="button" size="lg" onClick={onCancelRematchCheck ?? onRematch}>
+          {onCancelRematchCheck ? 'Cancel check' : 'Play Again'}
+        </Button>
+      </div>
     );
   }
 
@@ -646,7 +653,7 @@ function RematchSection({
   if (rematchStatus?.status === 'declined') {
     return (
       <div className="px-6 py-3 bg-red-900/50 border border-red-600 rounded-lg text-red-200 text-center">
-        Opponent declined the rematch
+        Rematch declined
       </div>
     );
   }
@@ -679,14 +686,22 @@ function RematchSection({
           </p>
         </div>
         <div className="flex gap-3">
-          <Button type="button" size="lg" onClick={() => onAcceptRematch?.(requestId)}>
+          <Button
+            type="button"
+            size="lg"
+            onClick={() => {
+              if (Date.now() < deadline) onAcceptRematch?.(requestId);
+            }}
+          >
             Accept
           </Button>
           <Button
             type="button"
             size="lg"
             variant="danger"
-            onClick={() => onDeclineRematch?.(requestId)}
+            onClick={() => {
+              if (Date.now() < deadline) onDeclineRematch?.(requestId);
+            }}
           >
             Decline
           </Button>
@@ -806,43 +821,34 @@ function TrainingSubmissionSection({
   );
 }
 
-/**
- * Share button that copies a challenge link to clipboard
- */
 function ShareChallengeButton() {
-  const [copied, setCopied] = useState(false);
-
-  const handleShare = useCallback(async () => {
-    const url = `${window.location.origin}/sandbox?preset=sq8-1h-1ai`;
-
-    // Try Web Share API first (mobile)
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: 'Play RingRift',
-          text: 'Challenge me to a game of RingRift!',
-          url,
-        });
-        return;
-      } catch {
-        // User cancelled or not supported, fall through to clipboard
-      }
-    }
-
-    // Clipboard fallback
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      // clipboard API not available (e.g. non-HTTPS context)
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }, []);
+  const {
+    copy: handleShare,
+    copied,
+    manualLink,
+  } = useLinkCopy(CHALLENGE_PATH, {
+    share: { title: 'Play RingRift against AI', text: 'Try your own game of RingRift against AI.' },
+  });
 
   return (
-    <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
-      {copied ? 'Link Copied!' : 'Challenge a Friend'}
-    </Button>
+    <>
+      <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
+        {copied ? 'Link Copied!' : 'Share an AI Practice Link'}
+      </Button>
+      {manualLink && (
+        <div role="status" className="order-last w-full text-sm text-slate-200">
+          <label>
+            Select and copy this link
+            <input
+              className="w-full min-w-0 rounded bg-slate-900 p-2"
+              value={manualLink}
+              readOnly
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </label>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -895,6 +901,7 @@ export function VictoryModal({
   onReturnToLobby,
   onReview,
   onRematch,
+  onCancelRematchCheck,
   onRequestRematch,
   onAcceptRematch,
   onDeclineRematch,
@@ -907,6 +914,10 @@ export function VictoryModal({
   aiAverageThinkTimeMsByPlayer,
   sessionRecord = null,
 }: VictoryModalProps) {
+  // Hosts normally supply a model alone. Teaching and display must use the
+  // same ending and match context, including when raw props are absent.
+  const effectiveGameResult = gameResult ?? viewModel?.ending?.result ?? null;
+  const isRanked = gameState?.isRated ?? viewModel?.gameSummary.isRated ?? false;
   const overlaySessionIdRef = useRef<string | null>(null);
   const weirdStateImpressionLoggedRef = useRef<string | null>(null);
   const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
@@ -931,11 +942,10 @@ export function VictoryModal({
     if (!isOpen) return;
 
     const effectivePlayersLocal = players ?? [];
-    const effectiveGameResultLocal = gameResult ?? null;
 
     const vm =
       viewModel ??
-      toVictoryViewModel(effectiveGameResultLocal, effectivePlayersLocal, gameState, {
+      toVictoryViewModel(effectiveGameResult, effectivePlayersLocal, gameState, {
         currentUserId,
         isDismissed: false,
         colorVisionMode,
@@ -947,7 +957,7 @@ export function VictoryModal({
     }
 
     const effectiveExplanation = gameEndExplanation ?? null;
-    const fallbackWeirdInfo = getWeirdStateReasonForGameResult(effectiveGameResultLocal);
+    const fallbackWeirdInfo = getWeirdStateReasonForGameResult(effectiveGameResult);
 
     const reasonCode =
       effectiveExplanation?.weirdStateContext?.primaryReasonCode ??
@@ -991,14 +1001,15 @@ export function VictoryModal({
       source: 'victory_modal',
       weirdStateType,
       reasonCode,
-      isRanked: gameState?.isRated ?? false,
+      isRanked,
       isSandbox: isSandbox ?? false,
       overlaySessionId,
     });
     weirdStateImpressionLoggedRef.current = overlaySessionId;
   }, [
     isOpen,
-    gameResult,
+    effectiveGameResult,
+    isRanked,
     players,
     gameState,
     viewModel,
@@ -1011,7 +1022,6 @@ export function VictoryModal({
   if (!isOpen) return null;
 
   const effectivePlayers = players ?? [];
-  const effectiveGameResult = gameResult ?? null;
 
   const effectiveViewModel: VictoryViewModel | null =
     viewModel ??
@@ -1095,7 +1105,7 @@ export function VictoryModal({
           weirdStateType: surfaceableWeirdStateInfo.weirdStateType,
           boardType: gameSummary.boardType,
           numPlayers: gameSummary.playerCount,
-          isRanked: gameState?.isRated ?? false,
+          isRanked,
           isSandbox: isSandbox ?? false,
           overlaySessionId: overlaySessionIdRef.current,
         }
@@ -1126,13 +1136,14 @@ export function VictoryModal({
       source: 'victory_modal',
       weirdStateType: surfaceableWeirdStateInfo.weirdStateType,
       reasonCode: surfaceableWeirdStateInfo.reasonCode,
-      isRanked: gameState?.isRated ?? false,
+      isRanked,
       isSandbox: isSandbox ?? false,
       overlaySessionId,
       topic: weirdStateTeachingTopic,
     });
   };
 
+  const { ending } = effectiveViewModel;
   const showConfetti =
     !effectiveReducedMotion && !isDraw && effectiveGameResult?.reason !== 'abandonment';
 
@@ -1212,10 +1223,13 @@ export function VictoryModal({
               gameResult={effectiveGameResult}
               winner={finalStats.find((s) => s.isWinner)}
               playerCount={gameSummary.playerCount}
-              ringThreshold={gameState?.victoryThreshold}
-              territoryMinimum={gameState?.territoryVictoryMinimum}
+              ringThreshold={gameState?.victoryThreshold ?? ending?.ringThreshold}
+              territoryMinimum={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
               lpsRoundsRequired={
-                gameState?.lpsRoundsRequired ?? gameState?.rulesOptions?.lpsRoundsRequired ?? 3
+                gameState?.lpsRoundsRequired ??
+                gameState?.rulesOptions?.lpsRoundsRequired ??
+                ending?.lpsRoundsRequired ??
+                3
               }
             />
           </div>
@@ -1225,7 +1239,7 @@ export function VictoryModal({
               gameDurationMs={gameDurationMs}
               aiAverageThinkTimeMsByPlayer={aiAverageThinkTimeMsByPlayer}
               sessionRecord={sessionRecord}
-              players={effectivePlayers}
+              players={players ?? finalStats.map(({ player }) => player)}
             />
           </div>
 
@@ -1249,6 +1263,7 @@ export function VictoryModal({
               <RematchSection
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}
+                onCancelRematchCheck={onCancelRematchCheck}
                 onRequestRematch={onRequestRematch}
                 onAcceptRematch={onAcceptRematch}
                 onDeclineRematch={onDeclineRematch}
@@ -1279,7 +1294,14 @@ export function VictoryModal({
           >
             <div className="flex gap-3 justify-center flex-wrap">
               {onReview && (
-                <Button type="button" size="lg" onClick={() => setReview(() => onReview)}>
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={() => {
+                    onCancelRematchCheck?.();
+                    setReview(() => onReview);
+                  }}
+                >
                   Review game
                 </Button>
               )}

@@ -9,9 +9,29 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.game_engine import GameEngine
-from app.models import GamePhase, GameState, GameStatus, MoveType, Position
+from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, Position
 from app.rules.core import is_eligible_for_recovery
 from app.rules.elimination import EliminationContext, has_eligible_elimination_target
+
+
+def _canonical_pos_key(pos: Position, board_type: BoardType) -> str:
+    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
+        z = pos.z if pos.z is not None else -pos.x - pos.y
+        return f"{pos.x},{pos.y},{z}"
+    return pos.to_key()
+
+
+def _canonical_str_key(key: str, board_type: BoardType) -> str:
+    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
+        parts = key.split(",")
+        if len(parts) == 2:
+            try:
+                x = int(parts[0])
+                y = int(parts[1])
+                return f"{x},{y},{-x - y}"
+            except ValueError:
+                return key
+    return key
 
 
 def _did_current_turn_include_recovery_slide(state: GameState, player: int) -> bool:
@@ -192,35 +212,40 @@ def has_phase_local_interactive_move(
         # Check for pending territory self-elimination (RR-CANON-R145)
         # This matches TS getPendingTerritorySelfEliminationRegion logic
         last_move = state.move_history[-1] if state.move_history else None
-        if last_move is not None and last_move.player == player:
-            if last_move.type in (MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION):
-                # Check if the move has region data (required for pending elimination)
-                regions = getattr(last_move, "disconnected_regions", None)
-                if regions:
-                    # Pending self-elimination: check for eligible elimination targets
-                    # outside the processed region using canonical eligibility check.
-                    # HEX-PARITY-02 FIX: Derive elimination context like TypeScript does.
-                    # If turn included recovery slide, use RECOVERY context (checks for
-                    # buried rings). Otherwise use TERRITORY context (checks for control).
-                    # This matches TS deriveTerritoryEliminationContext.
-                    processed_region_keys = {p.to_key() for p in regions[0].spaces}
-                    elimination_context = _derive_territory_elimination_context(state, player)
+        if (
+            last_move is not None
+            and last_move.player == player
+            and last_move.type in (MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION)
+        ):
+            # Check if the move has region data (required for pending elimination)
+            regions = getattr(last_move, "disconnected_regions", None)
+            if regions:
+                # Pending self-elimination: check for eligible elimination targets
+                # outside the processed region using canonical eligibility check.
+                # HEX-PARITY-02 FIX: Derive elimination context like TypeScript does.
+                # If turn included recovery slide, use RECOVERY context (checks for
+                # buried rings). Otherwise use TERRITORY context (checks for control).
+                # This matches TS deriveTerritoryEliminationContext.
+                processed_region_keys = {
+                    _canonical_pos_key(p, state.board.type) for p in regions[0].spaces
+                }
+                elimination_context = _derive_territory_elimination_context(state, player)
 
-                    # Build stacks dict for eligibility check
-                    stacks_dict = {}
-                    for stack in state.board.stacks.values():
-                        pos_key = stack.position.to_key()
-                        stacks_dict[pos_key] = {
-                            "rings": list(stack.rings),
-                            "controlling_player": stack.controlling_player,
-                        }
+                # Build stacks dict for eligibility check using canonical keys (2D/3D hex parity)
+                stacks_dict = {}
+                for stack in state.board.stacks.values():
+                    pos_key = _canonical_pos_key(stack.position, state.board.type)
+                    stacks_dict[pos_key] = {
+                        "rings": list(stack.rings),
+                        "controlling_player": stack.controlling_player,
+                    }
 
-                    return has_eligible_elimination_target(
-                        stacks_dict,
-                        player,
-                        elimination_context,
-                        exclude_positions=processed_region_keys,
-                    )
+                return has_eligible_elimination_target(
+                    stacks_dict,
+                    player,
+                    elimination_context,
+                    exclude_positions=processed_region_keys,
+                )
 
         # No pending elimination: check for region processing moves
         moves = GameEngine._get_territory_processing_moves(state, player)
@@ -238,10 +263,17 @@ def has_phase_local_interactive_move(
         if actor and (actor.rings_in_hand <= 0 or not has_global_placement_action(state, player)):
             if actor.rings_in_hand > 0 and is_eligible_for_recovery(state, player):
                 return True
+            must_move_canon = (
+                _canonical_str_key(state.must_move_from_stack_key, state.board.type)
+                if state.must_move_from_stack_key
+                else None
+            )
             return any(
                 stack.controlling_player == player and stack.stack_height > 0
-                and (not state.must_move_from_stack_key
-                     or stack.position.to_key() == state.must_move_from_stack_key)
+                and (
+                    must_move_canon is None
+                    or _canonical_pos_key(stack.position, state.board.type) == must_move_canon
+                )
                 and GameEngine._has_any_legal_move_or_capture_from_on_board(
                     state.board.type, stack.position, player, state.board
                 )
@@ -340,7 +372,7 @@ def apply_forced_elimination_for_player(
     RR-CANON-R072/R100/R205 preconditions are not satisfied.
     """
 
-    if not has_forced_elimination_action(state, player):
+    if state.game_status != GameStatus.ACTIVE:
         return None
 
     moves = GameEngine._get_forced_elimination_moves(state, player)

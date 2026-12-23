@@ -43,7 +43,7 @@ _coercion_calls = 0
 _warned = False
 
 
-def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState":
+def auto_inject_before_move(state: GameState, next_move: Move) -> GameState:
     """Auto-inject bookkeeping moves BEFORE applying a recorded move.
 
     .. deprecated:: 2024.12
@@ -79,7 +79,12 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
 
     # Import here to avoid circular imports
     from app.game_engine import GameEngine
-    from app.models import GamePhase, Move as MoveModel, MoveType, Position
+    from app.models import (
+        GamePhase,
+        Move as MoveModel,
+        MoveType,
+        Position,
+    )
 
     _injection_calls += 1
 
@@ -140,6 +145,7 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
         # engine has already advanced to the next turn's start phase.
         if current_phase in ("ring_placement", "movement") and next_type == "forced_elimination":
             _coercion_calls += 1
+            state = state.model_copy(deep=False)
             state.current_phase = GamePhase.FORCED_ELIMINATION
             break  # Phase is now correct, exit loop
 
@@ -249,6 +255,7 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
         if current_phase == "territory_processing":
             if next_type == "forced_elimination":
                 _coercion_calls += 1
+                state = state.model_copy(deep=False)
                 state.current_phase = GamePhase.FORCED_ELIMINATION
                 break
             territory_actions = (
@@ -274,6 +281,11 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
         # Handle line_processing phase
         elif current_phase == "line_processing":
             line_actions = ("no_line_action", "process_line", "choose_line_option", "choose_line_reward")
+            if next_type == "eliminate_rings_from_stack":
+                elim_ctx = getattr(next_move, "elimination_context", None)
+                pending_elim = getattr(state, "pending_line_reward_elimination", False)
+                if elim_ctx == "line" or (pending_elim and elim_ctx != "territory"):
+                    break
             if next_type not in line_actions:
                 # RR-PARITY-FIX (Dec 2025): If next move is a territory action,
                 # we may need to coerce the phase directly if no_line_action
@@ -286,7 +298,7 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
                     # 2. pending_line_reward_elimination is True (Python detected line reward)
                     # In either case, we need to coerce to territory_processing to match
                     # the recording's expected phase.
-                    pending_elim = getattr(state, 'pending_line_reward_elimination', False)
+                    pending_elim = getattr(state, "pending_line_reward_elimination", False)
                     valid_moves = GameEngine.get_valid_moves(state, state.current_player)
                     has_line_moves = any(
                         m.type in {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION, MoveType.CHOOSE_LINE_REWARD}
@@ -299,6 +311,7 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
                             f"PHASE_COERCION: Forcing line_processing → territory_processing "
                             f"(has_line_moves={has_line_moves}, pending_elim={pending_elim})"
                         )
+                        state = state.model_copy(deep=False)
                         state.current_phase = GamePhase.TERRITORY_PROCESSING
                         # Clear pending_line_reward_elimination since we're skipping it
                         if pending_elim:
@@ -325,7 +338,7 @@ def auto_inject_before_move(state: "GameState", next_move: "Move") -> "GameState
     return state
 
 
-def auto_inject_no_action_moves(state: "GameState") -> "GameState":
+def auto_inject_no_action_moves(state: GameState) -> GameState:
     """Auto-inject NO_LINE_ACTION and NO_TERRITORY_ACTION bookkeeping moves.
 
     .. deprecated:: 2024.12

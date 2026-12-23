@@ -296,8 +296,10 @@ class BoardManager:
         # Use fast path with pre-computed geometry when enabled
         if USE_FAST_TERRITORY:
             try:
-                from .ai.territory_cache import find_disconnected_regions_fast
-                return find_disconnected_regions_fast(board, player_number)
+                from .ai.territory_cache import find_disconnected_regions_fast, thread_region_cache
+                # One turn asks for the same board's regions several times
+                # (move list, validation, phase change). The key is exact.
+                return find_disconnected_regions_fast(board, player_number, thread_region_cache())
             except ImportError:
                 pass  # Fall back to original implementation
 

@@ -1,11 +1,14 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
 import type { GameResult, Player, GameState } from '../../../src/shared/types/game';
 import type { GameEndExplanation } from '../../../src/shared/engine/gameEndExplanation';
-import type { VictoryViewModel } from '../../../src/client/adapters/gameViewModels';
+import {
+  toVictoryViewModel,
+  type VictoryViewModel,
+} from '../../../src/client/adapters/gameViewModels';
 
 // The result and its lesson both emit events. Keep these UI tests offline.
 jest.mock('../../../src/client/services/api', () => ({
@@ -176,6 +179,53 @@ describe('VictoryModal – basic rendering', () => {
     expect(screen.getByText('1.2s')).toBeInTheDocument();
     expect(screen.getByText('Session:')).toBeInTheDocument();
     expect(screen.getByText('2W-1L')).toBeInTheDocument();
+  });
+
+  it('keeps host timing names attached to their seats after the score sort', () => {
+    const players = createPlayers([
+      { type: 'ai', username: 'Oracle', aiProfile: { difficulty: 4, aiType: 'minimax' } },
+      { type: 'ai', username: 'Sentinel', aiProfile: { difficulty: 7, aiType: 'mcts' } },
+    ]);
+    players.push({
+      ...players[0],
+      id: 'p3',
+      username: 'Scout',
+      playerNumber: 3,
+      aiProfile: { difficulty: 1, aiType: 'random' },
+    });
+    const state = createGameState(players);
+    state.victoryThreshold = 24;
+    const result = createGameResult(2, 'ring_elimination');
+    result.finalScore = {
+      ringsEliminated: { 1: 10, 2: 24, 3: 10 },
+      ringsRemaining: { 1: 3, 2: 4, 3: 3 },
+      territorySpaces: { 1: 9, 2: 8, 3: 7 },
+    };
+    const model = toVictoryViewModel(result, players, state);
+    expect(
+      model?.finalStats.map((s) => [
+        s.player.playerNumber,
+        s.player.aiInfo.difficulty,
+        s.ringsEliminated,
+      ])
+    ).toEqual([
+      [2, 7, 24],
+      [1, 4, 10],
+      [3, 1, 10],
+    ]);
+    render(
+      <VictoryModal
+        isOpen
+        isSandbox
+        viewModel={model}
+        aiAverageThinkTimeMsByPlayer={{ 3: 450, 2: 1200, 1: 800 }}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+      />
+    );
+    expect(screen.getByText('800ms').parentElement).toHaveTextContent('Oracle');
+    expect(screen.getByText('1.2s').parentElement).toHaveTextContent('Sentinel');
+    expect(screen.getByText('450ms').parentElement).toHaveTextContent('Scout');
   });
 
   it('shows per-player AI average think times when multiple AI seats are timed', () => {
@@ -627,6 +677,213 @@ describe('VictoryModal – weird state teaching link', () => {
   });
 });
 
+describe('postgame challenge sharing', () => {
+  const url = window.location.origin + '/sandbox?preset=sq8-1h-1ai';
+  const share = jest.fn<Promise<void>, [ShareData]>();
+  const write = jest.fn<Promise<void>, [string]>();
+  const originalShare = Object.getOwnPropertyDescriptor(navigator, 'share');
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  function modal() {
+    const players = createPlayers();
+    return render(
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={createGameState(players)}
+        gameResult={createGameResult(undefined, 'draw')}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+      />
+    );
+  }
+  const button = () =>
+    screen.getByRole('button', { name: /share an AI practice link|link copied/i });
+  async function click() {
+    await act(async () => {
+      fireEvent.click(button());
+    });
+  }
+  function pendingShare() {
+    let fail!: (error: Error) => void;
+    share.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        fail = reject;
+      })
+    );
+    return () => fail(new Error('late'));
+  }
+  beforeEach(() => {
+    jest.useFakeTimers();
+    share.mockReset().mockResolvedValue(undefined);
+    write.mockReset().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: write },
+    });
+  });
+  afterEach(() => {
+    if (originalShare) Object.defineProperty(navigator, 'share', originalShare);
+    else Reflect.deleteProperty(navigator, 'share');
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    jest.useRealTimers();
+  });
+
+  it('describes AI practice on the button and the native share sheet', async () => {
+    modal();
+    const control = screen.getByRole('button', { name: 'Share an AI Practice Link' });
+    await act(async () => {
+      fireEvent.click(control);
+    });
+    expect(share).toHaveBeenCalledWith({
+      url,
+      title: 'Play RingRift against AI',
+      text: 'Try your own game of RingRift against AI.',
+    });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  function advance(ms: number) {
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  }
+
+  it.each(['grant', 'refuse'])(
+    'only starts the manual wait after native sharing fails (%s)',
+    async (reply) => {
+      modal();
+      const fail = pendingShare();
+      let finish!: () => void;
+      write.mockReturnValueOnce(
+        new Promise<void>((resolve, reject) => {
+          finish = () => (reply === 'grant' ? resolve() : reject(new Error('late')));
+        })
+      );
+      await click();
+      advance(3000);
+      expect(write).not.toHaveBeenCalled();
+      expect(screen.queryByRole('textbox')).toBeNull();
+      await act(async () => fail());
+      expect(write).toHaveBeenCalledWith(url);
+      button().focus();
+      advance(1499);
+      expect(screen.queryByRole('textbox')).toBeNull();
+      advance(1);
+      expect(button()).toHaveFocus();
+      const input = screen.getByRole('textbox', { name: /copy this link/i });
+      expect(input).toHaveValue(url);
+      expect(input).toHaveAttribute('readonly');
+      input.focus();
+      await act(async () => finish());
+      expect(input).toHaveFocus();
+      expect(button()).toHaveTextContent(
+        reply === 'grant' ? 'Link Copied!' : 'Share an AI Practice Link'
+      );
+      advance(2000);
+      expect(input).toHaveFocus();
+    }
+  );
+
+  it('clears the pending clipboard wait when the dialog closes', async () => {
+    Reflect.deleteProperty(navigator, 'share');
+    const view = modal();
+    write.mockReturnValueOnce(new Promise<void>(() => {}));
+    await click();
+    view.unmount();
+    jest.runAllTicks();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('prefers native sharing and leaves the clipboard alone on success and cancellation', async () => {
+    modal();
+    await click();
+    expect(share).toHaveBeenCalledWith(expect.objectContaining({ url }));
+    expect(write).not.toHaveBeenCalled();
+    share.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
+    await click();
+    expect(write).not.toHaveBeenCalled();
+    expect(button()).toHaveTextContent('Share an AI Practice Link');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('shows a new two-second confirmation for each successful fallback', async () => {
+    modal();
+    share.mockRejectedValueOnce(new Error('not supported'));
+    await click();
+    expect(write).toHaveBeenCalledWith(url);
+    expect(button()).toHaveTextContent('Link Copied!');
+    Reflect.deleteProperty(navigator, 'share');
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
+    await click();
+    expect(write).toHaveBeenCalledTimes(2);
+    act(() => {
+      jest.advanceTimersByTime(1999);
+    });
+    expect(button()).toHaveTextContent('Link Copied!');
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(button()).toHaveTextContent('Share an AI Practice Link');
+  });
+
+  it.each(['unavailable', 'denied'])(
+    'offers manual selection when clipboard access is %s',
+    async (reason) => {
+      modal();
+      Reflect.deleteProperty(navigator, 'share');
+      if (reason === 'unavailable') Reflect.deleteProperty(navigator, 'clipboard');
+      else write.mockRejectedValueOnce(new Error('denied'));
+      await click();
+      expect(button()).toHaveTextContent('Share an AI Practice Link');
+      const link = screen.getByRole('textbox', { name: /copy this link/i });
+      expect(link).toHaveValue(url);
+      expect(link).toHaveAttribute('readonly');
+      fireEvent.focus(link);
+      expect(link).toHaveProperty('selectionEnd', url.length);
+    }
+  );
+
+  it('never falls back after closing the dialog', async () => {
+    const fail = pendingShare();
+    const view = modal();
+    await click();
+    view.unmount();
+    await act(async () => fail());
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('never falls back after a newer share was cancelled', async () => {
+    const fail = pendingShare();
+    modal();
+    await click();
+    share.mockRejectedValueOnce({ name: 'AbortError' });
+    await click();
+    await act(async () => fail());
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('ignores older clipboard success after a newer manual fallback', async () => {
+    Reflect.deleteProperty(navigator, 'share');
+    let accept!: () => void;
+    write.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      })
+    );
+    modal();
+    await click();
+    write.mockRejectedValueOnce(new Error('denied'));
+    await click();
+    await act(async () => accept());
+    expect(button()).toHaveTextContent('Share an AI Practice Link');
+    expect(screen.getByRole('textbox')).toHaveValue(url);
+  });
+});
+
 describe('VictoryModal – action buttons', () => {
   it('calls onClose when Close button is clicked', async () => {
     const onClose = jest.fn();
@@ -774,6 +1031,104 @@ describe('VictoryModal – draw result', () => {
   });
 });
 
+describe('VictoryModal rematch deadline', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  const respond = jest.fn();
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(now);
+    respond.mockClear();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function offer(expiresAt: string, isRequester = false) {
+    const players = createPlayers();
+    return (
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={createGameState(players)}
+        gameResult={createGameResult(1, 'ring_elimination')}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        onRequestRematch={jest.fn()}
+        onAcceptRematch={respond}
+        onDeclineRematch={respond}
+        rematchStatus={{
+          status: 'pending',
+          isPending: true,
+          isRequester,
+          requestId: 'offer',
+          expiresAt,
+        }}
+      />
+    );
+  }
+
+  it.each([1, 999])('keeps the offer usable for the last %i ms only', (ms) => {
+    render(offer(at(ms)));
+    expect(screen.getByText('1s remaining')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    expect(respond).toHaveBeenCalledWith('offer');
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+    expect(screen.getByText('Rematch offer expired')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Accept|Decline)$/ })).toBeNull();
+  });
+
+  it.each(['not-a-date', '', at(0), at(-1)])('hides controls for deadline %s', (date) => {
+    render(offer(date));
+    expect(screen.getByText('Rematch offer expired')).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Accept|Decline)$/ })).toBeNull();
+  });
+
+  it('updates the requester at second boundaries and forgets a removed deadline', () => {
+    const view = render(offer(at(1500), true));
+    expect(screen.getByText('2s remaining')).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(500);
+    });
+    expect(screen.getByText('1s remaining')).toBeInTheDocument();
+    view.rerender(offer(''));
+    expect(screen.getByText('Rematch offer expired')).toBeInTheDocument();
+  });
+
+  it('uses the replacement deadline on its first render and clears the timer on unmount', () => {
+    const renders: string[] = [];
+    const panel = (ms: number) => (
+      <React.Profiler
+        id="rematch"
+        onRender={() => {
+          renders.push(document.body.textContent ?? '');
+        }}
+      >
+        {offer(at(ms))}
+      </React.Profiler>
+    );
+    const view = render(panel(-1));
+    renders.length = 0;
+    view.rerender(panel(3000));
+    expect(renders[0]).toContain('3s remaining');
+    view.unmount();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it.each(['Accept', 'Decline'])(
+    'checks the wall clock on a late %s before a timer tick',
+    (label) => {
+      render(offer(at(3000)));
+      jest.setSystemTime(now + 3000);
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(respond).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe('VictoryModal – rematch states', () => {
   it('shows accepted message when rematch is accepted', () => {
     const players = createPlayers();
@@ -814,7 +1169,7 @@ describe('VictoryModal – rematch states', () => {
       />
     );
 
-    expect(screen.getByText('Opponent declined the rematch')).toBeInTheDocument();
+    expect(screen.getByText('Rematch declined')).toBeInTheDocument();
   });
 
   it('shows expired message with request button when rematch expired', () => {

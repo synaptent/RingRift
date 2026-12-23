@@ -99,6 +99,7 @@ describe('getReasonExplanation', () => {
       ['spectator', 'Spectators cannot make moves'],
       ['disconnected', 'Reconnecting to server...'],
       ['empty_cell_in_movement', 'Select a stack to move, not an empty cell'],
+      ['must_slide_marker', 'You have no stacks. Click one of your markers to slide it'],
       ['opponent_stack', "You cannot move your opponent's pieces"],
       ['invalid_placement_position', 'Rings cannot be placed here'],
       ['stack_on_stack_not_allowed', 'Cannot place rings on existing stacks right now'],
