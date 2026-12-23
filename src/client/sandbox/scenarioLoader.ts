@@ -102,6 +102,7 @@ async function readCatalog<T>(url: string): Promise<T> {
       if (!response.ok) throw new Error(`Scenario download failed (${response.status}).`);
       return response.json() as Promise<T>;
     });
+    void download.catch(() => undefined);
     return await Promise.race([download, deadline]);
   } finally {
     clearTimeout(timer);
@@ -235,7 +236,8 @@ function hasScenarioCard(row: unknown): row is LoadableScenario {
   return (
     Array.isArray(card.tags) &&
     typeof card.boardType === 'string' &&
-    typeof card.playerCount === 'number'
+    typeof card.playerCount === 'number' &&
+    Number.isFinite(card.playerCount)
   );
 }
 
@@ -357,9 +359,12 @@ export function filterScenarios(
     // Search query filter
     if (filters.searchQuery) {
       const query = filters.searchQuery.toLowerCase();
-      const matchesName = s.name.toLowerCase().includes(query);
-      const matchesDescription = s.description.toLowerCase().includes(query);
-      const matchesTags = s.tags.some((t) => t.toLowerCase().includes(query));
+      const matchesName = typeof s.name === 'string' && s.name.toLowerCase().includes(query);
+      const matchesDescription =
+        typeof s.description === 'string' && s.description.toLowerCase().includes(query);
+      const matchesTags =
+        Array.isArray(s.tags) &&
+        s.tags.some((t) => typeof t === 'string' && t.toLowerCase().includes(query));
       if (!matchesName && !matchesDescription && !matchesTags) {
         return false;
       }
