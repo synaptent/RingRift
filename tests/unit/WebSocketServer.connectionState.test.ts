@@ -102,6 +102,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           username: 'Tester',
           type: 'human',
           playerNumber,
+          ringsInHand: 5,
         },
       ],
       spectators: [],
@@ -216,6 +217,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           id: 'user-' + playerNumber,
           username: 'Seat ' + playerNumber,
           type: 'human',
+          ringsInHand: 5,
         })),
         spectators: ['user-4'],
         gameStatus: 'active',
@@ -715,7 +717,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       gameStatus: string;
       currentPhase: string;
       spectators: string[];
-      players: Array<{ id: string; playerNumber: number; type: string }>;
+      players: Array<{ id: string; playerNumber: number; type: string; ringsInHand?: number }>;
     };
     let handler: { pendingForPlayer: jest.Mock; resumeChoice: jest.Mock };
     let notice: jest.Mock;
@@ -730,8 +732,8 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       state = mockSession.getGameState();
       state.gameStatus = 'active';
       state.players.push(
-        { id: 'second', playerNumber: 2, type: 'human' },
-        { id: 'third', playerNumber: 3, type: 'human' }
+        { id: 'second', playerNumber: 2, type: 'human', ringsInHand: 5 },
+        { id: 'third', playerNumber: 3, type: 'human', ringsInHand: 5 }
       );
       handler = mockSession.getInteractionHandler();
       pending = {
