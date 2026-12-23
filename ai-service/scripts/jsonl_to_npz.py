@@ -90,7 +90,7 @@ from app.rules.serialization import deserialize_game_state
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
 from app.training.export_core import compute_multi_player_values as replay_values
 from app.training.export_core import merge_policy_targets, positive_policy_weights
-from app.training.mcts_labeling import build_move_key
+from app.training.search_policy import policy_slots
 from app.utils.npz_publication import publish_npz
 
 try:
@@ -868,13 +868,11 @@ def _policy_target(move_dict: dict[str, Any], state: GameState) -> tuple[np.ndar
             index = int(key)
         else:
             if legal is None:
-                legal = {}
-                for candidate in GameEngine.get_valid_moves(state, state.current_player):
-                    name = build_move_key(candidate)
-                    slot = encode_move_for_board(candidate, state.board)
-                    # A lossy key may conflate choices that encode to different slots.
-                    legal[name] = slot if legal.get(name, slot) == slot else INVALID_MOVE_INDEX
-            index = legal.get(key, INVALID_MOVE_INDEX)
+                legal = policy_slots(
+                    (candidate, encode_move_for_board(candidate, state.board))
+                    for candidate in GameEngine.get_valid_moves(state, state.current_player)
+                )
+            index = legal.get((key, None), INVALID_MOVE_INDEX)
         if not 0 <= index < get_policy_size_for_board(state.board.type):
             raise ValueError("Unmapped or out-of-range MCTS policy action")
         indices.append(index)
@@ -1961,7 +1959,7 @@ def convert_jsonl_to_npz(
 
     job = {}
     if checkpoint_mgr.enabled:
-        job = dict(version=3, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+        job = dict(version=4, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
                    board=board_type_str, players=players_filter, max_games=max_games,
                    sample_every=sample_every, history=history_length, features=feature_version,
                    gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,

@@ -49,6 +49,7 @@ from app.rules.default_engine import DefaultRulesEngine
 from app.rules.mutable_state import MutableGameState
 from app.rules.serialization import serialize_game_state
 from app.training.initial_state import create_initial_state
+from app.training.search_policy import action_policy, record_policy, search_key
 
 if TYPE_CHECKING:
     from app.ai.neural_net import NeuralNetAI
@@ -78,6 +79,7 @@ class MultiGameSearchState:
     winner: int | None = None
     moves_played: list[dict] = field(default_factory=list)
     initial_state_serialized: dict | None = None  # For training data export
+    forced_move: bool = False  # One legal move before top-k sampling
 
 
 # Backward compatibility alias
@@ -326,18 +328,24 @@ class MultiGameGumbelRunner:
                     self._apply_best_move(game)
             return
 
-        # Apply moves and record policies
-        for game, move, policy in zip(games, moves, policies):
-            if game.done:
-                continue
+        # Validate the entire batch before advancing any game.
+        pending = []
+        for game, move, policy in zip(games, moves, policies, strict=True):
+            if not game.done:
+                if move is None and game.game_state.is_game_over() and not policy:
+                    # MultiTreeMCTS returns a placeholder for a completed input.
+                    continue
+                if move is None:
+                    raise ValueError("Missing move for GPU search result")
+                move_data = move.model_dump(by_alias=True, exclude_none=True, mode="json")
+                record_policy(move_data, policy)
+                pending.append((game, move, move_data))
+
+        for game, move, move_data in pending:
             try:
                 game.game_state.make_move(move)
                 game.move_count += 1
-
-                # Record move with policy for training data
-                move_data = move.model_dump(by_alias=True, exclude_none=True, mode="json")
                 move_data["moveNumber"] = game.move_count
-                move_data["mcts_policy"] = policy
                 game.moves_played.append(move_data)
 
                 # Update current player
@@ -436,7 +444,8 @@ class MultiGameGumbelRunner:
             if not legal_moves:
                 game.done = True
                 continue
-            if len(legal_moves) == 1:
+            game.forced_move = len(legal_moves) == 1
+            if game.forced_move:
                 game.actions = [GumbelAction.from_gumbel_score(legal_moves[0], 0.0)]
                 game.remaining_actions = list(game.actions)
                 continue
@@ -620,35 +629,19 @@ class MultiGameGumbelRunner:
                 key=lambda a: a.completed_q(max_visits, use_simple_additive=True)
             )
 
-        # Apply move
+        mcts_policy = action_policy(game.actions)
+        if not mcts_policy and game.forced_move:
+            # A forced move has a unique target even without a search.
+            mcts_policy = {search_key(best.move): 1.0}
+
         try:
             game.game_state.make_move(best.move)
             game.move_count += 1
 
-            # Build visit-fraction MCTS policy for training
-            # Key format matches generate_gumbel_selfplay.py and preserves hex z-coords
-            def _policy_move_key(mv: Move) -> str:
-                key = mv.type.value
-                if mv.from_pos is not None:
-                    key += f"_{mv.from_pos.x},{mv.from_pos.y}"
-                if mv.to is not None:
-                    key += f"_{mv.to.x},{mv.to.y}"
-                return key
-
-            total_visits = sum(a.visit_count for a in game.actions)
-            mcts_policy: dict[str, float] = {}
-            if total_visits > 0:
-                for a in game.actions:
-                    if a.visit_count > 0:
-                        key = _policy_move_key(a.move)
-                        mcts_policy[key] = mcts_policy.get(key, 0.0) + (a.visit_count / total_visits)
-            elif len(game.actions) == 1:
-                mcts_policy[_policy_move_key(best.move)] = 1.0
-
             # Record move with full policy info (format matches generate_gumbel_selfplay.py)
             move_data = best.move.model_dump(by_alias=True, exclude_none=True, mode="json")
             move_data["moveNumber"] = game.move_count
-            move_data["mcts_policy"] = mcts_policy
+            record_policy(move_data, mcts_policy)
             game.moves_played.append(move_data)
 
             # Update current player

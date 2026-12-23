@@ -15,6 +15,7 @@ from typing import Any
 
 from app.models import BoardType, GameStatus
 from app.training.composite_participant import extract_harness_type
+from app.training.search_policy import visit_policy
 from app.utils.file_utils import atomic_write
 
 from .agents import AgentType, AIAgent, AIAgentRegistry
@@ -731,6 +732,9 @@ class TournamentRunner:
                             self._ai.player_number = current
                         return self._ai.select_move(state)
 
+                    def get_visit_distribution(self):
+                        return self._ai.get_visit_distribution()
+
                 return MCTSAgentWrapper(mcts_ai)
             except ImportError as e:
                 logger.warning(f"MCTSAI not available: {e}")
@@ -757,6 +761,9 @@ class TournamentRunner:
                         if isinstance(current, int) and current > 0:
                             self._ai.player_number = current
                         return self._ai.select_move(state)
+
+                    def get_visit_distribution(self):
+                        return self._ai.get_visit_distribution()
 
                 return DescentAgentWrapper(descent_ai)
             except ImportError as e:
@@ -950,25 +957,10 @@ class TournamentRunner:
 
                 # Get AI move for interactive phase
                 move = ai.get_best_move(state, legal_moves)
+                move_probs = visit_policy(ai) if move is not None and recorder is not None else None
                 if move is None:
-                    # AI couldn't select a move, pick first legal move
+                    # Never attach a stale search distribution to a fallback.
                     move = legal_moves[0]
-
-                # Get soft policy targets for training data
-                move_probs = None
-                if hasattr(ai, 'get_visit_distribution'):
-                    try:
-                        moves_dist, probs_dist = ai.get_visit_distribution()
-                        if moves_dist and probs_dist:
-                            move_probs = {}
-                            for mv, prob in zip(moves_dist, probs_dist, strict=False):
-                                if hasattr(mv, 'to') and mv.to is not None:
-                                    move_key = f"{mv.to.x},{mv.to.y}"
-                                    if hasattr(mv, 'from_pos') and mv.from_pos is not None:
-                                        move_key = f"{mv.from_pos.x},{mv.from_pos.y}->{move_key}"
-                                    move_probs[move_key] = float(prob)
-                    except (AttributeError, ValueError, TypeError):
-                        pass  # Silently ignore if visit distribution fails
 
                 state_before = state
                 state = GameEngine.apply_move(state, move, trace_mode=True)

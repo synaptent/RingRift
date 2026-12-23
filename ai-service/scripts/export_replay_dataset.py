@@ -243,7 +243,7 @@ from app.training.export_source_policy import (
     _metadata_dict_from_game_meta,
     source_is_eligible,
 )
-from app.training.mcts_labeling import build_move_key
+from app.training.search_policy import policy_slots
 
 # Unified game discovery
 try:
@@ -1313,6 +1313,8 @@ def export_replay_dataset_multi(
             replay_succeeded = True
             stopped_by: str | None = None  # Why the replay ended before the last recorded move
             # Validate distributions even on moves excluded by sample_every.
+            if any(type(i) is not int or not 0 <= i < len(moves) for i in game_move_probs):
+                raise ValueError("Orphan move_probs row")
             soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
             soft_targets: dict[int, tuple[np.ndarray, np.ndarray]] = {}
             for move_index, move in enumerate(moves):
@@ -1334,21 +1336,13 @@ def export_replay_dataset_multi(
 
                 if move_index in soft_weights:
                     # Do not silently renormalize a subset or hard-label a failed mapping.
-                    key_map: dict[tuple[str, int | None], int] = {}
                     norm_board = _normalize_hex_board_size(state_before.board)
-                    board_size_for_norm = 25 if board_type == BoardType.HEXAGONAL else initial_state.board.size
-                    for candidate in GameEngine.get_valid_moves(state_before, state_before.current_player):
-                        key = build_move_key(candidate)
-                        norm_m = _normalize_hex_move_coords(candidate, board_type, board_size_for_norm)
-                        if use_board_aware_encoding:
-                            slot = encode_move_for_board(norm_m, norm_board)
-                        else:
-                            slot = encoder.encode_move(norm_m, norm_board)
-                        # A full move repr can distinguish multi-ring placements. A short
-                        # key without that information must map to a single policy slot.
-                        for count in {None, candidate.placement_count}:
-                            previous = key_map.get((key, count), slot)
-                            key_map[key, count] = slot if previous == slot else INVALID_MOVE_INDEX
+                    size = 25 if board_type == BoardType.HEXAGONAL else initial_state.board.size
+                    encode = encode_move_for_board if use_board_aware_encoding else encoder.encode_move
+                    key_map = policy_slots(
+                        (candidate, encode(_normalize_hex_move_coords(candidate, board_type, size), norm_board))
+                        for candidate in GameEngine.get_valid_moves(state_before, state_before.current_player)
+                    )
                     indices, weights = [], []
                     for key, weight in soft_weights[move_index]:
                         match = _RE_PLACEMENT_COUNT.search(key) if key.startswith("id=") else None
@@ -2888,7 +2882,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         export_context = {
             **options,
             "exporter": "serial",
-            "publication_identity_version": 4,
+            "publication_identity_version": 5,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
         }

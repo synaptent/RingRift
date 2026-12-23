@@ -107,7 +107,7 @@ class TestMultiGameGumbelCorrectness:
         assert vals == pytest.approx([-0.5], abs=1e-6)
 
     def test_mcts_policy_preserves_hex_z_coord_and_single_forced_move_policy(self):
-        """mcts_policy keys use the "x,y" format the NPZ exporter parses; forced moves emit {key: 1.0}."""
+        """A forced hex placement retains its axial coordinates and count."""
         state = create_initial_state(board_type=BoardType.HEX8, num_players=2)
         runner = MultiGameGumbelRunner(
             num_games=1,
@@ -129,12 +129,13 @@ class TestMultiGameGumbelCorrectness:
         )
         action = GumbelAction.from_gumbel_score(hex_move, 0.0)
         game.actions = [action]
+        game.forced_move = True
         game.remaining_actions = [action]
 
         runner._apply_best_move(game)
         assert len(game.moves_played) == 1
         policy = game.moves_played[0]["mcts_policy"]
-        assert policy == {"place_ring_1,-2": pytest.approx(1.0)}
+        assert policy == {"place_ring_none_1,-2_1": pytest.approx(1.0)}
 
     def test_max_moves_cutoff_reports_timeout_status_not_completed(self):
         """Games stopped by max_moves_per_game must report status='timeout', not 'completed'."""
