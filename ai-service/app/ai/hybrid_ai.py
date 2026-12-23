@@ -185,10 +185,23 @@ class HybridAI(BaseAI):
 
             if hasattr(state, 'players') and state.players:
                 for i, player in enumerate(state.players[:4]):
-                    if hasattr(player, 'rings_remaining'):
-                        global_features[7 + i] = (player.rings_remaining or 0) / 10.0
+                    rings = getattr(player, 'rings_in_hand', None)
+                    if rings is None:
+                        rings = getattr(player, 'rings_remaining', None)
+                    if rings is not None:
+                        global_features[7 + i] = rings / 10.0
 
         return full_features, global_features
+
+    def _sample_weighted_index(self, weights: np.ndarray) -> int:
+        """Sample an index from normalized probabilities using BaseAI's seeded rng."""
+        r = self.rng.random()
+        acc = 0.0
+        for i, w in enumerate(weights):
+            acc += float(w)
+            if r <= acc:
+                return i
+        return len(weights) - 1
 
     def select_move(self, state: "GameState") -> "Move | None":
         """Select move using hybrid policy.
@@ -207,11 +220,11 @@ class HybridAI(BaseAI):
                 return GameEngine.synthesize_bookkeeping_move(req, state)
             return None
 
-        if self.model is None:
-            return np.random.choice(legal_moves)
-
         if len(legal_moves) == 1:
             return legal_moves[0]
+
+        if self.model is None:
+            return self.rng.choice(legal_moves)
 
         # Encode state
         features, global_features = self._encode_state(state)
@@ -222,9 +235,26 @@ class HybridAI(BaseAI):
         with torch.no_grad():
             policy_logits, _ = self.model(features_t, globals_t)
 
+        # Greedy selection when temperature <= 0 (avoids ZeroDivisionError / NaN)
+        if self.temperature <= 0.0:
+            raw_logits = policy_logits[0].detach().cpu().numpy()
+            best_idx = 0
+            best_logit = float("-inf")
+            for i, move in enumerate(legal_moves):
+                action_idx = encode_move_for_board(move, state)
+                score = (
+                    float(raw_logits[action_idx])
+                    if 0 <= action_idx < len(raw_logits)
+                    else float("-inf")
+                )
+                if score > best_logit:
+                    best_logit = score
+                    best_idx = i
+            return legal_moves[best_idx]
+
         # Apply temperature and get probabilities
         logits = policy_logits[0] / self.temperature
-        probs = F.softmax(logits, dim=-1).cpu().numpy()
+        probs = F.softmax(logits, dim=-1).detach().cpu().numpy()
 
         # Get probability for each legal move
         move_probs = []
@@ -245,14 +275,14 @@ class HybridAI(BaseAI):
         weights = np.array(move_probs, dtype=np.float64)
         weights_sum = weights.sum()
 
-        if weights_sum < 1e-10:
+        if weights_sum < 1e-10 or not np.isfinite(weights_sum):
             logger.warning("Hybrid policy has near-zero probability, using uniform")
-            idx = np.random.randint(len(valid_moves))
+            idx = self.rng.randrange(len(valid_moves))
         else:
             weights = weights / weights_sum
             weights = np.clip(weights, 0, 1)
             weights = weights / weights.sum()
-            idx = np.random.choice(len(valid_moves), p=weights)
+            idx = self._sample_weighted_index(weights)
 
         return valid_moves[idx]
 
