@@ -294,7 +294,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                         aria-label={`Player ${i + 1} level`}
                         value={config.aiDifficulties[i]}
                         onChange={(e) => onAIDifficultyChange(i, Number(e.target.value))}
-                        className="w-auto"
+                        className="max-w-56"
                       >
                         {DIFFICULTY_DESCRIPTORS.map((level) => (
                           <option key={level.id} value={level.id}>

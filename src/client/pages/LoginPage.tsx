@@ -21,7 +21,7 @@ function signInReason(from: string) {
 }
 
 export default function LoginPage() {
-  useDocumentTitle('Login');
+  useDocumentTitle('Sign in');
   const { login } = useAuth();
   const location = useLocation();
   const redirectTo = authDestination(location.state);
