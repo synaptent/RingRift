@@ -76,7 +76,7 @@ test.describe('Sandbox host E2E', () => {
     await goToSandbox(page);
 
     // A hosted game requires a human, a service opponent and a running clock.
-    await expect(page.getByRole('checkbox', { name: 'Use game clock' })).toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Use a clock' })).toBeChecked();
     await startComputerGame(page, 2);
 
     // Require navigation to /game/:gameId.

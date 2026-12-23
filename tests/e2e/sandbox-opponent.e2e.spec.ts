@@ -18,8 +18,8 @@ test('teaching scenarios ask before starting with a weaker opponent', async ({ p
     return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.goto('/sandbox');
-  await page.getByRole('button', { name: /Debug/ }).first().click();
-  const setup = page.getByRole('button', { name: /Browse Scenarios/ });
+  await page.getByRole('button', { name: 'More options' }).click();
+  const setup = page.getByRole('button', { name: 'Browse saved positions' });
   const choose = page.getByRole('dialog', { name: 'Choose AI opponent' });
   const load = async () => {
     await setup.click();

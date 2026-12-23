@@ -205,7 +205,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
       <label className="flex min-h-11 cursor-pointer items-start gap-3">
         <input
           type="checkbox"
-          aria-label="Use game clock"
+          aria-label="Use a clock"
           checked={clockEnabled}
           onChange={(e) => {
             onClockEnabledChange(e.target.checked);

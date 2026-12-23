@@ -824,7 +824,7 @@ describe('SandboxGameHost', () => {
           );
         expect(notice()).toBeVisible();
         expect(screen.getByText(/we try to save this game to your account/i)).toBeVisible();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use a clock' }));
         expect(notice()).toBeVisible();
         expect(screen.getByText(/untimed games run on a local board/i)).toBeVisible();
         expect(
@@ -844,7 +844,7 @@ describe('SandboxGameHost', () => {
         expect(
           screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
         ).toBeVisible();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use a clock' }));
         expect(
           screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
         ).toBeVisible();
@@ -862,7 +862,7 @@ describe('SandboxGameHost', () => {
           </MemoryRouter>
         );
         const first = render(host());
-        const toggle = screen.getByRole('checkbox', { name: 'Use game clock' });
+        const toggle = screen.getByRole('checkbox', { name: 'Use a clock' });
         expect(toggle).toBeChecked();
         if (!timed) fireEvent.click(toggle);
         const active = createTestGameState({
