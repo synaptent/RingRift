@@ -132,6 +132,8 @@ const getBypassIPs = (): Set<string> => {
       .split(',')
       .map((ip) => ip.trim())
       .filter(Boolean)
+      .map((ip) => normalizeIpKey(ip))
+      .filter((ip) => ip !== 'unknown')
   );
 };
 
@@ -243,8 +245,10 @@ export interface RateLimitConfig {
 const getEnvNumber = (key: string, defaultValue: number): number => {
   const value = process.env[key];
   if (value === undefined) return defaultValue;
-  const parsed = parseInt(value, 10);
-  return isNaN(parsed) ? defaultValue : parsed;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return defaultValue;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultValue;
 };
 
 export const getRateLimitConfigs = (): Record<string, RateLimitConfig> => ({
@@ -503,6 +507,17 @@ export const setRateLimitHeaders = (
  * - When the configured quota is exceeded, the caller receives
  *   { allowed: false, retryAfter } without the helper writing any response.
  */
+const extractRejectionMsBeforeNext = (error: unknown): number | null => {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const candidate = (error as Partial<RateLimiterRejection>).msBeforeNext;
+  return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
+};
+
+const computeRetryAfterSeconds = (msBeforeNext: number): number =>
+  Math.max(1, Math.round(msBeforeNext / 1000) || 1);
+
 export const consumeRateLimit = async (
   limiterKey: string,
   key: string,
@@ -537,12 +552,10 @@ export const consumeRateLimit = async (
     // the limit is exceeded. Treat all other errors as infrastructure
     // failures and allow the request to proceed to avoid cascading
     // outages when Redis is unavailable.
-    const rejection = error as RateLimiterRejection | null;
-    const msBeforeNext =
-      rejection && typeof rejection === 'object' ? rejection.msBeforeNext : undefined;
+    const msBeforeNext = extractRejectionMsBeforeNext(error);
 
-    if (typeof msBeforeNext === 'number') {
-      const secs = Math.round(msBeforeNext / 1000) || 1;
+    if (msBeforeNext !== null) {
+      const secs = computeRetryAfterSeconds(msBeforeNext);
       return {
         allowed: false,
         retryAfter: secs,
@@ -607,9 +620,19 @@ const createRateLimiter = (
 
       next();
     } catch (rateLimitError: unknown) {
+      const msBeforeNext = extractRejectionMsBeforeNext(rateLimitError);
+      if (msBeforeNext === null) {
+        logger.warn(`Rate limiter '${limiterKey}' error, allowing request`, {
+          ip: req.ip,
+          limiter: limiterKey,
+          path: req.path,
+          error: rateLimitError instanceof Error ? rateLimitError.message : String(rateLimitError),
+        });
+        return next();
+      }
+
       // Rate limit exceeded - rateLimitError is a RateLimiterRejection object
-      const rejRes = rateLimitError as RateLimiterRejection;
-      const secs = Math.round(rejRes.msBeforeNext / 1000) || 1;
+      const secs = computeRetryAfterSeconds(msBeforeNext);
       const resetTimestamp = Math.ceil(Date.now() / 1000 + secs);
 
       // Set headers even on rate limit exceeded
@@ -624,7 +647,7 @@ const createRateLimiter = (
         path: req.path,
         retryAfter: secs,
         error: rateLimitError instanceof Error ? rateLimitError.message : String(rateLimitError),
-        msBeforeNext: rejRes.msBeforeNext,
+        msBeforeNext,
       });
 
       // Audit log the rate limit exceeded event
@@ -733,8 +756,20 @@ export const adaptiveRateLimiter = (
 
       next();
     } catch (error: unknown) {
-      const rejRes = error as RateLimiterRejection;
-      const secs = Math.round(rejRes.msBeforeNext / 1000) || 1;
+      const msBeforeNext = extractRejectionMsBeforeNext(error);
+      if (msBeforeNext === null) {
+        logger.warn(`Adaptive rate limiter '${limiterKey}' error, allowing request`, {
+          ip: req.ip,
+          userId: authReq.user?.id,
+          limiter: limiterKey,
+          isAuthenticated,
+          path: req.path,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return next();
+      }
+
+      const secs = computeRetryAfterSeconds(msBeforeNext);
       const resetTimestamp = Math.ceil(Date.now() / 1000 + secs);
 
       setRateLimitHeaders(res, config.points, 0, resetTimestamp);
@@ -748,7 +783,7 @@ export const adaptiveRateLimiter = (
         path: req.path,
         retryAfter: secs,
         error: error instanceof Error ? error.message : String(error),
-        msBeforeNext: rejRes.msBeforeNext,
+        msBeforeNext,
       });
 
       // Record rate limit hit metric
