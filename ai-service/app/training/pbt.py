@@ -41,7 +41,10 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
+import os
 import random
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +55,33 @@ import numpy as np
 from app.utils.torch_utils import safe_load_checkpoint
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    """Atomically write JSON to path via a temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, default=str)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 @dataclass
@@ -67,6 +97,28 @@ class HyperparameterSpec:
     mutation_strength: float = 0.2  # Fraction of range to perturb
     discrete: bool = False  # If True, round to integer
 
+    def __post_init__(self) -> None:
+        if not self.name or not isinstance(self.name, str):
+            raise ValueError(f"HyperparameterSpec name must be a non-empty str, got {self.name!r}")
+        if not _is_finite_number(self.min_value) or not _is_finite_number(self.max_value):
+            raise ValueError(
+                f"min_value and max_value must be finite, got {self.min_value!r}, {self.max_value!r}"
+            )
+        if self.min_value > self.max_value:
+            raise ValueError(
+                f"min_value ({self.min_value}) must be <= max_value ({self.max_value})"
+            )
+        if self.scale not in ("linear", "log"):
+            raise ValueError(f"scale must be 'linear' or 'log', got {self.scale!r}")
+        if self.scale == "log" and self.min_value <= 0.0:
+            raise ValueError(
+                f"scale='log' requires min_value > 0, got {self.min_value!r}"
+            )
+        if not _is_finite_number(self.mutation_strength) or self.mutation_strength < 0.0:
+            raise ValueError(
+                f"mutation_strength must be finite and >= 0, got {self.mutation_strength!r}"
+            )
+
 
 @dataclass
 class PBTConfig:
@@ -81,6 +133,35 @@ class PBTConfig:
     checkpoint_dir: str = "data/pbt_checkpoints"
     # Hyperparameter specifications
     hyperparameter_specs: list[HyperparameterSpec] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.population_size, bool) or self.population_size <= 0:
+            raise ValueError(f"population_size must be > 0, got {self.population_size!r}")
+        if isinstance(self.exploit_interval_steps, bool) or self.exploit_interval_steps <= 0:
+            raise ValueError(
+                f"exploit_interval_steps must be > 0, got {self.exploit_interval_steps!r}"
+            )
+        if (
+            not _is_finite_number(self.exploit_fraction)
+            or not 0.0 < self.exploit_fraction <= 1.0
+        ):
+            raise ValueError(
+                f"exploit_fraction must be in (0.0, 1.0], got {self.exploit_fraction!r}"
+            )
+        if (
+            not _is_finite_number(self.explore_mutation_prob)
+            or not 0.0 <= self.explore_mutation_prob <= 1.0
+        ):
+            raise ValueError(
+                f"explore_mutation_prob must be in [0.0, 1.0], got {self.explore_mutation_prob!r}"
+            )
+        if (
+            not _is_finite_number(self.explore_resample_prob)
+            or not 0.0 <= self.explore_resample_prob <= 1.0
+        ):
+            raise ValueError(
+                f"explore_resample_prob must be in [0.0, 1.0], got {self.explore_resample_prob!r}"
+            )
 
 
 @dataclass
@@ -133,6 +214,8 @@ class PBTWorker:
 
     def increment_steps(self, steps: int = 1):
         """Increment the step counter."""
+        if isinstance(steps, bool) or steps < 0:
+            raise ValueError(f"steps must be >= 0, got {steps!r}")
         self.steps += steps
 
     def get_state(self) -> WorkerState:
@@ -167,14 +250,26 @@ class PBTWorker:
             "optimizer_state_dict": self.optimizer_state_dict,
         }
 
-        # Use torch if available, otherwise pickle
+        # Atomic write via temporary file in the same directory
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.checkpoint_dir),
+            prefix=f".{checkpoint_path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
         try:
-            import torch
-            torch.save(checkpoint, checkpoint_path)
-        except ImportError:
-            import pickle
-            with open(checkpoint_path, "wb") as f:
-                pickle.dump(checkpoint, f)
+            try:
+                import torch
+                torch.save(checkpoint, tmp_path)
+            except ImportError:
+                import pickle
+                with open(tmp_path, "wb") as f:
+                    pickle.dump(checkpoint, f)
+            os.replace(tmp_path, checkpoint_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
         logger.info(f"[PBT] Worker {self.worker_id} checkpoint saved to {checkpoint_path}")
         return checkpoint_path
@@ -186,11 +281,17 @@ class PBTWorker:
 
         try:
             checkpoint = safe_load_checkpoint(checkpoint_path, map_location="cpu", warn_on_unsafe=False)
+            if not isinstance(checkpoint, dict):
+                raise TypeError(f"Expected dict checkpoint, got {type(checkpoint).__name__}")
 
-            self.hyperparameters = checkpoint["hyperparameters"]
-            self.performance = checkpoint["performance"]
-            self.steps = checkpoint["steps"]
-            self.generation = checkpoint["generation"]
+            hp = checkpoint["hyperparameters"]
+            if not isinstance(hp, dict):
+                raise TypeError(f"Expected dict hyperparameters, got {type(hp).__name__}")
+
+            self.hyperparameters = hp.copy()
+            self.performance = float(checkpoint["performance"])
+            self.steps = int(checkpoint["steps"])
+            self.generation = int(checkpoint["generation"])
             self.parent_id = checkpoint.get("parent_id")
             self.model_state_dict = checkpoint.get("model_state_dict")
             self.optimizer_state_dict = checkpoint.get("optimizer_state_dict")
@@ -198,7 +299,7 @@ class PBTWorker:
             logger.info(f"[PBT] Worker {self.worker_id} loaded from {checkpoint_path}")
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[PBT] Failed to load checkpoint: {e}")
             return False
 
@@ -287,20 +388,20 @@ class PBTController:
 
     def sample_initial_hyperparameters(self) -> dict[str, float]:
         """Sample initial hyperparameters for a new worker."""
-        hp = {}
+        hp: dict[str, float] = {}
         for spec in self.config.hyperparameter_specs:
             if spec.scale == "log":
-                value = np.exp(np.random.uniform(
+                value = float(np.exp(np.random.uniform(
                     np.log(spec.min_value),
                     np.log(spec.max_value)
-                ))
+                )))
             else:
-                value = np.random.uniform(spec.min_value, spec.max_value)
+                value = float(np.random.uniform(spec.min_value, spec.max_value))
 
             if spec.discrete:
-                value = round(value)
-
-            hp[spec.name] = value
+                hp[spec.name] = round(value)
+            else:
+                hp[spec.name] = value
 
         return hp
 
@@ -319,10 +420,18 @@ class PBTController:
         return self.workers.get(worker_id)
 
     def get_ranked_workers(self) -> list[PBTWorker]:
-        """Get workers sorted by performance (best first)."""
+        """Get workers sorted by performance (best first), placing non-finite last."""
         workers = list(self.workers.values())
-        reverse = self.config.higher_is_better
-        return sorted(workers, key=lambda w: w.performance, reverse=reverse)
+        higher_is_better = self.config.higher_is_better
+
+        def _rank_key(w: PBTWorker) -> tuple[int, float, int]:
+            perf = w.performance
+            if not _is_finite_number(perf):
+                return (1, 0.0, w.worker_id)
+            score = -float(perf) if higher_is_better else float(perf)
+            return (0, score, w.worker_id)
+
+        return sorted(workers, key=_rank_key)
 
     def exploit_and_explore(self):
         """Perform exploit/explore cycle.
@@ -337,8 +446,18 @@ class PBTController:
         if n_workers < 2:
             return
 
-        # Calculate how many workers to replace
-        n_replace = max(1, int(n_workers * self.config.exploit_fraction))
+        # Snapshot pre-exploit rankings before modifying bottom workers
+        pre_exploit_rankings = [
+            {
+                "id": w.worker_id,
+                "perf": float(w.performance) if _is_finite_number(w.performance) else None,
+                "hp": w.hyperparameters.copy(),
+            }
+            for w in workers
+        ]
+
+        # Calculate how many workers to replace (strictly disjoint top & bottom halves)
+        n_replace = min(n_workers // 2, max(1, int(n_workers * self.config.exploit_fraction)))
 
         # Top performers to copy from
         top_workers = workers[:n_replace]
@@ -350,9 +469,11 @@ class PBTController:
             if bottom.worker_id == top.worker_id:
                 continue
 
+            old_performance = bottom.performance
+            top_performance = top.performance
             logger.info(
-                f"[PBT] Worker {bottom.worker_id} (perf={bottom.performance:.4f}) "
-                f"copying from {top.worker_id} (perf={top.performance:.4f})"
+                f"[PBT] Worker {bottom.worker_id} (perf={old_performance:.4f}) "
+                f"copying from {top.worker_id} (perf={top_performance:.4f})"
             )
 
             # Exploit: copy weights and hyperparameters
@@ -367,20 +488,17 @@ class PBTController:
             replacements.append({
                 "bottom_id": bottom.worker_id,
                 "top_id": top.worker_id,
-                "old_performance": bottom.performance,
-                "top_performance": top.performance,
+                "old_performance": old_performance,
+                "top_performance": top_performance,
                 "new_hyperparameters": mutated_hp.copy(),
             })
 
-        # Record history
+        # Record history with pre-exploit rankings snapshot
         self.history.append({
             "step": self.step_count,
             "timestamp": time.time(),
             "replacements": replacements,
-            "rankings": [
-                {"id": w.worker_id, "perf": w.performance, "hp": w.hyperparameters}
-                for w in workers
-            ],
+            "rankings": pre_exploit_rankings,
         })
 
         # Save history
@@ -398,39 +516,42 @@ class PBTController:
             if random.random() > self.config.explore_mutation_prob:
                 continue
 
+            current = mutated[spec.name]
+            must_resample = not _is_finite_number(current)
+
             # Decide whether to resample from scratch or perturb
-            if random.random() < self.config.explore_resample_prob:
+            if must_resample or random.random() < self.config.explore_resample_prob:
                 # Resample from scratch
                 if spec.scale == "log":
-                    value = np.exp(np.random.uniform(
+                    value = float(np.exp(np.random.uniform(
                         np.log(spec.min_value),
                         np.log(spec.max_value)
-                    ))
+                    )))
                 else:
-                    value = np.random.uniform(spec.min_value, spec.max_value)
+                    value = float(np.random.uniform(spec.min_value, spec.max_value))
             else:
-                # Perturb existing value
-                current = mutated[spec.name]
+                # Perturb existing value (clamped into valid domain first for log safety)
+                clamped_current = float(np.clip(float(current), spec.min_value, spec.max_value))
 
                 if spec.scale == "log":
                     # Perturb in log space
-                    log_current = np.log(current)
-                    log_range = np.log(spec.max_value) - np.log(spec.min_value)
-                    perturbation = np.random.normal(0, spec.mutation_strength * log_range)
-                    value = np.exp(log_current + perturbation)
+                    log_current = float(np.log(clamped_current))
+                    log_range = float(np.log(spec.max_value) - np.log(spec.min_value))
+                    perturbation = float(np.random.normal(0.0, spec.mutation_strength * log_range))
+                    value = float(np.exp(log_current + perturbation))
                 else:
                     # Perturb in linear space
                     range_size = spec.max_value - spec.min_value
-                    perturbation = np.random.normal(0, spec.mutation_strength * range_size)
-                    value = current + perturbation
+                    perturbation = float(np.random.normal(0.0, spec.mutation_strength * range_size))
+                    value = clamped_current + perturbation
 
             # Clip to valid range
-            value = np.clip(value, spec.min_value, spec.max_value)
+            value = float(np.clip(value, spec.min_value, spec.max_value))
 
             if spec.discrete:
-                value = round(value)
-
-            mutated[spec.name] = value
+                mutated[spec.name] = round(value)
+            else:
+                mutated[spec.name] = value
 
         return mutated
 
@@ -460,31 +581,35 @@ class PBTController:
         if not workers:
             return {}
 
-        performances = [w.performance for w in workers]
+        finite_perfs = [float(w.performance) for w in workers if _is_finite_number(w.performance)]
+        best_worker = self.get_best_worker()
 
         return {
             "population_size": len(workers),
             "step_count": self.step_count,
-            "mean_performance": np.mean(performances),
-            "std_performance": np.std(performances),
-            "min_performance": np.min(performances),
-            "max_performance": np.max(performances),
-            "best_worker_id": self.get_best_worker().worker_id if workers else None,
+            "mean_performance": float(np.mean(finite_perfs)) if finite_perfs else float("nan"),
+            "std_performance": float(np.std(finite_perfs)) if finite_perfs else float("nan"),
+            "min_performance": float(np.min(finite_perfs)) if finite_perfs else float("nan"),
+            "max_performance": float(np.max(finite_perfs)) if finite_perfs else float("nan"),
+            "best_worker_id": best_worker.worker_id if best_worker is not None else None,
             "exploit_explore_events": len(self.history),
         }
 
     def _save_history(self):
-        """Save history to disk."""
+        """Save history to disk atomically."""
         history_path = self.checkpoint_dir / "pbt_history.json"
         try:
-            with open(history_path, "w") as f:
-                json.dump(self.history, f, indent=2, default=str)
-        except Exception as e:
+            _atomic_write_json(history_path, self.history)
+        except (OSError, TypeError, ValueError) as e:
             logger.warning(f"[PBT] Failed to save history: {e}")
 
     def save_state(self) -> Path:
-        """Save full PBT state."""
+        """Save full PBT state atomically (worker checkpoints first, then metadata)."""
         state_path = self.checkpoint_dir / "pbt_state.json"
+
+        # Save worker checkpoints before writing state manifest
+        for worker in self.workers.values():
+            worker.save_checkpoint()
 
         state = {
             "step_count": self.step_count,
@@ -500,52 +625,55 @@ class PBTController:
             "workers": [w.get_state().__dict__ for w in self.workers.values()],
         }
 
-        with open(state_path, "w") as f:
-            json.dump(state, f, indent=2, default=str)
-
-        # Save worker checkpoints
-        for worker in self.workers.values():
-            worker.save_checkpoint()
+        _atomic_write_json(state_path, state)
 
         logger.info(f"[PBT] State saved to {state_path}")
         return state_path
 
     def load_state(self, state_path: Path | None = None) -> bool:
-        """Load PBT state from disk."""
+        """Load PBT state from disk without corrupting existing population on failure."""
         state_path = state_path or (self.checkpoint_dir / "pbt_state.json")
 
         if not state_path.exists():
             return False
 
         try:
-            with open(state_path) as f:
+            with open(state_path, encoding="utf-8") as f:
                 state = json.load(f)
 
-            self.step_count = state["step_count"]
+            if not isinstance(state, dict):
+                raise TypeError(f"Expected dict state, got {type(state).__name__}")
 
-            # Load workers
-            self.workers.clear()
+            new_step_count = int(state["step_count"])
+            loaded_workers: dict[int, PBTWorker] = {}
+
             for ws in state["workers"]:
+                if not isinstance(ws, dict):
+                    raise TypeError(f"Expected dict worker state, got {type(ws).__name__}")
                 worker = PBTWorker(
-                    worker_id=ws["worker_id"],
+                    worker_id=int(ws["worker_id"]),
                     hyperparameters=ws["hyperparameters"],
                     checkpoint_dir=self.checkpoint_dir,
                 )
-                worker.performance = ws["performance"]
-                worker.steps = ws["steps"]
-                worker.generation = ws["generation"]
+                worker.performance = float(ws["performance"])
+                worker.steps = int(ws["steps"])
+                worker.generation = int(ws["generation"])
                 worker.parent_id = ws.get("parent_id")
 
                 # Load checkpoint if available
                 if ws.get("checkpoint_path"):
                     worker.load_checkpoint(Path(ws["checkpoint_path"]))
 
-                self.workers[worker.worker_id] = worker
+                loaded_workers[worker.worker_id] = worker
+
+            # Commit atomically only after full parse succeeds
+            self.step_count = new_step_count
+            self.workers = loaded_workers
 
             logger.info(f"[PBT] State loaded from {state_path}")
             return True
 
-        except Exception as e:
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
             logger.error(f"[PBT] Failed to load state: {e}")
             return False
 
