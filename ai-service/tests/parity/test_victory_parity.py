@@ -100,19 +100,17 @@ class TestVictoryAlwaysProduced:
 
 
 class TestDeterministicTiebreaker:
-    """Tests for the deterministic tiebreaker (lowest player number wins)."""
+    """RR-CANON-R173 as the user decided: no lowest-seat fallback."""
 
-    def test_tiebreaker_returns_lowest_player_number(self) -> None:
-        """When all tiebreak criteria are equal, lowest player number should win."""
+    def test_full_tie_without_a_turn_action_has_no_winner(self) -> None:
+        """When every rung ties and no tied player completed a turn action,
+        the tie-break names no winner (it used to pick the lowest seat)."""
         from app.rules.mutable_state import MutableGameState
 
         state = create_initial_state(BoardType.HEX8, num_players=3)
         mutable = MutableGameState.from_immutable(state)
 
-        # Force the resolver past the "last actor" rung so this test exercises
-        # the final deterministic fallback directly.
-        mutable._active_player = 0
-        assert mutable._resolve_stalemate_tiebreak() == 1
+        assert mutable._resolve_stalemate_tiebreak() is None
 
 
 class TestBookkeepingMoves:

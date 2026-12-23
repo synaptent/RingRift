@@ -5,6 +5,13 @@ This module tests the make/unmake move pattern implementation:
 - from_immutable / to_immutable round-trip
 - Simple make/unmake for placement moves
 - Make/unmake preserves state equality
+
+These tests drive the opt-in simplified updater
+(RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH=1) with hand-built moves, many of which
+the rules engine rejects (several placements in a row, eliminations outside
+their phase). They pin that mode's own mechanics. The default exact-rules
+mode is tested in tests/unit/rules/test_mutable_state_exact_rules.py and by
+scripts/mutable_state_parity.py.
 """
 
 from datetime import datetime
@@ -38,6 +45,12 @@ from app.rules.mutable_state import (
 # =============================================================================
 # Test Fixtures
 # =============================================================================
+
+
+@pytest.fixture(autouse=True)
+def _simplified_updater(monkeypatch):
+    monkeypatch.setenv("RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH", "1")
+
 
 
 def create_minimal_game_state() -> GameState:

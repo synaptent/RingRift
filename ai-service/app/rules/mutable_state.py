@@ -21,6 +21,7 @@ from __future__ import annotations
 
 
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -216,6 +217,39 @@ class MutablePlayerState:
 
 _ABSENT = object()  # "this key did not exist before the move"
 
+# make_move applies every action with the rules engine (exact rules) unless
+# this is set. The simplified updater it restores ends the turn after any
+# movement or capture and skips the capture, line and territory phases; it is
+# kept only for comparison (see scripts/mutable_state_parity.py).
+_SIMPLIFIED_ENV = "RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH"
+
+
+def _simplified_search_requested() -> bool:
+    return os.getenv(_SIMPLIFIED_ENV, "").lower() in {"1", "true", "yes", "on"}
+
+
+# R074 turn actions (plus recovery_slide) for the R173 last-actor tie-break.
+# No-action bookkeeping moves and voluntary skips do not count.
+_TURN_ACTION_TYPES = frozenset({
+    MoveType.PLACE_RING,
+    MoveType.MOVE_STACK,
+    MoveType.MOVE_RING,
+    MoveType.BUILD_STACK,
+    MoveType.OVERTAKING_CAPTURE,
+    MoveType.CONTINUE_CAPTURE_SEGMENT,
+    MoveType.CHAIN_CAPTURE,
+    MoveType.PROCESS_LINE,
+    MoveType.CHOOSE_LINE_OPTION,
+    MoveType.CHOOSE_LINE_REWARD,
+    MoveType.LINE_FORMATION,
+    MoveType.CHOOSE_TERRITORY_OPTION,
+    MoveType.PROCESS_TERRITORY_REGION,
+    MoveType.TERRITORY_CLAIM,
+    MoveType.ELIMINATE_RINGS_FROM_STACK,
+    MoveType.FORCED_ELIMINATION,
+    MoveType.RECOVERY_SLIDE,
+})
+
 
 class _FirstTouchDict(dict):
     """Undo-record dict that also keeps each key's value from its first write.
@@ -334,6 +368,18 @@ class MoveUndo:
     # === Optional for chain captures ===
     chain_capture_stack: list["MoveUndo"] | None = None
 
+    # === Exact-rules mode (see MutableGameState.make_move) ===
+    # The engine state before the move, plus the containers make_move replaces
+    # wholesale. ``exact`` is False for the simplified mode.
+    prev_canonical: Any = None
+    prev_players: dict[int, "MutablePlayerState"] = field(default_factory=dict)
+    prev_board_eliminated_all: dict[str, int] | None = None
+    prev_move_history: list[Move] | None = None
+    prev_formed_lines: list[LineInfo] | None = None
+    prev_territories: dict[str, Territory] | None = None
+    prev_last_move_at: datetime | None = None
+    exact: bool = False
+
     # === Value of each touched key before the move (see _FirstTouchDict) ===
     original_stacks: dict = field(default_factory=dict)
     original_markers: dict = field(default_factory=dict)
@@ -348,6 +394,13 @@ class MoveUndo:
         self.added_markers = _FirstTouchSet(self.original_markers)
         self.removed_collapsed = _FirstTouchDict(self.original_collapsed)
         self.added_collapsed = _FirstTouchSet(self.original_collapsed)
+
+
+def _rules_engine():
+    """The host rules engine legacy search uses (imported late: cycle)."""
+    from app.rules.factory import get_rules_engine
+
+    return get_rules_engine()
 
 
 # =============================================================================
@@ -430,6 +483,11 @@ class MutableGameState:
 
         # Zobrist hash helper (singleton)
         self._zobrist: ZobristHash = ZobristHash()
+
+        # Exact-rules mode: the rules-engine GameState equal to this view, or
+        # None when it must be rebuilt (simplified mode, direct setters).
+        self._exact_rules: bool = not _simplified_search_requested()
+        self._canonical: GameState | None = None
 
     @classmethod
     def from_immutable(cls, state: GameState) -> "MutableGameState":
@@ -518,6 +576,10 @@ class MutableGameState:
         if mutable._zobrist_hash == 0 and has_board_content:
             mutable._zobrist_hash = mutable._compute_zobrist_hash()
 
+        # Every field above was copied from ``state``, so it is the engine
+        # state for this view (it is never mutated: apply_move copies).
+        mutable._canonical = state
+
         return mutable
 
     def copy(self) -> "MutableGameState":
@@ -584,14 +646,25 @@ class MutableGameState:
         # Share Zobrist singleton
         clone._zobrist = self._zobrist
 
+        # The engine state is immutable in practice; share it.
+        clone._exact_rules = self._exact_rules
+        clone._canonical = self._canonical
+
         return clone
 
     def to_immutable(self) -> GameState:
-        """Convert back to immutable GameState.
+        """Return the immutable GameState for this position.
 
-        This is typically used when we need to pass the state to external APIs
-        or for debugging/validation.
+        In exact-rules mode this is the rules-engine state the view mirrors
+        (no copy is made, so callers must not mutate it, as with any state
+        the engine returns). Otherwise the state is rebuilt from the view.
         """
+        if self._canonical is not None:
+            return self._canonical
+        return self._build_immutable()
+
+    def _build_immutable(self) -> GameState:
+        """Build a GameState from the mutable fields."""
         # Build board state
         stacks = {
             pos_key: stack.to_ring_stack()
@@ -776,6 +849,7 @@ class MutableGameState:
     @lps_consecutive_exclusive_rounds.setter
     def lps_consecutive_exclusive_rounds(self, value: int) -> None:
         self._lps_consecutive_exclusive_rounds = value
+        self._canonical = None  # the view no longer equals the engine state
 
     @property
     def lps_consecutive_exclusive_player(self) -> int | None:
@@ -785,6 +859,7 @@ class MutableGameState:
     @lps_consecutive_exclusive_player.setter
     def lps_consecutive_exclusive_player(self, value: int | None) -> None:
         self._lps_consecutive_exclusive_player = value
+        self._canonical = None  # the view no longer equals the engine state
 
     @property
     def lps_rounds_required(self) -> int:
@@ -799,6 +874,7 @@ class MutableGameState:
     @lps_round_index.setter
     def lps_round_index(self, value: int) -> None:
         self._lps_round_index = value
+        self._canonical = None  # the view no longer equals the engine state
 
     @property
     def lps_current_round_actor_mask(self) -> dict[int, bool]:
@@ -813,6 +889,7 @@ class MutableGameState:
     @lps_current_round_first_player.setter
     def lps_current_round_first_player(self, value: int | None) -> None:
         self._lps_current_round_first_player = value
+        self._canonical = None  # the view no longer equals the engine state
 
     @property
     def lps_exclusive_player_for_completed_round(self) -> int | None:
@@ -822,6 +899,7 @@ class MutableGameState:
     @lps_exclusive_player_for_completed_round.setter
     def lps_exclusive_player_for_completed_round(self, value: int | None) -> None:
         self._lps_exclusive_player_for_completed_round = value
+        self._canonical = None  # the view no longer equals the engine state
 
     @property
     def num_players(self) -> int:
@@ -871,26 +949,66 @@ class MutableGameState:
     # =========================================================================
 
     def make_move(self, move: Move) -> MoveUndo:
-        """Apply move in-place and return undo token.
+        """Apply ``move`` in place and return the token ``unmake_move`` needs.
 
-        This modifies the internal state directly without creating
-        new objects. The returned MoveUndo token captures all changes
-        needed to reverse the operation.
+        By default the action is applied with the rules engine
+        (``RulesEngine.apply_move``, the call legacy search makes), so phase,
+        turn order, captures, lines, territory, forced elimination, LPS and
+        victory follow the rules exactly; then only the board cells, players
+        and fields that the action changed are written into this view (the
+        engine copies containers but shares unchanged stacks and markers, so
+        an identity check finds them). Invalid moves raise ``ValueError`` as
+        in the engine.
 
-        Args:
-            move: The move to apply
-
-        Returns:
-            MoveUndo token for reversing this move
-
-        Note:
-            For Phase 1, this implements placement moves and provides
-            skeleton implementations for other move types that raise
-            NotImplementedError.
+        With ``RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH=1`` the old simplified
+        updater is used instead; it does not follow the rules (see
+        ``_make_move_simplified``).
         """
-        undo = MoveUndo(move=move)
+        if not self._exact_rules:
+            return self._make_move_simplified(move)
 
-        # Capture pre-move state for undo
+        before = self._canonical
+        if before is None:
+            before = self._build_immutable()
+        after = _rules_engine().apply_move(before, move)
+
+        undo = MoveUndo(move=move)
+        undo.exact = True
+        undo.prev_canonical = before
+        self._capture_turn_fields(undo)
+        undo.prev_board_eliminated_all = self._board_eliminated_rings
+        undo.prev_move_history = self._move_history
+        undo.prev_formed_lines = self._formed_lines
+        undo.prev_territories = self._territories
+        undo.prev_last_move_at = self._last_move_at
+
+        self._sync_board(before, after, undo)
+        self._sync_players(after, undo)
+
+        self._phase = after.current_phase
+        self._active_player = after.current_player
+        self._chain_capture_state = after.chain_capture_state
+        self._pending_line_reward_elimination = after.pending_line_reward_elimination
+        self._must_move_from_stack_key = after.must_move_from_stack_key
+        self._total_rings_eliminated = after.total_rings_eliminated
+        self._game_status = after.game_status
+        self._winner = after.winner
+        self._lps_round_index = after.lps_round_index
+        self._lps_current_round_actor_mask = dict(after.lps_current_round_actor_mask)
+        self._lps_current_round_first_player = after.lps_current_round_first_player
+        self._lps_exclusive_player_for_completed_round = (
+            after.lps_exclusive_player_for_completed_round
+        )
+        self._lps_consecutive_exclusive_rounds = after.lps_consecutive_exclusive_rounds
+        self._lps_consecutive_exclusive_player = after.lps_consecutive_exclusive_player
+        self._move_history = after.move_history
+        self._last_move_at = after.last_move_at
+        self._zobrist_hash = after.zobrist_hash or 0
+        self._canonical = after
+        return undo
+
+    def _capture_turn_fields(self, undo: MoveUndo) -> None:
+        """Record the scalar turn, phase and LPS fields before a move."""
         undo.prev_zobrist_hash = self._zobrist_hash
         undo.prev_phase = self._phase
         undo.prev_player = self._active_player
@@ -901,21 +1019,92 @@ class MutableGameState:
         undo.prev_game_status = self._game_status
         undo.prev_winner = self._winner
         undo.prev_move_history_len = len(self._move_history)
-
-        # Capture LPS state
         undo.prev_lps_round_index = self._lps_round_index
         undo.prev_lps_actor_mask = dict(self._lps_current_round_actor_mask)
-        undo.prev_lps_current_round_first_player = (
-            self._lps_current_round_first_player
-        )
-        lps_excl = self._lps_exclusive_player_for_completed_round
-        undo.prev_lps_exclusive_player = lps_excl
-        undo.prev_lps_consecutive_exclusive_rounds = (
-            self._lps_consecutive_exclusive_rounds
-        )
-        undo.prev_lps_consecutive_exclusive_player = (
-            self._lps_consecutive_exclusive_player
-        )
+        undo.prev_lps_current_round_first_player = self._lps_current_round_first_player
+        undo.prev_lps_exclusive_player = self._lps_exclusive_player_for_completed_round
+        undo.prev_lps_consecutive_exclusive_rounds = self._lps_consecutive_exclusive_rounds
+        undo.prev_lps_consecutive_exclusive_player = self._lps_consecutive_exclusive_player
+
+    def _sync_board(self, before: GameState, after: GameState, undo: MoveUndo) -> None:
+        """Write the engine's board changes into the view, recording undo.
+
+        The engine never mutates a stack or marker object (it replaces dict
+        entries), so an entry that is the same object as before is unchanged.
+        View objects are replaced, never mutated, so undo can keep them.
+        """
+        old_stacks, new_stacks = before.board.stacks, after.board.stacks
+        for key, stack in new_stacks.items():
+            if old_stacks.get(key) is not stack:
+                previous = self._stacks.get(key)
+                if previous is None:
+                    undo.added_stacks.add(key)
+                else:
+                    undo.modified_stacks[key] = previous
+                self._stacks[key] = MutableStack.from_ring_stack(stack)
+        for key in [k for k in old_stacks if k not in new_stacks]:
+            undo.removed_stacks[key] = self._stacks.pop(key)
+
+        old_markers, new_markers = before.board.markers, after.board.markers
+        for key, marker in new_markers.items():
+            if old_markers.get(key) is not marker:
+                previous = self._markers.get(key)
+                if previous is None:
+                    undo.added_markers.add(key)
+                else:
+                    undo.modified_markers[key] = previous
+                self._markers[key] = MutableMarker.from_marker_info(marker)
+        for key in [k for k in old_markers if k not in new_markers]:
+            undo.removed_markers[key] = self._markers.pop(key)
+
+        old_collapsed, new_collapsed = before.board.collapsed_spaces, after.board.collapsed_spaces
+        for key, owner in new_collapsed.items():
+            previous = old_collapsed.get(key, _ABSENT)
+            if previous is _ABSENT:
+                undo.added_collapsed.add(key)
+            elif previous != owner:
+                undo.removed_collapsed[key] = previous
+            else:
+                continue
+            self._collapsed[key] = owner
+        for key in [k for k in old_collapsed if k not in new_collapsed]:
+            undo.removed_collapsed[key] = self._collapsed.pop(key)
+
+        self._board_eliminated_rings = dict(after.board.eliminated_rings)
+        self._formed_lines = after.board.formed_lines
+        self._territories = after.board.territories
+
+    def _sync_players(self, after: GameState, undo: MoveUndo) -> None:
+        """Replace each player whose engine record changed, recording undo."""
+        for player in after.players:
+            pnum = player.player_number
+            current = self._players.get(pnum)
+            if current is not None and (
+                current.rings_in_hand == player.rings_in_hand
+                and current.eliminated_rings == player.eliminated_rings
+                and current.territory_spaces == player.territory_spaces
+                and current.id == player.id
+                and current.username == player.username
+                and current.player_type == player.type
+                and current.ai_difficulty == player.ai_difficulty
+                and current.time_remaining == player.time_remaining
+                and current.is_ready == player.is_ready
+            ):
+                continue
+            undo.prev_players.setdefault(pnum, current)
+            self._players[pnum] = MutablePlayerState.from_player(player)
+
+    def _make_move_simplified(self, move: Move) -> MoveUndo:
+        """Simplified in-place update (opt-in; does not follow the rules).
+
+        Ends the turn after any movement or capture, skips the capture, line
+        and territory phases, and resolves lines and territory with fixed
+        choices. Kept only to compare against the exact mode.
+        """
+        undo = MoveUndo(move=move)
+        undo.prev_canonical = self._canonical
+        self._canonical = None
+        self._capture_turn_fields(undo)
 
         # Remove phase/player from hash before changes
         player_hash = self._zobrist.get_player_hash(self._active_player)
@@ -997,6 +1186,11 @@ class MutableGameState:
         Args:
             undo: The MoveUndo token returned from make_move()
         """
+        if undo.exact:
+            self._unmake_exact(undo)
+            return
+        self._canonical = undo.prev_canonical
+
         # Restore every touched cell to its value before the move.
         for key, stack in undo.original_stacks.items():
             if stack is _ABSENT:
@@ -1057,6 +1251,52 @@ class MutableGameState:
         self._lps_consecutive_exclusive_player = (
             undo.prev_lps_consecutive_exclusive_player
         )
+
+    def _unmake_exact(self, undo: MoveUndo) -> None:
+        """Undo an exact-mode move: restore replaced objects and fields."""
+        for key, stack in undo.original_stacks.items():
+            if stack is _ABSENT:
+                self._stacks.pop(key, None)
+            else:
+                self._stacks[key] = stack
+        for key, marker in undo.original_markers.items():
+            if marker is _ABSENT:
+                self._markers.pop(key, None)
+            else:
+                self._markers[key] = marker
+        for key, owner in undo.original_collapsed.items():
+            if owner is _ABSENT:
+                self._collapsed.pop(key, None)
+            else:
+                self._collapsed[key] = owner
+        for pnum, player in undo.prev_players.items():
+            if player is None:
+                self._players.pop(pnum, None)
+            else:
+                self._players[pnum] = player
+
+        self._board_eliminated_rings = undo.prev_board_eliminated_all
+        self._formed_lines = undo.prev_formed_lines
+        self._territories = undo.prev_territories
+        self._move_history = undo.prev_move_history
+        self._last_move_at = undo.prev_last_move_at
+
+        self._zobrist_hash = undo.prev_zobrist_hash
+        self._phase = undo.prev_phase
+        self._active_player = undo.prev_player
+        self._chain_capture_state = undo.prev_chain_capture_state
+        self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
+        self._must_move_from_stack_key = undo.prev_must_move_from_stack_key
+        self._total_rings_eliminated = undo.prev_total_rings_eliminated
+        self._game_status = undo.prev_game_status
+        self._winner = undo.prev_winner
+        self._lps_round_index = undo.prev_lps_round_index
+        self._lps_current_round_actor_mask = dict(undo.prev_lps_actor_mask)
+        self._lps_current_round_first_player = undo.prev_lps_current_round_first_player
+        self._lps_exclusive_player_for_completed_round = undo.prev_lps_exclusive_player
+        self._lps_consecutive_exclusive_rounds = undo.prev_lps_consecutive_exclusive_rounds
+        self._lps_consecutive_exclusive_player = undo.prev_lps_consecutive_exclusive_player
+        self._canonical = undo.prev_canonical
 
     # =========================================================================
     # Move-Type-Specific Make Methods
@@ -1542,6 +1782,10 @@ class MutableGameState:
         """
         if self._game_status == GameStatus.COMPLETED:
             return True
+        if self._exact_rules:
+            # The engine decides when a game ends (e.g. a sole player with
+            # rings in hand on a bare board may still place).
+            return self._game_status != GameStatus.ACTIVE
 
         active_players = self._get_active_player_numbers()
         return len(active_players) <= 1
@@ -1556,7 +1800,7 @@ class MutableGameState:
         if self._winner is not None:
             return self._winner
 
-        if not self.is_game_over():
+        if not self.is_game_over() or self._exact_rules:
             return None
 
         active_players = self._get_active_player_numbers()
@@ -1566,23 +1810,20 @@ class MutableGameState:
         return None
 
     def _check_victory_conditions(self) -> bool:
-        """Check if victory conditions are met and update state.
+        """Check victory conditions for the simplified updater.
 
-        Called after each move to determine if the game has ended.
-        Mirrors the checks in VictoryAggregate.ts to prevent games
-        from continuing past valid endpoints in the search tree.
+        Only the opt-in simplified mode calls this; in exact-rules mode the
+        rules engine decides. Mirrors ``GameEngine._check_victory``:
 
-        Victory conditions checked (in order, matching VictoryAggregate.ts):
         1. Ring elimination threshold (RR-CANON-R061)
-        2. Territory victory (RR-CANON-R062-v2)
-        3. Last player standing (all others eliminated)
-        4. Stalemate tiebreak ladder (territory → rings → markers → lowest)
+        2. Territory victory (RR-CANON-R062-v2), using the state's own
+           ``territoryVictoryMinimum`` when it is set
+        3. Early last player standing while stacks remain (RR-CANON-R172)
+        4. Bare-board global stalemate and its tie-break (RR-CANON-R173)
 
         Returns:
             True if game is over, False otherwise.
         """
-        from app.rules.core import get_territory_victory_minimum
-
         # 1. Ring Elimination Victory (RR-CANON-R061)
         for ps in self._players.values():
             if ps.eliminated_rings >= self._victory_threshold:
@@ -1592,21 +1833,17 @@ class MutableGameState:
 
         # 2. Territory Victory (RR-CANON-R062-v2)
         # Victory requires BOTH:
-        #   a) Territory >= territory_victory_minimum (floor(totalSpaces/numPlayers) + 1)
+        #   a) Territory >= the state's territory minimum
         #   b) Territory > sum of all opponent territories
         if self._collapsed:
             territory_counts: dict[int, int] = {}
             for p_id in self._collapsed.values():
                 territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
 
-            # April 2026: Use BOARD_CONFIGS for correct total_spaces on hex boards.
-            # Was: board_size * board_size (wrong for hex: 9*9=81 instead of 61)
-            territory_minimum = get_territory_victory_minimum(
-                self._board_type, self._max_players
-            )
+            territory_minimum = self._state_territory_minimum()
 
             for pn, player_territory in territory_counts.items():
-                if player_territory < territory_minimum:
+                if pn not in self._players or player_territory < territory_minimum:
                     continue
                 opponent_territory = sum(
                     tc for op, tc in territory_counts.items() if op != pn
@@ -1616,107 +1853,97 @@ class MutableGameState:
                     self._game_status = GameStatus.COMPLETED
                     return True
 
-        # 3. Last Player Standing / bare-board structural terminality
+        # 3. Early last player standing: stacks remain and only one player
+        # has any ring left anywhere (so they control every stack).
         active_players = self._get_active_player_numbers()
+        if self._stacks and len(active_players) == 1:
+            self._winner = active_players[0]
+            self._game_status = GameStatus.COMPLETED
+            return True
 
-        if len(active_players) == 1:
-            sole_player = active_players[0]
-
-            # Canonical early-LPS only applies while stacks remain. On a bare
-            # board, the remaining player may still be able to place rings; if
-            # so, the game is not terminal yet. If no legal placement exists,
-            # resolve via the structural-stalemate ladder rather than immediate
-            # LPS so territory / eliminated rings / markers remain decisive.
-            if self._stacks:
-                self._winner = sole_player
-                self._game_status = GameStatus.COMPLETED
-                return True
-
-            if self._has_any_legal_placement_on_bare_board(sole_player):
+        # 4. Global stalemate needs a bare board: with stacks on the board
+        # someone always has a forced elimination. It applies when no rings
+        # are in hand, or when no player holding rings can place any.
+        if self._stacks:
+            return False
+        holders = [pn for pn, ps in self._players.items() if ps.rings_in_hand > 0]
+        if holders:
+            if any(self._has_any_legal_placement_on_bare_board(pn) for pn in holders):
                 return False
+            self._winner = self._resolve_stalemate_tiebreak(hand_counts_as_eliminated=True)
+        else:
+            self._winner = self._resolve_stalemate_tiebreak(hand_counts_as_eliminated=False)
+        self._game_status = GameStatus.COMPLETED
+        return True
 
-            self._winner = self._resolve_stalemate_tiebreak()
-            self._game_status = GameStatus.COMPLETED
-            return True
+    def _state_territory_minimum(self) -> int:
+        """Territory minimum, as ``core.get_state_territory_victory_minimum``.
 
-        if len(active_players) == 0:
-            # All players eliminated — apply the canonical stalemate tiebreak
-            # ladder from VictoryAggregate.ts lines 506-592.
-            winner = self._resolve_stalemate_tiebreak()
-            self._winner = winner
-            self._game_status = GameStatus.COMPLETED
-            return True
-
-        return False
-
-    def _resolve_stalemate_tiebreak(self) -> int:
-        """Apply the canonical 5-rung stalemate tiebreak ladder.
-
-        Matches VictoryAggregate.ts lines 506-592:
-        1. Most territory spaces
-        2. Most eliminated rings (including rings in hand)
-        3. Most markers on board
-        4. Last player to complete a valid turn action
-        5. Lowest player number (deterministic fallback)
+        Uses the state's own ``territoryVictoryMinimum`` when it is set;
+        otherwise derives it from the board and number of players.
         """
-        all_pn = list(range(1, self._max_players + 1))
+        from app.rules.core import get_territory_victory_minimum
 
-        # Rung 1: Territory spaces
-        territory_counts: dict[int, int] = {}
-        if self._collapsed:
-            for p_id in self._collapsed.values():
-                territory_counts[p_id] = territory_counts.get(p_id, 0) + 1
-        max_territory = max((territory_counts.get(pn, 0) for pn in all_pn), default=0)
-        if max_territory > 0:
-            leaders = [pn for pn in all_pn if territory_counts.get(pn, 0) == max_territory]
-            if len(leaders) == 1:
-                return leaders[0]
+        if isinstance(self._territory_victory_minimum, int):
+            return self._territory_victory_minimum
+        legacy = self._territory_victory_threshold
+        try:
+            derived = get_territory_victory_minimum(self._board_type, len(self._players))
+        except (KeyError, TypeError):
+            return legacy
+        return min(derived, legacy) if isinstance(legacy, int) else derived
 
-        # Rung 2: Eliminated rings (including rings in hand for global stalemate)
-        elim_scores: dict[int, int] = {}
-        for pn in all_pn:
-            ps = self._players.get(pn)
-            if ps:
-                elim_scores[pn] = ps.eliminated_rings + ps.rings_in_hand
-            else:
-                elim_scores[pn] = 0
-        max_elim = max(elim_scores.values(), default=0)
-        if max_elim > 0:
-            leaders = [pn for pn in all_pn if elim_scores[pn] == max_elim]
-            if len(leaders) == 1:
-                return leaders[0]
+    def _resolve_stalemate_tiebreak(
+        self, hand_counts_as_eliminated: bool = True
+    ) -> int | None:
+        """Global-stalemate tie-break (RR-CANON-R173, as the user decided).
 
-        # Rung 3: Markers on board
-        marker_counts: dict[int, int] = {pn: 0 for pn in all_pn}
-        for marker in self._markers.values():
-            owner = marker.player
-            if owner in marker_counts:
-                marker_counts[owner] += 1
-        max_markers = max(marker_counts.values(), default=0)
-        if max_markers > 0:
-            leaders = [pn for pn in all_pn if marker_counts[pn] == max_markers]
-            if len(leaders) == 1:
-                return leaders[0]
+        Each step compares only the players still tied after the previous
+        step:
 
-        # Rung 4: Last actor
-        last_actor = self._get_last_actor()
-        if last_actor is not None and last_actor in all_pn:
-            return last_actor
+        1. Most territory (collapsed spaces).
+        2. Most eliminated rings; rings in hand count as eliminated when the
+           stalemate converts them (rings in hand that nobody can place).
+        3. Most markers on the board.
+        4. The tied player who most recently completed a turn action (the
+           R074 actions plus recovery_slide; no_*_action moves and skips do
+           not count).
 
-        # Rung 5: Lowest player number (deterministic fallback)
-        return min(all_pn)
-
-    def _get_last_actor(self) -> int | None:
-        """Return the canonical last-actor fallback for stalemate resolution."""
-        if self._move_history:
-            last_move = self._move_history[-1]
-            if isinstance(last_move.player, int) and last_move.player > 0:
-                return last_move.player
-
-        if self._max_players <= 0 or self._active_player <= 0:
+        There is no lowest-seat fallback: if no tied player has completed a
+        turn action, there is no winner (None).
+        """
+        tied = sorted(self._players)
+        if not tied:
             return None
 
-        return self._max_players if self._active_player == 1 else self._active_player - 1
+        territory: dict[int, int] = {pn: 0 for pn in tied}
+        for owner in self._collapsed.values():
+            if owner in territory:
+                territory[owner] += 1
+        markers: dict[int, int] = {pn: 0 for pn in tied}
+        for marker in self._markers.values():
+            if marker.player in markers:
+                markers[marker.player] += 1
+
+        def eliminated(pn: int) -> int:
+            ps = self._players[pn]
+            return ps.eliminated_rings + (ps.rings_in_hand if hand_counts_as_eliminated else 0)
+
+        for score in (territory.__getitem__, eliminated, markers.__getitem__):
+            best = max(score(pn) for pn in tied)
+            tied = [pn for pn in tied if score(pn) == best]
+            if len(tied) == 1:
+                return tied[0]
+
+        return self._last_turn_actor(tied)
+
+    def _last_turn_actor(self, candidates: list[int]) -> int | None:
+        """Most recent player among ``candidates`` to complete a turn action."""
+        wanted = set(candidates)
+        for move in reversed(self._move_history):
+            if move.type in _TURN_ACTION_TYPES and move.player in wanted:
+                return move.player
+        return None
 
     def _has_any_legal_placement_on_bare_board(self, player_number: int) -> bool:
         """Check bare-board re-entry legality for the remaining player.

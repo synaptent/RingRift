@@ -49,12 +49,7 @@ def _root_scores(ai, state, depth, use_table):
         ai.transposition_table = saved
 
 
-# Seed 3 is the position where the old flags changed a root score (seeds
-# 1, 2 and 4 agreed either way). About 3 CPU-minutes, so marked slow.
-@pytest.mark.slow
-@pytest.mark.timeout(600)
-@pytest.mark.parametrize("seed", [3])
-def test_table_does_not_change_root_scores(seed):
+def _position(seed):
     env = RingRiftEnv(board_type=BoardType.SQUARE8, num_players=2, default_seed=seed)
     s = env.reset(seed=seed)
     rng = random.Random(seed)
@@ -64,4 +59,29 @@ def test_table_does_not_change_root_scores(seed):
                                               use_incremental_search=True))
     ai.quiescence_enabled = False
     ai.max_branching_factor = None
+    return ai, s
+
+
+# Seed 3 is the position where the old flags changed a root score (seeds
+# 1, 2 and 4 agreed either way). That finding was made with the simplified
+# make/unmake model (one action per turn), so the regression keeps it: under
+# the exact rules the same depth-3 search walks every line and territory
+# step and takes far longer. About 3 CPU-minutes, so marked slow.
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("seed", [3])
+def test_table_does_not_change_root_scores(seed, monkeypatch):
+    monkeypatch.setenv("RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH", "1")
+    ai, s = _position(seed)
     assert _root_scores(ai, s, 3, True) == _root_scores(ai, s, 3, False)
+
+
+# The same check with the exact make/unmake (the default), where depth counts
+# turns and the table key carries the same-turn step count.
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("seed", [3])
+def test_table_does_not_change_root_scores_exact_rules(seed, monkeypatch):
+    monkeypatch.delenv("RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH", raising=False)
+    ai, s = _position(seed)
+    assert _root_scores(ai, s, 2, True) == _root_scores(ai, s, 2, False)
