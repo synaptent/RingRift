@@ -39,7 +39,7 @@ test.describe('Backend game flow E2E', () => {
     // Verify core game UI elements are present
     await expect(gamePage.boardView).toBeVisible();
 
-    // GameHUD should show connection status (WebSocket connected indicator)
+    // The game page should show connection status (WebSocket connected indicator)
     await gamePage.assertConnected();
 
     // Turn indicator should be visible

@@ -1,8 +1,3 @@
-import React from 'react';
-import { render, screen, getAllByTestId } from '@testing-library/react';
-import '@testing-library/jest-dom';
-
-import { GameHUD } from '../../src/client/components/GameHUD';
 import {
   toHUDViewModel,
   type HUDViewModel,
@@ -16,7 +11,7 @@ import type { GameState, GamePhase, PlayerChoice, Position } from '../../src/sha
  *
  * These tests focus on ensuring that, for a given canonical GameState and
  * decision configuration, the adapter-based HUD view model (`HUDViewModel`)
- * and the rendered `GameHUD` surface equivalent semantics regardless of
+ * carries equivalent semantics regardless of
  * whether the calling site is conceptually a "backend" host
  * (BackendGameHost) or a "sandbox" host (SandboxGameHost).
  *
@@ -24,8 +19,7 @@ import type { GameState, GamePhase, PlayerChoice, Position } from '../../src/sha
  * shapes (connection/heartbeat semantics, spectator flags, etc.) while
  * keeping the underlying GameState + decision identical. For fields that
  * represent core HUD semantics (phase labels, decision copy, countdown
- * severity), the resulting view models — and rendered HUD chips — should
- * match.
+ * severity), the resulting view models should match.
  *
  * Intentional differences between backend and sandbox hosts:
  * - Connection semantics: backend has real WebSocket state, sandbox is always "connected"
@@ -330,50 +324,6 @@ describe('HUD backend vs sandbox equivalence', () => {
     expect(backendDecision).toEqual(sandboxDecision);
   });
 
-  it('renders the same HUD-level decision time-pressure chip for backend and sandbox HUDs given the same view-model semantics', () => {
-    const { gameState, pendingChoice } = createCanonicalDecisionState();
-
-    const backendHud = toHUDViewModel(
-      gameState,
-      createBackendHUDOptions({
-        currentUserId: 'user-1',
-        pendingChoice,
-        choiceTimeRemainingMs: 4000,
-      })
-    );
-
-    const sandboxHud = toHUDViewModel(
-      gameState,
-      createSandboxHUDOptions({
-        currentUserId: 'user-1',
-        pendingChoice,
-        choiceTimeRemainingMs: 4000,
-      })
-    );
-
-    const { getAllByTestId } = render(
-      <>
-        <div data-testid="backend-hud">
-          <GameHUD viewModel={backendHud} timeControl={gameState.timeControl} />
-        </div>
-        <div data-testid="sandbox-hud">
-          <GameHUD viewModel={sandboxHud} timeControl={gameState.timeControl} />
-        </div>
-      </>
-    );
-
-    const chips = getAllByTestId('hud-decision-time-pressure');
-    expect(chips).toHaveLength(2);
-
-    const [backendChip, sandboxChip] = chips;
-
-    // Copy and severity should be identical when the underlying
-    // decisionPhase semantics match.
-    expect(backendChip).toHaveAttribute('data-severity', 'warning');
-    expect(sandboxChip).toHaveAttribute('data-severity', 'warning');
-    expect(backendChip.textContent).toBe(sandboxChip.textContent);
-  });
-
   it('uses identical spectator-oriented decision copy for backend-style and sandbox-style HUDs when viewing as a pure spectator', () => {
     const { gameState, pendingChoice } = createCanonicalDecisionState();
 
@@ -568,51 +518,6 @@ describe('HUD equivalence – territory_processing phase with region_order decis
       'Territory claimed — choose a region to claim or skip'
     );
   });
-
-  it('renders identical territory region-order status chips and skip hints for backend and sandbox HUDs', () => {
-    const { gameState, pendingChoice } = createRegionOrderDecisionState();
-
-    const backendHud = toHUDViewModel(
-      gameState,
-      createBackendHUDOptions({
-        currentUserId: 'user-1',
-        pendingChoice,
-        choiceTimeRemainingMs: null,
-      })
-    );
-
-    const sandboxHud = toHUDViewModel(
-      gameState,
-      createSandboxHUDOptions({
-        currentUserId: 'user-1',
-        pendingChoice,
-        choiceTimeRemainingMs: null,
-      })
-    );
-
-    const { getAllByTestId } = render(
-      <>
-        <div data-testid="backend-hud">
-          <GameHUD viewModel={backendHud} timeControl={gameState.timeControl} />
-        </div>
-        <div data-testid="sandbox-hud">
-          <GameHUD viewModel={sandboxHud} timeControl={gameState.timeControl} />
-        </div>
-      </>
-    );
-
-    const chips = getAllByTestId('hud-decision-status-chip');
-    expect(chips).toHaveLength(2);
-
-    const [backendChip, sandboxChip] = chips;
-    expect(backendChip.textContent).toBe('Territory claimed — choose a region to claim or skip');
-    expect(sandboxChip.textContent).toBe('Territory claimed — choose a region to claim or skip');
-
-    const skipHints = getAllByTestId('hud-decision-skip-hint');
-    expect(skipHints).toHaveLength(2);
-    expect(skipHints[0].textContent).toMatch(/Skip available/i);
-    expect(skipHints[1].textContent).toMatch(/Skip available/i);
-  });
 });
 
 describe('HUD equivalence – line_processing phase with ring_elimination decision', () => {
@@ -655,48 +560,6 @@ describe('HUD equivalence – line_processing phase with ring_elimination decisi
     expect(backendDecision?.statusChip).toBeDefined();
     expect(backendDecision?.statusChip?.tone).toBe('attention');
     expect(backendDecision?.statusChip?.text).toContain('remove a ring');
-  });
-
-  it('renders equivalent time-pressure chip for ring_elimination at warning threshold', () => {
-    const { gameState, pendingChoice } = createRingEliminationDecisionState();
-
-    const backendHud = toHUDViewModel(
-      gameState,
-      createBackendHUDOptions({
-        currentUserId: 'user-1',
-        pendingChoice,
-        choiceTimeRemainingMs: 3500, // In warning range
-      })
-    );
-
-    const sandboxHud = toHUDViewModel(
-      gameState,
-      createSandboxHUDOptions({
-        currentUserId: 'user-1',
-        pendingChoice,
-        choiceTimeRemainingMs: 3500,
-      })
-    );
-
-    const { getAllByTestId } = render(
-      <>
-        <div data-testid="backend-hud">
-          <GameHUD viewModel={backendHud} timeControl={gameState.timeControl} />
-        </div>
-        <div data-testid="sandbox-hud">
-          <GameHUD viewModel={sandboxHud} timeControl={gameState.timeControl} />
-        </div>
-      </>
-    );
-
-    const chips = getAllByTestId('hud-decision-time-pressure');
-    expect(chips).toHaveLength(2);
-
-    const [backendChip, sandboxChip] = chips;
-    // Both should have the same severity for the same remaining time
-    expect(backendChip.getAttribute('data-severity')).toBe(
-      sandboxChip.getAttribute('data-severity')
-    );
   });
 });
 

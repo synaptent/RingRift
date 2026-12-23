@@ -183,10 +183,6 @@ jest.mock('../../../src/client/components/TerritoryRegionChoiceDialog', () => ({
   __esModule: true,
   TerritoryRegionChoiceDialog: () => null,
 }));
-jest.mock('../../../src/client/components/LineRewardPanel', () => ({
-  __esModule: true,
-  LineRewardPanel: () => null,
-}));
 jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,

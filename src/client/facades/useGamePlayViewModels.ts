@@ -7,7 +7,7 @@
  *
  * View models derived:
  * - boardViewModel: For BoardView component
- * - hudViewModel: For GameHUD/MobileGameHUD components
+ * - hudViewModel: For the game table
  * - victoryViewModel: For VictoryModal component
  * - eventLogViewModel: For GameEventLog component
  *
@@ -57,7 +57,7 @@ export interface GamePlayViewModelOptions {
 export interface GamePlayViewModels {
   /** Board view model for BoardView */
   boardViewModel: BoardViewModel | null;
-  /** HUD view model for GameHUD/MobileGameHUD */
+  /** HUD view model for the game table */
   hudViewModel: HUDViewModel | null;
   /** Victory view model for VictoryModal */
   victoryViewModel: VictoryViewModel | null;

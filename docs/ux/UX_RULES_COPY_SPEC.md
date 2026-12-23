@@ -73,8 +73,8 @@ There are three distinct elimination contexts with different costs and eligible 
 
 This section defines the canonical labels and one‑liners used by:
 
-- [`VictoryConditionsPanel`](../../src/client/components/GameHUD.tsx)
-- HUD summary rows in [`GameHUD.GameHUDFromViewModel()`](../../src/client/components/GameHUD.tsx)
+- [`WaysToWin`](../../src/client/components/game/WaysToWin.tsx)
+- Score rows in [`PlayerPanel`](../../src/client/components/game/PlayerPanel.tsx)
 - Victory messaging in [`VictoryModal`](../../src/client/components/VictoryModal.tsx) and [`describeGameResult()`](../../src/client/utils/gameResultText.ts)
 
 ### 3.1 Ring Elimination
@@ -269,14 +269,10 @@ This section ties each text block in this spec to its implementation surface.
 
 ### 9.1 HUD & victory surfaces
 
-- `hud.victory.ring_elimination.label` → [`VictoryConditionsPanel`](../../src/client/components/GameHUD.tsx) elimination row label.
-- `hud.victory.ring_elimination.tooltip` → [`VictoryConditionsPanel`](../../src/client/components/GameHUD.tsx) elimination tooltip.
+- `hud.victory.ring_elimination.label` and `.tooltip` → [`WaysToWin`](../../src/client/components/game/WaysToWin.tsx), rings row.
 - `hud.victory.territory.label` and `.tooltip` → same component, territory row.
 - `hud.victory.lps.label` and `.tooltip` → same component, Last Player Standing row.
-- `hud.stats.rings_eliminated.label` →
-  - [`RingStats`](../../src/client/components/GameHUD.tsx) elimination label.
-  - [`RingStatsFromVM`](../../src/client/components/GameHUD.tsx) elimination label.
-  - [`CompactScoreSummary`](../../src/client/components/GameHUD.tsx) "Rings Eliminated" label.
+- `hud.stats.rings_eliminated.label` → [`PlayerPanel`](../../src/client/components/game/PlayerPanel.tsx) "Rings out" label.
 - Result title and reason, in the end-of-game dialog and beside the board → [`describeGameResult()`](../../src/client/utils/gameResultText.ts), one branch per ending.
 - End-of-game score table (`"Rings out"`, `"Territory"`) → [`FinalScores`](../../src/client/components/VictoryModal.tsx).
 
@@ -365,7 +361,7 @@ These surfaces are **explanatory only** and must not redefine rules semantics; t
 
 #### Movement‑phase ANM (no real moves, stacks remain)
 
-HUD banner text (used by [`HUDWeirdStateViewModel`](../../src/client/adapters/gameViewModels.ts) in [`GameHUD`](../../src/client/components/GameHUD.tsx) and [`MobileGameHUD`](../../src/client/components/MobileGameHUD.tsx)):
+HUD banner text (used by [`HUDWeirdStateViewModel`](../../src/client/adapters/gameViewModels.ts) in [`TurnGuidePanel`](../../src/client/components/game/TurnGuidePanel.tsx)):
 
 - **Title (local player)**
   `"You have no legal moves this turn"`
@@ -475,7 +471,6 @@ Two dedicated topics explain weird states:
 
 HUD surfaces route weird-state banner help buttons to these topics:
 
-- Desktop HUD: [`GameHUD.WeirdStateBanner` + help](../../src/client/components/GameHUD.tsx) mapped in [`GameHUDFromViewModel`](../../src/client/components/GameHUD.tsx).
-- Mobile HUD: [`MobileWeirdStateBanner` + help](../../src/client/components/MobileGameHUD.tsx) mapped in [`MobileGameHUD`](../../src/client/components/MobileGameHUD.tsx).
+- Every screen size: the help button in [`TurnGuidePanel`](../../src/client/components/game/TurnGuidePanel.tsx).
 
 These mappings must remain stable when copy is updated so that context‑sensitive “?” help consistently opens the correct explanation for ANM, FE, or structural stalemate.

@@ -245,7 +245,7 @@ export interface HUDViewModel {
   decisionPhase?: HUDDecisionPhaseViewModel | undefined;
   /**
    * Optional high-level banner describing unusual rules states such as
-   * active-no-moves or forced elimination. When present, GameHUD renders
+   * active-no-moves or forced elimination. When present, the turn guide renders
    * a prominent explanation panel above the phase indicator.
    */
   weirdState?: HUDWeirdStateViewModel | undefined;
@@ -264,7 +264,7 @@ export interface HUDViewModel {
    * Victory progress tracking for ring elimination and territory control.
    * Per RR-CANON-R061: Ring elimination victory threshold calculation.
    * Per RR-CANON-R062-v2: Territory victory requires minimum + majority.
-   * Used to surface progress indicators in GameHUD and MobileGameHUD.
+   * Used to surface progress towards winning.
    */
   victoryProgress?:
     | {

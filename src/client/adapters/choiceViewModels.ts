@@ -10,7 +10,7 @@ import type { PlayerChoiceType } from '../../shared/types/game';
  *
  * It is intentionally UI--framework agnostic: the view models here are
  * simple data objects that can be consumed by React components (ChoiceDialog,
- * GameHUD, spectator overlays, etc.) without importing engine or transport
+ * the game table, spectator overlays, etc.) without importing engine or transport
  * details.
  */
 
