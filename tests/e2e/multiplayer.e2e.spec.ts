@@ -359,7 +359,8 @@ test.describe('Multiplayer Game E2E', () => {
             [setup!.player1, 'You won'],
             [setup!.player2, 'You lost'],
           ] as const) {
-            await expect(player.page.getByRole('heading', { name: title })).toBeVisible({
+            const result = player.page.getByTestId('victory-modal');
+            await expect(result.getByRole('heading', { name: title })).toBeVisible({
               timeout: 20_000,
             });
           }
@@ -474,7 +475,8 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Player 1 returns to lobby', async () => {
-          await setup!.player1.page.getByRole('button', { name: 'Back to lobby' }).click();
+          const result = setup!.player1.page.getByTestId('victory-modal');
+          await result.getByRole('button', { name: 'Back to lobby' }).click();
           await setup!.player1.page.waitForURL('**/lobby', { timeout: 20_000 });
 
           await expect(
