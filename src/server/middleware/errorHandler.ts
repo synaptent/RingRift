@@ -56,11 +56,46 @@ function mapZodErrorToDetails(error: ZodError): ValidationErrorDetail[] {
   }));
 }
 
+function normalizeThrownError(error: unknown): Error {
+  if (error instanceof Error) {
+    return error;
+  }
+  if (typeof error === 'string' && error.length > 0) {
+    return new Error(error);
+  }
+  if (error && typeof error === 'object') {
+    const obj = error as { message?: unknown; code?: string | number; statusCode?: number };
+    const normalized = new Error(
+      typeof obj.message === 'string' && obj.message.length > 0
+        ? obj.message
+        : ErrorCodeMessages[ErrorCodes.SERVER_INTERNAL_ERROR]
+    ) as ExtendedError;
+    if (obj.code !== undefined) normalized.code = obj.code;
+    if (obj.statusCode !== undefined) normalized.statusCode = obj.statusCode;
+    return normalized;
+  }
+  return new Error(ErrorCodeMessages[ErrorCodes.SERVER_INTERNAL_ERROR]);
+}
+
+function isValidHttpStatusCode(statusCode: unknown): statusCode is number {
+  return (
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 100 &&
+    statusCode <= 599
+  );
+}
+
 /**
  * Determine error code from legacy error types.
  */
 function getErrorCodeFromLegacy(error: Error): ErrorCode {
   const extError = error as ExtendedError;
+
+  // Handle MongoDB duplicate key errors before generic code normalization
+  if (error.name === 'MongoError' && extError.code === 11000) {
+    return ErrorCodes.RESOURCE_ALREADY_EXISTS;
+  }
 
   // Check for explicit code property
   if (extError.code !== undefined) {
@@ -78,9 +113,6 @@ function getErrorCodeFromLegacy(error: Error): ErrorCode {
   // Handle MongoDB/Prisma errors
   if (error.name === 'CastError') {
     return ErrorCodes.VALIDATION_INVALID_ID;
-  }
-  if (error.name === 'MongoError' && extError.code === 11000) {
-    return ErrorCodes.RESOURCE_ALREADY_EXISTS;
   }
 
   // Handle custom error types from validation schemas
@@ -121,8 +153,15 @@ export const errorHandler = (
   error: Error | ApiError | AppError,
   req: RequestWithId,
   res: Response,
-  _next: NextFunction
+  next: NextFunction
 ) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+
+  const normalizedError = normalizeThrownError(error);
+
   // Get correlation ID from request (attached by middleware)
   const requestId = req.requestId;
 
@@ -130,12 +169,12 @@ export const errorHandler = (
   let apiError: ApiError;
   let validationDetails: ValidationErrorDetail[] | undefined;
 
-  if (error instanceof ApiError) {
+  if (normalizedError instanceof ApiError) {
     // Already an ApiError, use as-is
-    apiError = error;
-  } else if (error instanceof ZodError) {
+    apiError = normalizedError;
+  } else if (normalizedError instanceof ZodError) {
     // Zod validation error
-    validationDetails = mapZodErrorToDetails(error);
+    validationDetails = mapZodErrorToDetails(normalizedError);
     apiError = new ApiError({
       code: ErrorCodes.VALIDATION_FAILED,
       message: validationDetails[0]?.message || 'Validation failed',
@@ -143,10 +182,12 @@ export const errorHandler = (
     });
   } else {
     // Convert legacy error to ApiError
-    const errorCode = getErrorCodeFromLegacy(error);
-    const extError = error as ExtendedError;
+    const errorCode = getErrorCodeFromLegacy(normalizedError);
+    const extError = normalizedError as ExtendedError;
 
-    const legacyStatus = extError.statusCode || ErrorCodeToStatus[errorCode];
+    const legacyStatus = isValidHttpStatusCode(extError.statusCode)
+      ? extError.statusCode
+      : ErrorCodeToStatus[errorCode];
     // Unexpected server errors must not leak internal messages (DB hosts,
     // table names, ...) to clients outside development. The original message
     // stays available via `cause` for logging and Sentry.
@@ -156,9 +197,9 @@ export const errorHandler = (
       code: errorCode,
       message: hideMessage
         ? ErrorCodeMessages[errorCode]
-        : error.message || ErrorCodeMessages[errorCode],
+        : normalizedError.message || ErrorCodeMessages[errorCode],
       statusCode: legacyStatus,
-      cause: error,
+      cause: normalizedError,
       isOperational: extError.isOperational ?? true,
     });
   }
@@ -179,10 +220,17 @@ export const errorHandler = (
   // Log at appropriate level based on status code
   if (apiError.statusCode >= 500) {
     logger.error('Server Error:', logContext);
-    Sentry.captureException(apiError.cause ?? apiError, {
-      tags: { code: apiError.code, url: redactInvitePath(req.url) },
-      extra: { requestId, method: req.method },
-    });
+    try {
+      Sentry.captureException(apiError.cause ?? apiError, {
+        tags: { code: apiError.code, url: redactInvitePath(req.url) },
+        extra: { requestId, method: req.method },
+      });
+    } catch (sentryError) {
+      logger.warn('Failed to report server error to Sentry:', {
+        requestId,
+        error: sentryError instanceof Error ? sentryError.message : String(sentryError),
+      });
+    }
   } else if (apiError.statusCode >= 400) {
     logger.warn('Client Error:', logContext);
   } else {
@@ -276,7 +324,7 @@ export const createError = (
 export const notFoundHandler = (req: Request, _res: Response, next: NextFunction) => {
   const error = new ApiError({
     code: ErrorCodes.RESOURCE_ROUTE_NOT_FOUND,
-    message: `Route ${req.originalUrl} not found`,
+    message: `Route ${redactInvitePath(req.originalUrl)} not found`,
   });
   next(error);
 };
