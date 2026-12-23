@@ -41,6 +41,23 @@ type MoveType = 'placement' | 'movement';
 type AIOutcome = 'success' | 'fallback' | 'error';
 export type AIChoiceOutcome = 'success' | 'fallback' | 'timeout' | 'error';
 
+/** Route names of 8 or more characters that keep their own metric label. */
+const STATIC_PATH_SEGMENTS = new Set([
+  'available',
+  'databases',
+  'diagnostics',
+  'evaluate',
+  'fixtures',
+  'internal',
+  'leaderboard',
+  'matchmaking',
+  'orchestrator',
+  'register',
+  'selfplay',
+  'spectate',
+  'telemetry',
+]);
+
 /**
  * Singleton MetricsService class that manages all Prometheus metrics.
  */
@@ -786,9 +803,11 @@ export class MetricsService {
         // Generic ID patterns (numeric IDs, MongoDB ObjectIds, etc.)
         .replace(/\/[0-9]+(?=\/|$)/g, '/:id')
         .replace(/\/[0-9a-f]{24}(?=\/|$)/gi, '/:id')
-        // General alphanumeric IDs (cuids / short game IDs containing at least one digit
-        // or uppercase character, preserving static lowercase route segments like /register)
-        .replace(/\/(?=[a-zA-Z0-9]*[0-9A-Z])[a-zA-Z0-9]{8,}(?=\/|$)/g, '/:id')
+        // Other long segments are IDs unless they are known route names. An allow-list
+        // keeps random paths from creating new metric series without limit.
+        .replace(/\/([a-zA-Z0-9]{8,})(?=\/|$)/g, (match, segment: string) =>
+          STATIC_PATH_SEGMENTS.has(segment) ? match : '/:id'
+        )
     );
   }
 

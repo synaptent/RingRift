@@ -156,6 +156,21 @@ export const errorHandler = (
   next: NextFunction
 ) => {
   if (res.headersSent) {
+    const lateError = normalizeThrownError(error);
+    logger.error('Server Error after headers sent:', {
+      requestId: req.requestId,
+      method: req.method,
+      url: redactInvitePath(req.url),
+      error: lateError.message,
+      stack: lateError.stack,
+    });
+    try {
+      Sentry.captureException(lateError, {
+        extra: { requestId: req.requestId, method: req.method },
+      });
+    } catch {
+      // Reporting is best effort.
+    }
     next(error);
     return;
   }

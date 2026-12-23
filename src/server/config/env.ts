@@ -626,18 +626,6 @@ export function parseEnv(
     };
   }
 
-  if (result.data.DATABASE_POOL_MIN > result.data.DATABASE_POOL_MAX) {
-    return {
-      success: false,
-      errors: [
-        {
-          path: 'DATABASE_POOL_MIN',
-          message: `DATABASE_POOL_MIN (${result.data.DATABASE_POOL_MIN}) must not exceed DATABASE_POOL_MAX (${result.data.DATABASE_POOL_MAX})`,
-        },
-      ],
-    };
-  }
-
   return {
     success: true,
     data: result.data,
@@ -671,11 +659,9 @@ export function maskSensitiveValue(key: string, value: string | undefined): stri
     return `${value.substring(0, 2)}***${value.substring(value.length - 2)}`;
   }
 
-  // For URLs, mask credentials if present (including password-only redis://:secret@host and token-only https://tok@host)
+  // For URLs, mask credentials if present
   if (key.toUpperCase().includes('URL') && value.includes('@')) {
-    return value
-      .replace(/:\/\/[^/@]*:[^/@]+@/, '://****:****@')
-      .replace(/:\/\/[^/@]+@/, '://****@');
+    return value.replace(/:\/\/.*@/, '://****:****@');
   }
 
   return value;

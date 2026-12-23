@@ -245,10 +245,9 @@ export interface RateLimitConfig {
 const getEnvNumber = (key: string, defaultValue: number): number => {
   const value = process.env[key];
   if (value === undefined) return defaultValue;
-  const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed)) return defaultValue;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultValue;
+  const parsed = parseInt(value, 10);
+  // 0 is meaningful: no block period, or no requests allowed.
+  return Number.isNaN(parsed) || parsed < 0 ? defaultValue : parsed;
 };
 
 export const getRateLimitConfigs = (): Record<string, RateLimitConfig> => ({
@@ -400,6 +399,13 @@ export const initializeRateLimiters = (redis: RedisClientType | null) => {
         points: config.points,
         duration: config.duration,
         blockDuration: config.blockDuration,
+        // If Redis drops while the server runs, keep the same limits from memory.
+        insuranceLimiter: new RateLimiterMemory({
+          keyPrefix: config.keyPrefix,
+          points: config.points,
+          duration: config.duration,
+          blockDuration: config.blockDuration,
+        }),
       });
     } else {
       // Fallback to in-memory limiter for development/testing
@@ -622,13 +628,13 @@ const createRateLimiter = (
     } catch (rateLimitError: unknown) {
       const msBeforeNext = extractRejectionMsBeforeNext(rateLimitError);
       if (msBeforeNext === null) {
-        logger.warn(`Rate limiter '${limiterKey}' error, allowing request`, {
+        logger.error(`Rate limiter '${limiterKey}' failed`, {
           ip: req.ip,
           limiter: limiterKey,
           path: req.path,
           error: rateLimitError instanceof Error ? rateLimitError.message : String(rateLimitError),
         });
-        return next();
+        return next(rateLimitError);
       }
 
       // Rate limit exceeded - rateLimitError is a RateLimiterRejection object
@@ -758,7 +764,7 @@ export const adaptiveRateLimiter = (
     } catch (error: unknown) {
       const msBeforeNext = extractRejectionMsBeforeNext(error);
       if (msBeforeNext === null) {
-        logger.warn(`Adaptive rate limiter '${limiterKey}' error, allowing request`, {
+        logger.error(`Adaptive rate limiter '${limiterKey}' failed`, {
           ip: req.ip,
           userId: authReq.user?.id,
           limiter: limiterKey,
@@ -766,7 +772,7 @@ export const adaptiveRateLimiter = (
           path: req.path,
           error: error instanceof Error ? error.message : String(error),
         });
-        return next();
+        return next(error);
       }
 
       const secs = computeRetryAfterSeconds(msBeforeNext);

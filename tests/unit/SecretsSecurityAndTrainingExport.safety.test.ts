@@ -1,7 +1,6 @@
 import express from 'express';
 import request from 'supertest';
 import {
-  SECRET_DEFINITIONS,
   isPlaceholderSecret,
   validateAllSecrets,
 } from '../../src/server/utils/secretsValidation';
@@ -28,42 +27,35 @@ jest.mock('../../src/server/middleware/auth', () => ({
 import trainingExportRouter from '../../src/server/routes/training-export';
 
 describe('secretsValidation safety regressions', () => {
-  it('rejects malformed or hostless DATABASE_URL and REDIS_URL values', () => {
-    const dbDef = SECRET_DEFINITIONS.find((d) => d.name === 'DATABASE_URL');
-    const redisDef = SECRET_DEFINITIONS.find((d) => d.name === 'REDIS_URL');
+  // These settings start today, so they may only warn. Refusing would stop a live server.
+  const secret = 'xK9mP2vL8nQ4wR6tY0uI3oA5sD7fG1hJ9kL2';
+  const baseEnv = {
+    JWT_SECRET: secret,
+    JWT_REFRESH_SECRET: `${secret}r`,
+    DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+    REDIS_URL: 'redis://localhost:6379',
+    AI_SERVICE_URL: 'http://localhost:8001',
+  };
 
-    expect(dbDef?.customValidator?.('postgresql://').valid).toBe(false);
-    expect(dbDef?.customValidator?.('postgres://bad host/db').valid).toBe(false);
-    expect(redisDef?.customValidator?.('redis://').valid).toBe(false);
-    expect(redisDef?.customValidator?.('rediss://bad host').valid).toBe(false);
+  it('accepts ordinary production settings without a warning', () => {
+    const result = validateAllSecrets(baseEnv, true);
+    expect(result.valid).toBe(true);
+    expect(result.warnings).toEqual([]);
   });
 
-  it('rejects non-HTTP(S) schemes for AI_SERVICE_URL', () => {
-    const aiDef = SECRET_DEFINITIONS.find((d) => d.name === 'AI_SERVICE_URL');
-
-    expect(aiDef?.customValidator?.('javascript:alert(1)').valid).toBe(false);
-    expect(aiDef?.customValidator?.('file:///etc/passwd').valid).toBe(false);
-    expect(aiDef?.customValidator?.('ftp://ai.internal:8001').valid).toBe(false);
-    expect(aiDef?.customValidator?.('https://ai.internal:8001').valid).toBe(true);
-  });
-
-  it('rejects reusing identical JWT_SECRET and JWT_REFRESH_SECRET in production', () => {
-    const shared = 'xK9mP2vL8nQ4wR6tY0uI3oA5sD7fG1hJ9kL2';
-    const result = validateAllSecrets(
-      {
-        JWT_SECRET: shared,
-        JWT_REFRESH_SECRET: shared,
-        DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
-        REDIS_URL: 'redis://localhost:6379',
-        AI_SERVICE_URL: 'http://localhost:8001',
-      },
-      true
-    );
-
-    expect(result.valid).toBe(false);
-    expect(
-      result.errors.some((e) => e.includes('JWT_REFRESH_SECRET') && e.includes('JWT_SECRET'))
-    ).toBe(true);
+  it.each([
+    ['DATABASE_URL', 'postgresql://'],
+    ['DATABASE_URL', 'postgres://bad host/db'],
+    ['REDIS_URL', 'redis://'],
+    ['REDIS_URL', 'rediss://bad host'],
+    ['AI_SERVICE_URL', 'file:///etc/passwd'],
+    ['AI_SERVICE_URL', 'ftp://ai.internal:8001'],
+    ['JWT_REFRESH_SECRET', secret],
+  ])('warns about %s=%s without refusing to start or printing it', (name, value) => {
+    const result = validateAllSecrets({ ...baseEnv, [name]: value }, true);
+    expect(result.valid).toBe(true);
+    expect(result.warnings.some((w) => w.includes(name))).toBe(true);
+    expect(result.warnings.join(' ')).not.toContain(value);
   });
 
   it('handles non-string runtime values in isPlaceholderSecret without throwing', () => {
