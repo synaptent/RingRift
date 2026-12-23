@@ -7,13 +7,20 @@ import sys
 import numpy as np
 import pytest
 
-from scripts import regression_test_pipeline as pipeline
+
+@pytest.fixture
+def pipeline(tmp_path, monkeypatch):
+    # The script normally sets this at import. Keep it local to these tests.
+    monkeypatch.setenv("RINGRIFT_DISABLE_TORCH_COMPILE", "1")
+    from scripts import regression_test_pipeline
+
+    monkeypatch.setattr(regression_test_pipeline, "PROJECT_ROOT", tmp_path)
+    return regression_test_pipeline
 
 
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("late_error", [False, True])
-def test_partial_quick_fixture_is_never_published(tmp_path, monkeypatch, existing, late_error):
-    monkeypatch.setattr(pipeline, "PROJECT_ROOT", tmp_path)
+def test_partial_quick_fixture_is_never_published(pipeline, tmp_path, monkeypatch, existing, late_error):
     final = tmp_path / "quick_test.jsonl"
     if existing:
         final.write_bytes(b"prior fixture\n")
@@ -38,8 +45,7 @@ def test_partial_quick_fixture_is_never_published(tmp_path, monkeypatch, existin
 
 
 @pytest.mark.parametrize("source", ["tests/fixtures/selfplay_hex8_2p.jsonl", "data/selfplay/regression_test.jsonl"])
-def test_explicit_quick_fixture_keeps_its_own_game_count(tmp_path, monkeypatch, source):
-    monkeypatch.setattr(pipeline, "PROJECT_ROOT", tmp_path)
+def test_explicit_quick_fixture_keeps_its_own_game_count(pipeline, tmp_path, monkeypatch, source):
     fixture = tmp_path / source
     fixture.parent.mkdir(parents=True)
     fixture.write_text(json.dumps({"game_id": "a" * 1024}) + "\n")
@@ -51,8 +57,7 @@ def test_explicit_quick_fixture_keeps_its_own_game_count(tmp_path, monkeypatch, 
     assert result.read_bytes() == fixture.read_bytes()
 
 
-def test_complete_quick_fixture_is_published(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "PROJECT_ROOT", tmp_path)
+def test_complete_quick_fixture_is_published(pipeline, tmp_path, monkeypatch):
     final = tmp_path / "quick_test.jsonl"
     content = "".join(json.dumps({"game_id": n}) + "\n" for n in range(pipeline.QUICK_FIXTURE_GAMES))
 
@@ -66,8 +71,7 @@ def test_complete_quick_fixture_is_published(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [final]
 
 
-def test_short_export_stops_before_training(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "PROJECT_ROOT", tmp_path)
+def test_short_export_stops_before_training(pipeline, monkeypatch):
     monkeypatch.setattr(pipeline, "_canonical_model_available", lambda: False)
     monkeypatch.setattr(pipeline, "results", [])
     monkeypatch.setattr(sys, "argv", ["regression_test_pipeline.py", "--quick"])
