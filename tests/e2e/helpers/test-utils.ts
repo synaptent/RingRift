@@ -461,6 +461,11 @@ export async function assertMoveLogged(page: Page, movePattern: RegExp): Promise
   await expect(moveEntry).toBeVisible({ timeout: 10_000 });
 }
 
+/** Turns developer mode on before the page loads. Production builds hide its switch until then. */
+export async function rememberDeveloperMode(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem('ringrift_sandbox_mode', 'debug'));
+}
+
 /** Opens "More" beside a local game, where the log, the move list and the switches are. */
 export async function openGameTools(page: Page): Promise<void> {
   const tools = page.getByTestId('sandbox-advanced-sidebar-panels');
