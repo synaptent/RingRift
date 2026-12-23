@@ -84,7 +84,11 @@ export class CircuitBreaker {
     return this.state === 'open';
   }
 
-  async execute<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async execute<T>(
+    fn: () => Promise<T>,
+    signal?: AbortSignal,
+    token?: CancellationToken
+  ): Promise<T> {
     if (this.state === 'open') {
       const now = Date.now();
       if (now - this.lastFailureTime > this.timeout) {
@@ -108,9 +112,10 @@ export class CircuitBreaker {
       this.reset();
       return result;
     } catch (error) {
-      // A rejected client request says nothing about service health.
+      // A rejected client request or cooperative cancellation says nothing about service health.
       const rejected = (error as { aiErrorType?: string } | null)?.aiErrorType === 'client_error';
-      if (!signal?.aborted && !rejected) {
+      const canceled = Boolean(signal?.aborted || token?.isCanceled);
+      if (!canceled && !rejected) {
         this.recordFailure();
       } else if (wasTrial && this.state === 'half_open') {
         // Canceled probes tell us nothing about health. Keep the original
@@ -391,8 +396,8 @@ export interface CaptureDirectionChoiceResponsePayload {
 
 // Online learning types (January 2026)
 export interface OnlineLearningMoveRecord {
-  from_pos: { x: number; y: number } | null;
-  to_pos: { x: number; y: number } | null;
+  from_pos: { x: number; y: number; z?: number } | null;
+  to_pos: { x: number; y: number; z?: number } | null;
   move_type: string;
 }
 
@@ -606,8 +611,10 @@ export class AIServiceClient {
     const err = error as { code?: string; response?: { status?: number } };
     if (err.code === 'ECONNREFUSED') return 'connection_refused';
     if (err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED') return 'timeout';
-    if (err.response?.status === 500) return 'server_error';
+    if (err.response?.status === 504) return 'timeout';
     if (err.response?.status === 503) return 'service_unavailable';
+    if (err.response?.status && err.response.status >= 500 && err.response.status < 600)
+      return 'server_error';
     // Overload and request timeouts are the service's state, not the caller's.
     if (err.response?.status === 429) return 'overloaded';
     if (err.response?.status === 408) return 'timeout';
@@ -674,144 +681,158 @@ export class AIServiceClient {
     }
 
     try {
-      return await this.circuitBreaker.execute(async () => {
-        try {
-          // Derive seed from gameState if not explicitly provided
-          const effectiveSeed = seed ?? gameState.rngSeed;
+      return await this.circuitBreaker.execute(
+        async () => {
+          try {
+            // Derive seed from gameState if not explicitly provided
+            const effectiveSeed = seed ?? gameState.rngSeed;
 
-          const request: MoveRequest = {
-            game_state: toPythonWireGameState(gameState),
-            player_number: playerNumber,
-            difficulty,
-            ...(aiType && { ai_type: aiType }),
-            ...(effectiveSeed !== undefined && { seed: effectiveSeed }),
-            ...(personaId && { persona_id: personaId }),
-          };
+            const request: MoveRequest = {
+              game_state: toPythonWireGameState(gameState),
+              player_number: playerNumber,
+              difficulty,
+              ...(aiType && { ai_type: aiType }),
+              ...(effectiveSeed !== undefined && { seed: effectiveSeed }),
+              ...(personaId && { persona_id: personaId }),
+            };
 
-          logger.info('Requesting AI move', {
-            playerNumber,
-            difficulty,
-            aiType,
-            phase: gameState.currentPhase,
-          });
+            logger.info('Requesting AI move', {
+              playerNumber,
+              difficulty,
+              aiType,
+              phase: gameState.currentPhase,
+            });
 
-          const signal = options?.signal;
-          const response =
-            difficulty >= 7 || signal
-              ? await this.client.post<MoveResponse>('/ai/move', request, {
-                  ...(signal && { signal }),
-                  ...(difficulty >= 7 && {
-                    timeout: aiMoveTimeoutMs(difficulty, config.aiService.requestTimeoutMs),
-                  }),
-                })
-              : await this.client.post<MoveResponse>('/ai/move', request);
-          throwIfAborted(signal);
-          const duration = performance.now() - startTime;
-          const durationSeconds = duration / 1000;
+            const signal = options?.signal;
+            const response =
+              difficulty >= 7 || signal
+                ? await this.client.post<MoveResponse>('/ai/move', request, {
+                    ...(signal && { signal }),
+                    ...(difficulty >= 7 && {
+                      timeout: aiMoveTimeoutMs(difficulty, config.aiService.requestTimeoutMs),
+                    }),
+                  })
+                : await this.client.post<MoveResponse>('/ai/move', request);
+            throwIfAborted(signal);
+            options?.token?.throwIfCanceled('after AIServiceClient.getAIMove response');
+            const duration = performance.now() - startTime;
+            const durationSeconds = duration / 1000;
 
-          // Record latency for successful Python-service-backed move selection.
-          aiMoveLatencyHistogram.labels('python', difficultyLabel).observe(duration);
-          metrics.recordAIRequest('success');
-          metrics.recordAIRequestDuration('python', difficultyLabel, durationSeconds);
-          metrics.recordAIRequestLatencyMs(duration, 'success');
+            // Record latency for successful Python-service-backed move selection.
+            aiMoveLatencyHistogram.labels('python', difficultyLabel).observe(duration);
+            metrics.recordAIRequest('success');
+            metrics.recordAIRequestDuration('python', difficultyLabel, durationSeconds);
+            metrics.recordAIRequestLatencyMs(duration, 'success');
 
-          // Update ServiceStatusManager on success
-          this.updateServiceStatus('healthy', undefined, Math.round(duration));
+            // Update ServiceStatusManager on success
+            this.updateServiceStatus('healthy', undefined, Math.round(duration));
 
-          logger.info('AI move received', {
-            aiType: response.data.ai_type,
-            thinkingTime: response.data.thinking_time_ms,
-            evaluation: response.data.evaluation,
-            latencyMs: Math.round(duration),
-            heuristicProfileId: response.data.heuristic_profile_id,
-            ...servedModel(response.data),
-            evalMode: response.data.eval_mode,
-            simulationBudget: response.data.simulation_budget,
-            device: response.data.device,
-            searchStatsSummary: response.data.search_stats_summary,
-          });
-          AIServiceClient.recordMoveSuccess();
+            logger.info('AI move received', {
+              aiType: response.data.ai_type,
+              thinkingTime: response.data.thinking_time_ms,
+              evaluation: response.data.evaluation,
+              latencyMs: Math.round(duration),
+              heuristicProfileId: response.data.heuristic_profile_id,
+              ...servedModel(response.data),
+              evalMode: response.data.eval_mode,
+              simulationBudget: response.data.simulation_budget,
+              device: response.data.device,
+              searchStatsSummary: response.data.search_stats_summary,
+            });
+            AIServiceClient.recordMoveSuccess();
 
-          return response.data;
-        } catch (error) {
-          if (options?.signal?.aborted) {
-            AIServiceClient.moveTraffic.canceledRequests++;
-            throwIfAborted(options.signal);
+            return response.data;
+          } catch (error) {
+            if (options?.signal?.aborted || options?.token?.isCanceled) {
+              AIServiceClient.moveTraffic.canceledRequests++;
+              throwIfAborted(options?.signal);
+              options?.token?.throwIfCanceled('during AIServiceClient.getAIMove');
+            }
+            const duration = performance.now() - startTime;
+            const durationSeconds = duration / 1000;
+
+            // Preserve the low-level error classification set by the axios
+            // interceptor so AIEngine and observability layers can distinguish
+            // between timeouts, connection failures, and other errors.
+            const errorWithType = error as Error & { aiErrorType?: string };
+            const aiErrorType = errorWithType.aiErrorType;
+
+            logger.error('Failed to get AI move', {
+              error,
+              latencyMs: Math.round(duration),
+              playerNumber,
+              difficulty,
+              aiErrorType,
+            });
+
+            const latencyOutcome: 'success' | 'fallback' | 'timeout' | 'error' =
+              aiErrorType === 'timeout' ? 'timeout' : 'error';
+            metrics.recordAIRequest('error');
+            metrics.recordAIRequestDuration('python', difficultyLabel, durationSeconds);
+            metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
+            if (aiErrorType === 'timeout') {
+              metrics.recordAIRequestTimeout();
+            }
+            AIServiceClient.recordMoveError(aiErrorType ?? 'unknown');
+
+            const structuredError: Error & {
+              statusCode?: number;
+              code?: AIServiceErrorCode;
+              isOperational?: boolean;
+              aiErrorType?: string;
+            } = new Error(
+              `AI Service failed to generate move: ${
+                error instanceof Error ? error.message : 'Unknown error'
+              }`
+            );
+
+            // Map transport-level/category details onto a stable, high-level code
+            // so HTTP handlers and WebSocket flows can surface a predictable 5xx.
+            if (aiErrorType === 'timeout') {
+              structuredError.statusCode = 503;
+              structuredError.code = 'AI_SERVICE_TIMEOUT';
+            } else if (aiErrorType === 'overloaded') {
+              structuredError.statusCode = 503;
+              structuredError.code = 'AI_SERVICE_OVERLOADED';
+            } else if (
+              aiErrorType === 'connection_refused' ||
+              aiErrorType === 'service_unavailable'
+            ) {
+              structuredError.statusCode = 503;
+              structuredError.code = 'AI_SERVICE_UNAVAILABLE';
+            } else {
+              structuredError.statusCode = 502;
+              structuredError.code = 'AI_SERVICE_ERROR';
+            }
+
+            // Mark as operational so the central error handler can treat this as a
+            // handled dependency failure rather than an unexpected crash.
+            structuredError.isOperational = true;
+
+            // Preserve the fine-grained aiErrorType hint for AIEngine fallback
+            // metrics (e.g. ai_fallback_total{reason="timeout"}).
+            if (aiErrorType) {
+              structuredError.aiErrorType = aiErrorType;
+            }
+
+            // Update ServiceStatusManager on dependency failure (4xx client errors
+            // indicate invalid caller input, not an unhealthy AI service).
+            if (aiErrorType !== 'client_error') {
+              this.updateServiceStatus(
+                aiErrorType === 'timeout' || aiErrorType === 'overloaded'
+                  ? 'degraded'
+                  : 'unhealthy',
+                structuredError.message,
+                Math.round(performance.now() - startTime)
+              );
+            }
+
+            throw structuredError;
           }
-          const duration = performance.now() - startTime;
-          const durationSeconds = duration / 1000;
-
-          // Preserve the low-level error classification set by the axios
-          // interceptor so AIEngine and observability layers can distinguish
-          // between timeouts, connection failures, and other errors.
-          const errorWithType = error as Error & { aiErrorType?: string };
-          const aiErrorType = errorWithType.aiErrorType;
-
-          logger.error('Failed to get AI move', {
-            error,
-            latencyMs: Math.round(duration),
-            playerNumber,
-            difficulty,
-            aiErrorType,
-          });
-
-          const latencyOutcome: 'success' | 'fallback' | 'timeout' | 'error' =
-            aiErrorType === 'timeout' ? 'timeout' : 'error';
-          metrics.recordAIRequest('error');
-          metrics.recordAIRequestDuration('python', difficultyLabel, durationSeconds);
-          metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-          if (aiErrorType === 'timeout') {
-            metrics.recordAIRequestTimeout();
-          }
-          AIServiceClient.recordMoveError(aiErrorType ?? 'unknown');
-
-          const structuredError: Error & {
-            statusCode?: number;
-            code?: AIServiceErrorCode;
-            isOperational?: boolean;
-            aiErrorType?: string;
-          } = new Error(
-            `AI Service failed to generate move: ${
-              error instanceof Error ? error.message : 'Unknown error'
-            }`
-          );
-
-          // Map transport-level/category details onto a stable, high-level code
-          // so HTTP handlers and WebSocket flows can surface a predictable 5xx.
-          if (aiErrorType === 'timeout') {
-            structuredError.statusCode = 503;
-            structuredError.code = 'AI_SERVICE_TIMEOUT';
-          } else if (
-            aiErrorType === 'connection_refused' ||
-            aiErrorType === 'service_unavailable'
-          ) {
-            structuredError.statusCode = 503;
-            structuredError.code = 'AI_SERVICE_UNAVAILABLE';
-          } else {
-            structuredError.statusCode = 502;
-            structuredError.code = 'AI_SERVICE_ERROR';
-          }
-
-          // Mark as operational so the central error handler can treat this as a
-          // handled dependency failure rather than an unexpected crash.
-          structuredError.isOperational = true;
-
-          // Preserve the fine-grained aiErrorType hint for AIEngine fallback
-          // metrics (e.g. ai_fallback_total{reason="timeout"}).
-          if (aiErrorType) {
-            structuredError.aiErrorType = aiErrorType;
-          }
-
-          // Update ServiceStatusManager on failure
-          this.updateServiceStatus(
-            aiErrorType === 'timeout' ? 'degraded' : 'unhealthy',
-            structuredError.message,
-            Math.round(performance.now() - startTime)
-          );
-
-          throw structuredError;
-        }
-      }, options?.signal);
+        },
+        options?.signal,
+        options?.token
+      );
     } finally {
       AIServiceClient.decrementConcurrency();
     }
@@ -836,6 +857,7 @@ export class AIServiceClient {
 
     // Cooperative pre-flight cancellation; position evaluation is a pure
     // dependency call and should not mutate state when canceled.
+    throwIfAborted(options?.signal);
     options?.token?.throwIfCanceled('before dispatching AIServiceClient.evaluatePosition');
 
     try {
@@ -844,7 +866,12 @@ export class AIServiceClient {
         player_number: playerNumber,
       };
 
-      const response = await this.client.post<EvaluationResponse>('/ai/evaluate', request);
+      const signal = options?.signal;
+      const response = signal
+        ? await this.client.post<EvaluationResponse>('/ai/evaluate', request, { signal })
+        : await this.client.post<EvaluationResponse>('/ai/evaluate', request);
+      throwIfAborted(signal);
+      options?.token?.throwIfCanceled('after AIServiceClient.evaluatePosition response');
       const duration = performance.now() - startTime;
 
       logger.debug('Position evaluated', {
@@ -856,6 +883,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (options?.signal?.aborted || options?.token?.isCanceled) {
+        throwIfAborted(options?.signal);
+        options?.token?.throwIfCanceled('during AIServiceClient.evaluatePosition');
+      }
       const duration = performance.now() - startTime;
       logger.error('Failed to evaluate position', {
         error,
@@ -880,6 +911,7 @@ export class AIServiceClient {
     const startTime = performance.now();
 
     // Cooperative pre-flight cancellation; this is a pure analysis call.
+    throwIfAborted(options?.signal);
     options?.token?.throwIfCanceled('before dispatching AIServiceClient.evaluatePositionMulti');
 
     try {
@@ -887,10 +919,14 @@ export class AIServiceClient {
         game_state: toPythonWireGameState(gameState),
       };
 
-      const response = await this.client.post<PositionEvaluationApiResponse>(
-        '/ai/evaluate_position',
-        request
-      );
+      const signal = options?.signal;
+      const response = signal
+        ? await this.client.post<PositionEvaluationApiResponse>('/ai/evaluate_position', request, {
+            signal,
+          })
+        : await this.client.post<PositionEvaluationApiResponse>('/ai/evaluate_position', request);
+      throwIfAborted(signal);
+      options?.token?.throwIfCanceled('after AIServiceClient.evaluatePositionMulti response');
       const duration = performance.now() - startTime;
 
       logger.debug('Multi-player position evaluated', {
@@ -902,6 +938,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (options?.signal?.aborted || options?.token?.isCanceled) {
+        throwIfAborted(options?.signal);
+        options?.token?.throwIfCanceled('during AIServiceClient.evaluatePositionMulti');
+      }
       const duration = performance.now() - startTime;
       logger.error('Failed to evaluate position (multi)', {
         error,
@@ -933,6 +973,7 @@ export class AIServiceClient {
     const choiceType = 'line_reward_option';
     // Cooperative pre-flight cancellation; choice selection is a pure
     // dependency call and should not proceed when canceled.
+    throwIfAborted(requestOptions?.signal);
     requestOptions?.token?.throwIfCanceled(
       'before dispatching AIServiceClient.getLineRewardChoice'
     );
@@ -957,10 +998,19 @@ export class AIServiceClient {
         options,
       });
 
-      const response = await this.client.post<LineRewardChoiceResponsePayload>(
-        '/ai/choice/line_reward_option',
-        request
-      );
+      const signal = requestOptions?.signal;
+      const response = signal
+        ? await this.client.post<LineRewardChoiceResponsePayload>(
+            '/ai/choice/line_reward_option',
+            request,
+            { signal }
+          )
+        : await this.client.post<LineRewardChoiceResponsePayload>(
+            '/ai/choice/line_reward_option',
+            request
+          );
+      throwIfAborted(signal);
+      requestOptions?.token?.throwIfCanceled('after AIServiceClient.getLineRewardChoice response');
 
       const duration = performance.now() - startTime;
       metrics.recordAIRequest('success');
@@ -978,6 +1028,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
+        throwIfAborted(requestOptions?.signal);
+        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getLineRewardChoice');
+      }
       logger.error('Failed to get line_reward_option choice from AI service', {
         playerNumber,
         error,
@@ -1017,6 +1071,7 @@ export class AIServiceClient {
     const choiceType = 'ring_elimination';
     // Cooperative pre-flight cancellation; choice selection is a pure
     // dependency call and should not proceed when canceled.
+    throwIfAborted(requestOptions?.signal);
     requestOptions?.token?.throwIfCanceled(
       'before dispatching AIServiceClient.getRingEliminationChoice'
     );
@@ -1041,9 +1096,20 @@ export class AIServiceClient {
         options,
       });
 
-      const response = await this.client.post<RingEliminationChoiceResponsePayload>(
-        '/ai/choice/ring_elimination',
-        request
+      const signal = requestOptions?.signal;
+      const response = signal
+        ? await this.client.post<RingEliminationChoiceResponsePayload>(
+            '/ai/choice/ring_elimination',
+            request,
+            { signal }
+          )
+        : await this.client.post<RingEliminationChoiceResponsePayload>(
+            '/ai/choice/ring_elimination',
+            request
+          );
+      throwIfAborted(signal);
+      requestOptions?.token?.throwIfCanceled(
+        'after AIServiceClient.getRingEliminationChoice response'
       );
 
       const duration = performance.now() - startTime;
@@ -1062,6 +1128,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
+        throwIfAborted(requestOptions?.signal);
+        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getRingEliminationChoice');
+      }
       logger.error('Failed to get ring_elimination choice from AI service', {
         playerNumber,
         error,
@@ -1101,6 +1171,7 @@ export class AIServiceClient {
     const choiceType = 'region_order';
     // Cooperative pre-flight cancellation; choice selection is a pure
     // dependency call and should not proceed when canceled.
+    throwIfAborted(requestOptions?.signal);
     requestOptions?.token?.throwIfCanceled(
       'before dispatching AIServiceClient.getRegionOrderChoice'
     );
@@ -1125,10 +1196,19 @@ export class AIServiceClient {
         options,
       });
 
-      const response = await this.client.post<RegionOrderChoiceResponsePayload>(
-        '/ai/choice/region_order',
-        request
-      );
+      const signal = requestOptions?.signal;
+      const response = signal
+        ? await this.client.post<RegionOrderChoiceResponsePayload>(
+            '/ai/choice/region_order',
+            request,
+            { signal }
+          )
+        : await this.client.post<RegionOrderChoiceResponsePayload>(
+            '/ai/choice/region_order',
+            request
+          );
+      throwIfAborted(signal);
+      requestOptions?.token?.throwIfCanceled('after AIServiceClient.getRegionOrderChoice response');
 
       const duration = performance.now() - startTime;
       metrics.recordAIRequest('success');
@@ -1146,6 +1226,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
+        throwIfAborted(requestOptions?.signal);
+        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getRegionOrderChoice');
+      }
       logger.error('Failed to get region_order choice from AI service', {
         playerNumber,
         error,
@@ -1185,6 +1269,7 @@ export class AIServiceClient {
     const choiceType = 'line_order';
     // Cooperative pre-flight cancellation; choice selection is a pure
     // dependency call and should not proceed when canceled.
+    throwIfAborted(requestOptions?.signal);
     requestOptions?.token?.throwIfCanceled('before dispatching AIServiceClient.getLineOrderChoice');
 
     const startTime = performance.now();
@@ -1207,10 +1292,14 @@ export class AIServiceClient {
         options,
       });
 
-      const response = await this.client.post<LineOrderChoiceResponsePayload>(
-        '/ai/choice/line_order',
-        request
-      );
+      const signal = requestOptions?.signal;
+      const response = signal
+        ? await this.client.post<LineOrderChoiceResponsePayload>('/ai/choice/line_order', request, {
+            signal,
+          })
+        : await this.client.post<LineOrderChoiceResponsePayload>('/ai/choice/line_order', request);
+      throwIfAborted(signal);
+      requestOptions?.token?.throwIfCanceled('after AIServiceClient.getLineOrderChoice response');
 
       const duration = performance.now() - startTime;
       metrics.recordAIRequest('success');
@@ -1228,6 +1317,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
+        throwIfAborted(requestOptions?.signal);
+        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getLineOrderChoice');
+      }
       logger.error('Failed to get line_order choice from AI service', {
         playerNumber,
         error,
@@ -1267,6 +1360,7 @@ export class AIServiceClient {
     const choiceType = 'capture_direction';
     // Cooperative pre-flight cancellation; choice selection is a pure
     // dependency call and should not proceed when canceled.
+    throwIfAborted(requestOptions?.signal);
     requestOptions?.token?.throwIfCanceled(
       'before dispatching AIServiceClient.getCaptureDirectionChoice'
     );
@@ -1291,9 +1385,20 @@ export class AIServiceClient {
         options,
       });
 
-      const response = await this.client.post<CaptureDirectionChoiceResponsePayload>(
-        '/ai/choice/capture_direction',
-        request
+      const signal = requestOptions?.signal;
+      const response = signal
+        ? await this.client.post<CaptureDirectionChoiceResponsePayload>(
+            '/ai/choice/capture_direction',
+            request,
+            { signal }
+          )
+        : await this.client.post<CaptureDirectionChoiceResponsePayload>(
+            '/ai/choice/capture_direction',
+            request
+          );
+      throwIfAborted(signal);
+      requestOptions?.token?.throwIfCanceled(
+        'after AIServiceClient.getCaptureDirectionChoice response'
       );
 
       const duration = performance.now() - startTime;
@@ -1312,6 +1417,10 @@ export class AIServiceClient {
 
       return response.data;
     } catch (error) {
+      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
+        throwIfAborted(requestOptions?.signal);
+        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getCaptureDirectionChoice');
+      }
       logger.error('Failed to get capture_direction choice from AI service', {
         playerNumber,
         error,
@@ -1365,7 +1474,7 @@ export class AIServiceClient {
     try {
       const response = await this.client.get('/health');
       const latencyMs = Math.round(performance.now() - startTime);
-      const isHealthy = response.data.status === 'healthy';
+      const isHealthy = response.data?.status === 'healthy';
 
       // Update status manager based on health check result
       this.updateServiceStatus(
@@ -1403,10 +1512,10 @@ export class AIServiceClient {
         if (query.boardType) {
           params.board_type = String(query.boardType);
         }
-        if (typeof query.numPlayers === 'number' && !Number.isNaN(query.numPlayers)) {
+        if (typeof query.numPlayers === 'number' && Number.isFinite(query.numPlayers)) {
           params.num_players = query.numPlayers;
         }
-        if (typeof query.difficulty === 'number' && !Number.isNaN(query.difficulty)) {
+        if (typeof query.difficulty === 'number' && Number.isFinite(query.difficulty)) {
           params.difficulty = query.difficulty;
         }
 
@@ -1519,8 +1628,20 @@ export class AIServiceClient {
         board_type: boardType,
         num_players: numPlayers,
         moves: moves.map((m) => ({
-          from_pos: m.from ? { x: m.from.x, y: m.from.y } : null,
-          to_pos: m.to ? { x: m.to.x, y: m.to.y } : null,
+          from_pos: m.from
+            ? {
+                x: m.from.x,
+                y: m.from.y,
+                ...(typeof m.from.z === 'number' ? { z: m.from.z } : {}),
+              }
+            : null,
+          to_pos: m.to
+            ? {
+                x: m.to.x,
+                y: m.to.y,
+                ...(typeof m.to.z === 'number' ? { z: m.to.z } : {}),
+              }
+            : null,
           move_type: m.type,
         })),
         winner,
