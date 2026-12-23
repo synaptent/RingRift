@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from ..db.write_lock import DatabaseWriteLock
 from ..errors import InvalidGameError
+from ..rules.core import host_move_cap
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
 from .elo_recording import record_selfplay_match, EloRecordResult
 
@@ -1804,7 +1805,12 @@ class HeuristicSelfplayRunner(SelfplayRunner):
         moves = []
         move_objects = []  # Actual Move objects for DB storage
 
-        max_moves = getattr(self.config, 'max_moves', 500)  # Default max moves
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             current_player = state.current_player
             ai = self._ais[current_player]
@@ -2066,7 +2072,13 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
         search_stats_list = []  # Rich search stats per move
 
         from ..rules.core import GameStatus
-        while state.game_status != GameStatus.COMPLETED and len(moves) < self.config.max_moves:
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
+        while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             valid_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not valid_moves:
                 # No interactive moves - check for bookkeeping move requirement
@@ -2276,7 +2288,12 @@ class GNNSelfplayRunner(SelfplayRunner):
         def is_game_over(s):
             return s.game_status == GameStatus.COMPLETED or s.current_phase == GamePhase.GAME_OVER
 
-        max_moves = getattr(self.config, "max_moves", 300)
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
         while not is_game_over(state) and len(moves) < max_moves:
             valid_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not valid_moves:

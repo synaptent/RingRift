@@ -24,6 +24,7 @@ import numpy as np
 import torch
 
 from app.rules.legacy.move_type_aliases import convert_legacy_move_type
+from app.utils.victory_type import STALEMATE_TURN_ACTIONS
 
 from .gpu_batch import get_device
 from .gpu_game_types import (
@@ -75,6 +76,13 @@ _CPU_TO_GPU_MOVE_TYPE = {
     'swap_sides': MoveType.SKIP,
     'forced_elimination': MoveType.FORCED_ELIMINATION,
 }
+
+# Record types that count as acting for the RR-CANON-R173 last-actor tie-break:
+# the types the rules engine counts, plus the legacy generic capture and claim.
+GPU_TURN_ACTIONS = tuple(sorted(
+    {int(gpu) for cpu, gpu in _CPU_TO_GPU_MOVE_TYPE.items() if cpu in STALEMATE_TURN_ACTIONS}
+    | {int(MoveType.CAPTURE), int(MoveType.TERRITORY_CLAIM)}
+))
 
 
 def _cpu_move_type_to_gpu(cpu_move_type: MoveType | str | Any) -> int:
@@ -1216,8 +1224,8 @@ class BatchGameState:
         if self.rings_caused_eliminated[game_idx, winner].item() >= elim_threshold:
             return "ring_elimination", None
 
-        # Check if stalemate (move count at max)
-        if self.move_count[game_idx].item() >= max_moves:
+        # Global stalemate (RR-CANON-R173) can only happen once no stacks remain.
+        if not bool((self.stack_owner[game_idx] > 0).any().item()):
             tiebreaker = self._determine_tiebreaker(game_idx)
             return "stalemate", tiebreaker
 
@@ -1236,67 +1244,89 @@ class BatchGameState:
         # Default fallback
         return "unknown", None
 
-    def _determine_tiebreaker(self, game_idx: int) -> str:
-        """Determine which tiebreaker was used for a stalemate.
+    STALEMATE_RUNGS = ("territory", "eliminations", "markers", "last_actor")
 
-        Args:
-            game_idx: Index of the game in the batch
+    def resolve_global_stalemate(
+        self, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply the RR-CANON-R173 stalemate ladder to the games in ``mask``.
 
-        Returns:
-            Tiebreaker type: "territory", "eliminations", "markers", "last_actor"
+        Rungs, each comparing only the players still tied after the rungs
+        above it: territory, eliminated rings (rings in hand count as
+        eliminated), markers on the board, then the tied player who most
+        recently completed a turn action (bookkeeping no-action moves and
+        skips do not count).
+
+        There is no seat or turn-order fallback. If the move records cannot
+        show which tied player acted last, the game is left unresolved.
+
+        Returns ``(winner, rung)``: ``winner`` is the 1-indexed winner per
+        game (0 outside ``mask`` or if unresolved); ``rung`` is the index into
+        ``STALEMATE_RUNGS`` of the rung that left a single player (-1 where
+        ``winner`` is 0). The state is not modified.
         """
-        winner = self.winner[game_idx].item()
-        if winner <= 0:
+        n = self.num_players
+        device = self.device
+        players = torch.arange(1, n + 1, device=device)
+
+        territory = self.territory_count[:, 1 : n + 1].long()
+        eliminated = (
+            self.rings_caused_eliminated[:, 1 : n + 1].long()
+            + self.rings_in_hand[:, 1 : n + 1].long()
+        )
+        markers = (
+            (self.marker_owner.long().unsqueeze(1) == players.view(1, n, 1, 1))
+            .flatten(2)
+            .sum(dim=2)
+        )
+
+        tied = mask.view(-1, 1).expand(-1, n).clone()
+        rung = torch.full((self.batch_size,), -1, dtype=torch.long, device=device)
+        for r, key in enumerate((territory, eliminated, markers)):
+            best = key.masked_fill(~tied, -1).max(dim=1, keepdim=True).values
+            tied = tied & (key == best)
+            rung[mask & (rung < 0) & (tied.sum(dim=1) == 1)] = r
+
+        # Last rung. Records past ``max_history_moves`` are not stored, so a
+        # game longer than that cannot be settled from its history.
+        complete = self.move_count.long() <= self.max_history_moves
+        rows = torch.where(mask & (rung < 0) & complete)[0]
+        if len(rows) > 0:
+            types = self.move_history[rows, :, 0].long()
+            actors = self.move_history[rows, :, 1].long()
+            turn_actions = torch.tensor(GPU_TURN_ACTIONS, device=device)
+            by_tied = torch.gather(
+                torch.cat([torch.zeros_like(tied[rows, :1]), tied[rows]], dim=1),
+                1,
+                actors.clamp(0, n),
+            )
+            index = torch.arange(types.shape[1], device=device).expand_as(types)
+            last = (
+                index.masked_fill(~(torch.isin(types, turn_actions) & by_tied), -1)
+                .max(dim=1)
+                .values
+            )
+            found = last >= 0
+            last_actor = actors.gather(1, last.clamp(min=0).view(-1, 1))
+            tied[rows] = tied[rows] & found.view(-1, 1) & (players.view(1, n) == last_actor)
+            rung[rows[found]] = len(self.STALEMATE_RUNGS) - 1
+
+        winner = torch.where(
+            rung >= 0, tied.long().argmax(dim=1) + 1, torch.zeros_like(rung)
+        )
+        return winner, rung
+
+    def _determine_tiebreaker(self, game_idx: int) -> str:
+        """Name the RR-CANON-R173 rung that decided game ``game_idx``'s stalemate.
+
+        Returns one of ``STALEMATE_RUNGS``, or "none" when the game has no winner.
+        """
+        if int(self.winner[game_idx].item()) <= 0:
             return "none"
-
-        # Check territory advantage
-        max_territory = 0
-        territory_leader = 0
-        for p in range(1, self.num_players + 1):
-            t = self.territory_count[game_idx, p].item()
-            if t > max_territory:
-                max_territory = t
-                territory_leader = p
-        if territory_leader == winner and max_territory > 0:
-            # Check if other players have same territory
-            others_same = False
-            for p in range(1, self.num_players + 1):
-                if p != winner and self.territory_count[game_idx, p].item() == max_territory:
-                    others_same = True
-                    break
-            if not others_same:
-                return "territory"
-
-        # Check eliminations advantage
-        max_elims = 0
-        elim_leader = 0
-        for p in range(1, self.num_players + 1):
-            e = self.rings_caused_eliminated[game_idx, p].item()
-            if e > max_elims:
-                max_elims = e
-                elim_leader = p
-        if elim_leader == winner and max_elims > 0:
-            others_same = False
-            for p in range(1, self.num_players + 1):
-                if p != winner and self.rings_caused_eliminated[game_idx, p].item() == max_elims:
-                    others_same = True
-                    break
-            if not others_same:
-                return "eliminations"
-
-        # Check marker counts (must match _determine_tiebreaker_from_cpu: unique winner max)
-        marker_counts = [
-            int((self.marker_owner[game_idx] == p).sum().item())
-            for p in range(1, self.num_players + 1)
-        ]
-        max_markers = max(marker_counts, default=0)
-        if max_markers > 0:
-            winner_markers = marker_counts[winner - 1]
-            if winner_markers == max_markers and marker_counts.count(max_markers) == 1:
-                return "markers"
-
-        # Default to last_actor
-        return "last_actor"
+        mask = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
+        mask[game_idx] = True
+        rung = int(self.resolve_global_stalemate(mask)[1][game_idx].item())
+        return self.STALEMATE_RUNGS[rung] if rung >= 0 else "none"
 
     def derive_victory_types_batch(self, max_moves: int) -> tuple[list[str], list[str | None]]:
         """Derive victory types for all games in batch (optimized).
@@ -1329,8 +1359,10 @@ class BatchGameState:
         lps_player_cpu = self.lps_consecutive_exclusive_player.cpu().numpy()
         territory_cpu = self.territory_count.cpu().numpy()
         elims_cpu = self.rings_caused_eliminated.cpu().numpy()
-        marker_owner_cpu = self.marker_owner.cpu().numpy()
-        move_count_cpu = self.move_count.cpu().numpy()
+        bare_board = ~(self.stack_owner > 0).flatten(1).any(dim=1)
+        bare_board_cpu = bare_board.cpu().numpy()
+        _, stalemate_rungs = self.resolve_global_stalemate(bare_board & (self.winner > 0))
+        stalemate_rungs_cpu = stalemate_rungs.cpu().numpy()
 
         # Precompute line detection for all games at once
         from app.ai.gpu_line_detection import detect_lines_vectorized
@@ -1377,14 +1409,11 @@ class BatchGameState:
                 tiebreakers.append(None)
                 continue
 
-            # Check stalemate
-            if move_count_cpu[g] >= max_moves:
-                # Determine tiebreaker using pre-transferred data
-                tb = self._determine_tiebreaker_from_cpu(
-                    g, winner, territory_cpu, elims_cpu, marker_owner_cpu
-                )
+            # Global stalemate (RR-CANON-R173): only possible on a bare board.
+            if bare_board_cpu[g]:
                 victory_types.append("stalemate")
-                tiebreakers.append(tb)
+                rung = int(stalemate_rungs_cpu[g])
+                tiebreakers.append(self.STALEMATE_RUNGS[rung] if rung >= 0 else "none")
                 continue
 
             # Check line victory
@@ -1398,49 +1427,6 @@ class BatchGameState:
             tiebreakers.append(None)
 
         return victory_types, tiebreakers
-
-    def _determine_tiebreaker_from_cpu(
-        self,
-        game_idx: int,
-        winner: int,
-        territory_cpu,
-        elims_cpu,
-        marker_owner_cpu,
-    ) -> str:
-        """Determine tiebreaker using pre-transferred CPU arrays."""
-        if winner <= 0:
-            return "none"
-
-        # Check territory advantage
-        territory_counts = territory_cpu[game_idx, 1:self.num_players + 1]
-        max_territory = territory_counts.max()
-        if max_territory > 0:
-            territory_leader = territory_counts.argmax() + 1
-            if (
-                territory_leader == winner
-                and (territory_counts == max_territory).sum() == 1
-            ):
-                return "territory"
-
-        # Check eliminations advantage
-        elim_counts = elims_cpu[game_idx, 1:self.num_players + 1]
-        max_elims = elim_counts.max()
-        if max_elims > 0:
-            elim_leader = elim_counts.argmax() + 1
-            if elim_leader == winner and (elim_counts == max_elims).sum() == 1:
-                return "eliminations"
-
-        # Check marker counts
-        marker_counts = []
-        for p in range(1, self.num_players + 1):
-            marker_counts.append((marker_owner_cpu[game_idx] == p).sum())
-        max_markers = max(marker_counts, default=0)
-        if max_markers > 0:
-            winner_markers = marker_counts[winner - 1]
-            if winner_markers == max_markers and marker_counts.count(max_markers) == 1:
-                return "markers"
-
-        return "last_actor"
 
     def encode_for_nn(
         self,

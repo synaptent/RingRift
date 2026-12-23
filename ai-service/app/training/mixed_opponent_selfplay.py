@@ -480,6 +480,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             GameResult with game metadata including opponent type
         """
         from ..models import BoardType, GameStatus
+        from ..rules.core import host_move_cap
         from ..training.initial_state import create_initial_state
 
         start_time = time.time()
@@ -498,7 +499,12 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         move_objects = []
         move_probs_list = []  # Jan 2026: Capture MCTS policy distributions for training
 
-        max_moves = getattr(self.config, "max_moves", 500)
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
 
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             current_player = state.current_player

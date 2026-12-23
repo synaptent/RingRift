@@ -249,7 +249,7 @@ class TestGPUBatchStateParity:
         assert restored.players[1].territory_spaces == 2
 
     def test_single_and_batch_tiebreaker_agree_on_3p_tied_markers(self):
-        """Single-game _determine_tiebreaker must agree with batch _determine_tiebreaker_from_cpu when top markers tie."""
+        """Single-game _determine_tiebreaker must agree with the batch labels when top markers tie."""
         state = BatchGameState.create_batch(
             batch_size=1,
             board_size=8,
@@ -258,7 +258,9 @@ class TestGPUBatchStateParity:
         )
         state.winner[0] = 1
         state.game_status[0] = GPUGameStatus.COMPLETED
-        state.move_count[0] = 500
+        state.move_history[0, 0, 0] = GPUMoveType.MOVEMENT
+        state.move_history[0, 0, 1] = 1
+        state.move_count[0] = 1
         # P1 and P2 tied at 2 markers, P3 has 0 -> NOT a unique markers win; must fall through to last_actor
         state.marker_owner[0, 0, 0] = 1
         state.marker_owner[0, 0, 1] = 1

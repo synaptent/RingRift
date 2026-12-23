@@ -65,30 +65,30 @@ class TestTheoreticalMaxMoves:
     def test_square8_limits(self):
         """Test SQUARE8 specific limits."""
         limits = THEORETICAL_MAX_MOVES[BoardType.SQUARE8]
-        assert limits[2] == 600
-        assert limits[3] == 900
-        assert limits[4] == 1400
+        assert limits[2] == 2310
+        assert limits[3] == 3660
+        assert limits[4] == 5226
 
     def test_square19_limits(self):
         """Test SQUARE19 specific limits."""
         limits = THEORETICAL_MAX_MOVES[BoardType.SQUARE19]
-        assert limits[2] == 2400
-        assert limits[3] == 3000
-        assert limits[4] == 3600
+        assert limits[2] == 12138
+        assert limits[3] == 18780
+        assert limits[4] == 26286
 
     def test_hex8_limits(self):
         """Test HEX8 specific limits."""
         limits = THEORETICAL_MAX_MOVES[BoardType.HEX8]
-        assert limits[2] == 600
-        assert limits[3] == 900
-        assert limits[4] == 1400
+        assert limits[2] == 2226
+        assert limits[3] == 3540
+        assert limits[4] == 5070
 
     def test_hexagonal_limits(self):
         """Test HEXAGONAL specific limits."""
         limits = THEORETICAL_MAX_MOVES[BoardType.HEXAGONAL]
-        assert limits[2] == 3600
-        assert limits[3] == 4200
-        assert limits[4] == 4800
+        assert limits[2] == 15834
+        assert limits[3] == 24540
+        assert limits[4] == 34398
 
 
 class TestGetTheoreticalMaxMoves:
@@ -96,17 +96,16 @@ class TestGetTheoreticalMaxMoves:
 
     def test_known_configs(self):
         """Test returns correct values for known configs."""
-        assert get_theoretical_max_moves(BoardType.SQUARE8, 2) == 600
-        assert get_theoretical_max_moves(BoardType.SQUARE19, 4) == 3600
-        assert get_theoretical_max_moves(BoardType.HEX8, 3) == 900
-        assert get_theoretical_max_moves(BoardType.HEXAGONAL, 2) == 3600
+        assert get_theoretical_max_moves(BoardType.SQUARE8, 2) == 2310
+        assert get_theoretical_max_moves(BoardType.SQUARE19, 4) == 26286
+        assert get_theoretical_max_moves(BoardType.HEX8, 3) == 3540
+        assert get_theoretical_max_moves(BoardType.HEXAGONAL, 2) == 15834
 
     def test_extrapolation_5_players(self):
         """Test extrapolation for 5 players."""
-        # Uses 2-player base + increment per extra player
+        # Same proven bound: phi_max = 2*64 + 5*18 = 218, turns = 5*219
         max_moves = get_theoretical_max_moves(BoardType.SQUARE8, 5)
-        # Base=600, increment=(900-600)=300, extra=(5-2)=3, so 600+300*3=1500
-        assert max_moves == 1500
+        assert max_moves == 2 * 218 + 6 * 5 * 219 + 2
 
     def test_extrapolation_unknown_board(self):
         """Test extrapolation for unknown board type falls back gracefully."""
@@ -114,9 +113,9 @@ class TestGetTheoreticalMaxMoves:
         unknown = MagicMock()
         unknown.value = "unknown"
 
-        # Should use default fallback
-        max_moves = get_theoretical_max_moves(unknown, 2)
-        assert max_moves == 200  # Default base
+        # No board config means no bound can be proven
+        with pytest.raises(KeyError):
+            get_theoretical_max_moves(unknown, 2)
 
 
 class TestRepetitionThreshold:
@@ -261,7 +260,7 @@ class TestMakeEnv:
 
         assert call_kwargs['board_type'] == BoardType.SQUARE8
         assert call_kwargs['num_players'] == 2
-        assert call_kwargs['max_moves'] == 600  # Theoretical max for SQUARE8 2p
+        assert call_kwargs['max_moves'] == 2310  # Proven maximum for SQUARE8 2p
         assert call_kwargs['reward_on'] == 'terminal'
 
     @patch('app.training.env.RingRiftEnv')
@@ -294,7 +293,7 @@ class TestMakeEnv:
 
         call_kwargs = mock_env_class.call_args[1]
 
-        assert call_kwargs['max_moves'] == 3600  # Theoretical max for SQUARE19 4p
+        assert call_kwargs['max_moves'] == 26286  # Proven maximum for SQUARE19 4p
 
 
 class TestRingRiftEnv:
@@ -306,7 +305,7 @@ class TestRingRiftEnv:
 
         assert env.board_type == BoardType.SQUARE8
         assert env.num_players == 2
-        assert env.max_moves == 600
+        assert env.max_moves == 2310
         assert env.reward_on == "terminal"
         assert env._state is None
 
@@ -321,19 +320,26 @@ class TestRingRiftEnv:
 
         assert env.board_type == BoardType.HEX8
         assert env.num_players == 4
-        assert env.max_moves == 1000
+        assert env.max_moves == 5070  # 1000 raised to the proven maximum
         assert env.reward_on == "shaped"
 
-    def test_max_moves_warning(self):
-        """Test warning when max_moves below theoretical max."""
+    def test_max_moves_below_bound_is_raised(self):
+        """A cap below the proven maximum game length is raised to it."""
         with patch('app.training.env.logger') as mock_logger:
-            RingRiftEnv(
+            env = RingRiftEnv(
                 board_type=BoardType.SQUARE8,
                 num_players=2,
-                max_moves=100,  # Below 600 theoretical max
+                max_moves=100,  # Below the 2,310 proven maximum
             )
 
-            mock_logger.warning.assert_called_once()
+            raised = [c for c in mock_logger.info.call_args_list if 'proven maximum' in c.args[0]]
+            assert len(raised) == 1
+        assert env.max_moves == 2310
+
+    def test_max_moves_early_cutoff_when_requested(self):
+        """An explicit early cutoff keeps the lower cap."""
+        env = RingRiftEnv(max_moves=100, allow_early_cutoff=True)
+        assert env.max_moves == 100
 
     def test_reset_returns_game_state(self):
         """Test reset returns a valid game state."""
@@ -456,7 +462,7 @@ class TestRingRiftEnv:
     @SKIP_INTEGRATION
     def test_step_terminal_info(self):
         """Test step info contains winner/victory_reason for terminal states."""
-        env = RingRiftEnv(max_moves=1)  # Very short game
+        env = RingRiftEnv(max_moves=1, allow_early_cutoff=True)  # Very short game
         env.reset()
 
         moves = env.legal_moves()
@@ -509,6 +515,7 @@ class TestRingRiftEnvIntegration:
             board_type=BoardType.SQUARE8,
             num_players=2,
             max_moves=max_moves,
+            allow_early_cutoff=True,
         )
 
         env.reset()

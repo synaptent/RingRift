@@ -56,6 +56,7 @@ class TestMultiGameGumbelCorrectness:
             neural_net=_CountingStubNN(),
             device="cpu",
             max_moves_per_game=3,
+            allow_early_cutoff=True,
         )
         results = runner.run_batch(num_games=1, initial_states=[bookkeeping_state])
         assert len(results) == 1
@@ -147,6 +148,7 @@ class TestMultiGameGumbelCorrectness:
             neural_net=_CountingStubNN(),
             device="cpu",
             max_moves_per_game=2,
+            allow_early_cutoff=True,
         )
         results = runner.run_batch(num_games=1)
         assert len(results) == 1
