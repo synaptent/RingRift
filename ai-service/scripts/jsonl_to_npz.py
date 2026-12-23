@@ -19,6 +19,7 @@ Output NPZ format (compatible with train.py):
 - values: (N,) float32 - Game outcomes (-1 to +1)
 - policy_indices: (N,) object - Sparse action indices per sample
 - policy_values: (N,) object - Sparse action probabilities per sample
+- game_ids: (N,) str - Stable game grouping for train/validation splits
 - move_numbers: (N,) int32 - Move index within game
 - total_game_moves: (N,) int32 - Total moves in source game
 - phases: (N,) object - Game phase at each position
@@ -81,12 +82,15 @@ from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("jsonl_to_npz")
 
-from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
+from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board, get_policy_size_for_board
 from app.game_engine import GameEngine
-from app.models import AIConfig, BoardType, GameState, LineInfo, Move, MoveType, Position, Territory
+from app.models import AIConfig, BoardType, GameState, GameStatus, LineInfo, Move, MoveType, Position, Territory
 from app.rules.global_actions import apply_forced_elimination_for_player
 from app.rules.serialization import deserialize_game_state
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
+from app.training.export_core import compute_multi_player_values as replay_values
+from app.training.export_core import merge_policy_targets, positive_policy_weights
+from app.training.search_policy import policy_moves, policy_slots
 from app.utils.npz_publication import publish_npz
 
 try:
@@ -387,6 +391,10 @@ def _rank_values_by_player(final_state: GameState, num_players: int) -> dict[int
     winner = getattr(final_state, "winner", None)
     if num_players == 2:
         return {p: _value_from_winner(winner, p, 2) for p in (1, 2)}
+    if winner or getattr(final_state, "game_status", None) == GameStatus.COMPLETED:
+        # Use the SQLite exporter's seat and draw semantics on finished games.
+        values = replay_values(final_state, num_players)
+        return {p: values[p - 1] for p in range(1, num_players + 1)}
     players = getattr(final_state, "players", []) or []
     scores_by_player: dict[int, tuple[int, int]] = {}
     for player in players:
@@ -571,7 +579,6 @@ def _gpu_selfplay_scalar_value(
 
 def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int) -> GameState:
     """Assign labels only from the replay, never from an unverified stored snapshot."""
-    from app.models import GameStatus
     from app.training.export_core import resolve_multiplayer_outcome
 
     stored = record.get("winner")
@@ -699,6 +706,8 @@ def _process_gpu_selfplay_record(
     positions_extracted = 0
 
     for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
+        move = _resolve_capture(current_state, move)
+        soft = _policy_target(move_dict, current_state)
         # Sample every N moves
         if sample_every > 1 and (move_idx % sample_every) != 0:
             # Still need to apply move and update history
@@ -752,43 +761,7 @@ def _process_gpu_selfplay_record(
                 else str(current_state.current_phase)
             )
 
-            # Check for mcts_policy soft targets
-            mcts_policy = move_dict.get("mcts_policy") if isinstance(move_dict, dict) else None
-            if mcts_policy and len(mcts_policy) > 1:
-                # Use soft targets from MCTS visit distribution
-                soft_indices = []
-                soft_values = []
-                for key, prob in mcts_policy.items():
-                    if prob > 0:
-                        try:
-                            # Check if key is already a numeric policy index
-                            if key.isdigit() or (key.startswith('-') and key[1:].isdigit()):
-                                soft_idx = int(key)
-                                if soft_idx >= 0:  # Valid policy index
-                                    soft_indices.append(soft_idx)
-                                    soft_values.append(float(prob))
-                            else:
-                                # Try to parse as move key (e.g., "place_ring_2,-4")
-                                soft_move = _parse_mcts_policy_key(key, current_state.board)
-                                if soft_move:
-                                    soft_idx = encode_move_for_board(soft_move, current_state.board)
-                                    if soft_idx != INVALID_MOVE_INDEX:
-                                        soft_indices.append(soft_idx)
-                                        soft_values.append(float(prob))
-                        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                            pass
-
-                if soft_indices:
-                    policy_idx = np.array(soft_indices, dtype=np.int32)
-                    policy_val = np.array(soft_values, dtype=np.float32)
-                    policy_val = policy_val / policy_val.sum()  # Normalize
-                else:
-                    policy_idx = np.array([action_idx], dtype=np.int32)
-                    policy_val = np.array([1.0], dtype=np.float32)
-            else:
-                # Hard target
-                policy_idx = np.array([action_idx], dtype=np.int32)
-                policy_val = np.array([1.0], dtype=np.float32)
+            policy_idx, policy_val = soft or _hard_target(action_idx)
 
             # Store sample with proper policy target
             features_list.append(stacked)
@@ -870,71 +843,41 @@ def _move_type_from_str(type_str: str) -> MoveType | None:
         return None
 
 
-def _parse_mcts_policy_key(key: str, board) -> Move | None:
-    """Parse MCTS policy key back into a Move object.
+def _hard_target(action_idx: int) -> tuple[np.ndarray, np.ndarray]:
+    return np.array([action_idx], dtype=np.int32), np.array([1.0], dtype=np.float32)
 
-    Key formats:
-    - "place_ring_x,y" -> placement at (x,y)
-    - "move_stack_x1,y1_x2,y2" -> movement from (x1,y1) to (x2,y2)
-    - Other move types follow similar patterns
-    """
-    parts = key.split("_")
-    if len(parts) < 2:
+
+def _policy_target(move_dict: dict[str, Any], state: GameState) -> tuple[np.ndarray, np.ndarray] | None:
+    """Resolve every positive slot before deciding whether to sample the move."""
+    sources = [move_dict]
+    if isinstance(move_dict.get("move"), dict):
+        sources.append(move_dict["move"])
+    supplied = [source[k] for source in sources for k in ("mcts_policy", "mctsPolicy") if k in source]
+    if not supplied:
         return None
-
-    # Determine move type from prefix
-    if key.startswith("place_ring_"):
-        pos_str = key[len("place_ring_"):]
-        x, y = map(int, pos_str.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.PLACE_RING,
-            to=Position(x=x, y=y),
-            player=1,  # Player will be ignored for encoding
-        )
-    elif key.startswith("move_stack_"):
-        rest = key[len("move_stack_"):]
-        from_to = rest.split("_")
-        if len(from_to) >= 2:
-            from_x, from_y = map(int, from_to[0].split(","))
-            to_x, to_y = map(int, from_to[1].split(","))
-            return Move(
-                id="soft",
-                type=MoveType.MOVE_STACK,
-                from_pos=Position(x=from_x, y=from_y),
-                to=Position(x=to_x, y=to_y),
-                player=1,
-            )
-    elif key.startswith("line_formation_"):
-        rest = key[len("line_formation_"):]
-        x, y = map(int, rest.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.LINE_FORMATION,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-    elif key.startswith("territory_claim_"):
-        rest = key[len("territory_claim_"):]
-        x, y = map(int, rest.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.TERRITORY_CLAIM,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-    elif key.startswith("skip_placement_"):
-        pos_str = key[len("skip_placement_"):]
-        x, y = map(int, pos_str.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.SKIP_PLACEMENT,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-
-    # Try generic parsing for other move types
-    return None
+    if len(supplied) != 1:
+        raise ValueError("Multiple MCTS policy fields")
+    policy = supplied[0]
+    if policy == {} and move_dict.get("policy_target") is False:
+        # The random opponent had no search and will not contribute a policy row.
+        return None
+    indices, weights = [], []
+    legal = None
+    for key, weight in positive_policy_weights(policy):
+        if key.isascii() and key.isdecimal():
+            index = int(key)
+        else:
+            if legal is None:
+                legal = policy_slots(
+                    (candidate, encode_move_for_board(candidate, state.board))
+                    for candidate in policy_moves(state)
+                )
+            index = legal.get((key, None), INVALID_MOVE_INDEX)
+        if not 0 <= index < get_policy_size_for_board(state.board.type):
+            raise ValueError("Unmapped or out-of-range MCTS policy action")
+        indices.append(index)
+        weights.append(weight)
+    return merge_policy_targets(indices, weights)
 
 
 class HexEncoderWrapper:
@@ -1213,21 +1156,6 @@ def parse_move(move_dict: dict[str, Any]) -> Move:
     to_pos = parse_position(_get_field(move_dict, "to_pos", "toPos", "to"))
     capture_target = parse_position(_get_field(move_dict, "captureTarget", "capture_target"))
 
-    # Infer capture_target for capture moves if missing (GPU selfplay may not record it)
-    # The capture target is the midpoint between from and to (the stack being jumped over)
-    capture_move_types = (
-        "overtaking_capture",
-        "continue_capture_segment",
-        "chain_capture",
-    )
-    if move_type in capture_move_types and capture_target is None and from_pos and to_pos:
-        mid_x = (from_pos.x + to_pos.x) // 2
-        mid_y = (from_pos.y + to_pos.y) // 2
-        mid_z = None
-        if from_pos.z is not None and to_pos.z is not None:
-            mid_z = (from_pos.z + to_pos.z) // 2
-        capture_target = Position(x=mid_x, y=mid_y, z=mid_z)
-
     # Parse line and territory data (Dec 2025: required for replay)
     formed_lines_raw = move_dict.get("formed_lines") or move_dict.get("formedLines")
     formed_lines = None
@@ -1283,6 +1211,26 @@ def parse_move(move_dict: dict[str, Any]) -> Move:
         phase=move_dict.get("phase"),
         **_decision_fields(move_dict, move_type),
     )
+
+
+def _resolve_capture(state: GameState, move: Move) -> Move:
+    """Recover a missing jump target from the pre-move board, never its midpoint."""
+    if move.type not in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT, MoveType.CHAIN_CAPTURE):
+        return move
+    if move.capture_target is not None:
+        return move
+    if move.from_pos is None or move.to is None:
+        raise ValueError("A capture needs both endpoints")
+    from app.rules.capture_chain import enumerate_capture_moves_py
+
+    candidates = [
+        candidate.capture_target
+        for candidate in enumerate_capture_moves_py(state, move.player, move.from_pos)
+        if candidate.to == move.to and candidate.capture_target is not None
+    ]
+    if len(candidates) != 1:
+        raise ValueError("Cannot identify a unique legal target for capture")
+    return move.model_copy(update={"capture_target": candidates[0]})
 
 
 def encode_state_with_history(
@@ -1350,7 +1298,7 @@ def _publish(output: Path, columns: dict[str, Any]) -> None:
     """Stage beside the destination so a failed write preserves the last good dataset."""
     rows = len(columns["features"])
     for name in ("globals", "values", "values_mp", "num_players", "policy_indices", "policy_values",
-                 "move_numbers", "total_game_moves", "phases", "heuristics"):
+                 "move_numbers", "total_game_moves", "phases", "heuristics", "game_ids"):
         if name in columns and len(columns[name]) != rows:
             raise ConversionError(f"Misaligned {name} rows")
     if not rows or columns["features"].shape[-2:] != (int(columns["spatial_size"]),) * 2:
@@ -1454,6 +1402,7 @@ class CheckpointManager:
         heuristics: list[np.ndarray] | None = None,
         *,
         stats: ConversionStats,
+        game_ids: list[str],
     ) -> Path | None:
         """Save a chunk of data to disk."""
         if not self.enabled or not features:
@@ -1471,6 +1420,7 @@ class CheckpointManager:
                 "policy_indices": np.array(policy_indices, dtype=object),
                 "policy_values": np.array(policy_values, dtype=object),
                 "move_numbers": np.array(move_numbers, dtype=np.int32),
+                "game_ids": np.asarray(game_ids, dtype=str),
                 "total_game_moves": np.array(total_game_moves, dtype=np.int32),
                 "phases": np.array(phases, dtype=object),
                 "history_length": np.asarray(int(self.history_length)),
@@ -1541,6 +1491,7 @@ class CheckpointManager:
         all_num_players = []
         all_policy_indices = []
         all_policy_values = []
+        all_game_ids = []
         all_move_numbers = []
         all_total_game_moves = []
         all_phases = []
@@ -1558,6 +1509,7 @@ class CheckpointManager:
                     all_num_players.append(data["num_players"])
                     all_policy_indices.extend(data["policy_indices"])
                     all_policy_values.extend(data["policy_values"])
+                    all_game_ids.append(data["game_ids"])
                     all_move_numbers.append(data["move_numbers"])
                     all_total_game_moves.append(data["total_game_moves"])
                     all_phases.extend(data["phases"])
@@ -1593,6 +1545,7 @@ class CheckpointManager:
             "policy_indices": policy_indices_arr,
             "policy_values": policy_values_arr,
             "move_numbers": move_numbers_arr,
+            "game_ids": np.concatenate(all_game_ids),
             "total_game_moves": total_game_moves_arr,
             "phases": phases_arr,
             "values_mp": values_mp_arr,
@@ -1630,6 +1583,19 @@ class CheckpointManager:
             logger.warning("Could not retire checkpoint files: %s", exc)
 
 
+def _game_id(record: dict[str, Any]) -> str:
+    """Keep copies of an unlabelled replay together across files and checkpoints."""
+    for name in ("game_id", "gameId", "id"):
+        identifier = record.get(name)
+        if isinstance(identifier, str) and identifier.strip():
+            return identifier
+        if type(identifier) is int:
+            return str(identifier)
+    identity = [record.get(k) for k in ("board_type", "num_players", "initial_state", "moves")]
+    material = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+    return "jsonl:" + hashlib.sha256(material).hexdigest()
+
+
 def process_jsonl_file(
     filepath: Path,
     encoder: NeuralNetAI,
@@ -1642,6 +1608,8 @@ def process_jsonl_file(
     current_games: int,
     gpu_selfplay_mode: bool = False,
     include_heuristics: bool = False,
+    *,
+    row_game_ids: list[str] | None = None,
 ) -> tuple[
     list[np.ndarray],  # features
     list[np.ndarray],  # globals
@@ -1754,6 +1722,8 @@ def process_jsonl_file(
                     phases_list.extend(gpu_phases)
                     heuristics_list.extend(gpu_heuristics)
 
+                    if row_game_ids is not None:
+                        row_game_ids.extend([_game_id(record)] * extracted)
                     stats.positions_extracted += extracted
                     games_in_file += 1
                     stats.games_processed += 1
@@ -1787,7 +1757,8 @@ def process_jsonl_file(
 
                 # A successful prefix is not a completed game.
                 final_state = initial_state
-                for move in moves:
+                for index, move in enumerate(moves):
+                    move = moves[index] = _resolve_capture(final_state, move)
                     final_state = GameEngine.apply_move(final_state, move, trace_mode=False, recorded_replay=True)
                 final_state = _verified_jsonl_outcome(final_state, record, num_players)
                 moves_succeeded = len(moves)
@@ -1804,6 +1775,7 @@ def process_jsonl_file(
                 )
 
                 for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
+                    soft = _policy_target(move_dict, current_state)
                     # Sample every N moves
                     if sample_every > 1 and (move_idx % sample_every) != 0:
                         # Still need to apply move and update history
@@ -1854,45 +1826,7 @@ def process_jsonl_file(
                         else str(current_state.current_phase)
                     )
 
-                    # Check for mcts_policy soft targets
-                    mcts_policy = move_dict.get("mcts_policy") if isinstance(move_dict, dict) else None
-                    if mcts_policy and len(mcts_policy) > 1:
-                        # Use soft targets from MCTS visit distribution
-                        soft_indices = []
-                        soft_values = []
-                        for key, prob in mcts_policy.items():
-                            if prob > 0:
-                                try:
-                                    # Check if key is already a numeric policy index
-                                    if key.isdigit() or (key.startswith('-') and key[1:].isdigit()):
-                                        soft_idx = int(key)
-                                        if soft_idx >= 0:  # Valid policy index
-                                            soft_indices.append(soft_idx)
-                                            soft_values.append(float(prob))
-                                    else:
-                                        # Parse key to get move, encode to action index
-                                        soft_move = _parse_mcts_policy_key(key, current_state.board)
-                                        if soft_move:
-                                            soft_idx = encode_move_for_board(soft_move, current_state.board)
-                                            if soft_idx != INVALID_MOVE_INDEX:
-                                                soft_indices.append(soft_idx)
-                                                soft_values.append(float(prob))
-                                except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                                    pass
-
-                        if soft_indices:
-                            policy_idx = np.array(soft_indices, dtype=np.int32)
-                            policy_val = np.array(soft_values, dtype=np.float32)
-                            # Normalize probabilities
-                            policy_val = policy_val / policy_val.sum()
-                        else:
-                            # Fallback to hard target
-                            policy_idx = np.array([action_idx], dtype=np.int32)
-                            policy_val = np.array([1.0], dtype=np.float32)
-                    else:
-                        # Hard target: single action with probability 1.0
-                        policy_idx = np.array([action_idx], dtype=np.int32)
-                        policy_val = np.array([1.0], dtype=np.float32)
+                    policy_idx, policy_val = soft or _hard_target(action_idx)
 
                     # Store sample
                     features_list.append(stacked)
@@ -1917,6 +1851,8 @@ def process_jsonl_file(
 
                 if stats.positions_extracted == previous_count:
                     raise ValueError("Selected game has no sampled policy targets")
+                if row_game_ids is not None:
+                    row_game_ids.extend([_game_id(record)] * (stats.positions_extracted - previous_count))
                 games_in_file += 1
                 stats.games_processed += 1
 
@@ -2023,7 +1959,7 @@ def convert_jsonl_to_npz(
 
     job = {}
     if checkpoint_mgr.enabled:
-        job = dict(version=1, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+        job = dict(version=4, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
                    board=board_type_str, players=players_filter, max_games=max_games,
                    sample_every=sample_every, history=history_length, features=feature_version,
                    gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,
@@ -2037,6 +1973,7 @@ def convert_jsonl_to_npz(
     all_num_players = []
     all_policy_indices = []
     all_policy_values = []
+    all_game_ids = []
     all_move_numbers = []
     all_total_game_moves = []
     all_phases = []
@@ -2067,6 +2004,7 @@ def convert_jsonl_to_npz(
             sample_every=sample_every,
             history_length=history_length,
             current_games=total_stats.games_processed,
+            row_game_ids=all_game_ids,
             gpu_selfplay_mode=gpu_selfplay_mode,
             include_heuristics=include_heuristics,
         )
@@ -2108,7 +2046,7 @@ def convert_jsonl_to_npz(
                 all_num_players, all_policy_indices, all_policy_values,
                 all_move_numbers, all_total_game_moves, all_phases,
                 all_heuristics if include_heuristics else None,
-                stats=total_stats,
+                stats=total_stats, game_ids=all_game_ids,
             )
 
             # Clear buffers after saving chunk
@@ -2119,6 +2057,7 @@ def convert_jsonl_to_npz(
             all_num_players.clear()
             all_policy_indices.clear()
             all_policy_values.clear()
+            all_game_ids.clear()
             all_move_numbers.clear()
             all_total_game_moves.clear()
             all_phases.clear()
@@ -2139,7 +2078,7 @@ def convert_jsonl_to_npz(
             all_num_players, all_policy_indices, all_policy_values,
             all_move_numbers, all_total_game_moves, all_phases,
             all_heuristics if include_heuristics else None,
-            stats=total_stats,
+            stats=total_stats, game_ids=all_game_ids,
         )
 
     # Merge chunks or save directly
@@ -2191,6 +2130,7 @@ def convert_jsonl_to_npz(
             "policy_indices": policy_indices_arr,
             "policy_values": policy_values_arr,
             "move_numbers": move_numbers_arr,
+            "game_ids": np.asarray(all_game_ids, dtype=str),
             "total_game_moves": total_game_moves_arr,
             "phases": phases_arr,
             "values_mp": values_mp_arr,

@@ -219,23 +219,34 @@ class ReplayBatchQueriesMixin:
                 placeholders = ",".join("?" * len(chunk))
                 rows = conn.execute(
                     f"""
-                    SELECT game_id, move_number, move_probs
-                    FROM game_moves
+                    SELECT game_id, move_number, move_probs FROM game_moves
                     WHERE game_id IN ({placeholders})
-                      AND move_probs IS NOT NULL
                     ORDER BY game_id, move_number
                     """,
                     chunk,
-                ).fetchall()
+                )
+                # get_moves_batch returns a compact list. A numbering gap would
+                # shift every later probability onto a different move.
+                bad_numbers = set()
+                next_number: dict[str, int] = {}
                 for row in rows:
-                    move_probs_json = row["move_probs"]
-                    if not move_probs_json:
+                    game_id = row["game_id"]
+                    number = row["move_number"]
+                    expected = next_number.get(game_id, 0)
+                    if type(number) is not int or number != expected:
+                        bad_numbers.add(game_id)
+                    next_number[game_id] = expected + 1
+                    if row["move_probs"] is None:
                         continue
                     try:
-                        move_probs = json.loads(move_probs_json)
-                        results.setdefault(row["game_id"], {})[row["move_number"]] = move_probs
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+                        policy = json.loads(row["move_probs"])
+                    except (json.JSONDecodeError, TypeError) as exc:
+                        raise ValueError("Malformed move_probs JSON") from exc
+                    if not isinstance(policy, dict) or not policy:
+                        raise ValueError("Expected nonempty move_probs object")
+                    results.setdefault(game_id, {})[number] = policy
+                if bad_numbers.intersection(results):
+                    raise ValueError("Non-contiguous move numbers for move_probs")
 
         return results
 
