@@ -22,6 +22,7 @@ import { positionToString } from '../types/game';
 import { hasAnyLegalMoveOrCaptureFromOnBoard, MovementBoardView, calculateCapHeight } from './core';
 import { isValidPosition } from './validators/utils';
 import { enumeratePlacementOptions } from './aggregates/PlacementAggregate';
+import { isEligibleForRecovery } from './playerStateHelpers';
 
 /**
  * Shared helpers for placement application and skip-placement decisions.
@@ -136,8 +137,16 @@ export function applyPlacementMove(state: GameState, move: Move): PlacementAppli
     };
   }
 
+  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
   const posKey = positionToString(move.to);
-  const existingStack = state.board.stacks.get(posKey);
+  const altKey = isHex
+    ? typeof move.to.z === 'number'
+      ? `${move.to.x},${move.to.y}`
+      : `${move.to.x},${move.to.y},${-move.to.x - move.to.y || 0}`
+    : undefined;
+  const existingStack =
+    state.board.stacks.get(posKey) ??
+    (altKey !== undefined ? state.board.stacks.get(altKey) : undefined);
   const isPlacingOnStack = !!(existingStack && existingStack.rings.length > 0);
 
   // Update board state with new placement
@@ -147,8 +156,13 @@ export function applyPlacementMove(state: GameState, move: Move): PlacementAppli
     markers: new Map(state.board.markers),
   };
 
-  // Maintain stack/marker exclusivity: clear any marker at the destination
+  // Maintain stack/marker exclusivity: clear any marker at the destination (both 2D/3D hex keys)
   newBoard.markers.delete(posKey);
+  if (altKey !== undefined) {
+    newBoard.markers.delete(altKey);
+    // Avoid duplicate stack entries if existing stack was stored under alternate hex key
+    newBoard.stacks.delete(altKey);
+  }
 
   const placementRings = new Array(effectiveCount).fill(move.player);
 
@@ -356,6 +370,10 @@ export function evaluateSkipPlacementEligibility(
   }
 
   if (!hasControlledStack) {
+    // Voluntary gateway to recovery in movement phase (RR-CANON-R075 / R110)
+    if (isEligibleForRecovery(state, player)) {
+      return { canSkip: true };
+    }
     return {
       canSkip: false,
       reason: 'Cannot skip placement when you control no stacks on the board',

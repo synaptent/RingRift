@@ -174,6 +174,26 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
 
   const board = state.board;
   const boardType: BoardType = board.type;
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const hexAltKey = (p: Position): string =>
+    typeof p.z === 'number' ? `${p.x},${p.y}` : `${p.x},${p.y},${-p.x - p.y || 0}`;
+  const isCollapsedAt = (p: Position): boolean => {
+    const k = positionToString(p);
+    return board.collapsedSpaces.has(k) || (isHex && board.collapsedSpaces.has(hexAltKey(p)));
+  };
+  const hasMarkerAt = (p: Position): boolean => {
+    const k = positionToString(p);
+    return board.markers.has(k) || (isHex && board.markers.has(hexAltKey(p)));
+  };
+  const getMarkerOwnerAt = (p: Position): number | undefined => {
+    const k = positionToString(p);
+    const m = board.markers.get(k) ?? (isHex ? board.markers.get(hexAltKey(p)) : undefined);
+    return m?.player;
+  };
+  const getStackRecordAt = (p: Position) => {
+    const k = positionToString(p);
+    return board.stacks.get(k) ?? (isHex ? board.stacks.get(hexAltKey(p)) : undefined);
+  };
 
   // Precondition: callers only invoke this when there are no stacks on the
   // board. Defensively handle unexpected stacks by delegating to the shared
@@ -186,16 +206,14 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
       return;
     }
 
-    const key = positionToString(pos);
-
     // Do not allow placement on collapsed territory or markers; stacks and
     // markers are mutually exclusive with territory under the board
     // invariants.
-    if (board.collapsedSpaces.has(key)) {
+    if (isCollapsedAt(pos)) {
       return;
     }
 
-    if (board.markers.has(key)) {
+    if (hasMarkerAt(pos)) {
       return;
     }
 
@@ -203,17 +221,18 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
     // a single new stack at `pos` for the given player. When the board
     // unexpectedly contains stacks, we also expose them to the view so
     // no-dead-placement remains conservative.
-    const hypotheticalKey = key;
+    const hypotheticalKey = positionToString(pos);
+    const hypotheticalAltKey = isHex ? hexAltKey(pos) : undefined;
 
     const view: MovementBoardView = {
       isValidPosition: (p) => isValidBoardPosition(boardType, board.size, p),
-      isCollapsedSpace: (p) => {
-        const k = positionToString(p);
-        return board.collapsedSpaces.has(k);
-      },
+      isCollapsedSpace: isCollapsedAt,
       getStackAt: (p) => {
         const k = positionToString(p);
-        if (k === hypotheticalKey) {
+        if (
+          k === hypotheticalKey ||
+          (hypotheticalAltKey !== undefined && k === hypotheticalAltKey)
+        ) {
           return {
             controllingPlayer: playerNumber,
             capHeight: 1,
@@ -223,7 +242,7 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
         if (!hasStacks) {
           return undefined;
         }
-        const existing = board.stacks.get(k);
+        const existing = getStackRecordAt(p);
         if (!existing) {
           return undefined;
         }
@@ -233,11 +252,7 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
           stackHeight: existing.stackHeight,
         };
       },
-      getMarkerOwner: (p) => {
-        const k = positionToString(p);
-        const marker = board.markers.get(k);
-        return marker?.player;
-      },
+      getMarkerOwner: getMarkerOwnerAt,
     };
 
     if (hasAnyLegalMoveOrCaptureFromOnBoard(boardType, pos, playerNumber, view)) {
@@ -261,7 +276,7 @@ function forEachBoardPosition(board: BoardState, fn: (pos: Position) => void): v
       const r1 = Math.max(-radius, -q - radius);
       const r2 = Math.min(radius, -q + radius);
       for (let r = r1; r <= r2; r++) {
-        const s = -q - r;
+        const s = -q - r || 0;
         fn({ x: q, y: r, z: s });
       }
     }
@@ -464,15 +479,16 @@ export function evaluateVictory(state: GameState): VictoryResult {
     playersWithStacks.add(stack.controllingPlayer);
   }
 
-  // Only consider Early LPS when exactly one player has stacks
+  // Only consider Early LPS when exactly one player has stacks and that player is eligible (R185)
   if (playersWithStacks.size === 1) {
     const stackOwner = Array.from(playersWithStacks)[0];
+    const ownerIsEligible = players.some((p) => p.playerNumber === stackOwner);
     // Check if ALL other players have no material (total rings = 0)
     // This includes rings in hand AND rings on board (even if buried in opponent stacks)
     const othersHaveMaterial = players.some(
       (p) => p.playerNumber !== stackOwner && countTotalRingsForPlayer(state, p.playerNumber) > 0
     );
-    if (!othersHaveMaterial) {
+    if (ownerIsEligible && !othersHaveMaterial) {
       return {
         isGameOver: true,
         winner: stackOwner,
