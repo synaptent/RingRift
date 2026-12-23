@@ -304,21 +304,16 @@ export const BoardControlsOverlay: React.FC<BoardControlsOverlayProps> = ({
       overlayClassName="z-40 items-center justify-center"
       backdropClassName="bg-slate-950/70 backdrop-blur-sm"
       initialFocusRef={closeButtonRef}
-      className="w-full max-w-3xl mx-4"
+      className="mx-4 max-h-[92dvh] w-full min-w-0 max-w-3xl overflow-y-auto overscroll-contain rounded-2xl"
     >
-      <Card padded className="space-y-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <h2
-              id="board-controls-title"
-              className="text-lg font-semibold text-slate-50 tracking-tight"
-            >
-              {title}
-            </h2>
-            <p id="board-controls-description" className="text-xs text-slate-300">
-              {description}
-            </p>
-          </div>
+      <Card padded={false} className="space-y-5 px-4 pb-5 sm:px-5">
+        <div className="sticky top-0 z-10 -mx-4 flex items-center justify-between gap-3 border-b border-slate-700 bg-slate-900 px-4 py-2 sm:-mx-5 sm:px-5">
+          <h2
+            id="board-controls-title"
+            className="text-sm font-semibold tracking-tight text-slate-50 sm:text-lg"
+          >
+            {title}
+          </h2>
           <div className="flex items-center gap-2">
             <ModeBadge mode={mode} />
             <Button
@@ -335,6 +330,9 @@ export const BoardControlsOverlay: React.FC<BoardControlsOverlayProps> = ({
           </div>
         </div>
 
+        <p id="board-controls-description" className="text-xs text-slate-300">
+          {description}
+        </p>
         <div className="grid gap-5 md:grid-cols-2">
           <div className="space-y-4">
             <BasicControlsSection mode={mode} />

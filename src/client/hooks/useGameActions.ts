@@ -336,17 +336,25 @@ export function usePendingChoice() {
   // Centralised client-side countdown for the active decision phase. This
   // is the single timer used by both ChoiceDialog and HUD/diagnostics via
   // hooks like useBackendDecisionUI.
-  const [timeRemainingMs, setTimeRemainingMs] = useState<number | null>(null);
+  const [tick, setTick] = useState<{ deadline: number; remainingMs: number } | null>(null);
+  // The first render after a replacement precedes the interval's cleanup.
+  // Only expose a sample of the current deadline, never a retired expiry.
+  const timeRemainingMs =
+    pendingChoice && tick && tick.deadline === choiceDeadline ? tick.remainingMs : null;
 
   useEffect(() => {
     if (!pendingChoice || !choiceDeadline) {
-      setTimeRemainingMs(null);
+      setTick(null);
       return;
     }
 
     const update = () => {
-      const remaining = choiceDeadline - Date.now();
-      setTimeRemainingMs(remaining > 0 ? remaining : 0);
+      const remainingMs = Math.max(0, choiceDeadline - Date.now());
+      setTick((previous) =>
+        previous?.deadline === choiceDeadline && previous.remainingMs === remainingMs
+          ? previous
+          : { deadline: choiceDeadline, remainingMs }
+      );
     };
 
     // Initial tick then regular updates.
@@ -429,9 +437,8 @@ export function useChatMessages() {
 
   const sendMessage = useCallback(
     (text: string) => {
-      if (text.trim()) {
-        sendChatMessage(text.trim());
-      }
+      const message = text.trim();
+      return message.length > 0 && sendChatMessage(message);
     },
     [sendChatMessage]
   );

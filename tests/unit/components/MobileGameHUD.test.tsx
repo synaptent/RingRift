@@ -3,7 +3,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MobileGameHUD } from '../../../src/client/components/MobileGameHUD';
-import type { HUDViewModel } from '../../../src/client/adapters/gameViewModels';
+import { createTestGameState, createTestPlayer } from '../../utils/fixtures';
+import type { GameState } from '../../../src/shared/types/game';
+import { toHUDViewModel, type HUDViewModel } from '../../../src/client/adapters/gameViewModels';
 
 function createBaseViewModel(overrides: Partial<HUDViewModel> = {}): HUDViewModel {
   return {
@@ -31,6 +33,52 @@ function createBaseViewModel(overrides: Partial<HUDViewModel> = {}): HUDViewMode
 }
 
 describe('MobileGameHUD', () => {
+  describe('mobile player details across turn changes', () => {
+    function hud(overrides: Partial<GameState>) {
+      const state = createTestGameState({
+        players: [createTestPlayer(1), createTestPlayer(2, { type: 'ai', aiDifficulty: 8 })],
+        currentPlayer: 1,
+        ...overrides,
+      });
+      return (
+        <MobileGameHUD
+          viewModel={toHUDViewModel(state, {
+            currentUserId: 'player-1',
+            connectionStatus: 'connected',
+            lastHeartbeatAt: null,
+            isSpectator: false,
+          })}
+        />
+      );
+    }
+
+    it.each(['completed', 'finished', 'abandoned'] as const)(
+      'removes turn prompts without hiding the seats on game status %s',
+      (gameStatus) => {
+        const { rerender } = render(hud({}));
+        expect(screen.getByText('Your turn')).toBeVisible();
+        rerender(hud({ gameStatus, currentPhase: 'game_over' }));
+        expect(screen.getByText('Game Over')).toBeVisible();
+        expect(screen.queryByText('Your turn')).toBeNull();
+        expect(screen.queryByText('Turn')).toBeNull();
+        expect(screen.getByText('You')).toBeVisible();
+        expect(screen.getByText('AI · D8')).toBeVisible();
+      }
+    );
+
+    it('distinguishes an active bot from a paused bot and restores the human turn', () => {
+      const { rerender } = render(hud({ currentPlayer: 2 }));
+      expect(screen.getByText('Turn').closest('button')).toHaveTextContent('AI · D8');
+      expect(screen.queryByText('Your turn')).toBeNull();
+      rerender(hud({ currentPlayer: 2, gameStatus: 'paused' }));
+      expect(screen.queryByText('Turn')).toBeNull();
+      expect(screen.getByText('AI · D8')).toBeVisible();
+      rerender(hud({ currentPlayer: 1 }));
+      expect(screen.getByText('Turn').closest('button')).toHaveTextContent('You');
+      expect(screen.getByText('Your turn')).toBeVisible();
+    });
+  });
+
   it('shows a local downgrade in the collapsed row and removes the previous level', () => {
     const opponent = {
       id: 'p2',

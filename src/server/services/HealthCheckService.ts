@@ -54,6 +54,13 @@ const DEFAULT_CHECK_TIMEOUT_MS = 5000;
  */
 const processStartTime = Date.now();
 
+function normalizeTimeoutMs(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return DEFAULT_CHECK_TIMEOUT_MS;
+  }
+  return timeoutMs;
+}
+
 /**
  * Run a health check with a timeout wrapper.
  * Returns error result if the check times out.
@@ -205,7 +212,7 @@ async function checkRedis(timeoutMs: number): Promise<DependencyCheckResult> {
 async function checkAIService(timeoutMs: number): Promise<DependencyCheckResult> {
   const start = Date.now();
   try {
-    const aiServiceUrl = config.aiService.url;
+    const aiServiceUrl = (config.aiService.url ?? '').trim().replace(/\/+$/, '');
     if (!aiServiceUrl) {
       return {
         status: 'degraded',
@@ -281,7 +288,7 @@ export function getLivenessStatus(): HealthCheckResponse {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     version: config.app.version,
-    uptime: Math.floor((Date.now() - processStartTime) / 1000),
+    uptime: Math.max(0, Math.floor((Date.now() - processStartTime) / 1000)),
   };
 }
 
@@ -294,7 +301,7 @@ export async function getReadinessStatus(
   options: { timeoutMs?: number; includeAIService?: boolean } = {}
 ): Promise<HealthCheckResponse> {
   const publish = beginReadinessReport();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
   const includeAIService = options.includeAIService ?? true;
 
   // Run checks in parallel for faster response
@@ -334,7 +341,7 @@ export async function getReadinessStatus(
     status,
     timestamp: new Date().toISOString(),
     version: config.app.version,
-    uptime: Math.floor((Date.now() - processStartTime) / 1000),
+    uptime: Math.max(0, Math.floor((Date.now() - processStartTime) / 1000)),
     checks,
   };
 }
@@ -355,12 +362,13 @@ export function isServiceReady(response: HealthCheckResponse): boolean {
 export function registerHealthChecksWithStatusManager(
   timeoutMs: number = DEFAULT_CHECK_TIMEOUT_MS
 ): void {
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
   try {
     const statusManager = getServiceStatusManager();
 
     // Register database health check
     statusManager.registerHealthCheck('database', async (): Promise<HealthCheckResult> => {
-      const result = await checkDatabase(timeoutMs);
+      const result = await checkDatabase(effectiveTimeoutMs);
       return {
         status: mapHealthToServiceStatus(result.status),
         error: result.error,
@@ -370,7 +378,7 @@ export function registerHealthChecksWithStatusManager(
 
     // Register Redis health check
     statusManager.registerHealthCheck('redis', async (): Promise<HealthCheckResult> => {
-      const result = await checkRedis(timeoutMs);
+      const result = await checkRedis(effectiveTimeoutMs);
       return {
         status: mapHealthToServiceStatus(result.status),
         error: result.error,
@@ -380,7 +388,7 @@ export function registerHealthChecksWithStatusManager(
 
     // Register AI service health check
     statusManager.registerHealthCheck('aiService', async (): Promise<HealthCheckResult> => {
-      const result = await checkAIService(timeoutMs);
+      const result = await checkAIService(effectiveTimeoutMs);
       return {
         status: mapHealthToServiceStatus(result.status),
         error: result.error,

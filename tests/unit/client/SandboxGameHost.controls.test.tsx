@@ -543,6 +543,11 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
 
   it('shows VictoryModal when sandboxVictoryResult is present and resets engine on Return to Lobby', async () => {
     const players = createPlayers();
+    const activeState = createSandboxGameState({
+      players,
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
     const completedState = createSandboxGameState({
       players,
       currentPhase: 'movement',
@@ -559,9 +564,10 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
       },
     };
 
+    let completed = false;
     const engine = {
-      getGameState: jest.fn(() => completedState),
-      getVictoryResult: jest.fn(() => victoryResult),
+      getGameState: jest.fn(() => (completed ? completedState : activeState)),
+      getVictoryResult: jest.fn(() => (completed ? victoryResult : null)),
       getGameEndExplanation: jest.fn(() => null),
     };
 
@@ -577,7 +583,15 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
       setSandboxPendingChoice,
     });
 
-    render(
+    const { rerender } = render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    completed = true;
+    mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+    rerender(
       <MemoryRouter>
         <SandboxGameHost />
       </MemoryRouter>

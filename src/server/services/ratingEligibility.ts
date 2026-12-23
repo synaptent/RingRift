@@ -23,6 +23,7 @@ export function ratedParticipants(
   if (!game.isRated || snapshot.isRated === false || finalState?.isRated === false) return;
   const ai = snapshot.aiOpponents as { count?: number } | undefined;
   if (ai && ai.count !== 0) return;
+  if (Array.isArray(snapshot._localOpponents) && snapshot._localOpponents.length > 0) return;
   const ids = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
     (id): id is string => !!id
   );
@@ -38,6 +39,7 @@ export function ratedParticipants(
     if (result?.reason !== 'draw' || result.winner != null) return;
   } else {
     if (!ids.includes(winnerId)) return;
+    if (result && result.reason === 'draw') return;
     if (
       result &&
       (!Number.isInteger(result.winner) ||

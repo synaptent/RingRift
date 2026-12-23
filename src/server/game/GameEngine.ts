@@ -199,6 +199,7 @@ export class GameEngine {
    */
   private readonly replayMode: boolean;
   private recovering = false;
+  private resolvingBlockedMoves = false;
 
   /**
    * Optional callback invoked when a player's clock expires.
@@ -649,7 +650,9 @@ export class GameEngine {
             const selectedMoveId = response.selectedOption.moveId;
 
             const chosen =
-              eliminationMoves.find((m) => m.id === selectedMoveId) ??
+              (selectedMoveId
+                ? eliminationMoves.find((m) => Boolean(m.id) && m.id === selectedMoveId)
+                : undefined) ??
               eliminationMoves.find((m) => {
                 const to = m.to as Position | undefined;
                 return (
@@ -757,12 +760,18 @@ export class GameEngine {
             const response: PlayerChoiceResponseFor<RegionOrderChoice> =
               await interaction.requestChoice(choice);
             const selectedMoveId = response.selectedOption.moveId;
-            if (skipMove && selectedMoveId === skipMove.id) {
+            if (
+              skipMove &&
+              ((selectedMoveId && skipMove.id && selectedMoveId === skipMove.id) ||
+                response.selectedOption.regionId === 'skip')
+            ) {
               return skipMove;
             }
 
             const chosen =
-              territoryMoves.find((m) => m.id === selectedMoveId) ??
+              (selectedMoveId
+                ? territoryMoves.find((m) => Boolean(m.id) && m.id === selectedMoveId)
+                : undefined) ??
               territoryMoves.find((m) => {
                 const to = m.to as Position | undefined;
                 return (
@@ -999,12 +1008,15 @@ export class GameEngine {
       // Check for game end - victoryResult is set if game is over
       if (result.victoryResult) {
         // Game is over - update the player who made the final move's time (for accurate final state)
-        // but don't start any new timers
-        const elapsed = this.clockManager.stopTimerAndGetElapsed(fullMove.player);
-        const player = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
-        if (player && elapsed > 0) {
-          const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
-          player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
+        // but don't touch clocks while recovering and always stop all timers on live victory.
+        if (!this.recovering) {
+          const elapsed = this.clockManager.stopTimerAndGetElapsed(fullMove.player);
+          this.stopClocks();
+          const player = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
+          if (player && elapsed > 0) {
+            const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
+            player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
+          }
         }
 
         return {
@@ -1150,11 +1162,40 @@ export class GameEngine {
     const board = state.board;
     const clonedBoard = {
       ...board,
-      stacks: new Map(board.stacks),
-      markers: new Map(board.markers),
+      stacks: new Map(
+        Array.from(board.stacks.entries(), ([key, stack]) => [
+          key,
+          {
+            ...stack,
+            position: { ...stack.position },
+            rings: [...stack.rings],
+          },
+        ])
+      ),
+      markers: new Map(
+        Array.from(board.markers.entries(), ([key, marker]) => [
+          key,
+          {
+            ...marker,
+            position: { ...marker.position },
+          },
+        ])
+      ),
       collapsedSpaces: new Map(board.collapsedSpaces),
-      territories: new Map(board.territories),
-      formedLines: [...board.formedLines],
+      territories: new Map(
+        Array.from(board.territories.entries(), ([key, territory]) => [
+          key,
+          {
+            ...territory,
+            spaces: territory.spaces.map((p) => ({ ...p })),
+          },
+        ])
+      ),
+      formedLines: board.formedLines.map((line) => ({
+        ...line,
+        positions: line.positions.map((p) => ({ ...p })),
+        direction: { ...line.direction },
+      })),
       eliminatedRings: { ...board.eliminatedRings },
     };
 
@@ -1333,6 +1374,7 @@ export class GameEngine {
   ): void {
     if (!Array.isArray(players) || players.length !== this.gameState.players.length)
       throw new Error('Incomplete saved clocks');
+    const validatedUpdates: Array<{ player: Player; timeRemaining: number }> = [];
     for (const player of this.gameState.players) {
       const saved = players.find((p) => p?.id === player.id);
       if (
@@ -1343,11 +1385,22 @@ export class GameEngine {
         saved.timeRemaining < 0
       )
         throw new Error('Invalid saved player clock');
-      player.timeRemaining = saved.timeRemaining;
+      validatedUpdates.push({ player, timeRemaining: saved.timeRemaining });
+    }
+    for (const { player, timeRemaining } of validatedUpdates) {
+      player.timeRemaining = timeRemaining;
     }
   }
 
   startGame(): boolean {
+    if (
+      this.gameState.gameStatus === 'completed' ||
+      this.gameState.gameStatus === 'abandoned' ||
+      this.gameState.players.length === 0
+    ) {
+      return false;
+    }
+
     // Check if all players are ready
     const allReady = this.gameState.players.every((p) => p.isReady);
     if (!allReady) {
@@ -2214,52 +2267,58 @@ export class GameEngine {
         this.gameState.currentPhase === 'capture') &&
       moves.length === 0
     ) {
-      // Record an orchestrator invariant-violation signal before we attempt
-      // to resolve the blocked state. This should be extremely rare in
-      // orchestrator-backed hosts and is used to back SLOs for
-      // "ACTIVE_NO_MOVES" incidents in staging/production.
-      getMetricsService().recordOrchestratorInvariantViolation('ACTIVE_NO_MOVES');
-
-      const TRACE_DEBUG_ENABLED = flagEnabled('RINGRIFT_TRACE_DEBUG');
-
-      const beforeState = this.getGameState();
-
-      debugLog(
-        TRACE_DEBUG_ENABLED,
-        '[GameEngine.getValidMoves] resolving blocked interactive state',
-        {
-          currentPlayer: beforeState.currentPlayer,
-          currentPhase: beforeState.currentPhase,
-          gameStatus: beforeState.gameStatus,
-          moveCount: moves.length,
-          totalRingsEliminated: beforeState.totalRingsEliminated,
-        }
-      );
-
-      this.resolveBlockedStateForCurrentPlayerForTesting();
-
-      // If the resolver ended the game, there are no further moves to surface.
-      if (this.gameState.gameStatus !== 'active') {
+      if (this.resolvingBlockedMoves) {
         return [];
       }
+      this.resolvingBlockedMoves = true;
+      try {
+        // Record an orchestrator invariant-violation signal before we attempt
+        // to resolve the blocked state. This should be extremely rare in
+        // orchestrator-backed hosts and is used to back SLOs for
+        // "ACTIVE_NO_MOVES" incidents in staging/production.
+        getMetricsService().recordOrchestratorInvariantViolation('ACTIVE_NO_MOVES');
 
-      const afterState = this.getGameState();
+        const TRACE_DEBUG_ENABLED = flagEnabled('RINGRIFT_TRACE_DEBUG');
 
-      debugLog(TRACE_DEBUG_ENABLED, '[GameEngine.getValidMoves] blocked state resolved', {
-        previousPlayer: beforeState.currentPlayer,
-        previousPhase: beforeState.currentPhase,
-        currentPlayer: afterState.currentPlayer,
-        currentPhase: afterState.currentPhase,
-        gameStatus: afterState.gameStatus,
-        totalRingsEliminated: afterState.totalRingsEliminated,
-      });
+        const beforeState = this.getGameState();
 
-      // Re-enter getValidMoves for the new active-player/phase selection. The
-      // resolver guarantees either:
-      //   - the game is now terminal, or
-      //   - at least one player has a legal placement/movement/capture, in
-      //     which case this recursive call will observe a non-empty move list.
-      return this.getValidMoves(this.gameState.currentPlayer);
+        debugLog(
+          TRACE_DEBUG_ENABLED,
+          '[GameEngine.getValidMoves] resolving blocked interactive state',
+          {
+            currentPlayer: beforeState.currentPlayer,
+            currentPhase: beforeState.currentPhase,
+            gameStatus: beforeState.gameStatus,
+            moveCount: moves.length,
+            totalRingsEliminated: beforeState.totalRingsEliminated,
+          }
+        );
+
+        this.resolveBlockedStateForCurrentPlayerForTesting();
+
+        // If the resolver ended the game, there are no further moves to surface.
+        if (this.gameState.gameStatus !== 'active') {
+          return [];
+        }
+
+        const afterState = this.getGameState();
+
+        debugLog(TRACE_DEBUG_ENABLED, '[GameEngine.getValidMoves] blocked state resolved', {
+          previousPlayer: beforeState.currentPlayer,
+          previousPhase: beforeState.currentPhase,
+          currentPlayer: afterState.currentPlayer,
+          currentPhase: afterState.currentPhase,
+          gameStatus: afterState.gameStatus,
+          totalRingsEliminated: afterState.totalRingsEliminated,
+        });
+
+        // Re-enter getValidMoves for the new active-player/phase selection. The
+        // re-entry guard ensures we never recurse infinitely if the resolver
+        // could not leave a blocked active state.
+        return this.getValidMoves(this.gameState.currentPlayer);
+      } finally {
+        this.resolvingBlockedMoves = false;
+      }
     }
 
     // Layer in the swap_sides meta-move (pie rule) for Player 2 when enabled.
@@ -2302,8 +2361,11 @@ export class GameEngine {
         captureMovesFromKeys: [
           ...new Set(
             moves
-              .filter((m) => m.type === 'overtaking_capture' && m.from)
-              .map((m) => positionToString(m.from!))
+              .filter(
+                (m): m is Move & { from: Position } =>
+                  m.type === 'overtaking_capture' && Boolean(m.from)
+              )
+              .map((m) => positionToString(m.from))
           ),
         ],
       });
@@ -2614,10 +2676,11 @@ export class GameEngine {
       const currentIndex = players.findIndex(
         (p) => p.playerNumber === this.gameState.currentPlayer
       );
+      const startIndex = currentIndex >= 0 ? currentIndex : 0;
       let eliminatedThisIteration = false;
 
       for (let offset = 0; offset < playerCount; offset++) {
-        const idx = (currentIndex + offset) % playerCount;
+        const idx = (startIndex + offset) % playerCount;
         const playerNumber = players[idx].playerNumber;
         const stacksForPlayer = this.boardManager.getPlayerStacks(
           this.gameState.board,
@@ -2683,17 +2746,31 @@ export class GameEngine {
    */
   public async stepAutomaticPhasesForTesting(): Promise<void> {
     // First, handle line_processing and territory_processing automatic phases
+    const maxSteps = 64;
+    let steps = 0;
     while (
       this.gameState.gameStatus === 'active' &&
       (this.gameState.currentPhase === 'line_processing' ||
-        this.gameState.currentPhase === 'territory_processing')
+        this.gameState.currentPhase === 'territory_processing') &&
+      steps < maxSteps
     ) {
+      steps++;
       const moves = this.getValidMoves(this.gameState.currentPlayer);
       if (moves.length === 0) {
         // No moves available in an automatic phase. This implies there is
         // no work to do (no lines, no disconnected regions). We must
         // manually advance the phase/game to prevent getting stuck.
+        const prevPhase = this.gameState.currentPhase;
+        const prevPlayer = this.gameState.currentPlayer;
+        const prevStatus = this.gameState.gameStatus;
         this.advanceGame();
+        if (
+          this.gameState.currentPhase === prevPhase &&
+          this.gameState.currentPlayer === prevPlayer &&
+          this.gameState.gameStatus === prevStatus
+        ) {
+          return;
+        }
         continue;
       }
 
