@@ -103,6 +103,7 @@ export function takeSegment(state: GameState, move: Move): GameState {
 
 /** The first capture is unique. Later choices can tie for the longest chain. */
 export function winningMove(state: GameState, remaining: number): Move | undefined {
+  if (!Number.isSafeInteger(remaining) || remaining < 1) return undefined;
   return captures(state).find((move) => {
     const next = takeSegment(state, move);
     if (remaining === 1) return next.currentPhase !== 'chain_capture';
