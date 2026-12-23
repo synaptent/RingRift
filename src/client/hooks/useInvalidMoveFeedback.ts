@@ -23,7 +23,7 @@
  * ```
  */
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import type { Position, GameState } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
@@ -91,8 +91,10 @@ export interface AnalyzeInvalidMoveOptions {
   isConnected?: boolean;
   // Allow undefined explicitly for exactOptionalPropertyTypes compatibility
   selectedPosition?: Position | null | undefined;
-  // Accept Move[] by allowing `from` to be undefined (matches Move.from type)
-  validMoves?: Array<{ type?: string; from?: Position | undefined; to: Position }> | undefined;
+  // Accept Move[]: `from` and `to` can be undefined (e.g. skip_placement / no_*_action)
+  validMoves?:
+    | Array<{ type?: string; from?: Position | undefined; to?: Position | undefined }>
+    | undefined;
   mustMoveFrom?: Position | undefined;
 }
 
@@ -170,7 +172,7 @@ export function analyzeInvalidMove(
 
   // Chain capture phase: must continue the chain
   if (phase === 'chain_capture') {
-    const isValidChainTarget = validMoves.some((m) => positionToString(m.to) === posKey);
+    const isValidChainTarget = validMoves.some((m) => !!m.to && positionToString(m.to) === posKey);
     if (!isValidChainTarget) {
       return 'chain_capture_must_continue';
     }
@@ -179,14 +181,17 @@ export function analyzeInvalidMove(
   // Forced stack must-move check
   if (mustMoveFrom) {
     const mustMoveKey = positionToString(mustMoveFrom);
-    if (selectedPosition && positionToString(selectedPosition) !== mustMoveKey) {
+    if (
+      (selectedPosition && positionToString(selectedPosition) !== mustMoveKey) ||
+      (!selectedPosition && posKey !== mustMoveKey)
+    ) {
       return 'must_move_forced_stack';
     }
   }
 
   // Ring placement phase
   if (phase === 'ring_placement') {
-    const isValidPlacement = validMoves.some((m) => positionToString(m.to) === posKey);
+    const isValidPlacement = validMoves.some((m) => !!m.to && positionToString(m.to) === posKey);
     if (!isValidPlacement) {
       if (hasStack) {
         return 'stack_on_stack_not_allowed';
@@ -225,7 +230,10 @@ export function analyzeInvalidMove(
       const selectedKey = positionToString(selectedPosition);
       const isValidTarget = validMoves.some(
         (m) =>
-          m.from && positionToString(m.from) === selectedKey && positionToString(m.to) === posKey
+          m.from &&
+          m.to &&
+          positionToString(m.from) === selectedKey &&
+          positionToString(m.to) === posKey
       );
       if (!isValidTarget) {
         // Determine more specific reason
@@ -249,6 +257,8 @@ export function useInvalidMoveFeedback(
   config: InvalidMoveFeedbackConfig = {}
 ): InvalidMoveFeedbackResult {
   const { shakeDurationMs = 400, showToast = true } = config;
+  const safeShakeDurationMs =
+    Number.isFinite(shakeDurationMs) && shakeDurationMs >= 0 ? shakeDurationMs : 400;
 
   const [shakingCellKey, setShakingCellKey] = useState<string | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -261,6 +271,9 @@ export function useInvalidMoveFeedback(
       timeoutRef.current = null;
     }
   }, []);
+
+  // Ensure pending shake timeout is cleared on unmount
+  useEffect(() => clearExistingTimeout, [clearExistingTimeout]);
 
   // Clear shake state
   const clearShake = useCallback(() => {
@@ -283,8 +296,9 @@ export function useInvalidMoveFeedback(
 
       // Clear after animation completes
       timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
         setShakingCellKey(null);
-      }, shakeDurationMs);
+      }, safeShakeDurationMs);
 
       // Show toast notification
       if (showToast) {
@@ -305,7 +319,7 @@ export function useInvalidMoveFeedback(
       // Screen reader announcement is handled by the toast library's aria-live region
       // and the sr-only announcement in the component if needed
     },
-    [shakeDurationMs, showToast, clearExistingTimeout, sound]
+    [safeShakeDurationMs, showToast, clearExistingTimeout, sound]
   );
 
   return {
