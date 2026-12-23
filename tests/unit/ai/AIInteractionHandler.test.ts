@@ -310,7 +310,7 @@ describe('AIInteractionHandler', () => {
       getCaptureDirectionChoice: jest.Mock;
     };
 
-    mockEngine.getCaptureDirectionChoice.mockResolvedValue(choice.options[0]);
+    mockEngine.getCaptureDirectionChoice.mockResolvedValueOnce(choice.options[0]);
 
     const response = await handlerWithToken.requestChoice(choice as PlayerChoice);
     const selected = response.selectedOption as CaptureDirectionChoice['options'][number];
@@ -747,7 +747,7 @@ describe('AIInteractionHandler', () => {
       getCaptureDirectionChoice: jest.Mock;
     };
 
-    mockEngine.getCaptureDirectionChoice.mockResolvedValue(choice.options[0]);
+    mockEngine.getCaptureDirectionChoice.mockResolvedValueOnce(choice.options[0]);
 
     const response = await handler.requestChoice(choice as PlayerChoice);
     const selected = response.selectedOption as CaptureDirectionChoice['options'][number];

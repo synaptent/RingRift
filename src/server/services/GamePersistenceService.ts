@@ -396,6 +396,7 @@ export class GamePersistenceService {
     if (!prisma) throw new Error('Database not available');
     if (!moves.length) throw new Error('Empty turn');
     const start = state.moveHistory.length - moves.length;
+    if (start < 0) throw new Error('Non-contiguous move sequence');
     const rows = this.moveRows(gameId, moves, start);
     const snapshot = JSON.parse(this.serializeGameState(state));
     const winnerId =
@@ -1102,13 +1103,31 @@ export class GamePersistenceService {
    * Deserialize a database move record to domain Move
    */
   static deserializeMove(dbMove: PrismaMove): Move {
+    const rawData =
+      typeof dbMove.moveData === 'string'
+        ? dbMove.moveData.trim()
+          ? JSON.parse(dbMove.moveData)
+          : {}
+        : dbMove.moveData;
     const data =
-      typeof dbMove.moveData === 'string' ? JSON.parse(dbMove.moveData) : dbMove.moveData;
+      rawData && typeof rawData === 'object' && !Array.isArray(rawData)
+        ? (rawData as Record<string, unknown>)
+        : {};
+    const rawPosition =
+      typeof dbMove.position === 'string'
+        ? dbMove.position.trim()
+          ? JSON.parse(dbMove.position)
+          : {}
+        : dbMove.position;
     const position =
-      typeof dbMove.position === 'string' ? JSON.parse(dbMove.position) : dbMove.position;
-    const to = data?.to ?? position?.to ?? (position?.x !== undefined ? position : undefined);
-    const from = data?.from ?? position?.from;
-    const type = data?.type ?? dbMove.moveType;
+      rawPosition && typeof rawPosition === 'object' && !Array.isArray(rawPosition)
+        ? (rawPosition as Record<string, unknown>)
+        : {};
+    const to = (data.to ?? position.to ?? (position.x !== undefined ? position : undefined)) as
+      | Move['to']
+      | undefined;
+    const from = (data.from ?? position.from) as Move['from'] | undefined;
+    const type = (data.type ?? dbMove.moveType) as Move['type'];
     if (
       [
         'place_ring',
@@ -1127,15 +1146,15 @@ export class GamePersistenceService {
       ...data,
       // Historical hosts issued empty IDs. Substituting the database key
       // on reload would change a committed prefix at the next save.
-      id: data?.id ?? dbMove.id,
-      type: data?.type || dbMove.moveType,
-      player: data?.player ?? 0,
+      id: (data.id as string | undefined) ?? dbMove.id,
+      type: (data.type as Move['type'] | undefined) || (dbMove.moveType as unknown as Move['type']),
+      player: (data.player as number | undefined) ?? 0,
       ...(from && { from }),
       to: to ?? { x: 0, y: 0 },
       moveNumber: dbMove.moveNumber,
       timestamp: dbMove.timestamp,
-      thinkTime: data?.thinkTime ?? 0,
-    };
+      thinkTime: (data.thinkTime as number | undefined) ?? 0,
+    } as Move;
   }
 
   /**
@@ -1216,16 +1235,16 @@ export class GamePersistenceService {
       ...validated.board,
       stacks: Array.isArray(validated.board.stacks)
         ? new Map(validated.board.stacks)
-        : validated.board.stacks,
+        : (validated.board.stacks ?? new Map()),
       markers: Array.isArray(validated.board.markers)
         ? new Map(validated.board.markers)
-        : validated.board.markers,
+        : (validated.board.markers ?? new Map()),
       collapsedSpaces: Array.isArray(validated.board.collapsedSpaces)
         ? new Map(validated.board.collapsedSpaces)
-        : validated.board.collapsedSpaces,
+        : (validated.board.collapsedSpaces ?? new Map()),
       territories: Array.isArray(validated.board.territories)
         ? new Map(validated.board.territories)
-        : validated.board.territories,
+        : (validated.board.territories ?? new Map()),
     };
 
     // Cast through unknown since passthrough() preserves additional GameState fields
