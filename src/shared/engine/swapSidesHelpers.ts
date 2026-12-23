@@ -77,7 +77,7 @@ export function shouldOfferSwapSides(state: GameState): boolean {
   }
 
   // 6-8. Check move history for P1 move, no P2 move, no prior swap
-  const moveHistory = state.moveHistory;
+  const moveHistory = state.moveHistory ?? [];
 
   if (moveHistory.length === 0) {
     return false;
@@ -135,7 +135,7 @@ export function validateSwapSidesMove(
     };
   }
 
-  const moveHistory = state.moveHistory;
+  const moveHistory = state.moveHistory ?? [];
   const hasP1Move = moveHistory.some((m) => m.player === 1);
   const hasP2Move = moveHistory.some((m) => m.player === 2 && m.type !== 'swap_sides');
   const hasSwapMove = moveHistory.some((m) => m.type === 'swap_sides');
