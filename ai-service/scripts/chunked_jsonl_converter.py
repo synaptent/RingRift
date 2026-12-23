@@ -41,8 +41,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sqlite3
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -87,26 +89,45 @@ class ConversionStats:
 def detect_board_type(path: Path) -> tuple[str, int]:
     """Detect board type and player count from file path.
 
+    Checks the filename first (so parent directory names like ``/tmp/hex_test/``
+    do not misclassify ``square8_2p.jsonl``), then falls back to the full path.
+
     Returns (board_type, num_players) tuple.
     """
-    path_str = str(path).lower()
+    candidates = (path.name.lower(), str(path).lower())
 
-    # Detect board type - check more specific patterns first
-    if "hex8" in path_str:
-        board_type = "hex8"
-    elif "hexagonal" in path_str or ("hex" in path_str and "hex8" not in path_str):
-        board_type = "hexagonal"
-    elif "square19" in path_str or "sq19" in path_str:
-        board_type = "square19"
-    else:
+    board_type: str | None = None
+    for text in candidates:
+        if "hex8" in text:
+            board_type = "hex8"
+            break
+        if "hexagonal" in text:
+            board_type = "hexagonal"
+            break
+        if "square19" in text or "sq19" in text:
+            board_type = "square19"
+            break
+        if "square8" in text or "sq8" in text:
+            board_type = "square8"
+            break
+        if "hex" in text:
+            board_type = "hexagonal"
+            break
+    if board_type is None:
         board_type = "square8"
 
-    # Detect player count
-    if "4p" in path_str:
-        num_players = 4
-    elif "3p" in path_str:
-        num_players = 3
-    else:
+    num_players: int | None = None
+    for text in candidates:
+        if "4p" in text:
+            num_players = 4
+            break
+        if "3p" in text:
+            num_players = 3
+            break
+        if "2p" in text:
+            num_players = 2
+            break
+    if num_players is None:
         num_players = 2
 
     return board_type, num_players
@@ -132,6 +153,8 @@ def read_jsonl_chunked(
 
                 try:
                     record = json.loads(line)
+                    if not isinstance(record, dict):
+                        continue
                     record["_source_line"] = line_num
                     chunk.append(record)
 
@@ -207,6 +230,8 @@ def process_chunk(
     conn: sqlite3.Connection,
     source_file: str,
     file_stem: str,
+    expected_board_type: str | None = None,
+    expected_num_players: int | None = None,
 ) -> tuple[int, int, int]:
     """Process a chunk of records and insert into database.
 
@@ -220,6 +245,10 @@ def process_chunk(
 
     for record in records:
         try:
+            if not isinstance(record, dict):
+                invalid += 1
+                continue
+
             # Skip incomplete games
             status = record.get("status", record.get("game_status", ""))
             if status != "completed":
@@ -230,86 +259,135 @@ def process_chunk(
             orig_id = record.get("game_id", record.get("_source_line", 0))
             game_id = f"{file_stem}_{orig_id}"
 
-            # Extract moves from record
+            # Extract moves from record (must be a non-empty list)
             moves = record.get("moves", [])
-            if not moves:
+            if not isinstance(moves, list) or not moves:
                 # Games without moves are not useful for training
                 invalid += 1
                 continue
 
-            # Extract fields
-            board_type = record.get("board_type", "square8")
-            num_players = record.get("num_players", 2)
+            # Extract and validate fields
+            board_type = record.get("board_type", expected_board_type or "square8")
+            num_players = record.get("num_players", expected_num_players or 2)
+            if not isinstance(board_type, str) or type(num_players) is not int or num_players < 2 or num_players > 4:
+                invalid += 1
+                continue
+            if expected_board_type is not None and board_type != expected_board_type:
+                invalid += 1
+                continue
+            if expected_num_players is not None and num_players != expected_num_players:
+                invalid += 1
+                continue
+
             winner = record.get("winner", 0)
+            if winner is None:
+                winner = 0
+            elif type(winner) is not int or winner < 0 or winner > num_players:
+                invalid += 1
+                continue
+
             move_count = len(moves)
             victory_type = record.get("victory_type", "unknown")
             timestamp = record.get("timestamp", record.get("created_at", ""))
-            # Extract engine_mode from record or nested metadata
-            engine_mode = record.get("engine_mode") or record.get("metadata", {}).get("engine_mode")
+            # Extract engine_mode from record or nested metadata (guard metadata=None)
+            raw_meta = record.get("metadata")
+            meta_dict = raw_meta if isinstance(raw_meta, dict) else {}
+            engine_mode = record.get("engine_mode") or meta_dict.get("engine_mode")
 
-            # Insert game with conflict handling
-            cursor = conn.execute("""
-                INSERT OR IGNORE INTO games
-                (game_id, board_type, num_players, winner, move_count, total_moves,
-                 game_status, victory_type, created_at, source, engine_mode, metadata_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                game_id,
-                board_type,
-                num_players,
-                winner,
-                move_count,
-                move_count,
-                "completed",
-                victory_type,
-                timestamp,
-                f"jsonl:{source_file}",
-                engine_mode,
-                json.dumps(record),
-            ))
-
-            if cursor.rowcount > 0:
-                # Game was inserted, now insert moves
-                move_rows = []
-                for move_num, move in enumerate(moves):
-                    if isinstance(move, dict):
-                        # Handle nested move format from Gumbel selfplay: {"move": {...}, "policy": {...}}
-                        if "move" in move and isinstance(move["move"], dict):
-                            inner_move = move["move"]
-                        else:
-                            inner_move = move
-                        player = inner_move.get("player", 0)
-                        move_type = inner_move.get("type", "unknown")
-                        phase = inner_move.get("phase", "")
-                        # Store only the inner move, not the wrapper with policy
-                        move_json = json.dumps(inner_move)
+            # Pre-build and validate all move rows before touching SQLite so
+            # unbindable move fields (e.g., player=[]) are rejected upfront.
+            move_rows = []
+            malformed_move = False
+            for move_num, move in enumerate(moves):
+                if isinstance(move, dict):
+                    # Handle nested move format from Gumbel selfplay: {"move": {...}, "policy": {...}}
+                    if "move" in move and isinstance(move["move"], dict):
+                        inner_move = move["move"]
                     else:
-                        # Move might be a string or other format
-                        player = 0
-                        move_type = "unknown"
-                        phase = ""
-                        move_json = json.dumps({"raw": move})
+                        inner_move = move
+                    player = inner_move.get("player", 0)
+                    move_type = inner_move.get("type", "unknown")
+                    phase = inner_move.get("phase", "")
+                    if (
+                        type(player) is not int
+                        or player < 0
+                        or player > num_players
+                        or not isinstance(move_type, str)
+                        or not isinstance(phase, str)
+                    ):
+                        malformed_move = True
+                        break
+                    # Store only the inner move, not the wrapper with policy
+                    move_json = json.dumps(inner_move)
+                else:
+                    # Move might be a string or other scalar format
+                    player = 0
+                    move_type = "unknown"
+                    phase = ""
+                    move_json = json.dumps({"raw": move})
 
-                    move_rows.append((
-                        game_id,
-                        move_num,
-                        move_num // num_players,  # Approximate turn number
-                        player,
-                        phase,
-                        move_type,
-                        move_json,
-                    ))
+                move_rows.append((
+                    game_id,
+                    move_num,
+                    move_num // num_players,  # Approximate turn number
+                    player,
+                    phase,
+                    move_type,
+                    move_json,
+                ))
 
-                if move_rows:
-                    conn.executemany("""
-                        INSERT OR IGNORE INTO game_moves
-                        (game_id, move_number, turn_number, player, phase, move_type, move_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, move_rows)
+            if malformed_move or not move_rows:
+                invalid += 1
+                continue
 
-                added += 1
-            else:
-                duplicates += 1
+            # Wrap parent game + child move inserts in a per-game savepoint so
+            # any mid-game database error rolls back both atomically (never
+            # leaving a partial parent row that blocks a corrected retry).
+            conn.execute("SAVEPOINT cjc_game")
+            try:
+                cursor = conn.execute("""
+                    INSERT OR IGNORE INTO games
+                    (game_id, board_type, num_players, winner, move_count, total_moves,
+                     game_status, victory_type, created_at, source, engine_mode, metadata_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    game_id,
+                    board_type,
+                    num_players,
+                    winner,
+                    move_count,
+                    move_count,
+                    "completed",
+                    victory_type,
+                    timestamp,
+                    f"jsonl:{source_file}",
+                    engine_mode,
+                    json.dumps(record),
+                ))
+
+                if cursor.rowcount == 1:
+                    inserted_moves = 0
+                    for row in move_rows:
+                        mcur = conn.execute("""
+                            INSERT INTO game_moves
+                            (game_id, move_number, turn_number, player, phase, move_type, move_json)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, row)
+                        inserted_moves += mcur.rowcount
+                    if inserted_moves != len(move_rows):
+                        raise sqlite3.IntegrityError(
+                            f"Partial move insert for {game_id}: {inserted_moves}/{len(move_rows)}"
+                        )
+                    conn.execute("RELEASE SAVEPOINT cjc_game")
+                    added += 1
+                else:
+                    conn.execute("RELEASE SAVEPOINT cjc_game")
+                    duplicates += 1
+            except (sqlite3.Error, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                conn.execute("ROLLBACK TO SAVEPOINT cjc_game")
+                conn.execute("RELEASE SAVEPOINT cjc_game")
+                invalid += 1
+                continue
 
         except (sqlite3.Error, ValueError, KeyError, TypeError, json.JSONDecodeError):
             invalid += 1
@@ -353,7 +431,14 @@ def process_file(
 
     try:
         for chunk in read_jsonl_chunked(filepath, chunk_size):
-            added, dups, invalid = process_chunk(chunk, conn, source_file, file_stem)
+            added, dups, invalid = process_chunk(
+                chunk,
+                conn,
+                source_file,
+                file_stem,
+                expected_board_type=detected_board,
+                expected_num_players=detected_players,
+            )
             total_added += added
             total_duplicates += dups
             total_invalid += invalid
@@ -403,10 +488,20 @@ def load_marker_file(marker_path: Path) -> set[str]:
 
 
 def save_marker_file(marker_path: Path, converted: set[str]) -> None:
-    """Save converted file paths to marker."""
+    """Save converted file paths to marker atomically."""
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(marker_path.parent),
+        prefix=f".{marker_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
     try:
-        marker_path.write_text("\n".join(sorted(converted)))
-    except Exception as e:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(sorted(converted)))
+        os.replace(tmp_path, marker_path)
+    except OSError as e:
+        tmp_path.unlink(missing_ok=True)
         logger.warning(f"Failed to save marker file: {e}")
 
 
@@ -551,15 +646,31 @@ def main():
             try:
                 _path_str, added, dups, invalid = future.result()
 
+                # Never mark filtered-out files as converted!
+                detected_board, detected_players = detect_board_type(filepath)
+                if (args.board_type and detected_board != args.board_type) or (
+                    args.num_players and detected_players != args.num_players
+                ):
+                    stats.files_skipped += 1
+                    continue
+
                 stats.files_processed += 1
                 stats.games_added += added
                 stats.games_skipped_duplicate += dups
                 stats.games_skipped_invalid += invalid
                 stats.bytes_processed += filepath.stat().st_size
 
-                # Track converted file
-                rel_path = str(filepath.relative_to(input_dir.parent))
-                newly_converted.add(rel_path)
+                # Mark file converted ONLY when zero invalid/rejected games occurred;
+                # partial imports or transient write failures must stay eligible for
+                # retry on the next default scan without requiring --force.
+                if invalid == 0:
+                    rel_path = str(filepath.relative_to(input_dir.parent))
+                    newly_converted.add(rel_path)
+                else:
+                    logger.warning(
+                        f"Leaving {filepath.name} unmarked ({invalid} invalid/rejected game(s)) "
+                        "so corrected or retried runs re-scan it"
+                    )
 
                 # Progress logging
                 if stats.files_processed % 50 == 0:
