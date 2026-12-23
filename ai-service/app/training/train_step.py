@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -190,6 +192,24 @@ class TrainStepContext:
             flag, op=torch.distributed.ReduceOp.MAX, group=self.model.process_group
         )
         return bool(flag.item())
+
+    @contextmanager
+    def validate_together(self, stage: str, batch_idx: int) -> Iterator[None]:
+        """Finish local checks on every rank before the next collective.
+
+        The guarded body must not call DDP forward, backward or any other collective.
+        Keep the original diagnostic on the rejecting worker.
+        """
+        error = None
+        try:
+            yield
+        except (ValueError, TypeError, IndexError, RuntimeError) as exc:
+            error = exc
+        if self.any_rank(error is not None):
+            self.reset_accumulation()
+            if error is not None:
+                raise error
+            raise ValueError(f"Peer rejected {stage} at batch {batch_idx}")
 
     def reset_accumulation(self) -> None:
         """Release both the buffers and the count for a completed or aborted window."""
@@ -814,43 +834,34 @@ def run_training_step(
             loss=0.0, value_loss=0.0, policy_loss=0.0, skipped=True
         )
 
-    # Parse and transfer batch
-    batch = parse_batch(raw_batch, is_streaming, has_mp_values)
-    batch = transfer_batch_to_device(batch, device)
+    # DDP forward can itself synchronize buffers.
+    with context.validate_together("input targets", batch_idx):
+        # Parse and transfer batch
+        batch = parse_batch(raw_batch, is_streaming, has_mp_values)
+        batch = transfer_batch_to_device(batch, device)
 
-    # Pad policy targets if needed
-    model_policy_size = getattr(model.module if is_ddp else model, "policy_size", None)
-    if model_policy_size and batch.policy_targets.size(1) < model_policy_size:
-        batch = BatchData(
-            features=batch.features,
-            globals_vec=batch.globals_vec,
-            value_targets=batch.value_targets,
-            policy_targets=pad_policy_targets(batch.policy_targets, model_policy_size),
-            num_players=batch.num_players,
-            heuristics=batch.heuristics,
-        )
+        # Pad policy targets if needed
+        model_policy_size = getattr(model.module if is_ddp else model, "policy_size", None)
+        if model_policy_size and batch.policy_targets.size(1) < model_policy_size:
+            batch = BatchData(
+                features=batch.features,
+                globals_vec=batch.globals_vec,
+                value_targets=batch.value_targets,
+                policy_targets=pad_policy_targets(batch.policy_targets, model_policy_size),
+                num_players=batch.num_players,
+                heuristics=batch.heuristics,
+            )
 
-    # Compute valid mask and validate
-    policy_valid_mask = batch.policy_targets.sum(dim=1) > 0
-    target_error = None
-    # The loss also validates targets, so DDP must check them together even
-    # when optional local diagnostics are disabled.
-    if config.validate_policy_targets or is_ddp:
-        try:
+        # Compute valid mask and validate
+        policy_valid_mask = batch.policy_targets.sum(dim=1) > 0
+        # Loss validation can raise even when optional local diagnostics are disabled.
+        if config.validate_policy_targets or is_ddp:
             validate_policy_targets(batch.policy_targets, policy_valid_mask, batch_idx)
-        except ValueError as exc:
-            target_error = exc
-    # DDP forward can itself synchronize buffers. Agree before anyone enters it.
-    if context.any_rank(target_error is not None):
-        context.reset_accumulation()
-        if target_error is not None:
-            raise target_error
-        raise ValueError(f"Peer received invalid policy targets at batch {batch_idx}")
 
-    # Apply label smoothing
-    policy_targets = apply_label_smoothing(
-        batch.policy_targets, config.policy_label_smoothing, policy_valid_mask
-    )
+        # Apply label smoothing
+        policy_targets = apply_label_smoothing(
+            batch.policy_targets, config.policy_label_smoothing, policy_valid_mask
+        )
 
     # Zero gradients only at the true start of each accumulation window
     # (using accumulation_counter instead of batch_idx avoids wiping accumulated
@@ -890,44 +901,46 @@ def run_training_step(
                 skipped=True, error=f"NaN/Inf in {source} predictions"
             )
 
-        # Compute losses
-        effective_players = batch.num_players if batch.num_players is not None else config.num_players
-        value_loss = compute_value_loss(
-            value_pred, batch.value_targets, effective_players,
-            config.use_multi_player_loss, context.value_criterion, device
-        )
+        # Value and rank heads may have different widths. Either validator
+        # can reject a per-sample player count on just one worker.
+        with context.validate_together("loss targets", batch_idx):
+            effective_players = batch.num_players if batch.num_players is not None else config.num_players
+            value_loss = compute_value_loss(
+                value_pred, batch.value_targets, effective_players,
+                config.use_multi_player_loss, context.value_criterion, device
+            )
 
-        policy_loss, policy_log_probs = compute_policy_loss(
-            policy_pred, policy_targets, config, batch.value_targets, device
-        )
+            policy_loss, policy_log_probs = compute_policy_loss(
+                policy_pred, policy_targets, config, batch.value_targets, device
+            )
 
-        entropy_bonus = compute_entropy_bonus(
-            policy_log_probs, config.entropy_weight, device
-        )
+            entropy_bonus = compute_entropy_bonus(
+                policy_log_probs, config.entropy_weight, device
+            )
 
-        # Build loss components
-        # Jan 2026: Apply value_weight to balance value vs policy learning
-        losses = LossComponents(
-            value_loss=config.value_weight * value_loss,
-            policy_loss=policy_loss + entropy_bonus,
-        )
+            # Build loss components
+            # Jan 2026: Apply value_weight to balance value vs policy learning
+            losses = LossComponents(
+                value_loss=config.value_weight * value_loss,
+                policy_loss=policy_loss + entropy_bonus,
+            )
 
-        # Rank distribution loss (V3+ multi-player)
-        if rank_dist_pred is not None and config.use_multi_player_loss:
-            build_rank_targets = _try_import_rank_targets()
-            if build_rank_targets and batch.value_targets.ndim == 2:
-                rank_targets, rank_mask = build_rank_targets(
-                    batch.value_targets,
-                    effective_players,
-                    output_players=int(rank_dist_pred.shape[1]),
-                )
-                rank_log_probs = torch.log(rank_dist_pred.clamp_min(1e-8))
-                per_player_loss = -(rank_targets * rank_log_probs).sum(dim=-1)
-                if torch.any(rank_mask):
-                    losses.rank_loss = config.rank_dist_weight * per_player_loss[rank_mask].mean()
+            # Rank distribution loss (V3+ multi-player)
+            if rank_dist_pred is not None and config.use_multi_player_loss:
+                build_rank_targets = _try_import_rank_targets()
+                if build_rank_targets and batch.value_targets.ndim == 2:
+                    rank_targets, rank_mask = build_rank_targets(
+                        batch.value_targets,
+                        effective_players,
+                        output_players=int(rank_dist_pred.shape[1]),
+                    )
+                    rank_log_probs = torch.log(rank_dist_pred.clamp_min(1e-8))
+                    per_player_loss = -(rank_targets * rank_log_probs).sum(dim=-1)
+                    if torch.any(rank_mask):
+                        losses.rank_loss = config.rank_dist_weight * per_player_loss[rank_mask].mean()
 
-        # Total loss
-        loss = losses.total
+            # Total loss
+            loss = losses.total
         if context.any_rank(not torch.isfinite(loss)):
             context.reset_accumulation()
             return TrainStepResult(

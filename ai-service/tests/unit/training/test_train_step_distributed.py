@@ -23,7 +23,11 @@ class _Model(nn.Module):
 
     def forward(self, features, globals_vec):
         self.calls += 1
-        return self.weight + features, self.weight + globals_vec
+        outputs = self.weight + features, self.weight + globals_vec
+        if features.size(1) == 4:
+            # Four value seats, but a three-seat rank head.
+            return (*outputs, features.new_full((1, 3, 3), 1 / 3))
+        return outputs
 
 
 def _worker(rank, url):
@@ -77,6 +81,29 @@ def _worker(rank, url):
         assert not result.skipped and result.policy_loss == 0
         assert model.module.weight.item() == pytest.approx(0.2)
         assert model.module.weight.grad is None
+
+        context.config.use_multi_player_loss = True
+        context.config.gradient_accumulation_steps = 2
+        values = (torch.zeros(1, 4), batch[1], torch.ones(1, 4), batch[3])
+        clean = (*values, torch.tensor([3]))
+        # Five players exceed the value width. Four fit the value head but
+        # exceed the rank width. Alternate the bad worker and prime a partial
+        # gradient before each failure.
+        for bad_rank, count in enumerate((5, 4)):
+            before = model.module.weight.item()
+            assert not run_training_step(context, clean, 10).skipped
+            assert context.accumulation_counter == 1 and model.module.weight.grad is not None
+            players = torch.tensor([count if rank == bad_rank else 3])
+            message = "num_players" if rank == bad_rank else "Peer rejected loss targets"
+            with pytest.raises(ValueError, match=message):
+                run_training_step(context, (*values, players), 11)
+            assert context.accumulation_counter == 0 and model.module.weight.grad is None
+            assert model.module.weight.item() == before
+            result = run_training_step(context, clean, 12, is_last_batch=True)
+            assert not result.skipped and result.rank_loss is not None
+            # One new sample at half scale, with no contribution from the aborted pair.
+            assert model.module.weight.item() == pytest.approx(before + 0.1 * (1 - before))
+            assert model.module.weight.grad is None
     finally:
         dist.destroy_process_group()
 
