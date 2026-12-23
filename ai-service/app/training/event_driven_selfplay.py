@@ -29,14 +29,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.ai.batched_gumbel_mcts import BatchedGumbelMCTS
 
 logger = logging.getLogger(__name__)
+
+
+def _is_active_status(status: Any) -> bool:
+    """Return True when a game status represents an active/in-progress game."""
+    val = getattr(status, "value", status)
+    return val in ("active", "in_progress")
 
 
 @dataclass
@@ -52,12 +59,12 @@ class SelfplayStats:
 
     @property
     def games_per_second(self) -> float:
-        elapsed = time.time() - self.start_time
+        elapsed = self.elapsed_time
         return self.games_completed / max(elapsed, 1e-6)
 
     @property
     def elapsed_time(self) -> float:
-        return time.time() - self.start_time
+        return max(0.0, time.time() - self.start_time)
 
 
 class EventDrivenSelfplay:
@@ -94,6 +101,15 @@ class EventDrivenSelfplay:
             gpu_device: Device for GPU MCTS (cuda, cpu, mps)
             gpu_eval_mode: Evaluation mode for GPU MCTS (heuristic, nn, hybrid)
         """
+        if isinstance(num_players, bool) or num_players not in (2, 3, 4):
+            raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+        if isinstance(batch_size, bool) or batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {batch_size!r}")
+        if isinstance(mcts_sims, bool) or mcts_sims <= 0:
+            raise ValueError(f"mcts_sims must be > 0, got {mcts_sims!r}")
+        if isinstance(max_moves, bool) or max_moves <= 0:
+            raise ValueError(f"max_moves must be > 0, got {max_moves!r}")
+
         self.board_type = board_type
         self.num_players = num_players
         self.batch_size = batch_size
@@ -108,6 +124,7 @@ class EventDrivenSelfplay:
         self._config_key = f"{board_type.lower()}_{num_players}p"
         self._batched_mcts: BatchedGumbelMCTS | None = None
         self._multi_tree_mcts = None  # MultiTreeMCTS instance
+        self._neural_net = None
         self._current_model_path: Path | None = None
         self._model_update_pending = False
         self._pending_model_path: Path | None = None
@@ -177,6 +194,11 @@ class EventDrivenSelfplay:
         Returns:
             List of game records.
         """
+        if isinstance(num_games, bool) or num_games < 0:
+            raise ValueError(f"num_games must be >= 0, got {num_games!r}")
+        if num_games == 0:
+            return []
+
         if not self._running:
             await self.start()
 
@@ -191,6 +213,8 @@ class EventDrivenSelfplay:
             # Run a batch of games
             batch_size = min(self.batch_size, games_remaining)
             batch_games = await self._run_batch(batch_size)
+            if not batch_games:
+                break
             games.extend(batch_games)
             games_remaining -= len(batch_games)
 
@@ -317,7 +341,7 @@ class EventDrivenSelfplay:
             logger.info(f"Loaded neural network from {model_path}")
             return nn
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to load neural network: {e}")
             return None
 
@@ -348,8 +372,8 @@ class EventDrivenSelfplay:
             List of game records.
         """
         from app.game_engine import GameEngine
-        from app.training.initial_state import create_initial_state
         from app.models import BoardType
+        from app.training.initial_state import create_initial_state
 
         board_type_map = {
             "square8": BoardType.SQUARE8,
@@ -385,22 +409,26 @@ class EventDrivenSelfplay:
 
             # Get moves for all active games using MultiTreeMCTS
             moves, _ = self._multi_tree_mcts.search_batch(
-                active_states, neural_net=getattr(self, '_neural_net', None)
+                active_states, neural_net=self._neural_net
             )
 
-            # Apply moves to each game
-            for idx, (game_idx, move) in enumerate(zip(active_indices, moves)):
+            # Apply moves to each game (isolating per-game errors)
+            for game_idx, move in zip(active_indices, moves, strict=False):
                 if move is None:
                     active_mask[game_idx] = False
                     continue
 
-                # Apply move
-                game_states[game_idx] = GameEngine.apply_move(game_states[game_idx], move)
-                game_moves[game_idx].append(move)
+                try:
+                    game_states[game_idx] = GameEngine.apply_move(game_states[game_idx], move)
+                    game_moves[game_idx].append(move)
+                except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError) as e:
+                    logger.warning(f"GPU batch move application failed for game {game_idx}: {e}")
+                    active_mask[game_idx] = False
+                    continue
 
                 # Check if game is over
                 gs = game_states[game_idx]
-                if gs.game_status != "active" or len(game_moves[game_idx]) >= max_moves:
+                if not _is_active_status(gs.game_status) or len(game_moves[game_idx]) >= max_moves:
                     active_mask[game_idx] = False
 
             # Yield to allow other tasks
@@ -408,7 +436,7 @@ class EventDrivenSelfplay:
 
         # Collect results
         games = []
-        for i, (game_state, moves) in enumerate(zip(game_states, game_moves)):
+        for game_state, moves in zip(game_states, game_moves, strict=False):
             winner = game_state.winner or 0
             self._stats.games_completed += 1
             self._stats.total_moves += len(moves)
@@ -435,8 +463,8 @@ class EventDrivenSelfplay:
             List of game records.
         """
         from app.game_engine import GameEngine
-        from app.training.initial_state import create_initial_state
         from app.models import BoardType
+        from app.training.initial_state import create_initial_state
 
         board_type_map = {
             "square8": BoardType.SQUARE8,
@@ -458,12 +486,12 @@ class EventDrivenSelfplay:
 
         # Run games (simplified - full implementation would use run_parallel_batch)
         games = []
-        for i, initial_state in enumerate(game_states):
+        for initial_state in game_states:
             game_state = initial_state
             moves = []
             max_moves = self.max_moves
 
-            while game_state.game_status == "active" and len(moves) < max_moves:
+            while _is_active_status(game_state.game_status) and len(moves) < max_moves:
                 # Get move
                 self._batched_mcts.player_number = game_state.current_player
                 batch_moves = self._batched_mcts.select_moves_batch([game_state])
@@ -473,8 +501,12 @@ class EventDrivenSelfplay:
                     break
 
                 # Apply move
-                game_state = GameEngine.apply_move(game_state, move)
-                moves.append(move)
+                try:
+                    game_state = GameEngine.apply_move(game_state, move)
+                    moves.append(move)
+                except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError) as e:
+                    logger.warning(f"Standard batch move application failed: {e}")
+                    break
 
             # Record game
             winner = game_state.winner or 0
@@ -508,21 +540,22 @@ class EventDrivenSelfplay:
 
         except ImportError:
             logger.debug("Event router not available")
-        except Exception as e:
+        except (RuntimeError, AttributeError, TypeError, ValueError, OSError) as e:
             logger.warning(f"Failed to subscribe to events: {e}")
 
     def _unsubscribe_from_events(self) -> None:
         """Unsubscribe from model promotion events."""
+        subscription = self._event_subscription
+        self._event_subscription = None
+        if not subscription:
+            return
         try:
-            if self._event_subscription:
-                from app.coordination.event_router import get_event_router
+            from app.coordination.event_router import get_event_router
 
-                router = get_event_router()
-                if router:
-                    router.unsubscribe(self._event_subscription)
-                self._event_subscription = None
-
-        except Exception as e:
+            router = get_event_router()
+            if router:
+                router.unsubscribe(subscription)
+        except (ImportError, RuntimeError, AttributeError, TypeError, ValueError, OSError) as e:
             logger.debug(f"Error unsubscribing: {e}")
 
     def _on_model_promoted_sync(self, event) -> None:
@@ -532,11 +565,13 @@ class EventDrivenSelfplay:
         async run loop to pick up.
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = event.payload if hasattr(event, "payload") else event
+            if not isinstance(payload, dict):
+                return
 
-            # Check if this event is for our config
-            event_config = payload.get("config_key", "")
-            model_path = payload.get("model_path", "")
+            # Check if this event is for our config (case-insensitive)
+            event_config = str(payload.get("config_key") or "").strip().lower()
+            model_path = str(payload.get("model_path") or "").strip()
 
             if event_config and event_config != self._config_key:
                 logger.debug(f"Ignoring model promotion for {event_config}")
@@ -549,7 +584,7 @@ class EventDrivenSelfplay:
                 self._pending_model_path = Path(model_path)
                 self._model_update_pending = True
 
-        except Exception as e:
+        except (AttributeError, TypeError, ValueError, KeyError) as e:
             logger.warning(f"Error handling model promotion event: {e}")
 
     async def _apply_model_update(self) -> None:
@@ -557,21 +592,33 @@ class EventDrivenSelfplay:
 
         Called during the run loop to hot-reload the model.
         """
-        if not self._pending_model_path:
-            self._model_update_pending = False
+        # Atomically claim pending update before awaiting so concurrent promotions aren't lost
+        target_path = self._pending_model_path
+        self._pending_model_path = None
+        self._model_update_pending = False
+
+        if not target_path:
             return
 
-        logger.info(f"Applying model update: {self._pending_model_path}")
+        logger.info(f"Applying model update: {target_path}")
 
         try:
             # Load new neural network
-            neural_net = await self._load_neural_net(self._pending_model_path)
+            neural_net = await self._load_neural_net(target_path)
 
             if neural_net:
-                # Update MCTS with new network
-                self._batched_mcts.neural_net = neural_net
-                self._current_model_path = self._pending_model_path
-                self._stats.current_model = str(self._pending_model_path)
+                # Update active MCTS backend (GPU MultiTreeMCTS or standard BatchedGumbelMCTS)
+                if self.use_gpu_mcts:
+                    self._neural_net = neural_net
+                    if self._multi_tree_mcts is not None and hasattr(
+                        self._multi_tree_mcts, "neural_net"
+                    ):
+                        self._multi_tree_mcts.neural_net = neural_net
+                elif self._batched_mcts is not None:
+                    self._batched_mcts.neural_net = neural_net
+
+                self._current_model_path = target_path
+                self._stats.current_model = str(target_path)
                 self._stats.model_reloads += 1
 
                 logger.info(
@@ -579,18 +626,15 @@ class EventDrivenSelfplay:
                     f"Total reloads: {self._stats.model_reloads}"
                 )
 
-                # Notify callbacks
-                for callback in self._callbacks:
+                # Notify callbacks (isolated per callback)
+                for callback in list(self._callbacks):
                     try:
-                        callback(self._pending_model_path)
-                    except Exception as e:
+                        callback(target_path)
+                    except (RuntimeError, ValueError, TypeError, AttributeError, OSError, KeyError) as e:
                         logger.warning(f"Model update callback error: {e}")
 
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError) as e:
             logger.error(f"Failed to apply model update: {e}")
-
-        self._pending_model_path = None
-        self._model_update_pending = False
 
     def on_model_update(self, callback: Callable[[Path], None]) -> None:
         """Register callback for model updates.
