@@ -29,17 +29,27 @@ export async function getOrCreateAIUser() {
     return user;
   }
 
-  user = await prisma.user.create({
-    data: {
-      email: AI_USER_EMAIL,
-      username: AI_USERNAME,
-      passwordHash: AI_PASSWORD_PLACEHOLDER,
-      role: 'USER',
-      rating: 1500,
-      isActive: true,
-      emailVerified: true,
-    },
-  });
+  try {
+    user = await prisma.user.create({
+      data: {
+        email: AI_USER_EMAIL,
+        username: AI_USERNAME,
+        passwordHash: AI_PASSWORD_PLACEHOLDER,
+        role: 'USER',
+        rating: 1500,
+        isActive: true,
+        emailVerified: true,
+      },
+    });
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 'P2002') {
+      const existing = await prisma.user.findUnique({ where: { email: AI_USER_EMAIL } });
+      if (existing) {
+        return existing;
+      }
+    }
+    throw err;
+  }
 
   logger.info('AI system user created', { userId: user.id, email: AI_USER_EMAIL });
   return user;
