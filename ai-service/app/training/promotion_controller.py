@@ -1157,6 +1157,7 @@ class PromotionController:
             import urllib.request
 
             # Dec 2025: Use centralized P2P URL helper
+            from app.config.cluster_auth import cluster_auth_headers
             from app.config.ports import get_local_p2p_url
             p2p_url = get_local_p2p_url()
             url = f"{p2p_url}/api/model/promoted"
@@ -1165,7 +1166,7 @@ class PromotionController:
             req = urllib.request.Request(
                 url,
                 data=data,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **cluster_auth_headers()},
                 method="POST",
             )
 

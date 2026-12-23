@@ -287,10 +287,12 @@ class RegistrySyncManager(DatabaseSyncManager):
         try:
             import aiohttp
 
+            from app.config.cluster_auth import cluster_auth_headers
+
             url = f"{self.p2p_url}/api/registry/export?host={node.name}"
 
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with session.get(url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if resp.status != 200:
                         return False
 

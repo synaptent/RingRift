@@ -33,6 +33,11 @@ import os
 import sys
 import urllib.request
 from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
 
 # Configure logging
 logging.basicConfig(
@@ -71,7 +76,7 @@ def notify_p2p(event_type: str, payload: dict) -> bool:
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **cluster_auth_headers()},
             method="POST",
         )
 

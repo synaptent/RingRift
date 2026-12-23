@@ -6,6 +6,7 @@ game-count refresh scheduling, and graceful shutdown orchestration.
 """
 from __future__ import annotations
 
+from scripts.p2p.access_policy import requires_token
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 from scripts.p2p.startup_infrastructure import *  # noqa: F401,F403
 
@@ -74,6 +75,36 @@ class RuntimeLifecycleMixin(P2PMixinBase):
 
         raise RuntimeError(f"Failed to bind {host}:{port}") from last_error
 
+    async def _bind_http_sites(self, runner: "web.AppRunner") -> None:
+        """Listen on every address in ``self.bind_hosts``.
+
+        The first address is required and is retried while the port is in
+        TIME_WAIT after a crash. The others are best effort: a node whose
+        Tailscale runs in userspace mode has a Tailscale address that cannot be
+        bound, and its peers arrive through loopback instead.
+
+        IPv4 and IPv6 get separate sockets because asyncio does not provide
+        dual-stack ones. The backlog of 1024 absorbs bursts of heartbeats.
+        """
+        primary, *others = self.bind_hosts
+        site = await self._start_tcp_site_with_retry(
+            runner, primary, self.port, reuse_address=True, backlog=1024
+        )
+        self._http_sites.append(site)
+        listening = [primary]
+
+        for host in others:
+            site = web.TCPSite(runner, host, self.port, reuse_address=True, backlog=1024)
+            try:
+                await site.start()
+            except OSError as exc:
+                logger.warning(f"[P2P] Not listening on {host}:{self.port}: {exc}")
+                continue
+            self._http_sites.append(site)
+            listening.append(host)
+
+        logger.info(f"[P2P] HTTP server listening on {listening}, port {self.port}")
+
     async def restart_http_server(self) -> bool:
         """Restart the HTTP server gracefully without terminating the process.
 
@@ -117,27 +148,7 @@ class RuntimeLifecycleMixin(P2PMixinBase):
                 await self._http_runner.setup()
 
                 # Re-bind ports
-                site_v4 = await self._start_tcp_site_with_retry(
-                    self._http_runner,
-                    "0.0.0.0",
-                    self.port,
-                    reuse_address=True,
-                    backlog=1024,
-                )
-                self._http_sites.append(site_v4)
-                logger.info(f"[P2P] HTTP server restarted on 0.0.0.0:{self.port}")
-
-                # Try IPv6 as well
-                try:
-                    site_v6 = web.TCPSite(
-                        self._http_runner, '::', self.port,
-                        reuse_address=True, backlog=1024
-                    )
-                    await site_v6.start()
-                    self._http_sites.append(site_v6)
-                    logger.info(f"[P2P] HTTP server also listening on [::]:{self.port}")
-                except OSError:
-                    pass  # IPv6 optional
+                await self._bind_http_sites(self._http_runner)
 
                 logger.info(f"[P2P] HTTP server restart {attempt} successful")
                 return True
@@ -197,7 +208,9 @@ class RuntimeLifecycleMixin(P2PMixinBase):
         # Set up HTTP server
         @web.middleware
         async def auth_middleware(request: web.Request, handler):
-            if self.auth_token and request.method not in ("GET", "HEAD", "OPTIONS") and not self._is_request_authorized(request):
+            # Rules live in scripts/p2p/access_policy.py. An empty token never
+            # matches, so a missing token closes the service instead of opening it.
+            if requires_token(request) and not (self.auth_token and self._is_request_authorized(request)):
                 return web.json_response({"error": "unauthorized"}, status=401)
             return await handler(request)
 
@@ -286,52 +299,7 @@ class RuntimeLifecycleMixin(P2PMixinBase):
         self._leadership_sm._broadcast_callback = self._broadcast_leader_state_change
         logger.info("ULSM: Leadership state machine broadcast callback wired")
 
-        # Increase backlog to handle burst of connections from many nodes
-        # Default is ~128, which can overflow when many vast nodes heartbeat simultaneously
-        #
-        # Jan 2, 2026: Bind to BOTH IPv4 and IPv6 explicitly
-        # Python's asyncio/aiohttp doesn't properly implement dual-stack sockets
-        # (IPV6_V6ONLY is not automatically disabled), so we bind to both addresses.
-        #
-        # Jan 8, 2026: Added retry with exponential backoff for TIME_WAIT state.
-        # After a crash, the port may be in TIME_WAIT for up to 60s. Retry instead of failing.
-
-        bind_host = self.host
-        if self.host == "0.0.0.0":
-            # Bind to IPv4 first (always needed)
-            site_v4 = await self._start_tcp_site_with_retry(
-                runner,
-                "0.0.0.0",
-                self.port,
-                reuse_address=True,
-                backlog=1024,
-            )
-            self._http_sites.append(site_v4)  # Store for graceful restart (Jan 2026)
-            logger.info(f"HTTP server started on 0.0.0.0:{self.port} (IPv4, backlog=1024)")
-
-            # Also try to bind to IPv6 (optional, for IPv6-only clients)
-            try:
-                site_v6 = web.TCPSite(runner, '::', self.port, reuse_address=True, backlog=1024)
-                await site_v6.start()
-                self._http_sites.append(site_v6)  # Store for graceful restart (Jan 2026)
-                bind_host = "0.0.0.0 + [::]"
-                logger.info(f"HTTP server also listening on [::]:{self.port} (IPv6)")
-                print("[DEBUG] IPv6 server started", flush=True)
-            except OSError as v6_err:
-                # IPv6 binding failed - that's OK, IPv4 is already working
-                logger.debug(f"IPv6 binding failed (OK, IPv4 is active): {v6_err}")
-                bind_host = "0.0.0.0"
-        else:
-            # Specific host requested - bind directly with retry
-            site = await self._start_tcp_site_with_retry(
-                runner,
-                self.host,
-                self.port,
-                reuse_address=True,
-                backlog=1024,
-            )
-            self._http_sites.append(site)  # Store for graceful restart (Jan 2026)
-            logger.info(f"HTTP server started on {self.host}:{self.port} (backlog=1024)")
+        await self._bind_http_sites(runner)
 
         # Notify systemd that we're ready to serve
         systemd_notify_ready()

@@ -32,6 +32,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from scripts.p2p.types import NodeRole
@@ -541,7 +542,7 @@ class RelayLeaderPropagatorMixin:
                 url = f"http://{ip}:{port}/leader_announcement"
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.post(url, json=payload, timeout=2.0) as resp:
+                    async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=2.0) as resp:
                         if resp.status == 200:
                             logger.debug(
                                 f"[LeaderBroadcast] Leader broadcast accepted by {peer_id}"

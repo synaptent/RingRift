@@ -48,6 +48,7 @@ sys.path.insert(0, str(AI_SERVICE_ROOT))
 from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING
 from app.models import BoardType
 from app.models.discovery import discover_models
+from app.config.cluster_auth import cluster_auth_headers
 
 # ============================================
 # AI Type Calibration Configurations
@@ -336,7 +337,7 @@ class P2PEloTournament:
                     "num_players": self.num_players,
                 }
 
-                async with session.post(url, json=payload) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
                     if resp.status != 200:
                         error_text = await resp.text()
                         print(f"[Tournament] Match failed on {node.node_id}: {resp.status} - {error_text[:100]}")
