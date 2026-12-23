@@ -69,17 +69,26 @@ jest.mock('@/client/contexts/AuthContext', () => ({
   }),
 }));
 
-// GameContext hook (useGame) is used by BackendGameHost for rematch wiring.
-// In these host tests we only need a minimal, no-op implementation so that
-// the component can render without being wrapped in a real GameProvider.
+const mockFallbackReply = jest.fn();
+let mockFallbackStatus: 'idle' | 'sending' | 'failed' = 'idle';
+let mockFallback: import('../../../src/shared/types/websocket').AIFallbackMeta | null = null;
+const mockRequestRematch = jest.fn();
+const mockAcceptRematch = jest.fn();
+const mockDeclineRematch = jest.fn();
+let mockRematchLastStatus: 'declined' | null = null;
+let mockRematchGameId: string | null = null;
+let mockRematchOffer: import('../../../src/shared/types/websocket').RematchRequestPayload | null =
+  null;
 jest.mock('@/client/contexts/GameContext', () => ({
   useGame: () => ({
-    pendingRematchRequest: null,
-    requestRematch: jest.fn(),
-    acceptRematch: jest.fn(),
-    declineRematch: jest.fn(),
-    rematchGameId: null,
-    rematchLastStatus: null,
+    aiFallbackStatus: mockFallbackStatus,
+    respondToAIFallback: mockFallbackReply,
+    pendingRematchRequest: mockRematchOffer,
+    requestRematch: mockRequestRematch,
+    acceptRematch: mockAcceptRematch,
+    declineRematch: mockDeclineRematch,
+    rematchGameId: mockRematchGameId,
+    rematchLastStatus: mockRematchLastStatus,
   }),
 }));
 
@@ -142,6 +151,7 @@ jest.mock('@/client/hooks/useGameState', () => ({
     gameId: mockGameState ? mockGameState.id : null,
     gameState: mockGameState,
     validMoves: mockValidMoves,
+    aiFallback: mockFallback,
     victoryState: mockVictoryState,
     players: mockPlayers,
     currentPlayer: mockCurrentPlayer,
@@ -313,11 +323,13 @@ function setIsMobile(value: boolean) {
 }
 
 function setBackendHostState(options: {
+  gameId?: string;
   phase?: GamePhase;
   validMoves?: Move[] | null;
   victoryState?: GameResult | null;
 }) {
   mockGameState = createGameState(options.phase ?? 'movement');
+  if (options.gameId) mockGameState.id = options.gameId;
   mockPlayers = mockGameState.players;
   mockCurrentPlayer = mockPlayers.find((p) => p.playerNumber === mockGameState!.currentPlayer);
   mockValidMoves = options.validMoves ?? null;
@@ -353,6 +365,11 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     setIsMobile(false);
 
+    mockRematchLastStatus = null;
+    mockRematchGameId = null;
+    mockRematchOffer = null;
+    mockFallbackStatus = 'idle';
+    mockFallback = null;
     mockGameState = null;
     mockValidMoves = null;
     mockVictoryState = null;
@@ -378,6 +395,107 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockEvaluationHistory = [];
   });
 
+  describe('display preferences', () => {
+    const advanced = 'ringrift_backend_sidebar_show_advanced';
+    const targets = 'ringrift_backend_show_valid_targets';
+    const buttons = [
+      ['Movement grid', 'ringrift_backend_show_movement_grid'],
+      ['Coordinates', 'ringrift_backend_show_coord_labels'],
+      ['Line overlays', 'ringrift_backend_show_line_overlays'],
+      ['Territory overlays', 'ringrift_backend_show_territory_overlays'],
+    ] as const;
+    const keys = [advanced, targets, ...buttons.map(([, key]) => key)];
+    const panel = () => screen.getByTestId('backend-advanced-sidebar-panels') as HTMLDetailsElement;
+    const setting = (name: string) => {
+      const button = screen.getByText(name).parentElement?.querySelector('button');
+      if (!button) throw new Error('Missing control for ' + name);
+      return button;
+    };
+    const mount = () => render(<BackendGameHost gameId="game-123" />);
+    beforeEach(() => {
+      mockGameState = createGameState('movement');
+      mockPlayers = mockGameState.players;
+      mockCurrentPlayer = mockPlayers[0];
+    });
+
+    it('leaves absent settings unset on first visit', () => {
+      mount();
+      expect(keys.map((key) => localStorage.getItem(key))).toEqual(keys.map(() => null));
+    });
+
+    it('does not save fallback values over preferences after transient read failures', () => {
+      const saved = keys.map((key) => String(key === advanced));
+      keys.forEach((key, i) => localStorage.setItem(key, saved[i]));
+      const remaining = new Set(keys);
+      const original = Storage.prototype.getItem;
+      const get = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
+        this: Storage,
+        key
+      ) {
+        if (remaining.delete(key)) throw new Error('storage temporarily unavailable');
+        return original.call(this, key);
+      });
+      try {
+        mount();
+        expect(remaining.size).toBe(0);
+        expect(panel().open).toBe(false);
+        expect(keys.map((key) => localStorage.getItem(key))).toEqual(saved);
+      } finally {
+        get.mockRestore();
+      }
+    });
+
+    it('persists just the setting changed and restores each control on return', () => {
+      const set = jest.spyOn(Storage.prototype, 'setItem');
+      const writes = () => set.mock.calls.filter(([key]) => keys.includes(key));
+      try {
+        const view = mount();
+        panel().open = true;
+        fireEvent(panel(), new Event('toggle'));
+        expect(writes()).toEqual([[advanced, 'true']]);
+        set.mockClear();
+        const checkbox = screen.getByLabelText('Show valid targets');
+        expect(checkbox).toBeChecked();
+        fireEvent.click(checkbox);
+        expect(checkbox).not.toBeChecked();
+        expect(writes()).toEqual([[targets, 'false']]);
+        for (const [name, key] of buttons) {
+          set.mockClear();
+          const button = setting(name);
+          expect(button).toHaveTextContent('On');
+          fireEvent.click(button);
+          expect(button).toHaveTextContent('Off');
+          expect(writes()).toEqual([[key, 'false']]);
+        }
+        view.unmount();
+        set.mockClear();
+        mount();
+        expect(panel().open).toBe(true);
+        fireEvent(panel(), new Event('toggle'));
+        expect(screen.getByLabelText('Show valid targets')).not.toBeChecked();
+        for (const [name] of buttons) expect(setting(name)).toHaveTextContent('Off');
+        expect(writes()).toEqual([]);
+      } finally {
+        set.mockRestore();
+      }
+    });
+
+    it('still changes the board display when saving fails', () => {
+      mount();
+      const set = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('full');
+      });
+      try {
+        const button = setting('Coordinates');
+        fireEvent.click(button);
+        expect(button).toHaveTextContent('Off');
+        expect(set).toHaveBeenCalledWith('ringrift_backend_show_coord_labels', 'false');
+      } finally {
+        set.mockRestore();
+      }
+    });
+  });
+
   // ───────────────────────────────────────────────────────────────────────────
   // 1. Happy-path move flow
   // ───────────────────────────────────────────────────────────────────────────
@@ -394,6 +512,129 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     // MobileGameHUD root has data-testid="mobile-game-hud"
     expect(container.querySelector('[data-testid="mobile-game-hud"]')).not.toBeNull();
+  });
+
+  describe('AI decision timer', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function show(state: GameState) {
+      mockGameState = state;
+      mockPlayers = state.players;
+      mockCurrentPlayer = state.players.find((p) => p.playerNumber === state.currentPlayer);
+      return <BackendGameHost gameId={state.id} />;
+    }
+
+    function thinkingGame() {
+      const game = createGameState();
+      game.players = game.players.map((p) => ({
+        ...p,
+        type: 'ai',
+        id: 'bot-' + p.playerNumber,
+        username: 'Bot ' + p.playerNumber,
+        aiProfile: { mode: 'service', difficulty: 4 },
+      }));
+      const view = render(show(game));
+      act(() => {
+        jest.advanceTimersByTime(5000);
+      });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('5.0s');
+      return {
+        game,
+        refresh: (change: Partial<GameState>) => view.rerender(show({ ...game, ...change })),
+      };
+    }
+
+    it('starts at zero for the next AI without an intervening human turn', () => {
+      const { refresh } = thinkingGame();
+      refresh({ currentPlayer: 2 });
+      const bar = screen.getByTestId('ai-think-time-progress');
+      expect(bar).toHaveAccessibleName('Bot 2 is thinking');
+      expect(bar).toHaveTextContent('0.0s');
+      expect(bar).not.toHaveTextContent('Still searching');
+    });
+
+    it('starts at zero on a new phase for the same AI', () => {
+      const { refresh } = thinkingGame();
+      refresh({ currentPhase: 'capture' });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+    });
+
+    it('starts at zero after a recorded action even when the same seat and phase continue', () => {
+      const { refresh } = thinkingGame();
+      refresh({
+        moveHistory: [
+          {
+            id: 'm1',
+            type: 'move_stack',
+            player: 1,
+            from: { x: 0, y: 0 },
+            to: { x: 0, y: 1 },
+            timestamp: new Date(),
+            thinkTime: 5000,
+            moveNumber: 1,
+          },
+        ],
+      });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+    });
+
+    it('continues through a refresh including player clock updates', () => {
+      const { game, refresh } = thinkingGame();
+      refresh({
+        players: game.players.map((p) => ({ ...p, timeRemaining: p.timeRemaining - 1000 })),
+      });
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('6.0s');
+    });
+
+    it('restarts after a fallback offer closes even if no move has been played', () => {
+      const { refresh } = thinkingGame();
+      mockFallback = {
+        offerId: 'offer',
+        playerNumber: 1,
+        aiTier: 4,
+        reason: 'timeout',
+        hostId: 'user-1',
+      };
+      refresh({});
+      expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
+      mockFallback = null;
+      refresh({});
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+    });
+
+    it.each(['human', 'local', 'choice'])(
+      'hides elapsed service time for a %s decision',
+      (kind) => {
+        const { game, refresh } = thinkingGame();
+        if (kind === 'choice') {
+          mockPendingChoice = {
+            id: 'capdir-1',
+            gameId: game.id,
+            playerNumber: 1,
+            type: 'capture_direction',
+            prompt: 'Select capture direction',
+            options: [],
+          };
+        }
+        refresh({
+          players: game.players.map((player) => {
+            if (kind === 'local')
+              return { ...player, aiProfile: { mode: 'local_heuristic', difficulty: 4 } };
+            if (kind === 'human') return { ...player, type: 'human' };
+            return player;
+          }),
+        });
+        expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
+      }
+    );
   });
 
   it('submits a backend move when clicking source then target with a matching valid move', () => {
@@ -582,6 +823,140 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByText(/Victory! Territory dominance achieved\./i)).toBeInTheDocument();
   });
 
+  it('shows fallback feedback and enables another attempt only after the send fails', () => {
+    setBackendHostState({});
+    mockFallback = {
+      offerId: 'offer',
+      playerNumber: 2,
+      aiTier: 7,
+      reason: 'timeout',
+      hostId: 'user-1',
+    };
+    mockFallbackStatus = 'sending';
+    const view = render(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText(/Sending your choice/i)).toBeInTheDocument();
+    const retry = () => screen.getByRole('button', { name: 'Retry level 7' });
+    const local = () => screen.getByRole('button', { name: /Switch to weaker local AI/i });
+    expect(retry()).toBeDisabled();
+    expect(local()).toBeDisabled();
+    fireEvent.click(local());
+    expect(mockFallbackReply).not.toHaveBeenCalled();
+
+    mockFallbackStatus = 'failed';
+    view.rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText(/Could not confirm your choice/i)).toBeInTheDocument();
+    expect(retry()).toBeEnabled();
+    expect(local()).toBeEnabled();
+    fireEvent.click(retry());
+    expect(mockFallbackReply).toHaveBeenCalledWith('offer', 'retry');
+
+    mockFallback = { ...mockFallback, hostId: 'other' };
+    view.rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByText(/Could not confirm your choice/i)).toBeNull();
+    expect(screen.getByText(/Waiting for the host/i)).toBeInTheDocument();
+  });
+
+  describe('spectator rematch', () => {
+    function finished(seated: boolean) {
+      const game = createGameState();
+      if (!seated) game.players = game.players.map((p) => ({ ...p, id: 'other-' + p.id }));
+      mockGameState = { ...game, gameStatus: 'completed' };
+      mockPlayers = game.players;
+      mockCurrentPlayer = game.players[0];
+      mockVictoryState = {
+        winner: 1,
+        reason: 'last_player_standing',
+        finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+      };
+    }
+    function offer(requesterId = 'user-2') {
+      mockRematchOffer = {
+        id: 'offer',
+        requesterId,
+        requesterUsername: requesterId === 'user-1' ? 'Alice' : 'Opponent',
+        gameId: 'game-123',
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      };
+    }
+    it.each([true, false])(
+      'leaves the result visible with no spectator actions (pending %s)',
+      (pending) => {
+        finished(false);
+        if (pending) offer();
+        render(<BackendGameHost gameId="game-123" />);
+        expect(screen.getByRole('dialog')).toHaveTextContent(/last player standing/i);
+        expect(
+          screen.queryAllByText(/Play Again\?|wants a rematch|^Accept$|^Decline$/i)
+        ).toHaveLength(0);
+      }
+    );
+    it('keeps the spectator on the original game when players accept', () => {
+      finished(false);
+      mockRematchGameId = 'new-game';
+      render(<BackendGameHost gameId="game-123" />);
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+    it('ignores an acceptance from the previous route while the board is catching up', () => {
+      finished(true);
+      mockRematchGameId = 'new-game';
+      render(<BackendGameHost gameId="another" />);
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+    it.each(['user-1', 'user-2'])(
+      'reports a decline without guessing the actor (requester %s)',
+      (requesterId) => {
+        finished(true);
+        offer(requesterId);
+        const view = render(<BackendGameHost gameId="game-123" />);
+        if (requesterId === 'user-1') {
+          expect(screen.getByRole('dialog')).toHaveTextContent('Waiting for opponent');
+        } else {
+          fireEvent.click(screen.getByText('Decline'));
+          expect(mockDeclineRematch).toHaveBeenCalledWith('offer');
+        }
+        mockRematchOffer = null;
+        mockRematchLastStatus = 'declined';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        const result = screen.getByRole('dialog');
+        expect(result).not.toHaveTextContent(/opponent declined/i);
+        expect(result).toHaveTextContent('Rematch declined');
+        expect(screen.queryByRole('button', { name: 'Decline' })).not.toBeInTheDocument();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
+    it('keeps the request and response actions and redirect for seated players', () => {
+      finished(true);
+      const view = render(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('Play Again?'));
+      expect(mockRequestRematch).toHaveBeenCalledTimes(1);
+      offer();
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      fireEvent.click(screen.getByText('Accept'));
+      expect(mockAcceptRematch).toHaveBeenCalledWith('offer');
+      fireEvent.click(screen.getByText('Decline'));
+      expect(mockDeclineRematch).toHaveBeenCalledWith('offer');
+      mockRematchOffer = null;
+      mockRematchGameId = 'new-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(mockNavigate).toHaveBeenCalledWith('/game/new-game');
+    });
+  });
+
+  it('explains a resignation in game end announcements', () => {
+    setBackendHostState({
+      victoryState: {
+        winner: 2,
+        reason: 'resignation',
+        finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+      },
+    });
+    render(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText('Game over. Bob won by resignation.')).toHaveAttribute(
+      'aria-live',
+      'assertive'
+    );
+  });
+
   it('displays last-player-standing victories clearly in VictoryModal', () => {
     const lpsResult: GameResult = {
       winner: 1,
@@ -601,6 +976,54 @@ describe('BackendGameHost (React host behaviour)', () => {
     // This ensures the victory reason is clearly communicated to users.
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent(/last player standing/i);
+  });
+
+  describe('room history', () => {
+    it.each([true, false])('starts a new log on rematch (loading gap: %s)', (gap) => {
+      setBackendHostState({ phase: 'movement', validMoves: [] });
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByTestId('game-event-log')).toHaveTextContent('Phase: movement');
+
+      if (gap) {
+        mockGameState = null;
+        mockIsConnecting = true;
+        mockConnectionStatus = 'connecting';
+        rerender(<BackendGameHost gameId="rematch" />);
+      }
+
+      setBackendHostState({ gameId: 'rematch', phase: 'line_processing', validMoves: [] });
+      rerender(<BackendGameHost gameId="rematch" />);
+      const log = screen.getByTestId('game-event-log');
+      expect(log).not.toHaveTextContent('movement');
+      expect(log).toHaveTextContent('Phase: line_processing');
+      expect(log).toHaveTextContent('Current player: P1');
+    });
+
+    it('does not import a late timeout event from the previous room', () => {
+      setBackendHostState({ phase: 'line_processing', validMoves: [] });
+      mockDecisionPhaseTimeoutWarning = {
+        type: 'decision_phase_timeout_warning',
+        data: { gameId: 'old-room', playerNumber: 1, phase: 'line_processing', remainingMs: 5000 },
+        timestamp: '2026-01-01T00:00:00Z',
+      };
+      render(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByTestId('game-event-log')).not.toHaveTextContent(
+        'Decision timeout warning'
+      );
+    });
+
+    it('preserves earlier log entries while reconnecting to the same room', () => {
+      setBackendHostState({ phase: 'movement', validMoves: [] });
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      mockConnectionStatus = 'reconnecting';
+      rerender(<BackendGameHost gameId="game-123" />);
+      setBackendHostState({ phase: 'capture', validMoves: [] });
+      rerender(<BackendGameHost gameId="game-123" />);
+      const log = screen.getByTestId('game-event-log');
+      expect(log).toHaveTextContent('Phase: movement');
+      expect(log).toHaveTextContent('Connection interrupted');
+      expect(log).toHaveTextContent('Phase changed: movement → capture');
+    });
   });
 
   it('logs phase changes for line_processing → chain_capture → territory_processing and updates instructions', () => {
@@ -1454,6 +1877,120 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(stackPulse).toBeInTheDocument();
   });
 
+  it.each([
+    ['a retired choice', { choiceId: 'retired' }],
+    ['another phase', { phase: 'territory_processing' }],
+    ['another game', { gameId: 'other' }],
+  ] as const)('ignores a late decision warning for %s', (_, overrides) => {
+    setBackendHostState({ phase: 'line_processing', validMoves: [] });
+    mockPendingChoice = {
+      id: 'current',
+      gameId: 'game-123',
+      playerNumber: 1,
+      type: 'line_reward_option',
+      prompt: 'Choose a reward',
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+    };
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    mockDecisionPhaseTimeoutWarning = {
+      type: 'decision_phase_timeout_warning',
+      data: {
+        gameId: 'game-123',
+        playerNumber: 1,
+        phase: 'line_processing',
+        remainingMs: 5000,
+        ...overrides,
+      },
+      timestamp: new Date().toISOString(),
+    };
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByText(/This decision will be auto-resolved/i)).not.toBeInTheDocument();
+    expect(screen.getByText('You formed a line! Choose how to score it.')).toBeInTheDocument();
+  });
+
+  it('shows a phase-only decision warning but ignores an expired prompt ID', () => {
+    setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+    const data = { gameId: 'game-123', playerNumber: 1, phase: 'chain_capture', remainingMs: 5000 };
+    mockDecisionPhaseTimeoutWarning = {
+      type: 'decision_phase_timeout_warning',
+      data,
+      timestamp: new Date().toISOString(),
+    };
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText(/This decision will be auto-resolved/i)).toBeInTheDocument();
+
+    mockDecisionPhaseTimeoutWarning = {
+      ...mockDecisionPhaseTimeoutWarning,
+      data: { ...data, choiceId: 'expired' },
+    };
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByText('Keep jumping! Select your next capture target.')).toBeInTheDocument();
+  });
+
+  it.each([5000, 1201, 0, Number.NaN])(
+    'keeps the decision warning urgent without promising stale time from a %s ms sample',
+    (remainingMs) => {
+      jest.useFakeTimers();
+      try {
+        setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+        mockDecisionPhaseTimeoutWarning = {
+          type: 'decision_phase_timeout_warning',
+          data: { gameId: 'game-123', playerNumber: 1, phase: 'chain_capture', remainingMs },
+          timestamp: new Date().toISOString(),
+        };
+        const { rerender } = render(<BackendGameHost gameId="game-123" />);
+        jest.setSystemTime(Date.now() + 4000);
+        rerender(<BackendGameHost gameId="game-123" />);
+        const alert = screen.getByText(/This decision will be auto-resolved/i);
+        expect(alert).not.toHaveTextContent(/seconds?|NaN|Infinity/i);
+        expect(alert).toHaveTextContent(/respond now/i);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  describe('warning history', () => {
+    const warning = {
+      type: 'decision_phase_timeout_warning',
+      data: { gameId: 'game-123', playerNumber: 1, phase: 'chain_capture', remainingMs: 5000 },
+      timestamp: '2026-01-01T00:00:00Z',
+    };
+
+    it.each([
+      [NaN, ''],
+      [Infinity, ''],
+      [undefined, ''],
+      [-1, ' (~0s remaining)'],
+      [0, ' (~0s remaining)'],
+      [1, ' (~1s remaining)'],
+      [1000, ' (~1s remaining)'],
+      [1001, ' (~2s remaining)'],
+      [3000, ' (~3s remaining)'],
+    ] as const)('records the reported time for %s ms', (remainingMs, suffix) => {
+      setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+      mockDecisionPhaseTimeoutWarning = { ...warning, data: { ...warning.data, remainingMs } };
+      render(<BackendGameHost gameId="game-123" />);
+      expect(
+        screen.getByText('Decision timeout warning: P1 in chain_capture' + suffix)
+      ).toBeInTheDocument();
+    });
+
+    it('keeps later warnings for the same seat and phase without duplicating a delivery', () => {
+      setBackendHostState({ phase: 'chain_capture', validMoves: [] });
+      mockDecisionPhaseTimeoutWarning = warning;
+      const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      const entries = () => screen.getAllByText(/Decision timeout warning: P1 in chain_capture/);
+      mockDecisionPhaseTimeoutWarning = { ...warning };
+      rerender(<BackendGameHost gameId="game-123" />);
+      expect(entries()).toHaveLength(1);
+
+      mockDecisionPhaseTimeoutWarning = { ...warning, timestamp: '2026-01-01T00:01:00Z' };
+      rerender(<BackendGameHost gameId="game-123" />);
+      expect(entries()).toHaveLength(2);
+    });
+  });
+
   it('surfaces decision-phase timeout warnings when metadata is present', () => {
     // Initial state: line processing with a pending choice for P1
     setBackendHostState({ phase: 'line_processing', validMoves: [] });
@@ -1484,12 +2021,14 @@ describe('BackendGameHost (React host behaviour)', () => {
     // HUD instruction should prioritise the impending timeout warning for the
     // current player whose decision is at risk of auto-resolution.
     expect(
-      screen.getByText(/This decision will be auto-resolved in about 5 seconds/i)
+      screen.getByText(/Respond now or this decision will be auto-resolved/i)
     ).toBeInTheDocument();
 
     // System event log should include a structured timeout warning entry.
     const log = screen.getByTestId('game-event-log');
-    expect(log).toHaveTextContent(/Decision timeout warning: P1 in line_processing/i);
+    expect(log).toHaveTextContent(
+      'Decision timeout warning: P1 in line_processing (~5s remaining)'
+    );
   });
 
   it('caps client-side decision countdown using server timeout warning metadata', () => {

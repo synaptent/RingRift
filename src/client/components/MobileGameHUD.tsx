@@ -21,7 +21,7 @@ import type {
   HUDWeirdStateViewModel,
 } from '../adapters/gameViewModels';
 import type { TimeControl, BoardType } from '../../shared/types/game';
-import { getCountdownSeverity } from '../utils/countdown';
+import { formatDecisionCountdown, getCountdownSeverity } from '../utils/countdown';
 import { Tooltip } from './ui/Tooltip';
 import { TeachingOverlay, useTeachingOverlay, type TeachingTopic } from './TeachingOverlay';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
@@ -35,6 +35,8 @@ import { isSurfaceableWeirdStateType } from '../../shared/engine/weirdStateReaso
 export interface MobileGameHUDProps {
   viewModel: HUDViewModel;
   timeControl?: TimeControl;
+  /** No hosted game connection, including for signed-in sandbox players. */
+  isSandbox?: boolean;
   isLocalSandboxOnly?: boolean;
   onShowBoardControls?: () => void;
   /** Handler for tapping a player card (e.g. to show details) */
@@ -417,10 +419,8 @@ function MobileDecisionTimer({
   timeRemainingMs: number;
   isServerCapped?: boolean;
 }) {
-  const totalSeconds = Math.max(0, Math.floor(timeRemainingMs / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  const timeLabel = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+  const timeLabel = formatDecisionCountdown(timeRemainingMs);
+  if (timeLabel === null) return null;
 
   const severity = getCountdownSeverity(timeRemainingMs);
 
@@ -485,6 +485,7 @@ export function MobileGameHUD({
   viewModel,
   timeControl: _timeControl,
   isLocalSandboxOnly = false,
+  isSandbox = isLocalSandboxOnly,
   onShowBoardControls,
   onPlayerTap,
   rulesUxContext,
@@ -886,8 +887,8 @@ export function MobileGameHUD({
 
       {/* Footer bar: connection + help */}
       <div className="flex items-center justify-between text-[10px] text-slate-400">
-        <span className={connectionColor}>● {connectionStatus}</span>
-        <div className="flex items-center gap-2">
+        {!isSandbox && <span className={connectionColor}>● {connectionStatus}</span>}
+        <div className="ml-auto flex items-center gap-2">
           {onShowBoardControls && (
             <button
               onClick={onShowBoardControls}

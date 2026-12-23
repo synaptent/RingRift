@@ -445,6 +445,13 @@ export interface PlayerFinalStatsViewModel {
  * Victory modal view model
  */
 export interface VictoryViewModel {
+  /** Available on host-built models. Keep older standalone display models usable. */
+  ending?: {
+    result: Pick<GameResult, 'reason' | 'finalScore'>;
+    ringThreshold: number | undefined;
+    territoryMinimum: number | undefined;
+    lpsRoundsRequired: number;
+  };
   isVisible: boolean;
   title: string;
   description: string;
@@ -735,20 +742,20 @@ function toPlayerViewModel(
   colorVisionMode?: ColorVisionMode
 ): PlayerViewModel {
   const colors = getPlayerColors(player.playerNumber, colorVisionMode);
+  // Inactive snapshots retain the seat number even when nobody can act.
+  const isCurrentPlayer =
+    gameState.gameStatus === 'active' && player.playerNumber === gameState.currentPlayer;
   return {
     id: player.id,
     playerNumber: player.playerNumber,
     username: player.username || `Player ${player.playerNumber}`,
-    isCurrentPlayer: player.playerNumber === gameState.currentPlayer,
+    isCurrentPlayer,
     isUserPlayer: player.id === currentUserId,
     colorClass: colors.card,
     ringStats: calculateRingStats(player, gameState),
     territorySpaces: player.territorySpaces ?? 0,
     timeRemaining: player.timeRemaining,
-    clockRunning:
-      gameState.gameStatus === 'active' &&
-      player.playerNumber === gameState.currentPlayer &&
-      player.type !== 'ai',
+    clockRunning: isCurrentPlayer && player.type !== 'ai',
     aiInfo: toAIInfoViewModel(player),
   };
 }
@@ -1898,11 +1905,12 @@ export function toVictoryViewModel(
       : undefined;
 
   const userWon = !!(currentUserId && winner && winner.id === currentUserId);
+  // Signed-in spectators and sandbox observers can have an account but no seat.
   const userLost = !!(
     currentUserId &&
-    gameResult.winner !== undefined &&
     winner &&
-    winner.id !== currentUserId
+    !userWon &&
+    players.some((player) => player.id === currentUserId)
   );
   const isDraw = gameResult.reason === 'draw';
 
@@ -1965,6 +1973,12 @@ export function toVictoryViewModel(
 
   return {
     isVisible: true,
+    ending: {
+      result: { reason: gameResult.reason, finalScore: gameResult.finalScore },
+      ringThreshold: gameState?.victoryThreshold,
+      territoryMinimum: gameState?.territoryVictoryMinimum,
+      lpsRoundsRequired: getLpsRoundsRequired(gameState),
+    },
     title,
     description,
     titleColorClass,
