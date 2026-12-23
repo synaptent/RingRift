@@ -410,9 +410,19 @@ def test_remote_aria2_rejects_extra_lines():
         cluster_auth.remote_aria2_command("", "http://h/f", "/data", "f\n  on-download-complete=/bin/sh")
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["a'b.db", "$(id).db", "a b.db", "-o.db", "a\nb.db", "a.db\n"])
-def test_pull_sync_refuses_unsafe_file_names(name):
-    from app.coordination.sync_push_mixin import _SAFE_FILE_NAME
+async def test_push_sync_refuses_unsafe_file_names_before_any_transfer(name, tmp_path):
+    from app.coordination.sync_push_mixin import _SAFE_FILE_NAME, SyncPushMixin
 
     assert _SAFE_FILE_NAME.fullmatch("canonical_hex8_2p.db")
-    assert not _SAFE_FILE_NAME.fullmatch(name)
+    mixin = MagicMock()
+    with patch("subprocess.run") as run, patch("asyncio.create_subprocess_exec") as execute:
+        result = await SyncPushMixin.broadcast_sync_to_target(
+            mixin, tmp_path / name, {"node_id": "n1", "host": "100.64.1.9"}
+        )
+    assert result["success"] is False
+    assert "Unsafe file name" in result["error"]
+    assert mixin.mock_calls == []
+    run.assert_not_called()
+    execute.assert_not_called()

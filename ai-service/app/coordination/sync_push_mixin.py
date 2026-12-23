@@ -299,10 +299,6 @@ class SyncPushMixin(SyncMixinBase):
         Returns sync result dict on success, None if aria2c is not available
         or the transfer failed.
         """
-        if not _SAFE_FILE_NAME.fullmatch(source.name):
-            logger.warning(f"[AutoSyncDaemon] Not syncing file with unsafe name: {source.name!r}")
-            return None
-
         try:
             file_size = source.stat().st_size
         except OSError:
@@ -470,6 +466,19 @@ class SyncPushMixin(SyncMixinBase):
             Sync result dict with success, bytes_transferred, duration, error
         """
         start_time = time.time()
+
+        # Checked here, before any transfer method, because all of them put the
+        # name into a remote command.
+        if not _SAFE_FILE_NAME.fullmatch(source.name):
+            logger.warning(f"[AutoSyncDaemon] Not syncing file with unsafe name: {source.name!r}")
+            return {
+                "source": str(source),
+                "target": target["node_id"],
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": 0,
+                "error": f"Unsafe file name: {source.name!r}",
+            }
 
         # NFS optimization: Lambda nodes share storage, no sync needed
         if target.get("is_nfs", False):
@@ -890,15 +899,6 @@ class SyncPushMixin(SyncMixinBase):
         3. Remote runs: curl -o <dest> http://<coordinator>:8770/files/data/games/<file>
         4. Verify file size matches
         """
-        if not _SAFE_FILE_NAME.fullmatch(source.name):
-            return {
-                "source": str(source),
-                "target": target["node_id"],
-                "success": False,
-                "duration_seconds": time.time() - start_time,
-                "error": f"Unsafe file name: {source.name!r}",
-            }
-
         try:
             # Get coordinator's IP accessible from the remote node
             coordinator_ip = None
