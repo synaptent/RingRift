@@ -98,10 +98,19 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
 
   // Track response size by intercepting write/end
   let responseSize = 0;
+  let metricsRecorded = false;
   const originalWrite = res.write.bind(res);
   const originalEnd = res.end.bind(res);
   const writeWithUnknownArgs = originalWrite as (...writeArgs: unknown[]) => boolean;
   const endWithUnknownArgs = originalEnd as (...endArgs: unknown[]) => Response;
+
+  const safeStringByteLength = (chunk: string, encodingArg: unknown): number => {
+    const encoding: BufferEncoding =
+      typeof encodingArg === 'string' && Buffer.isEncoding(encodingArg)
+        ? (encodingArg as BufferEncoding)
+        : 'utf8';
+    return Buffer.byteLength(chunk, encoding);
+  };
 
   // Override write to track response size
 
@@ -110,8 +119,7 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
       if (Buffer.isBuffer(chunk)) {
         responseSize += chunk.length;
       } else if (typeof chunk === 'string') {
-        const encoding = typeof args[0] === 'string' ? args[0] : 'utf8';
-        responseSize += Buffer.byteLength(chunk, encoding as BufferEncoding);
+        responseSize += safeStringByteLength(chunk, args[0]);
       }
     }
     return writeWithUnknownArgs(chunk, ...args);
@@ -120,30 +128,36 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
   // Override end to track final response size and record metrics
 
   res.end = function (chunk?: unknown, ...args: unknown[]): Response {
-    // Track final chunk size if present
-    if (chunk && typeof chunk !== 'function') {
-      if (Buffer.isBuffer(chunk)) {
-        responseSize += chunk.length;
-      } else if (typeof chunk === 'string') {
-        const encoding = typeof args[0] === 'string' ? args[0] : 'utf8';
-        responseSize += Buffer.byteLength(chunk, encoding as BufferEncoding);
+    if (!metricsRecorded) {
+      metricsRecorded = true;
+      // Track final chunk size if present
+      if (chunk && typeof chunk !== 'function') {
+        if (Buffer.isBuffer(chunk)) {
+          responseSize += chunk.length;
+        } else if (typeof chunk === 'string') {
+          responseSize += safeStringByteLength(chunk, args[0]);
+        }
+      }
+
+      // Calculate duration
+      const endTime = process.hrtime.bigint();
+      const durationNs = Number(endTime - startTime);
+      const durationSeconds = durationNs / 1e9;
+
+      // Record metrics (fault-isolated so metrics failures never hang HTTP responses)
+      try {
+        metrics.recordHttpRequest(
+          req.method,
+          req.path,
+          res.statusCode,
+          durationSeconds,
+          requestSize,
+          responseSize > 0 ? responseSize : undefined
+        );
+      } catch {
+        // Best-effort metrics collection
       }
     }
-
-    // Calculate duration
-    const endTime = process.hrtime.bigint();
-    const durationNs = Number(endTime - startTime);
-    const durationSeconds = durationNs / 1e9;
-
-    // Record metrics
-    metrics.recordHttpRequest(
-      req.method,
-      req.path,
-      res.statusCode,
-      durationSeconds,
-      requestSize,
-      responseSize > 0 ? responseSize : undefined
-    );
 
     // Call original end
     return endWithUnknownArgs(chunk, ...args);

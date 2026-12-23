@@ -11,10 +11,7 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
-import {
-  getServiceStatusManager,
-  DegradationLevel,
-} from '../services/ServiceStatusManager';
+import { getServiceStatusManager, DegradationLevel } from '../services/ServiceStatusManager';
 import { logger } from '../utils/logger';
 
 /**
@@ -43,13 +40,23 @@ export function degradationHeadersMiddleware(
  *
  * @param allowedPaths - Paths that are still allowed even in offline mode (e.g., health endpoints)
  */
-export function offlineModeMiddleware(allowedPaths: string[] = ['/health', '/ready', '/api/health']) {
+function matchesAllowedPath(reqPath: string, allowedPath: string): boolean {
+  if (reqPath === allowedPath) {
+    return true;
+  }
+  const normalizedPrefix = allowedPath.endsWith('/') ? allowedPath : `${allowedPath}/`;
+  return reqPath.startsWith(normalizedPrefix);
+}
+
+export function offlineModeMiddleware(
+  allowedPaths: string[] = ['/health', '/ready', '/api/health']
+) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const statusManager = getServiceStatusManager();
     const degradationLevel = statusManager.getDegradationLevel();
 
-    // Check if path is allowed
-    const isAllowedPath = allowedPaths.some((path) => req.path.startsWith(path));
+    // Check if path is allowed on segment boundaries
+    const isAllowedPath = allowedPaths.some((path) => matchesAllowedPath(req.path, path));
 
     if (degradationLevel === DegradationLevel.OFFLINE && !isAllowedPath) {
       logger.warn('Request blocked due to offline mode', {
@@ -58,6 +65,7 @@ export function offlineModeMiddleware(allowedPaths: string[] = ['/health', '/rea
         ip: req.ip,
       });
 
+      res.setHeader('Retry-After', '60');
       res.status(503).json({
         success: false,
         error: {
@@ -66,7 +74,6 @@ export function offlineModeMiddleware(allowedPaths: string[] = ['/health', '/rea
           retryAfter: 60,
         },
       });
-      res.setHeader('Retry-After', '60');
       return;
     }
 
@@ -89,8 +96,13 @@ export function wrapResponseWithDegradationInfo(
     const statusManager = getServiceStatusManager();
     const systemStatus = statusManager.getSystemStatus();
 
-    // Only add degradation info if we're not at full capacity
-    if (systemStatus.degradationLevel !== DegradationLevel.FULL && typeof body === 'object' && body !== null) {
+    // Only add degradation info to plain JSON objects (never coerce Arrays into objects)
+    if (
+      systemStatus.degradationLevel !== DegradationLevel.FULL &&
+      typeof body === 'object' &&
+      body !== null &&
+      !Array.isArray(body)
+    ) {
       const bodyWithStatus = {
         ...(body as object),
         _serviceStatus: {
@@ -112,12 +124,18 @@ export function wrapResponseWithDegradationInfo(
  * Useful for debugging in development.
  */
 export function degradationLoggingMiddleware(logEveryNRequests: number = 100) {
+  const interval =
+    typeof logEveryNRequests === 'number' &&
+    Number.isFinite(logEveryNRequests) &&
+    Math.floor(logEveryNRequests) >= 1
+      ? Math.floor(logEveryNRequests)
+      : 1;
   let requestCount = 0;
 
   return (_req: Request, _res: Response, next: NextFunction): void => {
     requestCount++;
 
-    if (requestCount % logEveryNRequests === 0) {
+    if (requestCount % interval === 0) {
       const statusManager = getServiceStatusManager();
       const systemStatus = statusManager.getSystemStatus();
 
