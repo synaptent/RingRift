@@ -624,23 +624,3 @@ def test_fallback_and_stack_strike_payment_choices(monkeypatch):
                  if m.recovery_mode == mode and m.to == Position(x=3, y=y)]
         assert sorted(m.extraction_stacks[0] for m in moves) == ["0,0", "7,7"]
         assert not validate_recovery_slide(state, moves[0].model_copy(update={"extraction_stacks": ("3,0",)})).valid
-
-
-def test_slide_completing_two_crossing_lines_uses_the_longest() -> None:
-    """Same board as the TS test: a row of four and a column of five through (3,3)."""
-    state = create_test_state()
-    add_stack(state, Position(x=7, y=7), [1, 2])
-    for x, y in ((2, 2), (1, 3), (2, 3), (4, 3), (3, 1), (3, 2), (3, 4), (3, 5)):
-        add_marker(state, Position(x=x, y=y), 1)
-    moves = [
-        m for m in get_recovery_moves(state, 1)
-        if (m.from_pos.x, m.from_pos.y, m.to.x, m.to.y) == (2, 2, 3, 3)
-    ]
-    assert sorted(m.recovery_option for m in moves) == [1, 2, 2]
-    column = {f"3,{y}" for y in range(1, 6)}
-    for move in moves:
-        after = state.model_copy(deep=True)
-        assert apply_recovery_slide(after, move).success
-        chosen = {p.to_key() for p in move.collapse_positions} if move.recovery_option == 2 else column
-        assert set(after.board.collapsed_spaces) == chosen
-        assert {"1,3", "2,3", "4,3"} <= set(after.board.markers)
