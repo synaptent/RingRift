@@ -99,16 +99,16 @@ export const ALWAYS_VALID_MOVES: readonly MoveType[] = ['resign', 'timeout'] as 
  * @returns true if the move type is valid in this phase
  */
 export function isMoveValidInPhase(moveType: MoveType, phase: GamePhase): boolean {
-  // Meta moves are always valid
+  if (!Object.prototype.hasOwnProperty.call(VALID_MOVES_BY_PHASE, phase)) {
+    return false;
+  }
+
+  // Meta moves are always valid for recognized phases (including game_over for backwards compatibility)
   if ((ALWAYS_VALID_MOVES as readonly string[]).includes(moveType)) {
     return true;
   }
 
   const validMoves = VALID_MOVES_BY_PHASE[phase];
-  if (!validMoves) {
-    return false;
-  }
-
   return (validMoves as readonly string[]).includes(moveType);
 }
 
@@ -119,7 +119,10 @@ export function isMoveValidInPhase(moveType: MoveType, phase: GamePhase): boolea
  * @returns Array of valid move types (including always-valid moves)
  */
 export function getValidMoveTypesForPhase(phase: GamePhase): readonly MoveType[] {
-  const phaseMoves = VALID_MOVES_BY_PHASE[phase] ?? [];
+  if (!Object.prototype.hasOwnProperty.call(VALID_MOVES_BY_PHASE, phase)) {
+    return [];
+  }
+  const phaseMoves = VALID_MOVES_BY_PHASE[phase];
   return [...phaseMoves, ...ALWAYS_VALID_MOVES];
 }
 
